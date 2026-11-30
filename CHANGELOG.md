@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.47 (2026-11-30)
+
 - **Fix** – `properties_set` writes `:`, `=`, `#`, `!` and inner spaces of a value literally
   (`url=https://example.com`, not `https\://`). Java reads both alike, but a loader that takes values verbatim
   broke on the backslash. Keys, a leading space, backslashes, line breaks and non-ASCII stay escaped. Verified by
