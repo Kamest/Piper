@@ -91,7 +91,10 @@ def _register_created(path: str) -> str:
         if key in entries:
             return key
         if not key:
-            base = re.sub(r"[^A-Za-z0-9_.-]", "-", os.path.basename(path)).lstrip(".-_")[:60] or "project"
+            # `<parent>/<name>` like a discovered project's key: `acme/eshop` tells apart the clients' eshops.
+            segments = [re.sub(r"[^A-Za-z0-9_.-]", "-", part).lstrip(".-_")[:60]
+                        for part in (os.path.basename(os.path.dirname(path)), os.path.basename(path))]
+            base = "/".join(part for part in segments if part) or "project"
             key, n = base, 2
             while key in available:
                 key, n = "%s-%d" % (base, n), n + 1
@@ -146,8 +149,8 @@ def create_start(body: dict) -> dict:
     if ".git" in path.replace("\\", "/").split("/"):
         raise ValueError("Choose a destination outside .git.")
     parent = os.path.dirname(path)
-    if not os.path.isdir(parent):
-        raise ValueError("The destination's parent folder must already exist.")
+    if os.path.lexists(parent) and not os.path.isdir(parent):
+        raise ValueError("The destination's parent is not a folder.")
     source = _clone_source(body.get("url")) if mode == "clone" else ""
     with _CREATE_LOCK:
         if sum(job["public"]["state"] == "running" for job in _CREATE_JOBS.values()) >= 2:
@@ -161,7 +164,14 @@ def create_start(body: dict) -> dict:
                 if next(entries, None) is not None:
                     raise ValueError("The destination is not empty. Choose a new or empty folder.")
         else:
+            # Missing parent folders are created like `mkdir -p`; the target itself stays a plain
             # mkdir, not exist_ok=True: concurrent requests cannot silently reuse a new target.
+            try:
+                os.makedirs(parent, exist_ok=True)
+            except (FileExistsError, NotADirectoryError):
+                raise ValueError("A part of the destination's path exists and is not a folder.") from None
+            except OSError:
+                raise ValueError("The destination's parent folders could not be created. Check the path and permissions.") from None
             os.mkdir(path)
         while len(_CREATE_JOBS) >= 32:
             oldest = next((key for key, job in _CREATE_JOBS.items() if job["public"]["state"] != "running"), None)

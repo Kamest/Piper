@@ -136,9 +136,23 @@ class ProjectCreateTest(unittest.TestCase):
         self.assertEqual(result["state"], "done", result)
         self.assertEqual((os.stat(path).st_dev, os.stat(path).st_ino), (identity.st_dev, identity.st_ino))
 
+    def test_missing_parent_folders_are_created(self):
+        path = self.destination("missing-parent/nested/child")
+        result = self.wait_job(projects.create_start({"mode": "empty", "path": path}))
+        self.assertEqual(result["state"], "done", result)
+        self.assertTrue(os.path.isdir(os.path.join(path, ".git")))
+
+    def test_a_file_in_the_destination_path_is_rejected(self):
+        with open(self.destination("blocker"), "w") as f:
+            f.write("keep\n")
+        for path in (self.destination("blocker/child"), self.destination("blocker/nested/child")):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "not a folder"):
+                projects.create_start({"mode": "empty", "path": path})
+        with open(self.destination("blocker")) as f:
+            self.assertEqual(f.read(), "keep\n")
+
     def test_invalid_modes_paths_and_credential_urls_are_rejected_before_mkdir(self):
         for body in ({"mode": "other"}, {"mode": "empty", "path": "relative/path"},
-                     {"mode": "empty", "path": self.destination("missing-parent/child")},
                      {"mode": "empty", "path": self.destination(".git/new")},
                      *({"mode": "clone", "path": self.destination(), "url": url} for url in (
                          "https://user:example-password@example.com/shop.git", "https://token@example.com/shop.git",
@@ -172,14 +186,23 @@ class ProjectCreateTest(unittest.TestCase):
 
     def test_registration_avoids_key_collisions_and_preserves_other_settings(self):
         data = common.read_json(common.PROJECTS_FILE, {})
-        data.setdefault("projects", {})["created"] = {"path": self.destination("different")}
+        taken = os.path.basename(self.root) + "/created"
+        data.setdefault("projects", {})[taken] = {"path": self.destination("different")}
         data["future_field"] = {"keep": True}
         common.write_json(common.PROJECTS_FILE, data)
         result = self.wait_job(projects.create_start({"mode": "empty", "path": self.destination()}))
-        self.assertEqual(result["key"], "created-2")
+        self.assertEqual(result["key"], taken + "-2")
         after = common.read_json(common.PROJECTS_FILE, {})
         self.assertEqual(after["future_field"], {"keep": True})
-        self.assertEqual(after["projects"]["created"]["path"], self.destination("different"))
+        self.assertEqual(after["projects"][taken]["path"], self.destination("different"))
+
+    def test_registration_key_names_the_parent_folder(self):
+        # Regression: a clone outside the projects root was listed as a bare `eshop`, no client to tell apart.
+        os.mkdir(self.destination("acme"))
+        result = self.wait_job(projects.create_start({"mode": "empty", "path": self.destination("acme/eshop")}))
+        self.assertEqual(result["state"], "done", result)
+        self.assertEqual(result["key"], "acme/eshop")
+        self.assertEqual(projects.find("acme/eshop")["path"], self.destination("acme/eshop"))
 
     def test_job_requests_return_while_git_runs_and_cancel_reaps_only_its_child(self):
         started = threading.Event()
@@ -637,7 +660,7 @@ class ProjectCreateTest(unittest.TestCase):
             ready('!document.querySelector(".wk-project-create") && document.querySelector(".wk-project-create-added")?.textContent.includes("Cloned")')
             self.assertEqual(git(clone, "log", "-1", "--format=%s"), "initial fixture\n")
             self.assertEqual(cli("eval", 'document.querySelector("#new-session-task").value'), "Keep this task draft")
-            self.assertEqual(cli("eval", 'document.querySelector("#new-session-project-name").textContent'), "browser-clone")
+            self.assertEqual(cli("eval", 'document.querySelector("#new-session-project-name").textContent'), os.path.basename(self.root) + "/browser-clone")
             self.assertEqual(len(manager.sessions), 0)
             shot("f01-cloned-draft")
             # Explicit Start uses the registered checkout. The standard fake-hole agent runs
@@ -658,7 +681,7 @@ class ProjectCreateTest(unittest.TestCase):
             while session.state not in ("ready", "running", "waiting", "error") and time.monotonic() < deadline:
                 time.sleep(.05)
             self.assertIn(session.state, ("ready", "running", "waiting"), session.detail)
-            self.assertEqual((session.project, session.path, session.task), ("browser-clone", clone, "Keep this task draft"))
+            self.assertEqual((session.project, session.path, session.task), (os.path.basename(self.root) + "/browser-clone", clone, "Keep this task draft"))
             self.assertIsNotNone(session.pid)
             deadline = time.monotonic() + 10
             while not session.task_sent and time.monotonic() < deadline:
