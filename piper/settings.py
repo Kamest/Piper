@@ -70,6 +70,7 @@ GL_PATH_RX = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$")
 GL_READ_RX = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}){1,9}$")
 PATTERN_RX = re.compile(r"^[^\s\x00]{1,300}$")        # a hole glob / path pattern, no spaces
 ENV_NAME_RX = re.compile(r"^[A-Za-z0-9_*?]{1,100}$")
+ENV_FILE_RX = re.compile(r"^(?:~/|/)[^\x00-\x1f]{1,500}$")   # an absolute host path or one under ~/
 DOMAIN_RX = re.compile(r"^[A-Za-z0-9*.-]{1,253}$")
 DOTTED_RX = re.compile(r"^[A-Za-z0-9_*]+(\.[A-Za-z0-9_*]+)*$")
 
@@ -467,6 +468,12 @@ REGISTRY: list[Section] = [
         Field("login_spread", "Spread a refreshed login", "bool", default=False, apply="now",
               weakens=weaker_if_on("A login one sandbox wrote is copied into the other running sessions."),
               help="A login refreshed in one session is written into the other running sessions."),
+        Field("env_files", "Environment files", "list", default=D["env_files"], item_rx=ENV_FILE_RX,
+              weakens=weaker_if_added("environment files"),
+              help="Files on this computer such as ~/.zsh_secrets, read at every session start - a changed file "
+                   "needs no restart of Piper. `export NAME=value` lines; $NAME and ~/ are expanded, nothing is "
+                   "executed. A line only a shell can compute is skipped and named in piperd.log. The variables "
+                   "reach the hole process (e.g. $NAME in .hole/settings.json) or a Direct session."),
         Field("l5_action", "A sensitive file appears while a session runs", "enum", default="attention",
               choices=[["attention", "flag the session (default)"], ["stop", "stop the session"]], weakens=_l5,
               help="Checked every few seconds (Environment › Watch interval)."),
@@ -1156,7 +1163,8 @@ def _governed(f: Field) -> bool:
 AGENT_TYPES = ("bool", "int", "time", "enum", "string", "list")
 AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "host_run"),   # W2: never proposed by an agent
               ("github", "github_hosts"), ("security", "db_dry_run"),   # Security stays GUI-only
-              ("notes", "dir")}   # where the notes live: the human's choice, never an agent's proposal
+              ("notes", "dir"),   # where the notes live: the human's choice, never an agent's proposal
+              ("sandbox", "env_files")}   # host files whose values enter every session: never an agent's proposal
 
 
 def agent_describe() -> list[dict]:

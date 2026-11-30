@@ -1551,6 +1551,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             extra = WORKSPACE_MD % "\n".join("- " + d for d in [s.path, *dirs])
         argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s),
                                           add_dirs=dirs)
+        env.update(self._env_files(s))
         self._place_handoff(s)
         if s.task and not s.task_sent and argv[-1:] != [s.task]:
             argv += ["--", s.task]
@@ -2530,6 +2531,21 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """hole -u: the policy for every session, or this session's own start option."""
         return bool(self.policy.get("unrestricted_network")) or bool(s.opts.get("unrestricted"))
 
+    def _env_files(self, s: Session | None = None) -> dict:
+        """The values of Settings › Sandbox › Environment files at this start. A missing file or a skipped line
+        goes to piperd.log and Audit by name, never by value."""
+        values, report = projects.host_env_files(self.policy.get("env_files") or [])
+        for f in report["files"]:
+            if f["error"] or f["skipped"]:
+                print("piperd: environment file %s: %s" % (f["path"], "; ".join(filter(None, [
+                    f["error"], f["skipped"] and "skipped (shell syntax or reserved): " + ", ".join(f["skipped"])]))),
+                      flush=True)
+        if report["files"]:
+            audit({"event": "env-files", "session": s.id if s else None,
+                   "files": [{k: f[k] for k in ("path", "error", "skipped")} | {"loaded": len(f["loaded"])}
+                             for f in report["files"]]})
+        return values
+
     def _env(self, s: Session) -> dict:
         selected = set()
         for project in projects.load(PROJECT_PATH).values():
@@ -2540,6 +2556,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         keep = {k: v for k, v in os.environ.items()
                 if k not in selected and k not in ("GITLAB_TOKEN", "GITLAB_PAT", "PIPER_HOME", "HOLE_SETTINGS_FILE")
                 and not k.startswith(("PIPER_", "ORCH_"))}
+        # Settings › Sandbox › Environment files: read now, so a changed file needs no piperd restart
+        keep.update({k: v for k, v in self._env_files(s).items() if k not in selected})
         keep.update({
             "HOME": s.hole_home,
             "PIPER_REAL_HOME": common.REAL_HOME,
@@ -8932,6 +8950,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return {"kind": s.kind, "project": s.project, "agent": s.agent, "profile": s.profile,
                     "runtime": s.runtime, "native_permissions": s.runtime == "direct",
                     "sandbox_env": projects.sandbox_env_config(project)[1] if project else [],
+                    # names only: what the user's environment files give a session started now
+                    "env_files": projects.host_env_files(self.policy.get("env_files") or [])[1]["files"],
                     "claude_dir": s.claude_mode, "codex_dir": "host" if s.host_codex else "session",
                     "git_mode": self.policy.get("git_mode"),
                     "network": {k: s.network.get(k) for k in ("unrestricted", "allow", "gateway")},

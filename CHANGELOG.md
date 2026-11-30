@@ -6,6 +6,15 @@ running sessions survive it.
 
 ## Unreleased
 
+- Settings › Sandbox › Environment files: host files such as `~/.zsh_secrets` that every session start reads,
+  Hole and Direct. Secrets kept in a shell file no longer depend on how Piper was launched: a desktop launcher
+  without the shell, an AppImage update rewriting the launcher, or a piperd started before the file changed.
+  `export NAME=value` lines are parsed, never executed; `$NAME`, `${NAME}` and `~/` are expanded. A line only a
+  shell can compute (`$(...)`, backslashes, an unknown variable) and Piper's own or process-control variables
+  (`PATH`, `HOME`, `PIPER_*`, `GITLAB_TOKEN`, ...) are skipped and named in piperd.log; `piper_session` lists the
+  names a session gets, never a value. Adding a file needs confirmation and an agent cannot propose it.
+  Verified by `test_env_files.py`.
+
 - Terminal links across wrapped rows open what was printed. A path that fills its row and ends a sentence
   (`…/notes.md.` | `Do …`) now ends at the file name. Claude Code and Codex links stay intact across cuts before
   `/`, inside `https://`, inside an extension (`AddressForm.ts` | `x:12`) or before a line number (`term.ts` |

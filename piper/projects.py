@@ -514,6 +514,107 @@ def workspace_roots(project_path: str | None = None) -> tuple[str, list[str]]:
     return cwd, [r for r in roots if not inside(r)]
 
 
+HOST_ENV_RESERVED = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "PWD", "OLDPWD", "SHLVL",
+                     "PROJECT_PATH", "GITLAB_TOKEN", "GITLAB_PAT", "BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONPATH",
+                     "PYTHONHOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "CODEX_HOME", "TMPDIR"}
+HOST_ENV_FILE_MAX = 256 << 10
+_ENV_REF = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def host_env_reserved(name: str) -> bool:
+    """Process-control and Piper's own variables an environment file never sets."""
+    return name in HOST_ENV_RESERVED or name.startswith(
+        ("PIPER_", "ORCH_", "HOLE_", "GIT_", "DOCKER_", "DYLD_", "LC_", "XDG_") +
+        tuple(extensions.collect("reserved_env")) + tuple(extensions.collect("daemon_env")))
+
+
+def host_env_files(paths: list) -> tuple[dict, dict]:
+    """The variables of Settings › Sandbox › Environment files, read afresh at every session start.
+
+    Shell files such as ~/.zsh_secrets are parsed, never executed: `[export] NAME=value` lines, single
+    quotes literal, double quotes and bare values with `$NAME` / `${NAME}` from earlier lines or Piper's
+    environment and a leading `~/`. A line needing a shell (command substitution, backslashes, an unknown
+    variable) is skipped and reported by name. Returns (values, report); the report holds names and
+    paths only, never a value: {"files": [{path, loaded: [names], skipped: [names], error}]}."""
+    values, report = {}, {"files": []}
+    for raw in paths or []:
+        if not isinstance(raw, str) or not raw:
+            continue
+        path = os.path.join(common.REAL_HOME, raw[2:]) if raw.startswith("~/") else raw
+        entry = {"path": raw, "loaded": [], "skipped": [], "error": ""}
+        report["files"].append(entry)
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))   # a FIFO must not block the start
+            with os.fdopen(fd, "rb") as f:
+                if not _stat_regular(f.fileno()):
+                    raise ValueError("not a regular file")
+                data = f.read(HOST_ENV_FILE_MAX + 1)
+            if len(data) > HOST_ENV_FILE_MAX:
+                raise ValueError("larger than %d KB" % (HOST_ENV_FILE_MAX >> 10))
+            text = data.decode("utf-8-sig")
+        except FileNotFoundError:
+            entry["error"] = "missing"
+            continue
+        except (OSError, ValueError, UnicodeError) as e:
+            entry["error"] = "unreadable (%s)" % (e.strerror if isinstance(e, OSError) and e.strerror else
+                                                 "not UTF-8" if isinstance(e, UnicodeError) else e)
+            continue
+        for line in text.splitlines():
+            m = re.fullmatch(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
+            if not m:
+                continue
+            name, value = m[1], _host_env_value(m[2].strip(), values)
+            if host_env_reserved(name) or value is None:
+                if name not in entry["skipped"]:
+                    entry["skipped"].append(name)
+                continue
+            values[name] = value
+            if name in entry["skipped"]:
+                entry["skipped"].remove(name)
+            if name not in entry["loaded"]:
+                entry["loaded"].append(name)
+    return values, report
+
+
+def _stat_regular(fd: int) -> bool:
+    import stat
+    return stat.S_ISREG(os.fstat(fd).st_mode)   # a device or FIFO would never end
+
+
+def _host_env_value(text: str, known: dict) -> str | None:
+    """One assignment's value, or None when only a shell could compute it."""
+    if text.startswith("'"):
+        m = re.fullmatch(r"'([^']*)'\s*(?:#.*)?", text)
+        return m[1] if m else None
+    if text.startswith('"'):
+        m = re.fullmatch(r'"([^"\\`]*)"\s*(?:#.*)?', text)
+        if not m:
+            return None
+        body = m[1]
+    else:
+        body = re.split(r"\s+#", text, maxsplit=1)[0].strip()
+        if re.search(r"[\s'\"`\\;&|<>()]", body):
+            return None
+    if "$" in _ENV_REF.sub("", body):   # $(...), $1, ${X:-y}: shell only
+        return None
+
+    def ref(match):
+        name = match[1] or match[2]
+        value = known.get(name, common.REAL_HOME if name == "HOME" else os.environ.get(name))
+        if value is None:
+            raise KeyError(name)
+        return value
+    try:
+        body = _ENV_REF.sub(ref, body)
+    except KeyError:
+        return None
+    if "\0" in body:
+        return None
+    if body == "~" or body.startswith("~/"):
+        body = common.REAL_HOME + body[1:]
+    return body
+
+
 def sandbox_env_config(project: dict) -> tuple[str, list[str]]:
     """Host-owned selection of literal dotenv values available to this project's sandboxes."""
     config = project.get("sandbox_env")

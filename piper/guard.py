@@ -92,6 +92,7 @@ DEFAULT_POLICY = {
     "write_guard": True,             # never write Piper's checkout; host-run files of another project always a card
     "settings_auto_tighten": False,  # a .hole/settings.json change that only adds excludes passes the preflight
     "login_spread": False,           # a refreshed login reaches the other running sessions at once
+    "env_files": [],                 # host files of KEY=value lines every session start reads (projects.host_env_files)
     "codex_in_claude": False,        # Claude sessions get a Codex home (codex as a subagent): Piper's login, the real ~/.codex under codex_dir=host
     "advisor_runtime": "hole",       # the Global agent's own default, independent of project sessions
     "feed_auto_actions": False,      # auto-approved actions appear in the feed
