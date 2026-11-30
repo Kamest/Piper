@@ -50,6 +50,8 @@ RAW_DENY = re.compile(r"into\s+(out|dump)file|/\*(M?!|\+)|\bfor\s+(no\s+key\s+)?
 MASK_WORDS = ("email", "phone", "tel", "street", "iban", "birth*", "passw*", "pwd", "salt",
               "secret", "token", "cardnumber", "authenticationstring", "ssn")   # + an extension's (dbtools.mask_words)
 NOT_MASKED: tuple = ()   # whole parts that only look like a mask word
+# credentials, not personal data: an anonymization dump need not touch them, so its rules never unmask them
+SECRET_WORDS = ("passw*", "pwd", "salt", "secret", "token", "cardnumber", "authenticationstring")
 
 
 class SqlError(ValueError):

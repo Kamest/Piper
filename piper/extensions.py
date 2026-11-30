@@ -36,6 +36,7 @@ An extension module may define any of these; whatever it leaves out simply contr
   ANALYSIS_DIRS   [dir/] more directories of notes, not code (inbox.analysis_dirs)
   PROJECT_SKIP    [name] directories never searched for projects (projects.SKIP)
   MASK_WORDS      [word] more masked column name words (dbtools.mask_words)
+  SECRET_WORDS    [word] of those, credentials an extension's anonymization rules never unmask (dbtools)
   PROD_WORDS      [word] more environment / connection names that mean production
   AUTO_PROMPT_PREFIXES [prefix] older prefixes of piperd's own prompts (timesheet)
   ASKING_DETAILS [prefix]       older session details that meant "the agent asks" (sessions)

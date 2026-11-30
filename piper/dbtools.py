@@ -71,6 +71,14 @@ ENGINES = ("mysql", "postgres", "oracle", "mssql")
 # (a rolled-back transaction only) - there every agent read on test/prod asks
 BOUNDARY = {"mysql": "transaction", "postgres": "transaction", "oracle": "transaction-weak", "mssql": "parser"}
 DRIVER_PKGS = ["pymysql[rsa]", "psycopg[binary]", "oracledb", "python-tds"]
+def rule_words() -> set:
+    """The mask words an extension's anonymization rules decide on a table they cover: the built-in and the
+    extensions' personal-data words. Credentials (dbsql.SECRET_WORDS, an extension's SECRET_WORDS) and words
+    added only in Settings › Databases keep masking."""
+    secret = set(dbsql.SECRET_WORDS) | {w.lower() for w in extensions.items("SECRET_WORDS")}
+    return {w.lower() for w in mask_words()} - secret
+
+
 def mask_words() -> list:
     """dbsql.MASK_WORDS and an extension's MASK_WORDS: the built-in masked column name words."""
     return list(dbsql.MASK_WORDS) + [w for w in extensions.items("MASK_WORDS") if w not in dbsql.MASK_WORDS]
@@ -272,6 +280,22 @@ def _system_text(tables) -> set:
     if tables is None:
         return set().union(*SYSTEM_TEXT.values())
     return set().union(set(), *(SYSTEM_TEXT.get(t.lower(), set()) for _, t in tables))
+
+
+def _set_op(sql: str, eng: str) -> bool:
+    """Does the statement combine results (UNION, INTERSECT, EXCEPT, MINUS)? Unreadable: assume it does."""
+    try:
+        return any(k == "word" and t.upper() in ("UNION", "INTERSECT", "EXCEPT", "MINUS") for k, t in dbsql.tokens(sql, eng))
+    except dbsql.SqlError:
+        return True
+
+
+def _select_aliases(sql: str, eng: str) -> set | None:
+    """The alias names of the outer SELECT list (None: unreadable - every name may be one)."""
+    try:
+        return dbsql.select_items(sql, eng)[2]
+    except dbsql.SqlError:
+        return None
 
 
 def warning_lines(results: list[dict], limit: int = 3) -> list[str]:
@@ -2215,13 +2239,16 @@ class DbTools:
             reasons.insert(0, error + " - every read asks")
         return {"rules": rules, "error": error, "db": str(c.get("database") or schema or ""), "guarded": views,
                 "names": rule_names | aliases, "aliases": aliases, "rule_names_all": dbanon.column_names(rules, None),
-                "opaque": opaque or blind, "blind": blind, "views": views, "reasons": reasons,
+                "opaque": opaque or blind, "blind": blind, "views": views, "reasons": reasons, "union": _set_op(sql, eng),
+                "flat": flat, "single_db": len(self._db_anon_dbs(c, schema, sql)) == 1,
+                "select_aliases": _select_aliases(sql, eng),
                 "system": _system_text(tabs)}
 
     def _db_anon_plan(self, cols: list[dict], rows: list, ctx: dict, masked: list[int]) -> tuple[list, dict, dict]:
         """(masked columns, {column: anonymization}, {row: [columns]}) for a result under ctx's rules: a column
-        whose source table+column has a rule is rewritten (a word-masked one stays MASK where the rule leaves it
-        as it was); a rule table's rows a dump deletes are masked; a mask_all table (a view) is masked whole; a
+        whose source table+column has a rule is rewritten; on a rule table the rules decide a column only a
+        personal-data word masks (the dump keeps it - a credential word stays MASK, also where its rule leaves
+        the value as it was); a rule table's rows a dump deletes are masked; a mask_all table (a view) is masked whole; a
         column of another database or of an unknown source named like a rule column is masked."""
         rules = ctx.get("rules")
         masked = set(masked)
@@ -2229,6 +2256,22 @@ class DbTools:
             return sorted(masked), {}, {}
         db = (ctx.get("db") or "").lower()
         every = ctx.get("rule_names_all") or set()
+        words = self.db_config()["mask_words"]
+        personal = rule_words()
+        strong = [w for w in words if w.lower() not in personal]
+        system = ctx.get("system") or set()
+
+        def by_words_only(col: dict) -> bool:
+            """A column a personal-data word masks and nothing else does, read as itself from the connection's own
+            database: the table's rules decide it like the dump they anonymize. Not over an alias (a renamed
+            column's reported source may be the alias: `(SELECT password AS phone …) d`), a nested query, a set
+            operation, another or an unreported database, a credential or Settings-only word or a system text."""
+            name, org = col["name"], col["org"]
+            return (ctx.get("flat") and ctx.get("single_db") and not ctx.get("opaque") and not ctx.get("union")
+                    and name.lower() == org.lower() and ctx.get("select_aliases") is not None and name.lower() not in ctx["select_aliases"]
+                    and bool(db) and (col.get("org_db") or "").lower() == db
+                    and not dbsql.masked(name, strong) and name.lower() not in system
+                    and dbsql.masked(name, words))
         groups: dict = {}   # (instance, table) -> {source column: [result columns]}
         for j, col in enumerate(cols):
             t = (col.get("org_table") or "").lower()
@@ -2252,10 +2295,15 @@ class DbTools:
                 masked.add(j)
                 continue
             rule = spec["columns"].get(org)
-            if rule is None or org in (ctx.get("aliases") or ()) or col["name"].lower() in (ctx.get("aliases") or ()):
+            if org in (ctx.get("aliases") or ()) or col["name"].lower() in (ctx.get("aliases") or ()):
                 continue   # an alias over personal data stays MASK (its source may be another column)
+            words_only = j in masked and by_words_only(col)
+            if rule is None:
+                if words_only:
+                    masked.discard(j)   # the dump keeps it: a mask word is no reason on a table the rules cover
+                continue
             g = groups[((col.get("org_inst") or t).lower(), t)]
-            anon[j] = {"rule": rule, "strict": j in masked,
+            anon[j] = {"rule": rule, "strict": j in masked and not words_only,
                        "sib": {k: (v[0] if len(v) == 1 else -1) for k, v in g.items()}}
             masked.discard(j)
         for (inst, t), g in groups.items():

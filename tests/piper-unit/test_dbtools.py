@@ -2183,7 +2183,7 @@ class DbAnonymizationTest(DbBase):
         self.assertRegex(r0[1], r"^A_[0-9a-f]{8}$")
         self.assertRegex(r0[2], r"^[0-9a-f]{16}@anon\.example$")
         self.assertEqual(r0[3:5], ["555000000", "1"])
-        self.assertEqual(r0[5], dbtools.MASK)       # a word-masked column a rule leaves as it was stays masked
+        self.assertEqual(r0[5], "admin")            # no e-mail: its rule keeps it like the dump, no mask word over it
         self.assertEqual(r0[6], "Mug")
         self.assertEqual(r1[1:5], [None, "eva", None, None])   # NULL stays NULL; login without @ is no e-mail
         self.assertRegex(r1[5], r"@anon\.example$")
@@ -2195,6 +2195,62 @@ class DbAnonymizationTest(DbBase):
         cell = self.m._db_tool(s, "db_cell", {"result_id": rid, "row": 0, "column": "login"}, {})
         self.assertEqual(cell["value"], r0[2])
         self.assertEqual(self.m._db_view(rid, 0, 10, "gui")["rows"][0][2], "jan@shop.example")
+
+    def test_the_rules_decide_a_mask_word_column_of_a_table_they_cover(self):
+        """2026-11-30: a colleague still got •••• from the old name masking on tables the GDPR rules cover -
+        phone / street columns the dump keeps readable stayed masked, with no way to see them anonymized."""
+        rules = {"tables": {"T_USER": {"columns": {
+            "firstName": {"op": "token", "prefix": "A_"},
+            "password": {"op": "const", "value": "x", "when": {"like": "plain:%"}}}}}}
+        c = self.col
+        cols = [c("id", "id", "T_USER", "u", typ="long"), c("firstName", "firstName", "T_USER", "u"),
+                c("phone", "phone", "T_USER", "u"), c("street", "street", "T_USER", "u"),
+                c("password", "password", "T_USER", "u"), c("salt", "salt", "T_USER", "u"),
+                c("phone", "phone", "T_OTHER", "o"), c("label", "label", "", "", typ="var_string")]
+        rows = [[1, "Jan", "+420601", "Main 1", "h4sh", "s4lt", "+420777", "Jan +420601"]]
+        rid, _ = self.plan("SELECT u.id, u.firstName, u.phone, u.street, u.password, u.salt, o.phone, "
+                           "CONCAT(u.firstName, ' ', u.phone) AS label FROM T_USER u JOIN T_OTHER o ON o.id = u.id",
+                           cols, rows, rules)
+        v = self.m._db_view(rid, 0, 10, "mcp")
+        r0 = v["rows"][0]
+        self.assertRegex(r0[1], r"^A_[0-9a-f]{8}$")
+        self.assertEqual(r0[2:4], ["+420601", "Main 1"])   # the rules leave them: the dump keeps them readable
+        self.assertEqual(r0[4:6], [dbtools.MASK] * 2)        # credentials stay masked, also when a rule keeps the value
+        self.assertEqual(r0[6], dbtools.MASK)                # a table without rules: the mask words, as before
+        self.assertEqual(r0[7], dbtools.MASK)                # computed over personal data
+        self.assertEqual(v["masked_columns"], ["salt", "phone", "label"])
+        self.assertEqual(v["anonymized_columns"], ["firstName", "password"])
+        # a set operation: the reported source is one branch's - the mask words stay
+        rid, _ = self.plan("SELECT u.phone FROM T_USER u UNION SELECT o.phone FROM T_OTHER o",
+                           [c("phone", "phone", "T_USER", "u")], [["+420777"]], rules)
+        self.assertEqual(self.m._db_view(rid, 0, 10, "mcp")["rows"], [[dbtools.MASK]])
+
+        def shown(sql, col, value="RAW", words=None):
+            if words is not None:
+                common.write_json(dbtools.CONFIG_FILE, {"mask_words": words})
+            rid, _ = self.plan(sql, [col], [[value]], rules)
+            return self.m._db_view(rid, 0, 10, "mcp")["rows"][0][0]
+        # independent review: a renamed column's reported source may be the alias - never unmasked by the rules
+        self.assertEqual(shown("SELECT d.phone FROM (SELECT password AS phone FROM T_USER LIMIT 5) d",
+                               c("phone", "phone", "T_USER", "d")), dbtools.MASK)
+        self.assertEqual(shown("WITH x AS (SELECT password AS phone FROM T_USER) SELECT phone FROM x",
+                               c("phone", "phone", "T_USER", "x")), dbtools.MASK)
+        self.assertEqual(shown("SELECT u.password AS phone FROM T_USER u GROUP BY u.password ORDER BY 1",
+                               c("phone", "phone", "T_USER", "u")), dbtools.MASK)
+        self.assertEqual(shown("SELECT u.phone AS p FROM T_USER u", c("p", "phone", "T_USER", "u")), dbtools.MASK)
+        # another or an unreported database (PostgreSQL schemas, a connection without a default database)
+        self.assertEqual(shown("SELECT phone FROM T_USER", c("phone", "phone", "T_USER", db="")), dbtools.MASK)
+        self.assertEqual(shown("SELECT l.phone FROM T_USER l JOIN other.T_X x ON x.id = l.id",
+                               c("phone", "phone", "T_USER", "l")), dbtools.MASK)
+        # a word added only in Settings › Databases keeps masking; a built-in personal one yields to the rules
+        self.assertEqual(shown("SELECT apiKey FROM T_USER", c("apiKey", "apiKey", "T_USER"),
+                               words=["apikey"] + list(dbtools.mask_words())), dbtools.MASK)
+        self.assertEqual(shown("SELECT phone FROM T_USER", c("phone", "phone", "T_USER")), "RAW")
+        # an extension's credential word too
+        with mock.patch.object(dbtools.extensions, "items",
+                               side_effect=lambda a: ["apikey"] if a in ("MASK_WORDS", "SECRET_WORDS") else []):
+            common.write_json(dbtools.CONFIG_FILE, {})
+            self.assertEqual(shown("SELECT apiKey FROM T_USER", c("apiKey", "apiKey", "T_USER")), dbtools.MASK)
 
     def test_rows_a_dump_deletes_views_other_databases_and_self_joins(self):
         rules = {"tables": {"t_user": {"columns": {"socialid": {"op": "column", "column": "id"}}},
@@ -3373,10 +3429,10 @@ class LiveMySQLAnonymizationTest(unittest.TestCase):
                   "DROP DATABASE IF EXISTS anon_other", "CREATE DATABASE anon_other",
                   "CREATE TABLE anon_other.T_X (id INT PRIMARY KEY)", "GRANT SELECT ON `anon_other`.* TO 'anonro'@'%'",
                   "CREATE TABLE anon_t.T_USER (id INT PRIMARY KEY, login VARCHAR(100), firstName VARCHAR(50), "
-                  "socialId VARCHAR(20))",
+                  "socialId VARCHAR(20), phone VARCHAR(20))",
                   "CREATE TABLE anon_t.T_ORDER (id INT PRIMARY KEY, number VARCHAR(20), customer VARCHAR(100), "
                   "contactPhone VARCHAR(20), data JSON)",
-                  "INSERT INTO anon_t.T_USER VALUES (1, 'jan@shop.example', 'Jan', 'sn-1'), (2, 'eva', 'Eva', NULL)",
+                  "INSERT INTO anon_t.T_USER VALUES (1, 'jan@shop.example', 'Jan', 'sn-1', '+420602'), (2, 'eva', 'Eva', NULL, NULL)",
                   "INSERT INTO anon_t.T_ORDER VALUES (10, 'B1', 'jan@shop.example', '+420601000001', "
                   "'{\"customer\": {\"name\": \"Jan Novak\", \"zip\": \"11000\"}}'), (11, 'B2', 'eva', '+420601000002', NULL)",
                   "CREATE VIEW anon_t.V_USER AS SELECT id, firstName AS fn FROM anon_t.T_USER"):
@@ -3455,6 +3511,15 @@ class LiveMySQLAnonymizationTest(unittest.TestCase):
         self.assertEqual(cell["value"], jan[3])
         r = self.t("db_query", sql="SELECT o.id, o.data FROM T_ORDER o ORDER BY o.id")
         self.assertEqual(json.loads(r["rows"][0][1]), {"customer": {"name": "name10", "zip": "11000"}})
+
+    def test_a_mask_word_column_the_rules_leave_is_readable(self):
+        """2026-11-30: the old name masking hid T_USER.phone although the dump the rules describe keeps it."""
+        r = self.t("db_query", sql="SELECT u.id, u.phone, u.firstName FROM T_USER u ORDER BY u.id")
+        self.assertEqual([row[1] for row in r["rows"]], ["+420602", None])
+        self.assertRegex(r["rows"][0][2], r"^A_[0-9a-f]{8}$")
+        self.assertNotIn("phone", r.get("masked_columns", []))
+        r = self.t("db_query", sql="SELECT CONCAT(u.phone, '') AS p FROM T_USER u WHERE u.id = 1")
+        self.assertEqual(r["rows"], [[dbtools.MASK]])          # computed: the mask words, as before
 
     def test_another_schema_does_not_drop_the_rules_and_a_condition_in_the_select_list_asks(self):
         """2026-11-21 review on a real server: `schema` = information_schema with a qualified table read the

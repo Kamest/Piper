@@ -6,6 +6,16 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Behaviour change** – database anonymization: on a table an extension's anonymization rules cover, the rules
+  decide its columns like the dump they anonymize. A column the old name masking hid (`phone`, `street`, an
+  extension's words) although the rules leave it is shown; a rule that keeps a value (`login` without `@`) shows
+  it instead of `••••`. Only a column read as itself in a flat query of the connection's own database: credential
+  words (passwords, salts, tokens, secrets, card numbers, an extension's new `SECRET_WORDS`), words added only in
+  Settings › Databases, aliases, nested queries, set operations, other or unreported databases (PostgreSQL),
+  tables without rules and computed columns keep the name masking. Regression tests
+  `test_the_rules_decide_a_mask_word_column_of_a_table_they_cover` and live MySQL 8.4
+  `test_a_mask_word_column_the_rules_leave_is_readable`.
+
 ## 0.1.46 (2026-11-30)
 
 - Settings › Sandbox › Environment files: host files such as `~/.zsh_secrets` that every session start reads,
