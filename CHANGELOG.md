@@ -13,6 +13,8 @@ running sessions survive it.
   shell can compute (`$(...)`, backslashes, an unknown variable) and Piper's own or process-control variables
   (`PATH`, `HOME`, `PIPER_*`, `GITLAB_TOKEN`, ...) are skipped and named in piperd.log; `piper_session` lists the
   names a session gets, never a value. Adding a file needs confirmation and an agent cannot propose it.
+  A `$NAME` in a library or include path is checked by piperd with the same values hole expands it with
+  (protected-path check, library splitting, attestation), read once per start before the settings are built.
   Verified by `test_env_files.py`.
 
 - Terminal links across wrapped rows open what was printed. A path that fills its row and ends a sentence

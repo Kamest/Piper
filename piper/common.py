@@ -36,6 +36,23 @@ for _k in [k for k in os.environ if k.startswith("ORCH_")]:
 REAL_HOME = os.environ.get("PIPER_REAL_HOME") or os.path.expanduser("~")
 LEGACY_HOME = os.path.join(REAL_HOME, ".hole-orch")
 
+# Settings › Sandbox › Environment files as of the last session start: hole gets them in its environment and
+# expands $NAME in library/include paths with them, so piperd's own checks of those paths must see the same.
+HOST_ENV: dict[str, str] = {}
+_VAR_RX = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)
+
+
+def expandvars(path: str) -> str:
+    """os.path.expandvars over piperd's environment plus HOST_ENV (which wins, as in the hole process)."""
+    if "$" not in path or not HOST_ENV:
+        return os.path.expandvars(path)
+
+    def sub(m):
+        name = m.group(1).strip("{}")
+        value = HOST_ENV.get(name, os.environ.get(name))
+        return m.group(0) if value is None else value
+    return _VAR_RX.sub(sub, path)
+
 
 def _home() -> str:
     """$PIPER_HOME, else ~/.piper - or ~/.hole-orch while only that one exists (migrate_home)."""

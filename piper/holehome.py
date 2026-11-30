@@ -42,6 +42,8 @@ import os
 import re
 import shlex
 
+import common
+
 DEFAULTS = {
     # includes onto these container paths are dropped: they hold host transcripts, chat
     # history or OAuth credentials (K2 and the same class for ~/.gemini tmp/history,
@@ -89,7 +91,7 @@ def _stripped_target(target: str, real_home: str, strip: list[str]) -> bool:
 
 def _overlaps(host: str, real_home: str, protected: list[str]) -> str | None:
     """The protected dir `host` lies in or contains (realpath, as guard._inside), else None."""
-    h = os.path.realpath(os.path.expandvars(_host_path(host, real_home)))
+    h = os.path.realpath(common.expandvars(_host_path(host, real_home)))
     for p in protected:
         rp = os.path.realpath(p)
         if h == rp or h.startswith(rp.rstrip("/") + "/") or rp.startswith(h.rstrip("/") + "/"):
@@ -108,17 +110,17 @@ def _split_library(host: str, spec, real_home: str, protected: list[str]) -> lis
     hit = _overlaps(host, real_home, protected)
     if not hit:
         return [(hp, spec, None)]
-    h = os.path.realpath(os.path.expandvars(hp))
+    h = os.path.realpath(common.expandvars(hp))
     if not any(os.path.realpath(p).startswith(h.rstrip("/") + "/") for p in protected):
         return [(hp, spec, hit)]   # equal to or inside a protected dir
     try:
-        names = sorted(os.listdir(os.path.expandvars(hp)))
+        names = sorted(os.listdir(common.expandvars(hp)))
     except OSError:
         return [(hp, spec, hit)]
     out = []
     for name in names:
         child = os.path.join(hp, name)
-        if not os.path.isdir(os.path.expandvars(child)):
+        if not os.path.isdir(common.expandvars(child)):
             continue
         sub = dict(spec, path=spec["path"].rstrip("/") + "/" + name) \
             if isinstance(spec, dict) and spec.get("path") else spec
@@ -128,7 +130,7 @@ def _split_library(host: str, spec, real_home: str, protected: list[str]) -> lis
 
 def _listed(host: str, paths, real_home: str) -> bool:
     def norm(p: str) -> str:
-        return os.path.realpath(os.path.expandvars(_host_path(p, real_home)))
+        return os.path.realpath(common.expandvars(_host_path(p, real_home)))
     return any(norm(host) == norm(p) for p in paths or [])
 
 
@@ -151,7 +153,7 @@ def _sanitize(doc: dict, real_home: str, rules: dict, changes: list, where: str)
                                % (where, host, target, hit))
                 continue
             hp = _host_path(host, real_home)
-            if (os.path.isdir(os.path.expandvars(hp)) and rules.get("container_home") and not rules.get("keep_rw_includes")
+            if (os.path.isdir(common.expandvars(hp)) and rules.get("container_home") and not rules.get("keep_rw_includes")
                     and not _stripped_target(str(target), real_home, rules["rw_includes"])):
                 cpath = re.sub(r"^(~|\$HOME|\$\{HOME\})(?=/|$)", rules["container_home"], str(target))
                 doc.setdefault("libraries", {})[hp] = {"path": cpath}
@@ -237,7 +239,7 @@ def _wrap(script: str, wrap_dir: str, real_home: str) -> str:
     setupHost that reads $HOME/.claude/... would fail otherwise). hole runs hooks as
     scripts, so a wrapper that execs the original is transparent."""
     os.makedirs(wrap_dir, mode=0o700, exist_ok=True)
-    script = os.path.expandvars(script)   # hole would expand $VAR itself; quoting below must not freeze it
+    script = common.expandvars(script)   # hole would expand $VAR itself; quoting below must not freeze it
     name = "hook-%s.sh" % hashlib.sha1(script.encode()).hexdigest()[:12]
     path = os.path.join(wrap_dir, name)
     # hole runs hooks as `bash <script>` (hooks.go), so the target need not be executable

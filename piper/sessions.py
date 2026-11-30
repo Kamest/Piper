@@ -2244,6 +2244,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 s.notice = "Hole compatibility mode: isolated HOME. Upgrade to Hole 2.4+ for native HOME and VMM masks."
             if s.claude_mode == "none" and s.host_codex and not self.host_claude(s):
                 codexcfg.copy_host_hooks(os.path.join(s.dir, "codex-hooks"))
+            file_env = self._env_files(s)   # before the settings: their $NAME paths are checked with these values
             base, changes = self._base_settings(s)
             pf = self._preflight(s, base, progress=lambda msg: self._set(s, None, None, msg))
             if pf["ok"] and s.kind == "project" and self.policy.get("candidates"):
@@ -2346,7 +2347,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 common.safe_write(s.box, CODEX_WRAPPER[0], CODEX_WRAPPER_SH.encode(), mode=0o755, exact_mode=True)
             s.rebuild = self._claim_rebuild(s)
             argv = self._argv(s, home_in)
-            env = self._env(s)
+            env = self._env(s, file_env)
             if self._canceled(s):
                 return
             s.rc = None   # no process yet: an rc from here on is this hole's (the "starting" check below)
@@ -2531,10 +2532,26 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """hole -u: the policy for every session, or this session's own start option."""
         return bool(self.policy.get("unrestricted_network")) or bool(s.opts.get("unrestricted"))
 
-    def _env_files(self, s: Session | None = None) -> dict:
-        """The values of Settings › Sandbox › Environment files at this start. A missing file or a skipped line
-        goes to piperd.log and Audit by name, never by value."""
+    @staticmethod
+    def _sandbox_env_selected() -> set:
+        """Names some project's sandbox_env passes only to its own sessions."""
+        selected = set()
+        for project in projects.load(PROJECT_PATH).values():
+            try:
+                selected.update(projects.sandbox_env_config(project)[1])
+            except ValueError:
+                continue
+        return selected
+
+    def _env_files(self, s: Session | None = None, quiet: bool = False) -> dict:
+        """The values of Settings › Sandbox › Environment files at this start, also kept in common.HOST_ENV:
+        hole expands $NAME in library/include paths with them, piperd's checks of those paths must too.
+        A missing file or a skipped line goes to piperd.log and Audit by name, never by value."""
         values, report = projects.host_env_files(self.policy.get("env_files") or [])
+        selected = self._sandbox_env_selected() if values else set()
+        common.HOST_ENV = {k: v for k, v in values.items() if k not in selected}   # = what _env gives hole
+        if quiet:
+            return values
         for f in report["files"]:
             if f["error"] or f["skipped"]:
                 print("piperd: environment file %s: %s" % (f["path"], "; ".join(filter(None, [
@@ -2546,18 +2563,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                              for f in report["files"]]})
         return values
 
-    def _env(self, s: Session) -> dict:
-        selected = set()
-        for project in projects.load(PROJECT_PATH).values():
-            try:
-                selected.update(projects.sandbox_env_config(project)[1])
-            except ValueError:
-                continue
+    def _env(self, s: Session, file_env: dict | None = None) -> dict:
+        selected = self._sandbox_env_selected()
         keep = {k: v for k, v in os.environ.items()
                 if k not in selected and k not in ("GITLAB_TOKEN", "GITLAB_PAT", "PIPER_HOME", "HOLE_SETTINGS_FILE")
                 and not k.startswith(("PIPER_", "ORCH_"))}
-        # Settings › Sandbox › Environment files: read now, so a changed file needs no piperd restart
-        keep.update({k: v for k, v in self._env_files(s).items() if k not in selected})
+        # Settings › Sandbox › Environment files: read at this start (_start passes what its preflight checked),
+        # so a changed file needs no piperd restart
+        keep.update({k: v for k, v in (self._env_files(s) if file_env is None else file_env).items()
+                     if k not in selected})
         keep.update({
             "HOME": s.hole_home,
             "PIPER_REAL_HOME": common.REAL_HOME,
@@ -2866,6 +2880,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return
         if redo_preflight or not s.coverage:
             # after a piperd restart: L3 again, so L4 has the candidate list it needs
+            if not common.HOST_ENV:
+                self._env_files(s, quiet=True)
             base, _ = self._base_settings(s)
             pf = self._preflight(s, base)
             if self.policy.get("attestation") is False:

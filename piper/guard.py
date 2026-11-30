@@ -225,7 +225,7 @@ def expand_exclude(root: str, entry: str) -> list[str]:
     Literal entries must exist (Lstat); globs are expanded segment by segment without
     descending into symlinked directories (hole: os.ReadDir + entry.IsDir).
     """
-    entry = os.path.expandvars(entry.rstrip("/"))
+    entry = common.expandvars(entry.rstrip("/"))
     if entry.startswith("./"):
         entry = entry[2:]
     if not entry:
@@ -317,7 +317,7 @@ def root_allow(root: str, policy: dict) -> list[str]:
     real = os.path.realpath(root)
     out: list[str] = []
     for host, pats in (policy.get("library_allow") or {}).items():
-        if os.path.realpath(os.path.expandvars(os.path.expanduser(host))) == real:
+        if os.path.realpath(common.expandvars(os.path.expanduser(host))) == real:
             out += list(pats or [])
     return out
 
@@ -607,7 +607,7 @@ def _inside(child: str, parent: str) -> bool:
 
 
 def _host(p: str, real_home: str) -> str:
-    p = os.path.expandvars(p)
+    p = common.expandvars(p)
     if p == "~" or p.startswith("~/"):
         p = real_home + p[1:]
     # `..` cleaned as docker does in .Mounts (filepath.Clean), or L4 misses the mount
@@ -623,7 +623,7 @@ def _dest(p: str, container_home: str | None, project_dir: str) -> str:
 
 
 def _dest_raw(p: str, container_home: str | None, project_dir: str) -> str:
-    env = dict(os.environ)
+    env = dict(os.environ) | common.HOST_ENV
     if container_home:
         env["HOME"] = container_home
     p = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: env.get(m.group(1) or m.group(2), m.group(0)), p or "")

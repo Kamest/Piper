@@ -1501,7 +1501,7 @@ def add_root_allow(root: str, patterns: list[str], on_change: Callable[[set], No
         data = _load(path)
         la = data.get("library_allow") if isinstance(data.get("library_allow"), dict) else {}
         real = os.path.realpath(root)
-        key = next((k for k in la if os.path.realpath(os.path.expandvars(os.path.expanduser(k))) == real), root)
+        key = next((k for k in la if os.path.realpath(common.expandvars(os.path.expanduser(k))) == real), root)
         cur = [x for x in la.get(key) or [] if isinstance(x, str)]
         # a found path may hold spaces (PATTERN_RX is for typed patterns; guard matches any segment)
         new = [p for p in dict.fromkeys(patterns) if p and not re.search(r"[\x00\n]", p) and p not in cur]

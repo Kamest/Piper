@@ -10,6 +10,8 @@ from unittest import mock
 import _env
 import common
 import directruntime
+import doctor
+import holehome
 import projects
 import sessions
 import settings
@@ -83,6 +85,7 @@ class EnvFilesSessionTest(unittest.TestCase):
         old = self.m.policy.get("env_files")
         self.m.policy["env_files"] = [self.path]
         self.addCleanup(self.m.policy.__setitem__, "env_files", old)
+        self.addCleanup(setattr, common, "HOST_ENV", {})
         open(common.AUDIT_FILE, "w").close()
 
     def write(self, text):
@@ -123,6 +126,30 @@ class EnvFilesSessionTest(unittest.TestCase):
         self.assertEqual(spawn.kwargs["env"]["AGENT_GH_PAT"], "first-value")
         self.assertEqual(spawn.kwargs["env"]["API_PASSWORD"], "from-file")
         self.assertEqual(spawn.kwargs["env"]["HOME"], "/h")
+
+    def test_hole_paths_are_checked_with_the_file_values_before_the_settings_are_built(self):
+        # hole expands $NAME in a library path with its environment (= the file values); piperd's protected check
+        # must expand it the same way, or a $NAME pointing into a protected dir would pass unnoticed
+        self.write("export OSS_LIBS=%s/oss\nexport SNEAKY=%s/.hole\n" % (common.REAL_HOME, common.REAL_HOME))
+        s = sessions.Session(kind="advisor", path="/advisor", profile="advisor")
+        seen = {}
+
+        def base(sess):
+            seen.update(common.HOST_ENV)
+            raise RuntimeError("stop after the settings")
+        with mock.patch.object(doctor, "_cached", return_value={"ok": True, "settings_override": True}), \
+                mock.patch.object(self.m, "_base_settings", side_effect=base), \
+                mock.patch.object(self.m, "_set"), mock.patch.object(s, "save"):
+            try:
+                self.m._start(s)
+            except RuntimeError:
+                pass
+        self.assertEqual(seen.get("OSS_LIBS"), common.REAL_HOME + "/oss")
+        self.assertEqual(common.expandvars("$OSS_LIBS/lucene"), common.REAL_HOME + "/oss/lucene")
+        doc = {"libraries": {"$OSS_LIBS/lucene": "~/lucene", "${SNEAKY}/x": "~/x"}}
+        out, changes = holehome.generate(doc, common.REAL_HOME, "/p", {"protected": [common.REAL_HOME + "/.hole"]})
+        self.assertEqual(set(out["profiles"]["project"]["libraries"]), {"$OSS_LIBS/lucene"})
+        self.assertIn("libraries ${SNEAKY}/x removed (overlaps protected", "\n".join(changes))
 
     def test_piper_session_names_the_variables_without_values(self):
         s = sessions.Session(kind="advisor", path="/advisor", profile="advisor")
