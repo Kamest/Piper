@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.48 (2026-11-30)
+
 - **Fix** – New project (Clone a repository / Empty project) creates missing parent folders of the location like
   `mkdir -p` instead of failing with "The destination's parent folder must already exist." A file in the path is
   still rejected and left untouched. A project created outside the projects root is registered as
