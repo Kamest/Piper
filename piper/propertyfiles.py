@@ -56,11 +56,15 @@ def unescape(text: str) -> str:
     return "".join(out).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
 
 
-def escape(text: str) -> str:
-    """ASCII-only representation: separators, whitespace and line breaks cannot inject a key."""
+def escape(text: str, value: bool = False) -> str:
+    """ASCII-only representation: separators, whitespace and line breaks cannot inject a key.
+
+    A value keeps ``= : # !`` and inner spaces literal: Java reads them as-is after the separator,
+    while loaders that do not unescape (e.g. URLs read verbatim) would break on ``https\\://``.
+    """
     out = []
-    for c in text:
-        if c in "\\ =:#!":
+    for i, c in enumerate(text):
+        if c == "\\" or (c == " " and (not value or i == 0)) or (not value and c in "=:#!"):
             out.append("\\" + c)
         elif c in "\t\r\n\f":
             out.append({"\t": r"\t", "\r": r"\r", "\n": r"\n", "\f": r"\f"}[c])
@@ -123,7 +127,7 @@ def update(text: str, values: dict[str, str]) -> str:
     for e in parsed:
         if e.key not in values:
             continue
-        chunks += [text[last:e.start], escape(e.key) + "=" + escape(values[e.key]) + e.eol]
+        chunks += [text[last:e.start], escape(e.key) + "=" + escape(values[e.key], value=True) + e.eol]
         last = e.end
         seen.add(e.key)
     chunks.append(text[last:])
@@ -132,7 +136,7 @@ def update(text: str, values: dict[str, str]) -> str:
         if key not in seen:
             if out and not out.endswith(("\r", "\n")):
                 out += newline
-            out += escape(key) + "=" + escape(value) + newline
+            out += escape(key) + "=" + escape(value, value=True) + newline
     if len(out.encode("utf-8", "surrogatepass")) > MAX_FILE:
         raise PropertiesError("properties result is too large")
     return out

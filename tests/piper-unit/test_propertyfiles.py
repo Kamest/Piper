@@ -67,6 +67,14 @@ class ParserTest(unittest.TestCase):
         self.assertTrue(output.isascii())
         for value in values.values():
             self.assertEqual(pf.unescape(pf.escape(value)), value)
+            self.assertEqual(pf.unescape(pf.escape(value, value=True)), value)
+
+    def test_values_keep_separators_literal_for_verbatim_loaders(self):
+        # Regression: a URL written as https\://host broke a loader that reads values without unescaping.
+        self.assertEqual(pf.update('payGate.url=old\n', {'payGate.url': 'https://pay.example.com/a?b=c#d!'}),
+                         'payGate.url=https://pay.example.com/a?b=c#d!\n')
+        self.assertEqual(pf.update('', {'k': ' lead inner '}), 'k=\\ lead inner \n')
+        self.assertEqual(pf.update('', {'a:b': 'x'}), 'a\\:b=x\n')
 
     def test_rejects_bad_unicode_binary_bom_and_dangling_continuations_without_echo(self):
         for text in ('k=secret\\uXXYY', 'k=secret\\u1', 'k=secret\\', 'k=secret\\\n', '\ufeffk=secret', 'k=secret\x00'):

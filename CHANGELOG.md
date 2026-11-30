@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Fix** – `properties_set` writes `:`, `=`, `#`, `!` and inner spaces of a value literally
+  (`url=https://example.com`, not `https\://`). Java reads both alike, but a loader that takes values verbatim
+  broke on the backslash. Keys, a leading space, backslashes, line breaks and non-ASCII stay escaped. Verified by
+  `tests/piper-unit/test_propertyfiles.py` (including the Java `Properties` oracle when a JDK is present).
+
 - **Behaviour change** – database anonymization: on a table an extension's anonymization rules cover, the rules
   decide its columns like the dump they anonymize. A column the old name masking hid (`phone`, `street`, an
   extension's words) although the rules leave it is shown; a rule that keeps a value (`login` without `@`) shows
