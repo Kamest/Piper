@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.46 (2026-11-30)
+
 - Settings › Sandbox › Environment files: host files such as `~/.zsh_secrets` that every session start reads,
   Hole and Direct. Secrets kept in a shell file no longer depend on how Piper was launched: a desktop launcher
   without the shell, an AppImage update rewriting the launcher, or a piperd started before the file changed.
