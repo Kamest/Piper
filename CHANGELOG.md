@@ -20,6 +20,10 @@ running sessions survive it.
   tables without rules and computed columns keep the name masking. Regression tests
   `test_the_rules_decide_a_mask_word_column_of_a_table_they_cover` and live MySQL 8.4
   `test_a_mask_word_column_the_rules_leave_is_readable`.
+- Database anonymization after a second independent review: the rules decide a mask-word column only when the
+  outer SELECT list names it as a bare column (or lists only bare columns and `*`) - a string alias
+  (`password AS 'phone'`), a parenthesized query and `TABLE` / `VALUES` rows keep the name masking. No leak was
+  reproducible on MySQL 8.4 / MariaDB 11 (the servers report the real source column); this no longer relies on it.
 
 ## 0.1.46 (2026-11-30)
 

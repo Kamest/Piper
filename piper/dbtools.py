@@ -290,12 +290,28 @@ def _set_op(sql: str, eng: str) -> bool:
         return True
 
 
-def _select_aliases(sql: str, eng: str) -> set | None:
-    """The alias names of the outer SELECT list (None: unreadable - every name may be one)."""
+def _select_plain(sql: str, eng: str) -> tuple[set, bool]:
+    """(bare column names of the outer SELECT list, is every item a bare column or a *): a name read as itself.
+    An alias of any spelling (`AS 'phone'`), an expression or an unreadable / parenthesized list proves nothing."""
     try:
-        return dbsql.select_items(sql, eng)[2]
+        items = dbsql.select_list(sql, eng)
+        plain, star, _ = dbsql.select_items(sql, eng)
     except dbsql.SqlError:
-        return None
+        return set(), False
+    simple = bool(items) and all(
+        [k for k, _ in it] in (["op"], ["word", "op", "op"], ["ident", "op", "op"]) and it[-1] == ("op", "*")
+        or len(it) == 1 and it[0][0] in ("word", "ident")
+        or len(it) == 3 and it[1] == ("op", ".") and it[2][0] in ("word", "ident")
+        for it in items)
+    return (plain if items else set()), simple and star
+
+
+def _table_kw(sql: str, eng: str) -> bool:
+    """Does the statement use TABLE / VALUES rows (`FROM (TABLE t) d`: a derived table without a second SELECT)?"""
+    try:
+        return any(k == "word" and t.upper() in ("TABLE", "VALUES") for k, t in dbsql.tokens(sql, eng))
+    except dbsql.SqlError:
+        return True
 
 
 def warning_lines(results: list[dict], limit: int = 3) -> list[str]:
@@ -2241,7 +2257,7 @@ class DbTools:
                 "names": rule_names | aliases, "aliases": aliases, "rule_names_all": dbanon.column_names(rules, None),
                 "opaque": opaque or blind, "blind": blind, "views": views, "reasons": reasons, "union": _set_op(sql, eng),
                 "flat": flat, "single_db": len(self._db_anon_dbs(c, schema, sql)) == 1,
-                "select_aliases": _select_aliases(sql, eng),
+                "select_plain": _select_plain(sql, eng), "table_kw": _table_kw(sql, eng),
                 "system": _system_text(tabs)}
 
     def _db_anon_plan(self, cols: list[dict], rows: list, ctx: dict, masked: list[int]) -> tuple[list, dict, dict]:
@@ -2263,12 +2279,15 @@ class DbTools:
 
         def by_words_only(col: dict) -> bool:
             """A column a personal-data word masks and nothing else does, read as itself from the connection's own
-            database: the table's rules decide it like the dump they anonymize. Not over an alias (a renamed
-            column's reported source may be the alias: `(SELECT password AS phone …) d`), a nested query, a set
+            database - a bare column of the SELECT list (or of a list of bare columns and *): the table's rules decide
+            it like the dump they anonymize. Not over an alias (a renamed column's reported source may be the
+            alias: `(SELECT password AS phone …) d`), a nested query, TABLE / VALUES rows, a set
             operation, another or an unreported database, a credential or Settings-only word or a system text."""
             name, org = col["name"], col["org"]
+            plain, all_simple = ctx.get("select_plain") or (set(), False)
             return (ctx.get("flat") and ctx.get("single_db") and not ctx.get("opaque") and not ctx.get("union")
-                    and name.lower() == org.lower() and ctx.get("select_aliases") is not None and name.lower() not in ctx["select_aliases"]
+                    and not ctx.get("table_kw") and name.lower() == org.lower()
+                    and (name.lower() in plain or all_simple)
                     and bool(db) and (col.get("org_db") or "").lower() == db
                     and not dbsql.masked(name, strong) and name.lower() not in system
                     and dbsql.masked(name, words))

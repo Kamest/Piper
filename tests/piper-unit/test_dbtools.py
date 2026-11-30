@@ -2238,6 +2238,14 @@ class DbAnonymizationTest(DbBase):
         self.assertEqual(shown("SELECT u.password AS phone FROM T_USER u GROUP BY u.password ORDER BY 1",
                                c("phone", "phone", "T_USER", "u")), dbtools.MASK)
         self.assertEqual(shown("SELECT u.phone AS p FROM T_USER u", c("p", "phone", "T_USER", "u")), dbtools.MASK)
+        # second review: a string alias or a parenthesized query proves no bare column; TABLE rows nest
+        for sql in ("(SELECT u.password AS phone FROM T_USER u GROUP BY u.password ORDER BY 1)",
+                    "SELECT u.password AS 'phone' FROM T_USER u", 'SELECT u.password "phone" FROM T_USER u',
+                    "SELECT u.password phone FROM T_USER u", "SELECT phone FROM (TABLE T_USER) d",
+                    "SELECT *, u.password AS 'phone' FROM T_USER u"):
+            self.assertEqual(shown(sql, c("phone", "phone", "T_USER", "u")), dbtools.MASK, sql)
+        self.assertEqual(shown("SELECT * FROM T_USER", c("phone", "phone", "T_USER")), "RAW")
+        self.assertEqual(shown("SELECT u.id, u.phone FROM T_USER u", c("phone", "phone", "T_USER", "u")), "RAW")
         # another or an unreported database (PostgreSQL schemas, a connection without a default database)
         self.assertEqual(shown("SELECT phone FROM T_USER", c("phone", "phone", "T_USER", db="")), dbtools.MASK)
         self.assertEqual(shown("SELECT l.phone FROM T_USER l JOIN other.T_X x ON x.id = l.id",
