@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.51 (2026-12-01)
+
 - Follow-ups to the 0.1.50 hang. hole's start output keeps its line structure: a carriage return starts a new line
   (as on the screen) instead of being dropped, so a redrawn progress line no longer grows into one 64 KB line, and a
   question drawn after a progress line is quoted without it. The question scan of a starting session reads only the
