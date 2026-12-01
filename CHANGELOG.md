@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.50 (2026-12-01)
+
 - piperd no longer stops responding while a hole session builds its agent image. The start-phase question
   detection scanned the session's 64 KB text on every output chunk with an unanchored pattern; BuildKit's
   progress line, redrawn with `\r` (dropped by the ANSI strip), became one line without `\n` and each scan took
