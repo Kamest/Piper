@@ -185,7 +185,9 @@ TRUST_PROMPT = "Trust this project?"
 UPDATE_PROMPT = "Update agents now? [Y/n/s = skip these versions]"
 # Any other question hole asks during the start: "...? [Y/n]", "...? (y/N)", "[Y/n/s = ...]".
 # The choice hint needs a "/" so log lines such as "[INFO] Ready? [done]" are no prompt.
-HOLE_QUESTION = re.compile(r"[^\n]*\?[ \t]*(?:\[[^\]\n]*/[^\]\n]*\]|\([^)\n]*/[^)\n]*\))")
+# Anchored to line starts: unanchored, a long line without "\n" (a redrawn progress line once strip_ansi
+# drops "\r") costs O(L^2) per scan, and the scan runs on every data event while holding the GIL.
+HOLE_QUESTION = re.compile(r"(?m)^[^\n]*\?[ \t]*(?:\[[^\]\n]*/[^\]\n]*\]|\([^)\n]*/[^)\n]*\))")
 # Claude Code's own screen, matched with ALL whitespace removed (its TUI moves the cursor
 # instead of printing spaces): a dialog (folder trust, bypass-permissions, ...) waits for
 # Enter - typed text + Enter would pick its default ("No, exit"); the main screen takes input

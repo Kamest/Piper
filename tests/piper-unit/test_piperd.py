@@ -1,5 +1,6 @@
 """piperd HTTP + WebSocket gates, served over socketpairs (no port is bound)."""
 import base64
+import io
 import json
 import os
 import re
@@ -2221,6 +2222,40 @@ class PiperdWebSocketTest(unittest.TestCase):
             piperd.Handler._terminal(None, Socket(), "synthetic", "ssh-fixture", authorized=lambda: True)
         self.assertEqual([f["t"] for f in frames], ["hello", "channel-closed"])
         self.assertIn("SSH", frames[1]["error"])
+
+    @unittest.skipUnless(hasattr(__import__("signal"), "SIGUSR1"), "no SIGUSR1")
+    def test_sigusr1_dumps_every_thread_stack_to_the_log(self):
+        import subprocess, sys
+        code = ("import sys, threading, os, signal, time; sys.path.insert(0, %r); import piperd\n"
+                "piperd.register_stack_dump()\n"
+                "def spin():\n    time.sleep(30)\n"
+                "threading.Thread(target=spin, name='pty-events', daemon=True).start(); time.sleep(0.2)\n"
+                "os.kill(os.getpid(), signal.SIGUSR1); time.sleep(0.2)\n") % os.path.dirname(piperd.__file__)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                             env=dict(os.environ))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("in spin", out.stderr)
+        self.assertIn("Current thread", out.stderr)
+
+    def test_terminal_closes_the_websocket_when_the_pty_reader_does_not_stop(self):
+        # A starved reader (GIL held elsewhere) must not become an unhandled error in GET /ws/<sid>.
+        closed = []
+        class Socket:
+            def send_text(self, data): pass
+            def send_binary(self, data): pass
+            def recv(self): raise wsproto.WSClosed()
+            def close(self, *_args): closed.append(True)
+        class Peer:
+            def __init__(self, callback): self.callback = callback
+            def call(self, op, **kwargs):
+                self.callback(dict(ev='exit', rc=0))
+                return dict(ok=True, info=dict(cols=80, rows=24))
+            def close(self): raise RuntimeError("PTY client reader did not stop")
+        with mock.patch.object(piperd, 'pty_client', side_effect=Peer), \
+                mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            piperd.Handler._terminal(None, Socket(), 'synthetic', authorized=lambda: True)
+        self.assertTrue(closed)
+        self.assertIn("synthetic: PTY client reader did not stop", err.getvalue())
 
     def test_subscribe_gates_size_lifecycle_and_bytes_until_hello(self):
         frames = []

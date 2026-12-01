@@ -8694,6 +8694,29 @@ class SessionsTest(unittest.TestCase):
         finally:
             self.m.sessions.pop(s.id, None)
 
+    def test_hole_question_scan_stays_linear_on_a_redrawn_progress_line(self):
+        # strip_ansi drops "\r", so a progress line BuildKit redraws becomes one 64 KB line without "\n".
+        # The unanchored pattern scanned it in O(L^2) (2.7 s per data event), starving every piperd thread.
+        line = ("Building agent image  [5/20] RUN curl -fsSL https://download.example.com/gpg | gpg --dearmor "
+                "-o /usr/share/keyrings/x.gpg && echo \"deb [arch=$(dpkg --print-architecture) "
+                "signed-by=/usr/share/keyrings/x.gpg]\"\r")
+        text = sessions.strip_ansi("[INFO] Starting claude agent...\n" + line * 400)[-65536:]
+        t0 = time.perf_counter()
+        self.assertEqual(list(sessions.HOLE_QUESTION.finditer(text)), [])
+        self.assertLess(time.perf_counter() - t0, 0.05)
+        # the last match per line is unchanged by the line anchor
+        for txt, last in [
+            ("Trust this project? [y/N] ", "Trust this project? [y/N]"),
+            ("x\nAgent image grew. Rebuild cleanly now (12 GB)? [Y/n] ", "Agent image grew. Rebuild cleanly now (12 GB)? [Y/n]"),
+            ("Update agents now? [Y/n/s = skip these versions] ", "Update agents now? [Y/n/s = skip these versions]"),
+            ("[INFO] Ready? [done]\nContinue? (y/N) ", "Continue? (y/N)"),
+            ("A? [y/n] B? (y/N) ", "A? [y/n] B? (y/N)"),
+            (sessions.strip_ansi("progress 10%\rprogress 99%\rProceed? [Y/n]"), "progress 10%progress 99%Proceed? [Y/n]"),
+        ]:
+            found = list(sessions.HOLE_QUESTION.finditer(txt))
+            self.assertEqual(found[-1].group(0), last, txt)
+        self.assertEqual(list(sessions.HOLE_QUESTION.finditer("no question here\n[INFO] Ready? [done]\n")), [])
+
     @NEEDS_PTY
     def test_full_start_with_fake_hole_and_docker(self):
         root = _env.make_project("e2e", {"src/a.txt": "a", ".hole/settings.json": "{}"})

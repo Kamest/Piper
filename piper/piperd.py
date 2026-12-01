@@ -236,6 +236,7 @@ Env:   PIPER_HOME (~/.piper) PIPER_PORT (17895) PIPER_BIND (127.0.0.1) PIPER_HOL
 from __future__ import annotations
 
 import base64
+import faulthandler
 import gzip
 import hashlib
 import html
@@ -245,6 +246,7 @@ import math
 import os
 import re
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -2650,7 +2652,10 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             stopped.set()
-            pc.close()
+            try:
+                pc.close()
+            except RuntimeError as e:   # its socket is already shut down; the reader exits on its next turn
+                print("piperd: terminal %s: %s" % (sid, e), file=sys.stderr, flush=True)
             ws.close()
             watcher.join(timeout=1)
 
@@ -2699,6 +2704,15 @@ class StampedStream:
         return getattr(self._raw, name)
 
 
+def register_stack_dump() -> bool:
+    """`kill -USR1 <piperd>` writes every thread's stack to piperd.log: a hung daemon is diagnosable
+    without ptrace (Linux ptrace_scope, no py-spy). The raw stderr, since faulthandler needs its fd."""
+    if not hasattr(signal, "SIGUSR1"):   # Windows
+        return False
+    faulthandler.register(signal.SIGUSR1, file=sys.__stderr__, all_threads=True)
+    return True
+
+
 def main() -> int:
     global MANAGER
     if "--print-url" not in sys.argv:
@@ -2721,6 +2735,7 @@ def main() -> int:
             sys.exit("piperd: PIPER_BIND must be a loopback address (got %s)" % BIND)
     except ValueError:
         sys.exit("piperd: PIPER_BIND must be an IP address (got %s)" % BIND)
+    register_stack_dump()
     if not sys.stdout.isatty():   # the log (piper.sh nohup, launchd/systemd), not a terminal run
         sys.stdout, sys.stderr = StampedStream(sys.stdout), StampedStream(sys.stderr)
     import sessions   # after ensure_home: the manager reads $PIPER_HOME at import

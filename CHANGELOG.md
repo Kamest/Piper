@@ -6,6 +6,15 @@ running sessions survive it.
 
 ## Unreleased
 
+- piperd no longer stops responding while a hole session builds its agent image. The start-phase question
+  detection scanned the session's 64 KB text on every output chunk with an unanchored pattern; BuildKit's
+  progress line, redrawn with `\r` (dropped by the ANSI strip), became one line without `\n` and each scan took
+  O(L²), 2.7 s at 64 KB, holding the GIL: HTTP and WebSockets timed out, `piper restart` reported "did not come
+  up" and only recovered after the build ended. The pattern is anchored to line starts (same matches, 64 KB scan
+  under 1 ms). A PTY reader that does not stop within 5 s is logged instead of becoming an unhandled error in
+  `GET /ws/<sid>`, and `kill -USR1 <piperd pid>` now writes every thread's stack to piperd.log (not on Windows).
+  Verified: regression tests for the scan time and matches, the WebSocket close and the stack dump.
+
 ## 0.1.49 (2026-12-01)
 
 - Piper updates itself where an installer lets it follow releases: a checkout detached on a `vX.Y.Z` tag with
