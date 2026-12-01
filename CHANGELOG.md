@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.53 (2026-12-01)
+
 - Terminal links such as `#2456` now pick up the GitLab project named earlier in the session when the server is
   configured as a hostname, as it is by default. Hostnames and full server URLs use the same parsing for
   reference lookup and navigation. Verified by `references.test.mjs`.
