@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.49 (2026-12-01)
+
 - Piper updates itself where an installer lets it follow releases: a checkout detached on a `vX.Y.Z` tag with
   `git config piper.follow releases` (an extension's wrapper sets it on the checkout it cloned) is offered the newest
   release of `origin` like a branch checkout - the Update banner, the desktop's Machine › Update Piper and
