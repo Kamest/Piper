@@ -352,6 +352,10 @@ export interface CoreUpdate {
   available: string; current: string; updatable: boolean; reason: string;
   /** this GUI may take it (the computer's own GUI, not a phone or a remote one) */
   can_update: boolean;
+  /** "release": a checkout following release tags; absent from an older piperd */
+  mode?: string;
+  /** that checkout installs `available` by itself once piperd is quiet (Settings › Interface) */
+  auto?: boolean;
 }
 
 export interface State {

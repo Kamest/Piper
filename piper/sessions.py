@@ -1098,6 +1098,27 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         with self.lock:
             return sum(1 for s in self.sessions.values() if s.state in self.START_PHASES)
 
+    def update_busy(self, quiet_for: float) -> str:
+        """Why an automatic Piper update must wait ("" = piperd is quiet): a session starting, an agent working
+        (its turn, a subagent or a background task), any session activity in the last `quiet_for` seconds, or an
+        active quiet window. piperd restarts after it; the PTYs and the sessions keep running."""
+        now = time.time()
+        with self.lock:
+            rows = list(self.sessions.values())
+        for s in rows:
+            if s.state in self.START_PHASES or s.state == "stopping":
+                return "a session is starting or stopping"
+            if s.state == "working" or (s.state in RUNNING and (s.subagents or s.background_tasks)):
+                return "an agent is working"
+            if s.state in RUNNING and now - (s.since or 0) < quiet_for:
+                return "a session was active recently"
+        try:
+            if (self.quiet.snapshot() or {}).get("active"):
+                return "a quiet window is active"
+        except AttributeError:
+            pass
+        return ""
+
     def interrupted_notice(self) -> dict | None:
         """9.141 /api/state `interrupted_notice`: the sessions a restart interrupted that the GUI has not offered
         yet - {id, cause, at, limit, seen, sessions: [{id, title, project, was, at, resumes, issue}]}; id = the newest

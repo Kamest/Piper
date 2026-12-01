@@ -2735,7 +2735,10 @@ def main() -> int:
     providers.start()
     limits.start_thread()   # plan limits are polled independently: neither provider stalls the other
     codexlimits.start_thread()
-    coreupdate.start_thread(common._testing())   # never a network check from a test's piperd
+    coreupdate.start_thread(common._testing(), {   # never a network check from a test's piperd
+        "enabled": lambda: MANAGER.policy.get("core_auto_update", True) is not False,
+        "busy": lambda: MANAGER.update_busy(coreupdate.AUTO_QUIET) or codebuild.restart_error() or "",
+        "restart": schedule_restart})
     global SERVER
     srv = SERVER = Server((BIND, PORT), Handler)
     print("piperd: listening on http://%s:%d (home %s)" % (BIND, PORT, common.PIPER_HOME), flush=True)

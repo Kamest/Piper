@@ -6,6 +6,18 @@ running sessions survive it.
 
 ## Unreleased
 
+- Piper updates itself where an installer lets it follow releases: a checkout detached on a `vX.Y.Z` tag with
+  `git config piper.follow releases` (an extension's wrapper sets it on the checkout it cloned) is offered the newest
+  release of `origin` like a branch checkout - the Update banner, the desktop's Machine › Update Piper and
+  `piper update` move it to that tag (shallow fetch, checkout). Before that never happened: a detached checkout
+  counted as pinned, so its users heard of a release only from `task piper:restart`. The new tree must load every
+  extension piperd runs (`extensions.APIS`), pass the restart check and start (`piperd.py --print-url`), else the
+  checkout goes back to the previous tag and that version is not offered again. Settings › Interface › Install
+  Piper updates automatically (on by default, never an agent's proposal) installs it without a click once no
+  session is starting, working or has been active for 15 minutes and no quiet window runs; piperd then restarts
+  and sessions keep running. Without the git setting (an installer freezing a version) nothing changes.
+  Verified by `test_coreupdate.py` and `extensions.test.mjs`.
+
 ## 0.1.48 (2026-11-30)
 
 - **Fix** – New project (Clone a repository / Empty project) creates missing parent folders of the location like

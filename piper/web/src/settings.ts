@@ -391,7 +391,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const FIELD_GROUPS: Record<string, [string, string[]][]> = {
   security: [['', ['security']], ['Databases', ['db_dry_run']]],
   notes: [['', ['dir']], ['Quick note', ['main', 'stamp']]],
-  interface: [['Appearance', ['theme', 'ui_font_size', 'editor_font_size', 'term_font_size']], ['Navigation', ['nav_history', 'restore_view']], ['Terminal links', ['host_link_browser', 'term_click_opens_files']], ['Files', ['files_copy_on_select', 'files_keymap']], ['Session list', ['progress_rx']]],
+  interface: [['Appearance', ['theme', 'ui_font_size', 'editor_font_size', 'term_font_size']], ['Navigation', ['nav_history', 'restore_view']], ['Terminal links', ['host_link_browser', 'term_click_opens_files']], ['Files', ['files_copy_on_select', 'files_keymap']], ['Session list', ['progress_rx']], ['Updates', ['core_auto_update']]],
   sessions: [['General', ['max_sessions', 'language']], ['Tools', ['maven_settings', 'idea_in_sessions', 'idea_mcp_url', 'codex_in_claude']], ['Access & approvals', ['default_unlocks', 'auto_approve', 'write_guard']], ['Global agent', ['advisor_runtime']], ['Terminal access', ['open_links_on_host', 'clipboard_arm_enter']]],
   sandbox: [['Agent configuration', ['claude_dir', 'codex_dir', 'login_spread']], ['Environment', ['env_files']], ['Network & projects', ['unrestricted_network', 'stack_scope_project', 'worktree_stack']], ['Dev stacks after a session', ['stack_stop_on_end', 'stack_data_cleanup']], ['Protection checks', ['settings_auto_tighten', 'l5_action']]],
   git: [['Git behavior', ['git_mode', 'git_host_hint', 'commit_requires_review']], ['Protected branches', ['protected_branches', 'mr_target_protected']], ['Host access', ['git_fail_closed', 'git_run_projects', 'git_run_readonly_extra', 'git_hidden_server_content', 'git_run_output_in_repo']]],
@@ -433,6 +433,7 @@ const FIELD_COPY: Record<string, [string, string]> = {
   clipboard_arm_enter: ['Allow terminal clipboard writes after Enter', 'After Enter or a drag outside the terminal, allow a session to copy text to your clipboard.'],
   claude_dir: ['Claude configuration', 'Choose an isolated configuration or share your host login, plugins and conversation history.'],
   codex_dir: ['Codex configuration', 'Choose an isolated configuration or share the host login, settings and writable conversation history.'],
+  core_auto_update: ['Install Piper updates automatically', 'A new Piper release installs itself after 15 minutes without session activity. Sessions keep running.'],
   env_files: ['Environment files', 'Files with export NAME=value lines, e.g. ~/.zsh_secrets. Read again at every session start; nothing in them runs.'],
   login_spread: ['Share refreshed logins', 'Copy a login refreshed in one sandbox to the other running sessions.'],
   settings_auto_tighten: ['Accept more restrictive sandbox changes', 'Skip approval when a project sandbox change only adds file exclusions. See details for network conditions.'],

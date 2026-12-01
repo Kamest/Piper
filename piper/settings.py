@@ -339,6 +339,9 @@ REGISTRY: list[Section] = [
         Field("files_keymap", "Keys in Files", "enum", default="intellij", apply="now",
               choices=[["intellij", "IntelliJ (macOS)"], ["classic", "Piper classic"]],
               help="Files editor and tree: IntelliJ's keys (⌘E recent files, ⌘B declaration…) or Piper's earlier ones."),
+        Field("core_auto_update", "Install Piper updates automatically", "bool", default=D["core_auto_update"],
+              apply="now",
+              help="A new release installs itself after 15 min without session activity. Off: only the Update offer."),
         Field("progress_rx", "Progress line in agent replies", "string", default="", apply="now",
               check=digest.progress_rx_check,
               help="Regex with groups (?P<done>…) and (?P<total>…), optional step; the session list shows X/Y. Empty: off."),
@@ -1164,7 +1167,8 @@ AGENT_TYPES = ("bool", "int", "time", "enum", "string", "list")
 AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "host_run"),   # W2: never proposed by an agent
               ("github", "github_hosts"), ("security", "db_dry_run"),   # Security stays GUI-only
               ("notes", "dir"),   # where the notes live: the human's choice, never an agent's proposal
-              ("sandbox", "env_files")}   # host files whose values enter every session: never an agent's proposal
+              ("sandbox", "env_files"),
+              ("interface", "core_auto_update")}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
 
 
 def agent_describe() -> list[dict]:

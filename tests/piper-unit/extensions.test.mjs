@@ -294,6 +294,11 @@ test('the update prompt: Update pulls then restarts; never with a pending restar
   assert.notEqual(remote, el); assert.equal(el.isConnected, false);
   assert.equal(button(remote, 'Update'), undefined);
   assert.match(remote.textContent, /Update it in Piper on its computer\.Later$/);
+  // a release-following checkout that installs it by itself says so (local and remote GUI)
+  const auto = X.coreUpdateNotice(offer({ mode: 'release', auto: true }), deps);
+  assert.match(auto.textContent, /sessions keep running\. Otherwise it installs itself after 15 minutes without session activity\.UpdateLater$/);
+  const autoRemote = X.coreUpdateNotice(offer({ mode: 'release', auto: true, can_update: false }), deps);
+  assert.match(autoRemote.textContent, /^Piper 0\.2\.0 is available\. It installs itself after 15 minutes without session activity\.Later$/);
   // Update: POST /api/update, then the restart status screen POSTs /api/restart
   const posts = piperd(L());
   const local = X.coreUpdateNotice(offer(), deps);

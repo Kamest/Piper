@@ -419,12 +419,18 @@ case "${1:-open}" in
     # the desktop app's "Update Piper" and a terminal's `piper update` (9.173): the checkout install.sh made
     git -C "$SK" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
       || { echo "piper: $SK is not a git checkout - update Piper the way it was installed" >&2; exit 1; }
-    # detached at a tag or commit (an extension's wrapper pins a release): its version is chosen there
-    git -C "$SK" symbolic-ref -q HEAD >/dev/null 2>&1 \
-      || { echo "piper: $SK is pinned to $(git -C "$SK" describe --tags --always 2>/dev/null) - whoever installed it chooses its version; nothing was changed" >&2; exit 1; }
     before=$(git -C "$SK" rev-parse --short HEAD)
-    git -C "$SK" pull --ff-only -q \
-      || { echo "piper: git pull --ff-only failed in $SK (local changes or another branch?) - nothing was changed; update it yourself" >&2; exit 1; }
+    if git -C "$SK" symbolic-ref -q HEAD >/dev/null 2>&1; then
+      git -C "$SK" pull --ff-only -q \
+        || { echo "piper: git pull --ff-only failed in $SK (local changes or another branch?) - nothing was changed; update it yourself" >&2; exit 1; }
+    elif [ "$(git -C "$SK" config --get piper.follow 2>/dev/null)" = releases ]; then
+      # detached on a release its installer lets follow releases (coreupdate.py): to the newest release tag
+      home
+      PIPER_HOME="$HOME_DIR" python3 "$PIPER/coreupdate.py" update "$SK" || exit 1
+    else
+      # detached at a tag or commit (an extension's wrapper pins a release): its version is chosen there
+      echo "piper: $SK is pinned to $(git -C "$SK" describe --tags --always 2>/dev/null) - whoever installed it chooses its version; nothing was changed" >&2; exit 1
+    fi
     after=$(git -C "$SK" rev-parse --short HEAD)
     if [ "$before" = "$after" ]; then echo "Piper is up to date ($after)"; exit 0; fi
     echo "Piper updated $before -> $after"

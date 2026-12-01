@@ -209,9 +209,11 @@ function kv(rows: [string, string | Node][]): HTMLElement {
 // Never for a checkout detached at a tag (an extension's wrapper pins the release) or one with own changes:
 // piperd then reports no `available`. The restart notice above comes first. Later hides one version.
 export const CORE_LATER_KEY = 'piper.coreUpdate.later';
-export const coreUpdateText = (version: string, canUpdate: boolean) => canUpdate
+export const coreUpdateText = (version: string, canUpdate: boolean, auto = false) => canUpdate
   ? `Piper ${version} is available. Updating restarts Piper; sessions keep running.`
-  : `Piper ${version} is available. Update it in Piper on its computer.`;
+    + (auto ? ' Otherwise it installs itself after 15 minutes without session activity.' : '')
+  : `Piper ${version} is available. ` + (auto ? 'It installs itself after 15 minutes without session activity.'
+    : 'Update it in Piper on its computer.');
 let coreEl: HTMLElement | null = null;
 let coreKey = '';
 let coreBusy = false;
@@ -224,17 +226,17 @@ function hiddenByLater(version: string): boolean {
 export function coreUpdateNotice(s: { code_outdated?: boolean; core_update?: CoreUpdate | null } | null | undefined,
   deps: Pick<ExtDeps, 'toast'>): HTMLElement | null {
   if (coreBusy && coreEl?.isConnected) return coreEl;
-  const u = s?.core_update, version = u?.available || '', canUpdate = !!u?.can_update;
+  const u = s?.core_update, version = u?.available || '', canUpdate = !!u?.can_update, auto = !!u?.auto;
   if (!version || needsRestart(s) || restarting() || updateEl?.isConnected || hiddenByLater(version)) {
     coreEl?.remove();
     coreEl = null;
     return null;
   }
-  const key = version + '|' + canUpdate;
+  const key = version + '|' + canUpdate + '|' + auto;
   if (coreEl?.isConnected && coreKey === key) return coreEl;
   coreEl?.remove();
   if (typeof document === 'undefined' || !document.body) return null;
-  const text = h('span', {}, coreUpdateText(version, canUpdate));
+  const text = h('span', {}, coreUpdateText(version, canUpdate, auto));
   const update = h('button', { class: 'primary', onclick: () => void go() }, 'Update');
   const later = h('button', { onclick: () => {
     coreLater = version;

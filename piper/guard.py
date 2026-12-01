@@ -110,6 +110,7 @@ DEFAULT_POLICY = {
     "restore_view": True,            # GUI: a reload comes back to the last session and view
     "files_copy_on_select": True,    # GUI: a mouse selection in Files goes to the clipboard on release
     "files_keymap": "intellij",      # GUI: keys in the Files editor and tree - intellij (IDEA's macOS keymap) / classic
+    "core_auto_update": True,        # a release-following Piper checkout installs a new release when quiet
     "theme": "dark",                 # GUI: auto (the OS) / dark / light / indigo (N1)
     "progress_rx": "",               # GUI: a regex of the progress line agents write themselves ("" = off)
     "git_host_hint": False,          # sessions are told to switch / merge branches through git_run (masked files)
