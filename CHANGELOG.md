@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.52 (2026-12-01)
+
 - A bare `#N` / `issue N` / `!N` in the terminal opens the project that the session's own output or task already
   named with that number (a GitLab URL on the configured host, also `/-/work_items/`, or `group/project#N`) instead
   of the session's repository, so "issue #2456" after a link to another project's work item 2456 opens that one.
