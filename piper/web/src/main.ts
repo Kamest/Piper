@@ -5564,9 +5564,11 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     if (!chosen) refEl.append(h('span', { class: 'mut small' }, 'Choose its project above.'));
     title = refChip(ref);
     if (ref.kind !== 'issue' || !chosen) return;
-    void api.issue(chosen, ref.iid).then((r) => {
+    // the pasted URL's own repository (an issue project, not the checkout); /-/work_items/N is /-/issues/N
+    const same = (u: string) => u.replace(/\/-\/work_items\//, '/-/issues/');
+    void api.issue(chosen, ref.iid, ref.forge === 'gitlab' ? ref.path : undefined).then((r) => {
       const d = r.data;
-      if (mine !== refSeq || !d || d.web_url && !url.startsWith(d.web_url)) return;
+      if (mine !== refSeq || !d || d.web_url && !same(url).startsWith(same(d.web_url))) return;
       title = refChip(ref, d.title).slice(0, 200);
       chip.replaceChildren(h('b', {}, refChip(ref)), ' ' + markBidi(d.title));
     }).catch(() => { /* the chip keeps the number */ });

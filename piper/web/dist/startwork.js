@@ -52,21 +52,26 @@ export function optsSummary(picked, labels) {
 }
 export function parseForgeUrl(text, github) {
     const t = text.trim();
-    const gl = /^https?:\/\/([^/\s]+)\/([^\s]+?)\/-\/(issues|merge_requests)\/(\d+)(?:[/?#]\S*)?$/.exec(t);
+    const gl = /^https?:\/\/([^/\s]+)\/([^\s]+?)\/-\/(issues|work_items|merge_requests)\/(\d+)(?:[/?#]\S*)?$/.exec(t);
     if (gl)
-        return { forge: 'gitlab', host: gl[1], path: gl[2], kind: gl[3] === 'issues' ? 'issue' : 'mr', iid: Number(gl[4]) };
+        return { forge: 'gitlab', host: gl[1], path: gl[2], kind: gl[3] === 'merge_requests' ? 'mr' : 'issue', iid: Number(gl[4]) };
     const gh = github ? /^https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(issues|pull)\/(\d+)(?:[/?#]\S*)?$/.exec(t) : null;
     if (gh)
         return { forge: 'github', host: 'github.com', path: gh[1], kind: gh[2] === 'issues' ? 'issue' : 'mr', iid: Number(gh[3]) };
     return null;
 }
 /** F02: the Piper project a pasted URL belongs to - its GitLab path (or `gh:owner/repo`) in projects.json,
- *  else the one project whose last name segment is the repository's; '' when none or ambiguous */
+ *  an issue of its issue project (`issues`), else the one project whose last name segment is the repository's;
+ *  '' when none or ambiguous */
 export function projectForRef(ref, projects) {
     const want = ref.forge === 'github' ? 'gh:' + ref.path : ref.path;
-    const linked = projects.filter((p) => (p.gitlab ?? []).some((g) => g.toLowerCase() === want.toLowerCase()));
+    const same = (g) => g.toLowerCase() === want.toLowerCase();
+    const linked = projects.filter((p) => (p.gitlab ?? []).some(same));
     if (linked.length === 1)
         return linked[0].key;
+    const tracked = ref.kind === 'issue' && ref.forge === 'gitlab' && !linked.length ? projects.filter((p) => (p.issues ?? []).some(same)) : [];
+    if (tracked.length === 1)
+        return tracked[0].key;
     const repo = (ref.path.split('/').pop() ?? '').toLowerCase();
     const named = projects.filter((p) => (rawProjectKey(p.key).split('/').pop() ?? '').toLowerCase() === repo);
     return named.length === 1 ? named[0].key : '';

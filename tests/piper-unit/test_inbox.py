@@ -40,6 +40,11 @@ def checkout(name: str, origin: str, files=None) -> str:
     return root
 
 
+def sessions_mod():
+    import sessions
+    return sessions
+
+
 class IssueFilesTest(unittest.TestCase):
     def test_an_extension_renames_the_issue_files_and_the_comment_style(self):
         it = {"gl": "grp/app", "type": "issue", "iid": 7, "title": "T", "web_url": "https://gitlab.example.com/x"}
@@ -639,6 +644,53 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(mk("grp/app#2", one), "grp/app#issue#2")   # a full reference: any number
         for text in ("item#24", "color #2a2a2a", "#24-b", "a#24", "grp/other#5 only", "", "#0", "#1 priority", "step #2"):
             self.assertIsNone(mk(text, one), text)
+
+    def test_mention_key_sends_bare_issues_to_the_issue_project(self):
+        """A project whose issues live in another GitLab project: a bare #N is an issue there, a bare !N
+        a merge request of the checkout's repository; URLs of either repository name themselves."""
+        mk = inbox.mention_key
+        scope, issues = ["grp/app", "grp/tracker"], ["grp/tracker"]
+        self.assertEqual(mk("fix #44", scope, issues), "grp/tracker#issue#44")
+        self.assertEqual(mk("review !17", scope, issues), "grp/app#mr#17")
+        self.assertEqual(mk("https://gitlab.example.com/grp/tracker/-/work_items/44", scope, issues), "grp/tracker#issue#44")
+        self.assertEqual(mk("grp/app#3", scope, issues), "grp/app#issue#3")
+        self.assertEqual(mk("fix #44", ["grp/tracker"], issues), "grp/tracker#issue#44")
+        self.assertIsNone(mk("review !17", ["grp/tracker"], issues))   # no repository of its own in scope
+        self.assertIsNone(mk("https://gitlab.example.com/grp/other/-/issues/9", scope, issues))
+
+    def test_declared_issue_project_links_prompt_urls_and_bare_numbers(self):
+        """projects.json "issues": the session starts with the issue project in its scope, a pasted issue URL of
+        it becomes the session's issue (header chip), a bare #N names it, the boot repair keeps the link."""
+        main, _, _ = self._reported_project_sessions("tracker")
+        tracker = "northwind/tracker"
+        _env.register(main.project, main.path, gitlab=["northwind/portal"], issues=[tracker])
+        s = self.m.create(main.project)
+        self.addCleanup(setattr, s, "hidden", True)
+        self.addCleanup(setattr, s, "state", "exited")
+        self.assertEqual(s.issue_projects, [tracker])
+        self.assertIn(tracker, s.gitlab)
+        self.assertIn("issue_projects", sessions_mod().Session.LISTED)
+        self.gl.issues.append(self.gl.obj(tracker, "issue", 44, title="Tracker issue"))
+        self.gl.issues.append(self.gl.obj(tracker, "issue", 45, title="Another"))
+        self.poll()
+        self.m.issue_from_prompt(s, "https://gitlab.example.com/northwind/tracker/-/work_items/44")
+        self.assertEqual(s.issue["key"], tracker + "#issue#44")
+        self.m._repair_foreign_prompt_links()
+        self.assertEqual(s.issue["key"], tracker + "#issue#44")
+        s.issue = None
+        self.m.issue_from_prompt(s, "look at #45")
+        self.assertEqual(s.issue["key"], tracker + "#issue#45")
+        self.assertTrue(self.m.issue_tracker({"path": main.path, "gitlab": [], "issues": [tracker]}))
+        # Start work with the issue URL as the task: the human's choice links it at once (piperd types the task);
+        # an agent's handoff task with the same URL does not.
+        url = "https://gitlab.example.com/northwind/tracker/-/work_items/45#note_1"
+        started = self.m.create(main.project, url + "\n\nplease")
+        agent = self.m.create(main.project, url, origin="handoff")
+        for x in (started, agent):
+            self.addCleanup(setattr, x, "hidden", True)
+            self.addCleanup(setattr, x, "state", "exited")
+        self.assertEqual(started.issue["key"], tracker + "#issue#45")
+        self.assertIsNone(agent.issue)
 
     def test_an_issue_named_in_a_human_prompt_links_the_session(self):
         """W10: from the inbox right away, else after GitLab confirms it; never over an existing link,

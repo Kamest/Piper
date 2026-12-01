@@ -177,9 +177,10 @@ def target_note(item: dict) -> int | None:
     return max(addressed) if addressed else item.get("first_new_note") or item.get("last_note") or None
 
 
-def mention_key(text: str, scope: list[str]) -> str | None:
+def mention_key(text: str, scope: list[str], issues: list[str] | tuple = ()) -> str | None:
     """W10: the inbox key of the first issue / MR a human prompt names in the session's GitLab scope:
-    a URL, else group/project#N, else a bare #N when the session has exactly one GitLab project."""
+    a URL, else group/project#N, else a bare #N / !N when it names one repository. `issues`: the project's
+    issue projects (in scope) - a bare #N is an issue there, a bare !N a merge request of the other one."""
     text = str(text or "")[:4000]
     for m in TASK_URL_RX.finditer(text):
         if m.group(1) in scope:
@@ -187,10 +188,13 @@ def mention_key(text: str, scope: list[str]) -> str | None:
     for m in REF_RX.finditer(text):
         if m.group(1) in scope:
             return "%s#%s#%s" % (m.group(1), "mr" if m.group(2) == "!" else "issue", m.group(3))
-    if len(scope) == 1:
-        m = BARE_REF_RX.search(TASK_URL_RX.sub(" ", text))
-        if m:
-            return "%s#%s#%s" % (scope[0], "mr" if m.group(1) == "!" else "issue", m.group(2))
+    issues = [g for g in issues if g in scope]
+    code = [g for g in scope if g not in issues]
+    target = {"#": issues[:1] if issues else (scope if len(scope) == 1 else []),
+              "!": code if len(code) == 1 else []}
+    m = BARE_REF_RX.search(TASK_URL_RX.sub(" ", text))
+    if m and target[m.group(1)]:
+        return "%s#%s#%s" % (target[m.group(1)][0], "mr" if m.group(1) == "!" else "issue", m.group(2))
     return None
 
 
@@ -667,6 +671,8 @@ class Inbox:
 
         Use the same explicit mappings and origin cache as the inbox, without running git in GET /api/state.
         """
+        if features.on("gitlab") and project.get("issues"):   # its issues live in another GitLab project
+            return True
         known = True
         for module, field, prefix in (("gitlab", "gitlab", ""), ("github", "github", GH_PREFIX)):
             if not features.on(module):
@@ -693,6 +699,7 @@ class Inbox:
             if not p["exists"]:
                 continue
             gls = p["gitlab"] or [g for g in [self._ib_origin_gl(p["path"], refresh)] if g]
+            gls = list(gls) + [g for g in p.get("issues") or [] if g not in gls]   # its issue projects map to it
             if features.on("github"):   # W23: gh:owner/repo paths next to GitLab's
                 gls = list(gls) + ([GH_PREFIX + r.lower() for r in p.get("github") or []]
                                    or [g for g in [self._ib_origin_gh(p["path"], refresh)] if g])
@@ -816,11 +823,15 @@ class Inbox:
     # ------------------------------------------------------------ W10: an issue named in a prompt
     def _prompt_gl_scope(self, s) -> list[str]:
         """Automatic links belong to the checkout, not to its broader GitLab read permissions.
-        Without a trusted origin only a single configured repository is unambiguous."""
+        Without a trusted origin only a single configured repository is unambiguous. The project's declared
+        issue projects (projects.json "issues", Session.issue_projects) are its own as well."""
         scope = list(dict.fromkeys(g for g in s.gitlab or [] if isinstance(g, str)))
         own = self.origin_gl(s.path) if getattr(s, "path", None) else None
         other_forge = self.origin_gh(s.path) if getattr(s, "path", None) and not own else None
-        return [own] if own in scope else ([] if own or other_forge or len(scope) != 1 else scope)
+        issues = [g for g in getattr(s, "issue_projects", None) or [] if g in scope]   # declared in projects.json
+        rest = [g for g in scope if g not in issues]
+        base = [own] if own in rest else ([] if own or other_forge or len(rest) != 1 else rest)
+        return base + issues
 
     def _prompt_gh_scope(self, s) -> list[str]:
         scope = list(dict.fromkeys(self.gh_scope(s)))
@@ -842,7 +853,7 @@ class Inbox:
                 continue
             own = self.origin_gh(s.path) if is_gh(gl) else self.origin_gl(s.path)
             linked = gh_entry(gl) if is_gh(gl) else gl
-            if own and own.lower() != linked.lower():
+            if own and own.lower() != linked.lower() and gl not in (getattr(s, "issue_projects", None) or []):
                 candidates[s.id] = (s, issue)
         proven = {sid for sid, (_, it) in candidates.items() if it.get("source") == "prompt"}
         if candidates.keys() - proven:
@@ -877,7 +888,7 @@ class Inbox:
         if isinstance(s.issue, dict) or s.kind != "project":
             return
         gl_scope = self._prompt_gl_scope(s) if features.on("gitlab") else []
-        key, sure = mention_key(prompt, gl_scope) if gl_scope else None, True
+        key, sure = mention_key(prompt, gl_scope, getattr(s, "issue_projects", None) or ()) if gl_scope else None, True
         if not key and features.on("github"):   # W23: the session's GitHub repositories
             hit = gh_mention_key(prompt, self._prompt_gh_scope(s), bare=not gl_scope)
             key, sure = hit if hit else (None, True)

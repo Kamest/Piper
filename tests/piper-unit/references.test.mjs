@@ -118,6 +118,16 @@ test('issue project resolution respects explicit references, the linked issue an
   assert.deepEqual(referenceProjects(ref,{gitlab:['acme/app'],gitlab_extra:['acme/app']}), ['acme/app']);
 });
 
+test('a project that keeps its issues elsewhere opens issues there and merge requests in its repository', () => {
+  const session = {gitlab:['acme/portal','acme/tracker'],issue_projects:['acme/tracker'],issue:null};
+  const ref = {kind:'gitlab',resource:'issues',id:'44'};
+  assert.deepEqual(referenceProjects(ref, session), ['acme/tracker']);
+  assert.deepEqual(referenceProjects({...ref,resource:'merge_requests'}, session), ['acme/portal']);
+  assert.deepEqual(referenceProjects({...ref,resource:'pipelines'}, session), ['acme/portal']);
+  assert.deepEqual(referenceProjects({...ref,project:'acme/portal'}, session), ['acme/portal']);
+  assert.deepEqual(referenceProjects(ref, {...session,issue_projects:['other/unscoped']}), ['acme/portal','acme/tracker']);
+});
+
 const refs = text => references(text).map(x => x.ref);
 test('paths without line numbers, stacktraces, quotes and Unicode are references', () => {
   assert.deepEqual(refs('src/A.java A.java:42:8 "docs/my report.md":7 src/français.ts Dockerfile .env src/'), [

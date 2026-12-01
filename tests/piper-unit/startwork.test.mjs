@@ -230,6 +230,16 @@ test('F02 projectForRef: the project linked to the GitLab path, else the one wit
   assert.equal(refChip({ ...ref('a'), kind: 'mr', iid: 7 }, 'Split'), '!7 Split');
 });
 
+test('a pasted work item URL is an issue and belongs to the project that keeps its issues there', () => {
+  assert.deepEqual(parseForgeUrl('https://gitlab.example.com/acme/tracker/-/work_items/44#note_9', false),
+    { forge: 'gitlab', host: 'gitlab.example.com', path: 'acme/tracker', kind: 'issue', iid: 44 });
+  const ps = [{ key: 'portal', gitlab: ['acme/portal'], issues: ['acme/tracker'] }, { key: 'other', gitlab: ['acme/other'] }];
+  const ref = (path, kind = 'issue') => ({ forge: 'gitlab', host: 'h', path, kind, iid: 44 });
+  assert.equal(projectForRef(ref('acme/tracker'), ps), 'portal');
+  assert.equal(projectForRef(ref('acme/tracker', 'mr'), ps), '', 'a merge request of the tracker is not the portal\'s');
+  assert.equal(projectForRef(ref('acme/tracker'), [...ps, { key: 'tracker', gitlab: ['acme/tracker'] }]), 'tracker', 'its own checkout wins');
+});
+
 test('F02 project rows: the name, the folder under the projects\' root grey, never the absolute path', () => {
   const paths = ['/Users/dev/www/projects/acme/shop', '/Users/dev/www/projects/acme/shop2024', '/Users/dev/www/java/shop2'];
   const root = projectsRoot(paths);
@@ -246,7 +256,7 @@ test('Compact launcher preserves Resume, labelled agent, URL inference and workt
   assert.match(pane, /class: 'wk-project', type: 'button', role: 'combobox'/);
   assert.match(pane, /class: 'wk-agent-field'[^\n]*'Agent'/);
   assert.match(pane, /if \(found && found !== chosen\) chooseProject\(found, true\)/);
-  assert.match(pane, /!url\.startsWith\(d\.web_url\)/, 'another tracker cannot name the chip');
+  assert.match(pane, /!same\(url\)\.startsWith\(same\(d\.web_url\)\)/, 'another tracker cannot name the chip');
   assert.match(pane, /nodes: \[content, footer\]/);
   assert.match(pane, /draftsByProject\.set\(chosen/);
   assert.match(pane, /const carry = !keepTask && \(written \|\| imageDraft\.files\.length > 0\)/, 'a written task follows the project pick');

@@ -1,5 +1,7 @@
 const EXT = /\.(?:[cm]?[jt]sx?|java|kt|kts|py|go|rs|rb|php|c|h|cpp|hpp|cs|swift|scala|sh|bash|zsh|fish|sql|http|rest|json|jsonl|ya?ml|xml|toml|ini|cfg|conf|properties|env|lock|md|txt|log|csv|tsv|html?|css|scss|vue|svelte|gradle|patch|diff|png|jpe?g|gif|webp|svg|ico|bmp|pdf|zip|gz|xlsx?|docx?|pptx?)$/i;
-/** An explicit repository wins; otherwise a linked issue identifies its own number, never a same-number MR. */
+/** An explicit repository wins; otherwise a linked issue identifies its own number, never a same-number MR.
+ *  A project that keeps its issues in another GitLab project (`issue_projects`) sends issues there and
+ *  merge requests / pipelines to its own repositories. */
 export function referenceProjects(ref, session) {
     if (ref.project)
         return [ref.project];
@@ -7,7 +9,14 @@ export function referenceProjects(ref, session) {
     if (issue && !issue.gl.startsWith('gh:') && String(issue.iid) === ref.id
         && (issue.type === 'mr' ? 'merge_requests' : 'issues') === ref.resource)
         return [issue.gl];
-    return [...new Set([...(session.gitlab ?? []), ...(session.gitlab_extra ?? [])])];
+    const all = [...new Set([...(session.gitlab ?? []), ...(session.gitlab_extra ?? [])])];
+    const issues = (session.issue_projects ?? []).filter(g => all.includes(g));
+    if (!issues.length)
+        return all;
+    if (ref.resource === 'issues')
+        return issues;
+    const code = all.filter(g => !issues.includes(g));
+    return code.length ? code : all;
 }
 /** TUI word wrapping emits real line breaks after '-' and '/', unlike xterm's soft wraps.
  * Keep displayed offsets while joining only a continuous reference token. Ordinary newlines,

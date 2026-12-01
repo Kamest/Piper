@@ -237,8 +237,8 @@ class Timesheet:
         if isinstance(s.issue, dict) and KEY_RX.match(str(s.issue.get("key") or "")):
             return s.issue["key"], str(s.issue.get("title") or "")
         n = issue_from_text(s.title or "")
-        if n and s.gitlab:
-            return "%s#issue#%d" % (s.gitlab[0], n), ""
+        if n and s.gitlab:   # its issue project's issue, when the project keeps its issues elsewhere
+            return "%s#issue#%d" % ((getattr(s, "issue_projects", None) or s.gitlab)[0], n), ""
         return None, ""
 
     def ts_record(self, s, kind: str, ts: float | None = None) -> None:
@@ -443,7 +443,8 @@ class Timesheet:
                     if email:
                         raw = gitops._git(top, "log", "--all", "--source", "--since=" + since, "--until=" + until,
                                           "--fixed-strings", "--author=" + email, "--format=%ct%x09%S%x09%s")
-                        gl = (p.get("gitlab") or [None])[0] or self.origin_gl(p["path"])
+                        # a commit's 123-fix names an issue of the project's issue project when it has one
+                        gl = (p.get("issues") or p.get("gitlab") or [None])[0] or self.origin_gl(p["path"])
                         for line in raw.splitlines():
                             parts = line.split("\t", 2)
                             if len(parts) < 3:

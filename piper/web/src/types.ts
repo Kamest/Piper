@@ -69,6 +69,8 @@ export interface Session {
   gitlab: string[];
   /** GitLab projects outside `gitlab` the user let the session read (a card each; absent on an older piperd) */
   gitlab_extra?: string[];
+  /** the project's issue projects (projects.json "issues") at the start: issues live there (absent on an older piperd) */
+  issue_projects?: string[];
   /** W23: GitHub repositories at the start while the github module was on (absent on an older piperd) */
   github?: string[];
   profile: string | null;
@@ -300,6 +302,8 @@ export interface Project {
   title: string;
   path: string;
   gitlab: string[];
+  /** GitLab projects that keep this project's issues (projects.json "issues"; absent on an older piperd) */
+  issues?: string[];
   /** null/absent: trusted origins have not been resolved yet. */
   issue_tracker?: boolean | null;
   exists: boolean;

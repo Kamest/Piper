@@ -6,6 +6,18 @@ running sessions survive it.
 
 ## Unreleased
 
+- A project can keep its issues in another GitLab project: Settings › Projects has an issue project per row
+  (projects.json `issues`). Its sessions get that project in their GitLab scope (`Session.issue_projects`); an
+  issue URL of it or a bare `#N` in a prompt becomes the session's issue (header chip, timesheet), a Start work
+  task that is such a URL links at once, and `issue N` / `#N` in the terminal opens the issue project while merge
+  requests and pipelines stay with the repository. The issue picker lists it first, the inbox maps its items to
+  the project, and Start work accepts pasted `/-/work_items/N` URLs. Foreign URLs outside the declared projects
+  still never link automatically. Verified: `tests/piper-unit/test_inbox.py`
+  (`test_mention_key_sends_bare_issues_to_the_issue_project`,
+  `test_declared_issue_project_links_prompt_urls_and_bare_numbers`), `test_settings.py`
+  (`test_issue_project_is_saved_validated_and_cleared`), `references.test.mjs`, `startwork.test.mjs`,
+  `settings.test.mjs`.
+
 ## 0.1.51 (2026-12-01)
 
 - Follow-ups to the 0.1.50 hang. hole's start output keeps its line structure: a carriage return starts a new line

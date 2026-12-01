@@ -630,6 +630,27 @@ class SettingsTest(unittest.TestCase):
         projects_mod._DISCOVERED["at"] = 0.0
         self.addCleanup(lambda: projects_mod._DISCOVERED.__setitem__("at", 0.0))
 
+    def test_issue_project_is_saved_validated_and_cleared(self):
+        """Settings -> Projects: the GitLab project that keeps a project's issues goes to projects.json "issues"."""
+        self.found_checkouts("found-portal")
+        rows = self.field("projects", "projects")["value"]
+        row = next(r for r in rows if r["key"].endswith("found-portal"))
+        row["issues"] = "grp/tracker"
+        settings.update("projects", {"projects": rows})
+        data = jload(common.PROJECTS_FILE)
+        self.assertEqual(data["projects"][row["key"]], {"path": row["path"], "issues": ["grp/tracker"]})
+        import projects as projects_mod
+        self.assertEqual(projects_mod.load()[row["key"]]["issues"], ["grp/tracker"])
+        rows = self.field("projects", "projects")["value"]
+        row = next(r for r in rows if r["key"].endswith("found-portal"))
+        self.assertEqual(row["issues"], ["grp/tracker"])
+        bad = [dict(r, issues=["not a path"]) if r["key"] == row["key"] else r for r in rows]
+        with self.assertRaises(ValueError):
+            settings.update("projects", {"projects": bad})
+        row["issues"] = []
+        settings.update("projects", {"projects": rows})
+        self.assertNotIn("issues", jload(common.PROJECTS_FILE)["projects"][row["key"]])
+
     def test_one_table_found_checkouts_get_gitlab_and_observability_in_place(self):
         """A found checkout (not in projects.json) is edited in its row: GitLab makes it an entry,
         observability goes to the top-level obs map, an untouched one writes nothing."""

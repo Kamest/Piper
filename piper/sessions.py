@@ -621,6 +621,7 @@ class Session:
               "unlock",   # {projects}: what the user unlocked for this session at runtime (GUI, warned)
               "approvals",   # card scopes explicitly allowed for this session, including environment class
               "gitlab_extra",   # GitLab projects outside s.gitlab allowed for this session
+              "issue_projects",   # the project's issue projects (projects.json "issues") at the start: a subset of s.gitlab
               "gitlab_auto_extra",   # subset granted by global policy, not by the human; rechecked on use
               "github",   # W23: the GitHub repositories at the start, while the module was on (GUI Network row)
               "opts",   # {docker, unrestricted, idea}: START_OPTS the user picked when opening it (GUI only)
@@ -753,6 +754,7 @@ class Session:
         self.approvals = sorted({x for x in kw.get("approvals", []) if isinstance(x, str)}) \
             if isinstance(kw.get("approvals"), list) else []
         self.gitlab_extra = [x for x in kw.get("gitlab_extra") or [] if isinstance(x, str) and x]
+        self.issue_projects = [x for x in kw.get("issue_projects") or [] if isinstance(x, str) and x in self.gitlab]
         # Older metadata did not distinguish automatic scopes from human grants. Reconfirm those
         # once when cards are on; explicit general session approvals below remain authoritative.
         self.gitlab_auto_extra = [x for x in kw.get("gitlab_auto_extra", self.gitlab_extra) or [] if x in self.gitlab_extra]
@@ -1539,9 +1541,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 raise KeyError("unknown project %r (not in projects.json)" % project_key)
             if not p["exists"]:
                 raise ValueError("project checkout %s does not exist" % p["path"])
-            gl = p["gitlab"] or [x for x in [self.origin_gl(p["path"])] if x]
+            gl = self._gl_projects(p)
             s = Session(project=project_key, path=p["path"], title=title or self._free_title(p), task=task,
                         origin=origin, profile=p["profile"] or holehome.PROJECT_PROFILE, gitlab=gl, issue=issue,
+                        issue_projects=[g for g in p.get("issues") or [] if g in gl],
                         parent=parent, opts=opts, agent=agent, claude_mode="none" if agent == "codex" else "session")
             s.title_source = "issue" if issue else "manual" if title else "auto"
             s.github = self._gh_projects(p) if features.on("github") else []
@@ -1597,9 +1600,23 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                **({"opts": sorted(s.opts)} if s.opts else {}), **({"agent": s.agent} if s.agent != "claude" else {})})
         if image_rebuild:
             self._reserve_rebuild(s)
+        self._issue_from_task(s, origin)
         self.bump()
         threading.Thread(target=self._start, args=(s,), daemon=True, name="start-" + s.id).start()
         return s
+
+    def _issue_from_task(self, s: Session, origin: str) -> None:
+        """Start work with an issue URL as the task (its first line): the human named the session's issue, as in a
+        prompt (W10) - piperd types that task, so its UserPromptSubmit is not the human's. Only the session's own
+        scope (its checkout, its project's issue projects); an agent's or the inbox's task never links this way."""
+        first = next((ln.strip() for ln in (s.task or "").splitlines() if ln.strip()), "")
+        ref = issue_query(first) if origin in ("gui", "tty") and s.kind == "project" and not s.issue else None
+        if not ref or not ref[0]:
+            return
+        try:
+            self.issue_from_prompt(s, first)
+        except Exception as x:  # noqa: BLE001 - a link is a convenience, never at the cost of the start
+            print("piperd: issue link %s: %s" % (s.id, x), flush=True)
 
     def _start_direct(self, s: Session) -> None:
         """Start the native CLI on this host; login and transcript remain owned by the CLI."""
@@ -4780,7 +4797,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         raise ValueError("unknown fs operation %r" % op)
 
     def _gl_projects(self, p: dict) -> list[str]:
-        return p["gitlab"] or [x for x in [self.origin_gl(p["path"])] if x]
+        """A project's GitLab scope: projects.json "gitlab", else its origin's - then its issue projects."""
+        base = p["gitlab"] or [x for x in [self.origin_gl(p["path"])] if x]
+        return base + [g for g in p.get("issues") or [] if g not in base]
+
+    @staticmethod
+    def _issue_default(p: dict, allowed: list[str]) -> str:
+        """The issue picker's repository: the project's issue project when it has one, else its first GitLab one."""
+        own = [g for g in p.get("issues") or [] if g in allowed]
+        return own[0] if own else (allowed[0] if allowed else "")
 
     def _gh_projects(self, p: dict) -> list[str]:
         """W23: the GitHub repositories of a project - projects.json "github", else its origin's."""
@@ -4840,7 +4865,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         allowed = self._gl_projects(p)
         gl = gitlab.GitLab(self.gitlab_host(), gitlab.token())
         hidden = self.project_hidden(p)
-        args = {"project": gl_project or (allowed[0] if allowed else ""), "search": search,
+        args = {"project": gl_project or self._issue_default(p, allowed), "search": search,
                 "state": state if state in ("opened", "closed", "all") else "opened", "per_page": 30}
         exact = []
         if ref and ref[0]:
@@ -4870,7 +4895,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("GitLab module is off (Settings -> Features)")
         allowed = self._gl_projects(p)
         gl = gitlab.GitLab(self.gitlab_host(), gitlab.token())
-        return gitlab.call(gl, "gitlab_issue", {"project": gl_project or (allowed[0] if allowed else ""), "iid": iid},
+        return gitlab.call(gl, "gitlab_issue", {"project": gl_project or self._issue_default(p, allowed), "iid": iid},
                            allowed, self.project_hidden(p), scrub=False)   # the human's picker (L1)
 
     def _fork_unwritten(self, s: Session) -> bool:

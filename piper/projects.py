@@ -428,7 +428,7 @@ def worktree(base: dict, name: str) -> dict | None:
         if not path:
             return None
     return {"key": "%s@%s" % (base["key"], name), "path": path, "gitlab": list(base["gitlab"]),
-            "github": list(base.get("github") or []),
+            "github": list(base.get("github") or []), "issues": list(base.get("issues") or []),
             "profile": base["profile"], "title": "%s @ %s" % (base["title"], name), "exists": True,
             "source": "worktree", "base": base["key"], "worktree": name}
 
@@ -470,6 +470,8 @@ def load(project_path: str | None = None) -> dict:
         path = real(os.path.expanduser(str(p["path"])))
         out[key] = {"key": key, "path": path, "gitlab": list(p.get("gitlab") or []),
                     "github": [str(x) for x in p.get("github") or [] if isinstance(x, str)],   # W23: owner/repo
+                    # the GitLab projects whose issues this checkout works on, when they live elsewhere
+                    "issues": [x for x in p.get("issues") or [] if isinstance(x, str) and x],
                     "profile": p.get("profile") or None, "title": p.get("title") or key,
                     "exists": os.path.isdir(path), "source": "projects.json"}
         if "sandbox_env" in p:

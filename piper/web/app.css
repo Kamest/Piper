@@ -1633,6 +1633,7 @@ button.chip { cursor: pointer; }
 .settings .st-ptable input { width: 100%; min-width: 90px; }
 .settings .st-ptable .st-path { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings .st-ptable .st-obs { min-width: 200px; }
+.settings .st-ptable .st-pgl input + input { margin-top: 4px; }
 .settings .st-sugg { margin-top: 3px; color: var(--mut); }
 @media (max-width: 900px) { .settings .st-layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } .settings .st-side { flex-direction: row; flex-wrap: wrap; align-content: flex-start; }
   .settings .st-searchbox, .settings .st-found { flex-basis: 100%; } }

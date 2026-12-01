@@ -949,6 +949,7 @@ class Handler(BaseHTTPRequestHandler):
                                              "files_copy_on_select")},
                                 "l5_watch": (getattr(MANAGER, "policy", None) or {}).get("l5_action") != "off"},
                   "projects": [{**{k: p[k] for k in ("key", "title", "path", "gitlab", "exists", "source")},
+                                "issues": list(p.get("issues") or []),
                                 "issue_tracker": getattr(MANAGER, "issue_tracker", lambda p: None)(p)}
                                for p in available_projects.values()]}
             raw = json.dumps(st, ensure_ascii=False, sort_keys=True).encode()

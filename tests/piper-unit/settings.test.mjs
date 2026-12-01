@@ -124,6 +124,12 @@ test('filterProjects: search over key, path, GitLab, observability; the filters'
   assert.deepEqual(filterProjects(rows, '', 'unmapped', sugg, ['outdoor/outdoor']), [1]);   // "Don't map" is not "unmapped"
 });
 
+test('filterProjects: the issue project is searchable and counts as GitLab', () => {
+  const rows = [{ key: 'portal', path: '/w/portal', gitlab: [], issues: ['grp/tracker'], profile: '', title: '', obs: '', explicit: true, source: 'projects.json' }];
+  assert.deepEqual(filterProjects(rows, 'tracker', 'all'), [0]);
+  assert.deepEqual(filterProjects(rows, '', 'gitlab'), [0]);
+});
+
 test('searchSettings: label, help, key, env name and choice labels; a section title takes all its fields', () => {
   const sections = [
     { id: 'db', title: 'Databases', fields: [

@@ -149,7 +149,8 @@ export function secAlways(tree, v) {
 /** the rows the projects table shows for a search text and a filter (indexes into the full list) */
 export function filterProjects(rows, q, filter, suggestions = {}, ignored = []) {
     const needle = q.trim().toLowerCase();
-    const gl = (r) => (Array.isArray(r.gitlab) ? r.gitlab.join(' ') : String(r.gitlab ?? ''));
+    const list = (v) => (Array.isArray(v) ? v.join(' ') : String(v ?? ''));
+    const gl = (r) => `${list(r.gitlab)} ${list(r.issues)}`.trim();
     const out = [];
     rows.forEach((r, i) => {
         if (needle && ![r.key, r.path, gl(r), r.obs, r.title].some((x) => String(x ?? '').toLowerCase().includes(needle)))
@@ -985,11 +986,17 @@ export function createSettings(deps) {
                     continue;
                 }
                 const inp = (k, ph, cls = '') => {
-                    const v = k === 'gitlab' ? (Array.isArray(r.gitlab) ? r.gitlab.join(', ') : String(r.gitlab ?? '')) : String(r[k] ?? '');
+                    const list = k === 'gitlab' || k === 'issues';
+                    const raw = r[k];
+                    const v = list ? (Array.isArray(raw) ? raw.join(', ') : String(raw ?? '')) : String(raw ?? '');
                     const el2 = h('input', { value: v, placeholder: ph, spellcheck: 'false', class: cls });
                     if (k === 'key')
                         el2.title = '1–64 ASCII letters, digits, _ . - per level; at most two slashes';
-                    el2.addEventListener('input', () => edit(i, { [k]: k === 'gitlab' ? el2.value.split(/[,\s]+/).filter(Boolean) : el2.value }));
+                    if (k === 'issues') {
+                        el2.title = 'GitLab project that keeps this project\'s issues, when not its own repository (group/project)';
+                        el2.setAttribute('aria-label', 'issues from');
+                    }
+                    el2.addEventListener('input', () => edit(i, { [k]: list ? el2.value.split(/[,\s]+/).filter(Boolean) : el2.value }));
                     return el2;
                 };
                 const src = r.explicit ? 'by hand' : r.source === 'glob' ? 'pattern' : 'found';
@@ -1001,7 +1008,7 @@ export function createSettings(deps) {
                 else if (!r.obs && ignored().includes(r.key)) {
                     obsCell.append(h('div', { class: 'mut small' }, 'not suggested · ', h('button', { class: 'link small', onclick: () => void ignore(r.key, false) }, 'undo')));
                 }
-                body.append(h('tr', { class: r.explicit ? 'explicit' : '' }, h('td', {}, r.explicit ? inp('key', 'client/repo', 'mono') : h('span', { class: 'mono' }, r.key), h('div', { class: 'mut small' }, src)), h('td', { class: 'st-path' }, r.explicit ? inp('path', '/path/to/checkout', 'mono small') : h('span', { class: 'mono small', title: r.path }, r.path)), h('td', {}, inp('gitlab', 'from origin', 'mono')), obsCell, h('td', {}, r.explicit ? h('button', { class: 'icon st-prm', title: 'remove the registry entry and observability mapping on Save; files stay on disk', 'aria-label': 'remove the project', onclick: () => {
+                body.append(h('tr', { class: r.explicit ? 'explicit' : '' }, h('td', {}, r.explicit ? inp('key', 'client/repo', 'mono') : h('span', { class: 'mono' }, r.key), h('div', { class: 'mut small' }, src)), h('td', { class: 'st-path' }, r.explicit ? inp('path', '/path/to/checkout', 'mono small') : h('span', { class: 'mono small', title: r.path }, r.path)), h('td', { class: 'st-pgl' }, inp('gitlab', 'from origin', 'mono'), inp('issues', 'issues: same project', 'mono small')), obsCell, h('td', {}, r.explicit ? h('button', { class: 'icon st-prm', title: 'remove the registry entry and observability mapping on Save; files stay on disk', 'aria-label': 'remove the project', onclick: () => {
                         projectRemoveError = '';
                         if (r.orig_key)
                             edit(i, { removed: true });
@@ -1016,13 +1023,13 @@ export function createSettings(deps) {
         q.addEventListener('input', () => { projSearch = q.value; fill(); });
         sel.addEventListener('change', () => { writeStore('piper.settings.pfilter', sel.value); fill(); });
         const add = h('button', { class: 'mini', onclick: () => {
-                setVal(sid, f.key, [{ key: '', path: '', gitlab: [], profile: '', title: '', obs: '', explicit: true, source: 'projects.json' }, ...rows()]);
+                setVal(sid, f.key, [{ key: '', path: '', gitlab: [], issues: [], profile: '', title: '', obs: '', explicit: true, source: 'projects.json' }, ...rows()]);
                 q.value = projSearch = '';
                 sel.value = 'all';
                 fill();
                 body.querySelector('input')?.focus();
             } }, fi('plus'), 'Add a project by hand');
-        const box = h('div', { class: 'st-projects' }, h('div', { class: 'row left st-ptools' }, q, sel, count, h('span', { class: 'grow' }), add), h('div', { class: 'st-pwrap' }, h('table', { class: 'st-ptable' }, h('thead', {}, h('tr', {}, ...['project', 'path', 'GitLab', 'observability (morning check)', ''].map((x) => h('th', {}, x)))), body)));
+        const box = h('div', { class: 'st-projects' }, h('div', { class: 'row left st-ptools' }, q, sel, count, h('span', { class: 'grow' }), add), h('div', { class: 'st-pwrap' }, h('table', { class: 'st-ptable' }, h('thead', {}, h('tr', {}, ...['project', 'path', 'GitLab · issues', 'observability (morning check)', ''].map((x) => h('th', {}, x)))), body)));
         fill();
         return box;
     }

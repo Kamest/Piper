@@ -1044,14 +1044,14 @@ def _projects_rows(data: dict) -> list[dict]:
     for key, p in entries.items():
         if isinstance(p, dict):
             rows.append({"key": key, "path": str(p.get("path") or ""), "gitlab": list(p.get("gitlab") or []),
-                         "profile": p.get("profile") or "", "title": p.get("title") or "",
+                         "issues": list(p.get("issues") or []), "profile": p.get("profile") or "", "title": p.get("title") or "",
                          "obs": str(top.get(key) or p.get("obs") or ""), "explicit": True, "source": "projects.json",
                          "orig_key": key})   # a renamed row keeps its entry's other keys and its obs mapping
     known = {r["key"] for r in rows}
     found = [p for p in projects_mod.load(os.environ.get("PROJECT_PATH", "")).values()
              if p["source"] != "projects.json" and p["key"] not in known]
     for p in sorted(found, key=lambda p: p["key"]):
-        rows.append({"key": p["key"], "path": p["path"], "gitlab": [], "profile": "", "title": "",
+        rows.append({"key": p["key"], "path": p["path"], "gitlab": [], "issues": [], "profile": "", "title": "",
                      "obs": str(top.get(p["key"]) or ""), "explicit": False, "source": p["source"]})
     return rows
 
@@ -1259,6 +1259,11 @@ def _validate_projects(rows) -> list[dict]:
             gls = [x for x in re.split(r"[,\s]+", gls) if x]
         if not isinstance(gls, list) or not all(isinstance(g, str) and GL_PATH_RX.match(g) for g in gls):
             raise ValueError("%s: GitLab project in the form group/project" % key)
+        issues = r.get("issues") or []
+        if isinstance(issues, str):
+            issues = [x for x in re.split(r"[,\s]+", issues) if x]
+        if not isinstance(issues, list) or not all(isinstance(g, str) and GL_PATH_RX.match(g) for g in issues):
+            raise ValueError("%s: issue project in the form group/project" % key)
         profile = str(r.get("profile") or "").strip()
         if profile and not re.match(r"^[A-Za-z0-9_.-]{1,64}$", profile):
             raise ValueError("%s: invalid profile" % key)
@@ -1268,7 +1273,7 @@ def _validate_projects(rows) -> list[dict]:
             raise ValueError("%s: the project name in observability (letters, digits, _ . : / - space)" % key)
         explicit = bool(r.get("explicit"))
         source = str(r.get("source") or ("projects.json" if explicit else ""))[:20]
-        row = {"key": key, "path": path, "gitlab": gls, "profile": profile, "title": title, "obs": obs,
+        row = {"key": key, "path": path, "gitlab": gls, "issues": issues, "profile": profile, "title": title, "obs": obs,
                "explicit": explicit, "source": source}
         if r.get("removed"):
             if r.get("removed") is not True or not explicit or (orig or key, path) not in unchanged:
@@ -1453,11 +1458,11 @@ def _write_projects(data: dict, rows: list[dict]) -> None:
             excluded.discard(os.path.realpath(os.path.expanduser(r["path"])))
         if was != r["key"]:   # renamed: the old key's mapping goes with it
             top.pop(was, None)
-        if r["explicit"] or r["gitlab"] or r["profile"] or r["title"]:
+        if r["explicit"] or r["gitlab"] or r.get("issues") or r["profile"] or r["title"]:
             e = dict(old.get(was) or {}) if isinstance(old.get(was), dict) else {}
             e["path"] = r["path"]
-            for k in ("gitlab", "profile", "title"):
-                if r[k]:
+            for k in ("gitlab", "issues", "profile", "title"):
+                if r.get(k):
                     e[k] = r[k]
                 else:
                     e.pop(k, None)
