@@ -145,7 +145,7 @@ jobs:
           if-no-files-found: error
       - name: Sign Windows app and download signed directory
         if: env.SIGNPATH_ENABLED == 'true'
-        uses: signpath/github-action-submit-signing-request@v3.0
+        uses: signpath/github-action-submit-signing-request@v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -174,7 +174,7 @@ jobs:
           if-no-files-found: error
       - name: Sign Windows installer and download it
         if: env.SIGNPATH_ENABLED == 'true'
-        uses: signpath/github-action-submit-signing-request@v3.0
+        uses: signpath/github-action-submit-signing-request@v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
