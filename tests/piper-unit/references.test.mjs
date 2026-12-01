@@ -139,6 +139,7 @@ test('a bare #N opens the project the same output already named with that number
   const session = {gitlab:['acme/portal'],issue:null};
   const issue = {kind:'gitlab',resource:'issues',id:'2456'};
   assert.deepEqual(referenceProjects(issue, session, mentioned), ['acme/ui-kit']);
+  assert.deepEqual(referenceProjects(issue, session, mentionedProjects(text, 'https://gitlab.example.com/')), ['acme/ui-kit']);
   assert.deepEqual(referenceProjects({...issue,id:'77'}, session, mentioned), ['acme/portal'], 'an MR with the number is no issue');
   assert.deepEqual(referenceProjects({...issue,resource:'merge_requests',id:'77'}, session, mentioned), ['acme/lib']);
   assert.deepEqual(referenceProjects({...issue,project:'acme/portal'}, session, mentioned), ['acme/portal'], 'an explicit project wins');

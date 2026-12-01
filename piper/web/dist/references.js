@@ -22,8 +22,15 @@ export function referenceProjects(ref, session, mentioned = []) {
     const code = all.filter(g => !issues.includes(g));
     return code.length ? code : all;
 }
-/** GitLab issues / MRs / pipelines the text names with their project: URLs on `host` and `group/project#N`. */
-export function mentionedProjects(text, host) {
+function gitlabBaseUrl(server) {
+    const base = new URL(server.includes('://') ? server : `https://${server}`);
+    if (!/^https?:$/.test(base.protocol) || base.username || base.password)
+        throw new Error('Invalid GitLab reference');
+    return base;
+}
+/** GitLab issues / MRs / pipelines the text names with their project: URLs on the server and `group/project#N`. */
+export function mentionedProjects(text, server) {
+    const host = gitlabBaseUrl(server).host;
     const out = [], seen = new Set();
     const add = (m) => { const k = `${m.project} ${m.resource} ${m.id}`; if (!seen.has(k)) {
         seen.add(k);
@@ -332,8 +339,8 @@ export function fileMatches(files, path) {
     return files.filter(f => f.normalize('NFC') === n || f.normalize('NFC').endsWith('/' + n));
 }
 export function gitlabUrl(host, project, resource, id) {
-    const base = new URL(host.includes('://') ? host : `https://${host}`);
-    if (!/^https?:$/.test(base.protocol) || base.username || base.password || !/^\d+$/.test(id) || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(project))
+    const base = gitlabBaseUrl(host);
+    if (!/^\d+$/.test(id) || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(project))
         throw new Error('Invalid GitLab reference');
     return `${base.origin}/${project.split('/').map(encodeURIComponent).join('/')}/-/${resource}/${id}`;
 }

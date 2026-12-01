@@ -35,8 +35,15 @@ export function referenceProjects(ref: Extract<Reference, { kind: 'gitlab' }>, s
 
 export interface Mention { project: string; resource: Extract<Reference, { kind: 'gitlab' }>['resource']; id: string }
 
-/** GitLab issues / MRs / pipelines the text names with their project: URLs on `host` and `group/project#N`. */
-export function mentionedProjects(text: string, host: string): Mention[] {
+function gitlabBaseUrl(server: string): URL {
+  const base = new URL(server.includes('://') ? server : `https://${server}`);
+  if (!/^https?:$/.test(base.protocol) || base.username || base.password) throw new Error('Invalid GitLab reference');
+  return base;
+}
+
+/** GitLab issues / MRs / pipelines the text names with their project: URLs on the server and `group/project#N`. */
+export function mentionedProjects(text: string, server: string): Mention[] {
+  const host = gitlabBaseUrl(server).host;
   const out: Mention[] = [], seen = new Set<string>();
   const add = (m: Mention) => { const k = `${m.project} ${m.resource} ${m.id}`; if (!seen.has(k)) { seen.add(k); out.push(m); } };
   for (const hit of terminalReferences(text)) {
@@ -303,8 +310,8 @@ export function fileMatches(files: string[], path: string): string[] {
 }
 
 export function gitlabUrl(host: string, project: string, resource: 'issues' | 'merge_requests' | 'pipelines', id: string): string {
-  const base = new URL(host.includes('://') ? host : `https://${host}`);
-  if (!/^https?:$/.test(base.protocol) || base.username || base.password || !/^\d+$/.test(id) || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(project)) throw new Error('Invalid GitLab reference');
+  const base = gitlabBaseUrl(host);
+  if (!/^\d+$/.test(id) || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(project)) throw new Error('Invalid GitLab reference');
   return `${base.origin}/${project.split('/').map(encodeURIComponent).join('/')}/-/${resource}/${id}`;
 }
 

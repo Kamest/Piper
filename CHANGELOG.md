@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- Terminal links such as `#2456` now pick up the GitLab project named earlier in the session when the server is
+  configured as a hostname, as it is by default. Hostnames and full server URLs use the same parsing for
+  reference lookup and navigation. Verified by `references.test.mjs`.
+
 ## 0.1.52 (2026-12-01)
 
 - A bare `#N` / `issue N` / `!N` in the terminal opens the project that the session's own output or task already

@@ -2286,7 +2286,7 @@ async function openReference(v, ref, full = false) {
         let mentioned = [];
         if (!ref.project && state.gitlab_host) {
             try {
-                mentioned = mentionedProjects(`${v.task ?? ''}\n${terms.get(v.id)?.text() ?? ''}`, new URL(state.gitlab_host).host);
+                mentioned = mentionedProjects(`${v.task ?? ''}\n${terms.get(v.id)?.text() ?? ''}`, state.gitlab_host);
             }
             catch { /* no buffer */ }
         }

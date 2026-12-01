@@ -1975,7 +1975,7 @@ async function openReference(v: Session, ref: Reference, full = false): Promise<
   if (ref.kind === 'gitlab') {
     let mentioned: Mention[] = [];
     if (!ref.project && state.gitlab_host) {
-      try { mentioned = mentionedProjects(`${v.task ?? ''}\n${terms.get(v.id)?.text() ?? ''}`, new URL(state.gitlab_host).host); } catch { /* no buffer */ }
+      try { mentioned = mentionedProjects(`${v.task ?? ''}\n${terms.get(v.id)?.text() ?? ''}`, state.gitlab_host); } catch { /* no buffer */ }
     }
     const projects = referenceProjects(ref, v, mentioned);
     if (!projects.length || !state.gitlab_host) { toast('No GitLab project is configured for this session'); return; }
