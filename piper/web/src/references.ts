@@ -17,17 +17,39 @@ const EXT = /\.(?:[cm]?[jt]sx?|java|kt|kts|py|go|rs|rb|php|c|h|cpp|hpp|cs|swift|
  *  merge requests / pipelines to its own repositories. */
 export function referenceProjects(ref: Extract<Reference, { kind: 'gitlab' }>, session: {
   gitlab?: string[]; gitlab_extra?: string[]; issue_projects?: string[]; issue?: { gl: string; iid: number; type: string } | null;
-}): string[] {
+}, mentioned: Mention[] = []): string[] {
   if (ref.project) return [ref.project];
   const issue = session.issue;
   if (issue && !issue.gl.startsWith('gh:') && String(issue.iid) === ref.id
     && (issue.type === 'mr' ? 'merge_requests' : 'issues') === ref.resource) return [issue.gl];
+  // "#2456" after the output named acme/ui-kit/-/work_items/2456: the bare number means that project
+  const named = [...new Set(mentioned.filter(m => m.resource === ref.resource && m.id === ref.id).map(m => m.project))];
+  if (named.length) return named;
   const all = [...new Set([...(session.gitlab ?? []), ...(session.gitlab_extra ?? [])])];
   const issues = (session.issue_projects ?? []).filter(g => all.includes(g));
   if (!issues.length) return all;
   if (ref.resource === 'issues') return issues;
   const code = all.filter(g => !issues.includes(g));
   return code.length ? code : all;
+}
+
+export interface Mention { project: string; resource: Extract<Reference, { kind: 'gitlab' }>['resource']; id: string }
+
+/** GitLab issues / MRs / pipelines the text names with their project: URLs on `host` and `group/project#N`. */
+export function mentionedProjects(text: string, host: string): Mention[] {
+  const out: Mention[] = [], seen = new Set<string>();
+  const add = (m: Mention) => { const k = `${m.project} ${m.resource} ${m.id}`; if (!seen.has(k)) { seen.add(k); out.push(m); } };
+  for (const hit of terminalReferences(text)) {
+    if (hit.ref.kind === 'gitlab' && hit.ref.project) add({ project: hit.ref.project, resource: hit.ref.resource, id: hit.ref.id });
+    if (hit.ref.kind !== 'url') continue;
+    try {
+      const url = new URL(hit.ref.url);
+      const m = /^\/(.+?)\/-\/(issues|work_items|merge_requests|pipelines)\/(\d+)(?:\/|$)/.exec(url.pathname);
+      if (url.host !== host || !m) continue;
+      add({ project: decodeURIComponent(m[1]!), resource: m[2] === 'work_items' ? 'issues' : m[2] as Mention['resource'], id: m[3]! });
+    } catch { /* not a URL */ }
+  }
+  return out;
 }
 
 /** TUI word wrapping emits real line breaks after '-' and '/', unlike xterm's soft wraps.

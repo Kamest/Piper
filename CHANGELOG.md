@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- A bare `#N` / `issue N` / `!N` in the terminal opens the project that the session's own output or task already
+  named with that number (a GitLab URL on the configured host, also `/-/work_items/`, or `group/project#N`) instead
+  of the session's repository, so "issue #2456" after a link to another project's work item 2456 opens that one.
+  An explicit project and the linked issue still win; two named projects offer a choice. Verified: references
+  unit test, and the real output of an affected session resolves `#2456` to the other project.
 - A project can keep its issues in another GitLab project: Settings › Projects has an issue project per row
   (projects.json `issues`). Its sessions get that project in their GitLab scope (`Session.issue_projects`); an
   issue URL of it or a bare `#N` in a prompt becomes the session's issue (header chip, timesheet), a Start work

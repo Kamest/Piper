@@ -69,7 +69,7 @@ import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, 
 import { NavHistory, type Place } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
-import { fileMatches, fileUrlReference, gitlabUrl, piperTarget, piperUrl, projectFileTargets, referenceProjects, relativeFile, type Reference, type TerminalLinkTarget } from './references.js';
+import { fileMatches, fileUrlReference, gitlabUrl, mentionedProjects, piperTarget, piperUrl, projectFileTargets, referenceProjects, relativeFile, type Mention, type Reference, type TerminalLinkTarget } from './references.js';
 import type { InitialImage, Agent, BoardCard, GitBranches, HostTerm, Issue, IssueRow, Module, Pending, Project, Session, SessionIssue, SessionStartResult, SessionUnlock, StartOpts, State } from './types.js';
 
 const POLL_MS = 1500;
@@ -1973,7 +1973,11 @@ async function openReference(v: Session, ref: Reference, full = false): Promise<
     return;
   }
   if (ref.kind === 'gitlab') {
-    const projects = referenceProjects(ref, v);
+    let mentioned: Mention[] = [];
+    if (!ref.project && state.gitlab_host) {
+      try { mentioned = mentionedProjects(`${v.task ?? ''}\n${terms.get(v.id)?.text() ?? ''}`, new URL(state.gitlab_host).host); } catch { /* no buffer */ }
+    }
+    const projects = referenceProjects(ref, v, mentioned);
     if (!projects.length || !state.gitlab_host) { toast('No GitLab project is configured for this session'); return; }
     const go = (project: string) => openUrl(gitlabUrl(state.gitlab_host!, project, ref.resource, ref.id), toast, sessionUrl);
     if (projects.length === 1) go(projects[0]!);

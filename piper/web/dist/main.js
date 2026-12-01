@@ -67,7 +67,7 @@ import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, 
 import { NavHistory } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
-import { fileMatches, fileUrlReference, gitlabUrl, piperTarget, piperUrl, projectFileTargets, referenceProjects, relativeFile } from './references.js';
+import { fileMatches, fileUrlReference, gitlabUrl, mentionedProjects, piperTarget, piperUrl, projectFileTargets, referenceProjects, relativeFile } from './references.js';
 const POLL_MS = 1500;
 const BOARD_MS = 5000;
 const LIVE = new Set(['ready', 'working', 'waiting', 'attention', 'trust', 'starting', 'attesting']);
@@ -2283,7 +2283,14 @@ async function openReference(v, ref, full = false) {
         return;
     }
     if (ref.kind === 'gitlab') {
-        const projects = referenceProjects(ref, v);
+        let mentioned = [];
+        if (!ref.project && state.gitlab_host) {
+            try {
+                mentioned = mentionedProjects(`${v.task ?? ''}\n${terms.get(v.id)?.text() ?? ''}`, new URL(state.gitlab_host).host);
+            }
+            catch { /* no buffer */ }
+        }
+        const projects = referenceProjects(ref, v, mentioned);
         if (!projects.length || !state.gitlab_host) {
             toast('No GitLab project is configured for this session');
             return;

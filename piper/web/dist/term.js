@@ -447,6 +447,8 @@ export class TermView {
     }
     /** text selected in the terminal (the phone's edge swipe leaves a selection drag alone) */
     hasSelection() { return this.term.hasSelection(); }
+    /** The scrollback as text (bounded), e.g. to see which project an earlier line named. */
+    text() { return terminalBufferText(this.term.buffer.active).text; }
     focus() {
         // Navigation is for reading on phones; tapping xterm itself still opens the keyboard.
         if (!window.matchMedia?.('(pointer: coarse)').matches)

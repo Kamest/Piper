@@ -1,7 +1,7 @@
 import './_sandbox.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { references, terminalReferences, referenceProjects, piperUrl, piperTarget, relativeFile, fileMatches, gitlabUrl, fileUrlReference } from '../../piper/web/dist/references.js';
+import { references, terminalReferences, referenceProjects, mentionedProjects, piperUrl, piperTarget, relativeFile, fileMatches, gitlabUrl, fileUrlReference } from '../../piper/web/dist/references.js';
 
 import { projectFileTargets } from '../../piper/web/dist/references.js';
 
@@ -126,6 +126,27 @@ test('a project that keeps its issues elsewhere opens issues there and merge req
   assert.deepEqual(referenceProjects({...ref,resource:'pipelines'}, session), ['acme/portal']);
   assert.deepEqual(referenceProjects({...ref,project:'acme/portal'}, session), ['acme/portal']);
   assert.deepEqual(referenceProjects(ref, {...session,issue_projects:['other/unscoped']}), ['acme/portal','acme/tracker']);
+});
+
+test('a bare #N opens the project the same output already named with that number', () => {
+  const text = 'Reported in <https://gitlab.example.com/acme/ui-\n  kit/-/work_items/2456> and acme/lib!77.\nIssue #2456 is the same bug; see acme/other#9 and https://github.com/acme/x/issues/31.';
+  const mentioned = mentionedProjects(text, 'gitlab.example.com');
+  assert.deepEqual(mentioned, [
+    {project:'acme/ui-kit',resource:'issues',id:'2456'},
+    {project:'acme/lib',resource:'merge_requests',id:'77'},
+    {project:'acme/other',resource:'issues',id:'9'},
+  ]);
+  const session = {gitlab:['acme/portal'],issue:null};
+  const issue = {kind:'gitlab',resource:'issues',id:'2456'};
+  assert.deepEqual(referenceProjects(issue, session, mentioned), ['acme/ui-kit']);
+  assert.deepEqual(referenceProjects({...issue,id:'77'}, session, mentioned), ['acme/portal'], 'an MR with the number is no issue');
+  assert.deepEqual(referenceProjects({...issue,resource:'merge_requests',id:'77'}, session, mentioned), ['acme/lib']);
+  assert.deepEqual(referenceProjects({...issue,project:'acme/portal'}, session, mentioned), ['acme/portal'], 'an explicit project wins');
+  const linked = {...session,issue:{gl:'acme/portal',iid:2456,type:'issue'}};
+  assert.deepEqual(referenceProjects(issue, linked, mentioned), ['acme/portal'], 'the linked issue wins');
+  const both = mentionedProjects(text + '\nalso https://gitlab.example.com/acme/portal/-/issues/2456', 'gitlab.example.com');
+  assert.deepEqual(referenceProjects(issue, session, both), ['acme/ui-kit','acme/portal'], 'two named projects: a choice');
+  assert.deepEqual(mentionedProjects('https://elsewhere.example.org/acme/ui-kit/-/issues/2456', 'gitlab.example.com'), [], 'another host');
 });
 
 const refs = text => references(text).map(x => x.ref);
