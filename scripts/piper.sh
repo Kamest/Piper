@@ -151,9 +151,21 @@ service_installed() { svc_installed "$LABEL"; }
 
 wait_up() {
   i=0
-  while [ "$i" -lt 30 ]; do up && return 0; sleep 1; i=$((i + 1)); done
-  echo "piperd did not come up on $BASE - see $HOME_DIR/piperd.log" >&2
+  while [ "$i" -lt "${PIPER_UP_SECONDS:-30}" ]; do up && return 0; sleep 1; i=$((i + 1)); done
+  not_up
   return 1
+}
+
+not_up() {   # why piperd does not answer: a live process is still starting or busy, not "did not come up"
+  _p=""
+  if service_installed; then _p=$(svc_pid "$LABEL") || _p=""; fi
+  [ -n "$_p" ] || _p=$(pid_of "$PIDF") || _p=""
+  if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then
+    echo "piperd (pid $_p) is running but does not answer on $BASE yet - still starting or busy; see $HOME_DIR/piperd.log" >&2
+    echo "  (kill -USR1 $_p writes the stack of each of its threads there)" >&2
+  else
+    echo "piperd did not come up on $BASE - see $HOME_DIR/piperd.log" >&2
+  fi
 }
 
 # 9.171: the desktop app (a short launchd PATH) may be what replaces an old service: without `hole` on this
@@ -330,13 +342,7 @@ ensure() {
   python3 "$PIPER/codebuild.py" validate || return 1
   nohup python3 "$PIPER/piperd.py" >> "$HOME_DIR/piperd.log" 2>&1 &
   echo $! > "$PIDF"
-  i=0
-  while [ "$i" -lt 20 ]; do
-    up && { echo "piperd started (pid $(cat "$PIDF"), log $HOME_DIR/piperd.log)" >&2; return 0; }
-    sleep 1; i=$((i + 1))
-  done
-  echo "piperd did not come up on $BASE - see $HOME_DIR/piperd.log" >&2
-  return 1
+  wait_up && echo "piperd started (pid $(cat "$PIDF"), log $HOME_DIR/piperd.log)" >&2
 }
 
 stop() {

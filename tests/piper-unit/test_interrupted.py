@@ -16,12 +16,14 @@ class FakePty:
 
     def __init__(self, alive=()):
         self.alive = list(alive)
+        self.exited = {}   # id -> rc: ptyhost kept running, the process ended while piperd was away
         self.calls = []
 
     def call(self, op, **kw):
         self.calls.append((op, kw))
         if op == "list":
-            return {"sessions": [{"id": i, "alive": True, "pid": 1} for i in self.alive]}
+            return {"sessions": [{"id": i, "alive": True, "pid": 1} for i in self.alive] +
+                                [{"id": i, "alive": False, "pid": 1, "rc": rc} for i, rc in self.exited.items()]}
         return {"ok": True}
 
     def close(self):
@@ -79,6 +81,29 @@ class InterruptedTest(unittest.TestCase):
         self.connect("boot-A")
         self.assertEqual((lost.interrupted["cause"], lost.detail), ("ptyhost", "lost (ptyhost restarted)"))
         self.assertEqual(start.interrupted["cause"], "piperd")
+
+    def test_a_process_that_ended_while_piperd_was_away_is_an_exit_not_a_lost_session(self):
+        # ptyhost still knows it with its exit code: it ran on (no restart), the process itself ended
+        # (killed by hand, crashed). Saying "lost (ptyhost restarted)" and offering a restore was wrong.
+        self.connect("boot-A")
+        killed = self.add("x1", "starting", pid=11)
+        crashed = self.add("x2", "working", pid=12)
+        self.pty.exited = {"x1": -2, "x2": 1}
+        self.connect("boot-A")
+        self.assertEqual((killed.state, killed.rc, killed.detail, killed.interrupted), ("exited", 130, "", None))
+        self.assertEqual((crashed.state, crashed.rc, crashed.interrupted), ("exited", 1, None))
+        self.assertIn("ended unexpectedly (code 1)", crashed.detail)
+        self.assertNotIn("ptyhost", crashed.detail)
+
+    def test_a_failing_exit_handler_does_not_stop_the_reconnect(self):
+        self.connect("boot-A")
+        bad = self.add("y1", "working", pid=11)
+        later = self.add("y2", "working", pid=12)
+        self.pty.exited = {"y1": 1}
+        with mock.patch.object(self.m, "_reap_ended", side_effect=RuntimeError("boom")):
+            self.connect("boot-A")
+        self.assertEqual((bad.state, bad.rc), ("exited", 1))
+        self.assertEqual(later.interrupted["cause"], "ptyhost", "the loop went on to the next session")
 
     def test_an_unknown_or_first_boot_is_never_called_a_restart(self):
         s = self.add("u1", "working", pid=11)

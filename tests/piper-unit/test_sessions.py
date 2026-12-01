@@ -8717,6 +8717,44 @@ class SessionsTest(unittest.TestCase):
             self.assertEqual(found[-1].group(0), last, txt)
         self.assertEqual(list(sessions.HOLE_QUESTION.finditer("no question here\n[INFO] Ready? [done]\n")), [])
 
+    def test_hole_question_scan_with_a_question_mark_in_the_redrawn_line(self):
+        # a URL query string puts "?" on the long line: the backtracking case of the old pattern
+        line = "Step [3/9] RUN curl -fsSL https://example.com/get?arch=amd64&v=1 | sh  12.3MB/40MB\r"
+        text = sessions.strip_ansi("x\n" + line * 900)[-65536:]
+        t0 = time.perf_counter()
+        self.assertEqual(list(sessions.HOLE_QUESTION.finditer(text)), [])
+        self.assertLess(time.perf_counter() - t0, 0.05)
+
+    def test_start_text_keeps_redrawn_lines_apart(self):
+        self.assertEqual(sessions.start_text("a\r\nb\r10%\r99%\x1b[K\rTrust this project? [y/N] "),
+                         "a\nb\n10%\n99%\nTrust this project? [y/N] ")
+        self.assertEqual(sessions.strip_ansi("10%\r99%"), "10%99%", "the other screens keep their flattening")
+
+    def test_incremental_question_scan_matches_a_full_scan(self):
+        # random chunking, the 64 KB trim and resets: the cached scan always equals a scan of all of s.text
+        import random
+        rnd = random.Random(7)
+        pieces = ["Building agent image [2/9] RUN apt-get update?x=1 ", "\r", "\n", "Continue? (y/N) ",
+                  "Rebuild cleanly now (1 GB)? [Y/n] ", "Trust this project? [y/N] ", "[INFO] Ready? [done]",
+                  "progress 40%", "A? [y/", "n] ", "Launching sandbox for: /x\n"]
+        def full(text):
+            last = None
+            for m in sessions.HOLE_QUESTION.finditer(text):
+                if sessions.TRUST_PROMPT not in m.group(0):
+                    last = (m.start(), m.end(), m.group(0))
+            return last
+        for limit in (65536, 300):
+            s = sessions.Session(project="scan", state="starting")
+            for i in range(3000):
+                if i % 997 == 0:
+                    s.text = ""   # a reset (respawn, reconnect replay)
+                chunk = "".join(rnd.choice(pieces) for _ in range(rnd.randint(1, 8)))
+                before = s.text
+                joined = before + sessions.start_text(chunk)
+                s.text = joined[-limit:]
+                got = sessions._last_question(s, before, len(joined) - len(s.text))
+                self.assertEqual(got, full(s.text), (limit, i))
+
     @NEEDS_PTY
     def test_full_start_with_fake_hole_and_docker(self):
         root = _env.make_project("e2e", {"src/a.txt": "a", ".hole/settings.json": "{}"})

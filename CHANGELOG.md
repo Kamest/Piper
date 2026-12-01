@@ -6,6 +6,18 @@ running sessions survive it.
 
 ## Unreleased
 
+- Follow-ups to the 0.1.50 hang. hole's start output keeps its line structure: a carriage return starts a new line
+  (as on the screen) instead of being dropped, so a redrawn progress line no longer grows into one 64 KB line, and a
+  question drawn after a progress line is quoted without it. The question scan of a starting session reads only the
+  lines its previous scan had not seen complete (the 64 KB trim and resets included). A session whose process ended
+  while piperd was away (killed by hand, crashed) while ptyhost kept running is a normal exit with its exit code -
+  before it said "lost (ptyhost restarted)" and was offered for restore. `piper restart` / `piper ensure` name a
+  piperd that runs but does not answer yet ("piperd (pid N) is running but does not answer ... still starting or
+  busy", with the `kill -USR1` hint) instead of "did not come up"; the start without a login service now waits 30 s
+  like the service (`PIPER_UP_SECONDS`). Verified: a randomized comparison of the incremental and the full scan,
+  the chunked/replay question tests, exit-while-away, both `not_up` branches with fake launchd/systemd; the
+  companion extension's suite against this checkout.
+
 ## 0.1.50 (2026-12-01)
 
 - piperd no longer stops responding while a hole session builds its agent image. The start-phase question

@@ -367,6 +367,39 @@ def strip_ansi(s: str) -> str:
     return _ANSI.sub("", s).replace("\r", "")
 
 
+def start_text(s: str) -> str:
+    """hole's start output as lines: a carriage return starts a line again, as on the screen. strip_ansi's
+    dropped "\r" glued every redraw of a progress line into one line of up to 64 KB (0.1.49 hang)."""
+    return _ANSI.sub("", s).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _last_question(s, before: str, cut: int) -> tuple | None:
+    """The last hole question (start, end, text) in s.text, the trust prompt excluded. s.text is `before` plus a
+    chunk, minus `cut` characters trimmed from the front. Lines the previous scan saw complete are not scanned
+    again; when that scan described another string (a reset, a replay, an append elsewhere) all of s.text is.
+    The unfinished last line is scanned again: what it adds can extend its question or end it (a trust prompt)."""
+    start, last = 0, None
+    if s.qscan and s.qscan[0] is before:
+        _, start, last = s.qscan   # last: the last question on the complete lines before start
+        start -= cut
+        if last:
+            last = (last[0] - cut, last[1] - cut, last[2])
+        if start < 0 or last and last[0] < 0:   # the trim reached the line scanned again or the question
+            start, last = 0, None
+        elif cut and not last:   # the trimmed first line is another string now: it can match (or a cut trust prompt)
+            first = HOLE_QUESTION.match(s.text, 0, s.text.find("\n") + 1 or len(s.text))
+            if first and TRUST_PROMPT not in first.group(0):
+                last = (first.start(), first.end(), first.group(0))
+    done, line = last, s.text.rfind("\n") + 1
+    for m in HOLE_QUESTION.finditer(s.text, start):
+        if TRUST_PROMPT not in m.group(0):
+            last = (m.start(), m.end(), m.group(0))
+            if m.start() < line:
+                done = last
+    s.qscan = (s.text, line, done)
+    return last
+
+
 def _worktree_glob(rel: str) -> str:
     """An exclude for a file in a Claude Code agent worktree (.claude/worktrees/agent-<hash>,
     a full checkout, a new one per agent run) names every worktree: the exact path would be
@@ -763,6 +796,7 @@ class Session:
         self.snap_lock = threading.Lock()
         self.text = ""            # stripped startup output, until attestation
         self.trust_seen = False
+        self.qscan = None         # _last_question: (the text it describes, rescan from, last question) - never saved
         self.dialog_done = False  # _screen: the keys that answered a startup dialog were cleared
         self.git_note = ""        # _preflight: why git cannot write in this sandbox (told the agent)
         self.settings = kw.get("settings") or {}
@@ -1054,6 +1088,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     self._reattest(s)
                 elif s.state in ("stopping",) or s.detail == "ptyhost connection lost":
                     s.detail = ""
+                    s.save()
+            elif s.state in ACTIVE and info and info.get("rc") is not None:
+                # ptyhost ran on and kept its exit code: the process ended while piperd was away (killed by
+                # hand, crashed) - its normal exit, not a session a restart lost
+                notes.drop_access(self, s)   # as below: the process is gone (_on_exit saves)
+                try:
+                    self._on_exit(s, info["rc"])
+                except Exception as e:  # noqa: BLE001 - one session's exit never stops the reconnect of the rest
+                    audit({"event": "exit-on-connect-failed", "session": s.id, "error": str(e)[:300]})
+                    s.state, s.rc = "exited", info["rc"]
                     s.save()
             elif s.state in ACTIVE:
                 was = s.state
@@ -2697,7 +2741,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return
         if s.state not in ("starting", "trust", "spawning"):
             return
-        s.text = (s.text + strip_ansi(base64.b64decode(ev["data"]).decode("utf-8", "replace")))[-65536:]
+        before = s.text
+        joined = before + start_text(base64.b64decode(ev["data"]).decode("utf-8", "replace"))
+        s.text = joined[-65536:]
         at = s.text.rfind(TRUST_PROMPT)
         answered = at >= 0 and "Launching sandbox for:" in s.text[at:]   # a replay after a restart
         if at >= 0 and not s.trust_seen and not answered:
@@ -2711,17 +2757,14 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         # closes its input window; old phases must not immediately relock it. The same rule
         # handles chunked output and replay after a daemon reconnect. The trust prompt has its
         # own path above (one-shot, answered before "Launching sandbox for:").
-        question = None
-        for m in HOLE_QUESTION.finditer(s.text):
-            if TRUST_PROMPT not in m.group(0):
-                question = m
-        progress = s.text[question.end():] if question else s.text
+        question = _last_question(s, before, len(joined) - len(s.text))
+        progress = s.text[question[1]:] if question else s.text
         phase = ""
         for needle, name in PHASES:
             if needle.format(agent=s.agent) in progress:
                 phase = name
         if question and not phase:
-            text = question.group(0).strip()
+            text = question[2].strip()
             if UPDATE_PROMPT in text:
                 qphase, detail = "update", "hole asks whether to update agents - answer Y, n or s in the terminal"
             else:

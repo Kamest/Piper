@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import _env  # noqa: F401
@@ -251,6 +252,45 @@ exec sh "$PIPER_SRC/scripts/piper.sh" "$@"
         self.trust(path)   # an explicit trust clears the "no"
         self.assertFalse(json.loads(self.run_sh("extensions", "--json").stdout)[0]["declined"])
 
+
+    def test_a_started_piperd_that_does_not_answer_yet_is_named_not_called_down(self):
+        # 0.1.49 on Linux: the new piperd was alive but starved for minutes; "did not come up" sent people
+        # looking for a crash. A live process is named with its pid and how to dump its threads.
+        (self.core / "piper/codebuild.py").write_text("")
+        (self.core / "piper/piperd.py").write_text("import time\ntime.sleep(30)\n")
+        self.stub("curl", "exit 7")
+        result = self.run_sh("ensure", PIPER_UP_SECONDS="2", PIPER_NO_AUTO_RESTART="1")
+        pid = (Path(self.env["PIPER_HOME"]) / "piperd.pid").read_text().strip()
+        self.addCleanup(lambda: subprocess.run(["kill", pid], capture_output=True))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("piperd (pid %s) is running but does not answer" % pid, result.stderr)
+        self.assertIn("kill -USR1 %s" % pid, result.stderr)
+        self.assertNotIn("did not come up", result.stderr)
+        subprocess.run(["kill", pid], capture_output=True)
+        time.sleep(0.3)
+        (self.core / "piper/piperd.py").write_text("")   # exits at once: really down
+        result = self.run_sh("ensure", PIPER_UP_SECONDS="2", PIPER_NO_AUTO_RESTART="1")
+        self.assertIn("piperd did not come up", result.stderr)
+
+
+    def test_a_login_service_that_does_not_answer_yet_is_named_by_its_pid(self):
+        # the service branch: its pid comes from launchd / systemd (fakes), not from piperd.pid
+        (self.core / "piper/codebuild.py").write_text("")
+        self.stub("curl", "exit 7")
+        live = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        self.stub("launchctl", 'case $1 in print) echo "pid = %d" ;; esac; exit 0' % live.pid)
+        self.stub("systemctl", 'case "$*" in *show-environment*) exit 0 ;; *MainPID*) echo %d ;; esac; exit 0'
+                  % live.pid)
+        home = Path(self.env["HOME"])
+        for unit in (home / "Library/LaunchAgents/piperd.plist", Path(self.env["XDG_CONFIG_HOME"]) /
+                     "systemd/user/piperd.service"):
+            unit.parent.mkdir(parents=True, exist_ok=True)
+            unit.write_text("")
+        result = self.run_sh("ensure", PIPER_UP_SECONDS="1", PIPER_NO_AUTO_RESTART="1", SVC_WAIT_STEPS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("piperd (pid %d) is running but does not answer" % live.pid, result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

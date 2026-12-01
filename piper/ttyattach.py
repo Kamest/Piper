@@ -118,7 +118,7 @@ def ensure_piperd() -> None:
     print("piper: starting piperd…", file=sys.stderr)
     subprocess.run(["sh", PIPER_SH, "ensure"], stdout=sys.stderr, check=False)
     if not piperd_up():
-        raise Fail("piperd did not come up on %s - see %s/piperd.log" % (BASE, common.PIPER_HOME))
+        raise Fail("piperd does not answer on %s - see %s/piperd.log" % (BASE, common.PIPER_HOME))
 
 
 def ptyhost_check() -> None:
