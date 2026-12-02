@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.55 (2026-12-02)
+
 - The Database view lists a project's worktree stacks under the project instead of a group per worktree: the
   project lists each dev database once, and its Reach column picks the stack it comes from ("main :3307 ▾": the
   main checkout or a worktree whose own stack runs that database) for that row only. A database only a worktree
