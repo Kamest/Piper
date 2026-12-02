@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.54 (2026-12-02)
+
 - The Database view now lists a linked worktree that uses its own dev stack (for example a substack an agent set
   up with `piper_worktree_stack`) as its own group `<key>@<name>`, right after its project. Its dev connections
   were reachable only from the session's Database pane; the view and the session's Open ↗ could not find them.
