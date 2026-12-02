@@ -627,21 +627,30 @@ class TurnReviewTest(unittest.TestCase):
 
     def test_startup_upkeep_batches_long_history_and_preserves_available_snapshots(self):
         tree = self.m._snapshot(self.s)
+        # only this thread's Git calls: a background store gc or an earlier test's review warm-up still running
+        # would land in the count at random (CI 2026-12-02: 40 against the usual 13)
+        me, git_, calls = threading.get_ident(), gitops._git, []
+
+        def counted(*a, **k):
+            if threading.get_ident() == me:
+                calls.append(a)
+            return git_(*a, **k)
         self.s.turns = [{"n": n, "from": tree, "to": tree} for n in range(1, 61)]
         with mock.patch.object(self.m, "_sync_stack_scopes"), mock.patch.object(self.m, "_backfill_origins"), \
                 mock.patch.object(self.m, "_expire_snapshots"), \
-                mock.patch.object(gitops, "_git", wraps=gitops._git) as calls:
+                mock.patch.object(gitops, "_git", new=counted):
             self.m._startup_upkeep()
-        self.assertLess(calls.call_count, 40, "startup must not fork Git for each saved turn")
+        self.assertLess(len(calls), 40, "startup must not fork Git for each saved turn")
         refs = gitops.snapshot_refs(self.root, self.m._snap_objects(self.s), self.m._snap_gitdir(self.s))
         prefix = "refs/piper/turns/" + self.s.id + "/"
         self.assertEqual(len(refs), 120)
         self.assertEqual(refs[prefix + "60"], tree)
+        calls.clear()
         with mock.patch.object(self.m, "_sync_stack_scopes"), mock.patch.object(self.m, "_backfill_origins"), \
                 mock.patch.object(self.m, "_expire_snapshots"), \
-                mock.patch.object(gitops, "_git", wraps=gitops._git) as calls:
+                mock.patch.object(gitops, "_git", new=counted):
             self.m._startup_upkeep()
-        self.assertLess(calls.call_count, 20, "already pinned history needs only batch checks")
+        self.assertLess(len(calls), 20, "already pinned history needs only batch checks")
 
     def test_startup_upkeep_keeps_valid_trees_after_a_pruned_legacy_turn(self):
         tree = self.m._snapshot(self.s)
