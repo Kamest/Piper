@@ -16,25 +16,34 @@ test('database dashboards remain visible and searchable without SQL connections'
   assert.equal(databaseLinkMatches({ ...group, links: [] }, 'shop'), false);
 });
 
-test('worktree dev stacks fold under their project: one set of dev rows, picked by stack', async () => {
-  const { foldStacks, stackView, stackName } = await import('../../piper/web/dist/dbview.js');
+test('worktree dev stacks fold under their project: each dev database once, its stack picked on the row', async () => {
+  const { foldStacks, stackView, stackName, stackInstance } = await import('../../piper/web/dist/dbview.js');
   const conn = (project, name, cls = 'dev', reach = 'stack') => ({ project, name: `${project}/${name}`, class: cls, reach });
-  const shop = { project: 'acme/shop', title: 'Shop', root: '/p/shop',
-    connections: [conn('acme/shop', 'dev/shop_db'), conn('acme/shop', 'local', 'dev', 'direct'), conn('acme/shop', 'test', 'test', 'tunnel')] };
-  const wt = (name) => ({ project: `acme/shop@${name}`, title: `Shop @ ${name}`, root: `/p/shop/.claude/worktrees/${name}`,
-    connections: [conn(`acme/shop@${name}`, 'dev/shop_db')], links: [{ label: 'Lab', url: `https://db.example.com/${name}` }] });
+  const shop = { project: 'acme/shop', title: 'Shop', root: '/p/shop', links: [{ label: 'Lab', url: 'https://db.example.com/main' }],
+    connections: [conn('acme/shop', 'dev/shop_db'), conn('acme/shop', 'dev/cache'), conn('acme/shop', 'local', 'dev', 'direct'), conn('acme/shop', 'test', 'test', 'tunnel')] };
+  const wt = (name, ...extra) => ({ project: `acme/shop@${name}`, title: `Shop @ ${name}`, root: `/p/shop/.claude/worktrees/${name}`,
+    connections: ['dev/shop_db', ...extra].map((n) => conn(`acme/shop@${name}`, n)), links: [{ label: 'Lab', url: `https://db.example.com/${name}` }] });
   const lone = { project: 'acme/blog@fix', title: 'Blog @ fix', root: '/p/blog/.claude/worktrees/fix', connections: [conn('acme/blog@fix', 'dev/blog')] };
-  const folded = foldStacks([shop, wt('51-pay'), wt('110-maria'), lone]);
+  const folded = foldStacks([shop, wt('51-pay', 'dev/legacy'), wt('110-maria'), lone]);
   assert.deepEqual(folded.map((f) => [f.base.project, f.stacks.map((s) => stackName(s.project))]),
     [['acme/shop', ['51-pay', '110-maria']], ['acme/blog', ['fix']]], 'one entry per project, its worktrees as stacks');
   assert.equal(folded[1].base.title, 'Blog', 'a project without own connections still heads its worktrees');
-  // the project's own stack: its rows unchanged
-  assert.deepEqual(stackView(folded[0], '').connections.map((c) => c.name), shop.connections.map((c) => c.name));
-  // a worktree's stack replaces only the discovered dev rows; a manual dev and test/prod stay
-  const picked = stackView(folded[0], 'acme/shop@110-maria');
-  assert.deepEqual(picked.connections.map((c) => c.name), ['acme/shop@110-maria/dev/shop_db', 'acme/shop/local', 'acme/shop/test']);
-  assert.equal(picked.links[0].url, 'https://db.example.com/110-maria');
-  assert.equal(stackView(folded[0], 'acme/shop@gone').stack, null, 'a vanished worktree falls back to the project\'s own');
+  assert.equal(stackInstance(shop.connections[0]), 'dev/shop_db');
+  assert.equal(stackInstance(shop.connections[2]), '', 'a manual connection has no stack to pick');
+  // nothing picked: the main checkout's rows; a database only a worktree runs is listed once, from that worktree
+  const main = stackView(folded[0], () => '');
+  assert.deepEqual(main.connections.map((c) => c.name),
+    ['acme/shop/dev/shop_db', 'acme/shop/dev/cache', 'acme/shop/local', 'acme/shop/test', 'acme/shop@51-pay/dev/legacy']);
+  assert.deepEqual(main.choices.get('dev/shop_db'), ['', 'acme/shop@51-pay', 'acme/shop@110-maria'], 'the row offers the stacks that run it');
+  assert.deepEqual(main.choices.get('dev/cache'), [''], 'only the main checkout runs it: no picker');
+  assert.deepEqual(main.links.map((l) => l.url), ['https://db.example.com/51-pay'], 'the links of the stack a row comes from');
+  // a pick switches that database only; the other dev database, manual and test rows stay
+  const picked = stackView(folded[0], (i) => i === 'dev/shop_db' ? 'acme/shop@110-maria' : '');
+  assert.deepEqual(picked.connections.map((c) => c.name),
+    ['acme/shop@110-maria/dev/shop_db', 'acme/shop/dev/cache', 'acme/shop/local', 'acme/shop/test', 'acme/shop@51-pay/dev/legacy']);
+  assert.deepEqual(stackView(folded[0], (i) => i === 'dev/shop_db' ? 'acme/shop@gone' : '').connections[0].name, 'acme/shop/dev/shop_db',
+    'a vanished worktree falls back to the main checkout');
+  assert.deepEqual(stackView(folded[1], () => '').connections.map((c) => c.name), ['acme/blog@fix/dev/blog']);
   assert.equal(stackName('acme/shop'), '');
 });
 
