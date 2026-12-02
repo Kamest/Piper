@@ -76,6 +76,15 @@ export function projectForRef(ref, projects) {
     const named = projects.filter((p) => (rawProjectKey(p.key).split('/').pop() ?? '').toLowerCase() === repo);
     return named.length === 1 ? named[0].key : '';
 }
+/** F02: the project a pasted URL switches the dialog to - '' to stay. A project the human picked by hand in
+ *  the dialog stays (an old checkout may work on issues kept in its successor's repository); a preselected
+ *  one follows the URL. */
+export function refSwitch(ref, projects, chosen, picked) {
+    if (chosen && picked)
+        return '';
+    const found = projectForRef(ref, projects);
+    return found !== chosen ? found : '';
+}
 /** F02: the chip under the task - "#412 title" (or "!7" for a merge request), the title once it is known */
 export function refChip(ref, title = '') {
     return `${ref.kind === 'mr' ? '!' : '#'}${ref.iid}${title ? ' ' + title : ''}`;

@@ -94,6 +94,15 @@ export function projectForRef(ref: ForgeRef, projects: { key: string; gitlab?: s
   return named.length === 1 ? named[0]!.key : '';
 }
 
+/** F02: the project a pasted URL switches the dialog to - '' to stay. A project the human picked by hand in
+ *  the dialog stays (an old checkout may work on issues kept in its successor's repository); a preselected
+ *  one follows the URL. */
+export function refSwitch(ref: ForgeRef, projects: { key: string; gitlab?: string[]; issues?: string[] }[], chosen: string, picked: boolean): string {
+  if (chosen && picked) return '';
+  const found = projectForRef(ref, projects);
+  return found !== chosen ? found : '';
+}
+
 /** F02: the chip under the task - "#412 title" (or "!7" for a merge request), the title once it is known */
 export function refChip(ref: ForgeRef, title = ''): string {
   return `${ref.kind === 'mr' ? '!' : '#'}${ref.iid}${title ? ' ' + title : ''}`;

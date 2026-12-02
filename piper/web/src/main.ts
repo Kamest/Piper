@@ -63,7 +63,7 @@ import { filesKeymapFor, filterShortcuts, keyChips, keyGate, type KeyGate, type 
 import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, layoutReduce, LEGACY_KEYS, migrateLayout, persisted, queueShown as layQueueShown, stripShown,
   type Layout, type LayoutAction, type LayoutResult, FOLD_VIEWS, QUEUE_VIEWS, overviewElsewhere } from './layout.js';
 import { openPalette, type Command } from './palette.js';
-import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, missingIssueTracker, parseForgeUrl, projectForRef, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
+import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, missingIssueTracker, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows, type HeadBit, type Tone } from './inspector.js';
 import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type QItem } from './queue.js';
 import { NavHistory, type Place } from './navhistory.js';
@@ -5049,6 +5049,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
   const where = whereBox(() => draw(), () => attachedTitle || task.value);
   const startButton = h('button', { class: 'primary wk-start', type: 'button', title: kbd('⌘⏎ start', 'Ctrl'), onclick: () => launch() }, 'Start session', h('kbd', {}, kbd('⌘⏎', 'Ctrl')));
   let chosen = prefill?.project ?? pick;
+  let picked = false;   // the human picked `chosen` in this dialog: a pasted URL no longer switches it (refSwitch)
   let title = prefill?.title ?? '';
   let attachedTask = '';
   let attachedTitle = '';
@@ -5095,7 +5096,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
   function takeTyped(): void {
     if (popover.classList.contains('hidden') || !filter.value.trim()) return;
     const vis = visible(), p = vis[cursor] ?? vis[0];
-    if (p && p.key !== chosen) chooseProject(p.key);
+    if (p && p.key !== chosen) chooseProject(p.key, false, true);
   }
   function closeProjects(focus = true): void {
     popover.classList.add('hidden');
@@ -5113,7 +5114,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
       list.append(h('button', { id: `new-session-project-${i}`, type: 'button', role: 'option', tabindex: -1,
         class: 'pitem' + (p.key === chosen ? ' active' : '') + (i === cursor ? ' cursor' : ''), 'aria-label': `${rawProjectKey(p.key)} · ${p.path}`, 'data-project': p.key, 'aria-selected': String(p.key === chosen),
         onpointermove: (event: Event) => { const pointer = event as PointerEvent; if (!pointer.movementX && !pointer.movementY) return; cursor = i; list.querySelector('.cursor')?.classList.remove('cursor'); document.getElementById(`new-session-project-${i}`)?.classList.add('cursor'); filter.setAttribute('aria-activedescendant', `new-session-project-${i}`); syncPickerPath(); },
-        onclick: () => { chooseProject(p.key); closeProjects(false); if (fromIssue) openIssues(); else task.focus(); } },
+        onclick: () => { chooseProject(p.key, false, true); closeProjects(false); if (fromIssue) openIssues(); else task.focus(); } },
       h('i', { class: 'fi fi-check', 'aria-hidden': 'true' }), h('span', { class: 'name' }, all ? p.title : rawProjectKey(p.key)),
       running ? h('span', { class: 'mut small' }, `${running} running`) : all ? h('span', { class: 'mut small' }, `Direct · ${projects.length} project${projects.length === 1 ? '' : 's'}`) : null));
       if (all && vis.length > 1) list.append(h('div', { class: 'wk-project-create-divider', role: 'separator' }));
@@ -5511,7 +5512,8 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     }
     draw();
   });
-  function chooseProject(project: string, keepTask = false): void {
+  function chooseProject(project: string, keepTask = false, byHand = false): void {
+    if (byHand) picked = true;
     if (carryTaskAcrossHost) { keepTask = true; carryTaskAcrossHost = false; }
     if (!chosen || prefill) keepTask = true;   // the first task / issue prefill still needs its checkout
     if (chosen !== project) {
@@ -5561,8 +5563,8 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     }
     attachedTask = attachedTitle = resumeId = '';
     refTitle = true;
-    const found = projectForRef(ref, projects);
-    if (found && found !== chosen) chooseProject(found, true);
+    const found = refSwitch(ref, projects, chosen, picked);
+    if (found) chooseProject(found, true);
     const chip = h('span', { class: 'chip wk-refchip', title: url }, h('b', {}, refChip(ref)));
     refEl.classList.remove('hidden'); refEl.replaceChildren(chip);
     if (!chosen) refEl.append(h('span', { class: 'mut small' }, 'Choose its project above.'));
@@ -5668,8 +5670,8 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
       clearTimeout(typing);
       // an issue URL of another project: its project, with the URL as the search there
       const ref = parseForgeUrl(si.value, on('github'));
-      const other = ref ? projectForRef(ref, projects) : '';
-      if (other && other !== project) { issueSearch = si.value; chooseProject(other, true); openIssues(); issueSearch = ''; return; }
+      const other = ref ? refSwitch(ref, projects, project, picked) : '';
+      if (other) { issueSearch = si.value; chooseProject(other, true); openIssues(); issueSearch = ''; return; }
       typing = window.setTimeout(() => void load(), 300);
     });
     si.addEventListener('keydown', (e) => {
@@ -5718,7 +5720,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
       e.preventDefault(); e.stopPropagation();
       if (cursor === vis.length) { list.querySelector<HTMLButtonElement>('.wk-project-create-entry')?.click(); return; }
       if (!vis[cursor]) return;
-      chooseProject(vis[cursor]!.key); closeProjects(false); if (fromIssue) openIssues(); else task.focus();
+      chooseProject(vis[cursor]!.key, false, true); closeProjects(false); if (fromIssue) openIssues(); else task.focus();
     } else if (e.key === 'Tab') { takeTyped(); closeProjects(false); }
   });
   content.addEventListener('focusout', () => window.setTimeout(() => { if (!projectField.contains(document.activeElement)) { takeTyped(); closeProjects(false); } }, 0));
@@ -5789,7 +5791,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
   draw();
   if (prefill) syncRef();
   const focus = () => { if (chosen) task.focus(); else openProjects(); };
-  return { nodes: [content, footer], focus, dirty, close, issue(on: boolean) { setIssues(on); if (!on) focus(); }, choose(project: string) { chooseProject(project); }, host: () => targetId, async onHost(id: string, project = '') { await chooseHost(id); if (project) chooseProject(project, true); } };
+  return { nodes: [content, footer], focus, dirty, close, issue(on: boolean) { setIssues(on); if (!on) focus(); }, choose(project: string) { chooseProject(project, false, true); }, host: () => targetId, async onHost(id: string, project = '') { await chooseHost(id); if (project) chooseProject(project, true); } };
 }
 
 /** 9.146: the New worktree From branch - searchable like the project picker. Its popover is fixed over the

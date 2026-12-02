@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- New session: a pasted issue / MR URL (in the task or the issue search) no longer switches away from a project
+  the human picked in the dialog, so an older checkout can start work on an issue kept in its successor's
+  repository. A preselected project still follows the URL. Verified by `startwork.test.mjs` (`refSwitch`).
+
 ## 0.1.55 (2026-12-02)
 
 - The Database view lists a project's worktree stacks under the project instead of a group per worktree: the

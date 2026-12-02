@@ -5,7 +5,7 @@ import './_sandbox.mjs';   // only inside the test sandbox
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, worktreeSuggestion, missingIssueTracker, optsSummary, parseForgeUrl, projectForRef, projectRow, projectsRoot, rebuildSummary, refChip, launchPhaseText, availableAgent, startOptionsDrafts, workKinds, projectSourceIssue, cleanProjectSource, maskedProjectSource, projectLocation, projectLocationParent, pickedProjectLocation } from '../../piper/web/dist/startwork.js';
+import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, worktreeSuggestion, missingIssueTracker, optsSummary, parseForgeUrl, projectForRef, refSwitch, projectRow, projectsRoot, rebuildSummary, refChip, launchPhaseText, availableAgent, startOptionsDrafts, workKinds, projectSourceIssue, cleanProjectSource, maskedProjectSource, projectLocation, projectLocationParent, pickedProjectLocation } from '../../piper/web/dist/startwork.js';
 
 const SRC = new URL('../../piper/web/src/', import.meta.url);
 
@@ -240,6 +240,19 @@ test('a pasted work item URL is an issue and belongs to the project that keeps i
   assert.equal(projectForRef(ref('acme/tracker'), [...ps, { key: 'tracker', gitlab: ['acme/tracker'] }]), 'tracker', 'its own checkout wins');
 });
 
+test('a pasted issue URL switches a preselected project, never one the human picked in the dialog', () => {
+  const ps = [{ key: 'shop', gitlab: ['acme/shop'] }, { key: 'shop2024', gitlab: ['acme/shop2024'] }];
+  const ref = { forge: 'gitlab', host: 'h', path: 'acme/shop2024', kind: 'issue', iid: 159 };
+  assert.equal(refSwitch(ref, ps, 'shop', false), 'shop2024', 'the preselected project follows the URL');
+  assert.equal(refSwitch(ref, ps, '', false), 'shop2024', 'no project yet: the URL picks it');
+  assert.equal(refSwitch(ref, ps, 'shop', true), '', 'picked by hand: stays');
+  assert.equal(refSwitch(ref, ps, 'shop2024', false), '', 'already there');
+  assert.equal(refSwitch(ref, ps, '', true), 'shop2024', 'a picked-then-cleared choice is no choice');
+  const main = readFileSync(new URL('main.ts', SRC), 'utf8');
+  assert.match(main, /refSwitch\(ref, projects, chosen, picked\)/, 'the pasted task URL');
+  assert.match(main, /refSwitch\(ref, projects, project, picked\)/, 'the issue search URL');
+});
+
 test('F02 project rows: the name, the folder under the projects\' root grey, never the absolute path', () => {
   const paths = ['/Users/dev/www/projects/acme/shop', '/Users/dev/www/projects/acme/shop2024', '/Users/dev/www/java/shop2'];
   const root = projectsRoot(paths);
@@ -255,7 +268,7 @@ test('Compact launcher preserves Resume, labelled agent, URL inference and workt
   const pane = m.slice(m.indexOf('function sessionPane('), m.indexOf('function whereBox('));
   assert.match(pane, /class: 'wk-project', type: 'button', role: 'combobox'/);
   assert.match(pane, /class: 'wk-agent-field'[^\n]*'Agent'/);
-  assert.match(pane, /if \(found && found !== chosen\) chooseProject\(found, true\)/);
+  assert.match(pane, /if \(found\) chooseProject\(found, true\)/);
   assert.match(pane, /!same\(url\)\.startsWith\(same\(d\.web_url\)\)/, 'another tracker cannot name the chip');
   assert.match(pane, /nodes: \[content, footer\]/);
   assert.match(pane, /draftsByProject\.set\(chosen/);
