@@ -2902,10 +2902,11 @@ export function createDbView(deps: DbDeps) {
         let picker: HTMLElement | null = null;
         if (f.stacks.length) {
           const pick = h('button', { class: 'ghost', 'aria-haspopup': 'menu', 'aria-label': `dev stack of ${g.title}`,
-            title: `dev stack: the project's own or a worktree's (${f.stacks.length} worktree${f.stacks.length === 1 ? '' : 's'} with their own)` },
-            ic('stack'), stack ? stackName(stack.project) : 'main', fi('chev-d'));
+            title: `which stack the dev connections come from: the main checkout's or a worktree's own (${f.stacks.length} worktree${f.stacks.length === 1 ? '' : 's'}) - test, prod and added connections stay` },
+            ic('stack'), h('span', { class: 'mut' }, 'dev stack: '), stack ? stackName(stack.project) : 'main', fi('chev-d'));
           pick.addEventListener('click', () => popMenu(pick, [
-            ['main', () => { pickedStack.delete(f.base.project); drawResults(); }, stack ? '' : 'on'],
+            ['Dev connections from', null],
+            ['main checkout', () => { pickedStack.delete(f.base.project); drawResults(); }, stack ? '' : 'on'],
             ['Worktrees', null],
             ...f.stacks.map((s): [string, () => void, string] => [stackName(s.project), () => { pickedStack.set(f.base.project, s.project); drawResults(); }, stack === s ? 'on' : ''])]));
           picker = pick;
