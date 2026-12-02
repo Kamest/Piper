@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.56 (2026-12-02)
+
 - New session: a pasted issue / MR URL (in the task or the issue search) no longer switches away from a project
   the human picked in the dialog, so an older checkout can start work on an issue kept in its successor's
   repository. A preselected project still follows the URL. Verified by `startwork.test.mjs` (`refSwitch`).
