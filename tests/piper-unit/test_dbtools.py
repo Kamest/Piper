@@ -1591,6 +1591,48 @@ class DbManagerTest(DbBase):
         # a retargeted .git proves nothing: the worktree keeps its own files, never another repository's stack
         self.assertEqual(self.m.stack_path(wt), os.path.realpath(wt))
 
+    def test_database_view_lists_and_reaches_a_worktrees_own_stack(self):
+        """An agent's substack (piper_worktree_stack own): its session names `<key>@<name>/dev/...`; the
+        Database view (and the session's Open ↗ into it) must list and reach that stack, not the main one."""
+        wts = os.path.join(self.root, ".claude", "worktrees")
+        for name in ("sub", "onmain"):
+            wt = os.path.join(wts, name)
+            subprocess.run(["git", "-C", self.root, "worktree", "add", "--detach", wt, "HEAD"],
+                           check=True, capture_output=True)
+            self.addCleanup(subprocess.run, ["git", "-C", self.root, "worktree", "remove", "--force", wt],
+                            capture_output=True)
+            self.addCleanup(self.m.forget_worktree_stack, wt)
+        sub = os.path.realpath(os.path.join(wts, "sub"))
+        mkdb(self.dbs["other"], "main-stack")
+        mkdb(self.dbs["dev"], "sub-stack")
+        real = dbtools.extensions.collect
+
+        def db_dev(attr, *a):   # an extension's dev stack per checkout; the main one is another database
+            if attr != "db_dev":
+                return real(attr, *a)
+            db = {os.path.realpath(self.root): self.dbs["other"], sub: self.dbs["dev"]}.get(os.path.realpath(a[0]))
+            return [{"instance": "shop_db", "engine": "sqlite", "host": "127.0.0.1", "port": 1, "user": "u",
+                     "database": db, "password": ""}] if db else []
+        with mock.patch.object(dbtools.extensions, "collect", side_effect=db_dev):
+            self.m.set_worktree_stack_mode(sub, "own")
+            self.m.set_worktree_stack_mode(os.path.join(wts, "onmain"), "main")
+            groups = {g["project"]: g for g in self.m.db_gui_all()["projects"]}
+            key = self.key + "@sub"
+            self.assertIn(key, groups)
+            self.assertNotIn(self.key + "@onmain", groups, "a worktree on the main stack adds no second copy")
+            self.assertEqual([c["name"] for c in groups[key]["connections"]], [key + "/dev/shop_db"],
+                             "the repository's shared test/prod stay under their owner only")
+            self.assertEqual(groups[key]["root"], sub)
+            self.assertIn(self.key + "/dev/shop_db", [c["name"] for c in groups[self.key]["connections"]])
+            # the session's own name resolves the same way in its pane and in the view
+            s = self.session(key, sub)
+            self.assertEqual([c["name"] for c in self.m.db_gui_connections("", s.id)["connections"]
+                              if c["class"] == "dev" and c["reach"] == "stack"], [key + "/dev/shop_db"])
+            r = self.m.db_gui_query(key, key + "/dev/shop_db", "SELECT id FROM _server")
+            self.assertEqual(r["rows"], [["sub-stack"]])
+            r = self.m.db_gui_query(self.key, self.key + "/dev/shop_db", "SELECT id FROM _server")
+            self.assertEqual(r["rows"], [["main-stack"]])
+
     def test_gui_lists_a_projects_connections_dev_test_prod_then_by_name(self):
         """F-DB-PROD G-5: the stored order (prod, dev, test, prod…) made the list jump around"""
         for n, cls in (("zz-prod", "prod"), ("b-test", "test"), ("a-prod", "prod")):

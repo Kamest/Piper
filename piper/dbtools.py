@@ -1111,19 +1111,27 @@ class DbTools:
         with self._roots_lock:
             return ((self._roots or {}).get(root) or {}).get("common")
 
-    def _db_defs(self, key: str, root: str | None, memo: dict | None = None) -> list[dict]:
+    def _db_stack_path(self, root: str, memo: dict) -> str:
+        """stack_path once per checkout and request: in a linked worktree each one verifies git live (repo_top)."""
+        paths = memo.setdefault("stack_paths", {})
+        if root not in paths:
+            paths[root] = self.stack_path(root)
+        return paths[root]
+
+    def _db_defs(self, key: str, root: str | None, memo: dict | None = None, shared: bool = True) -> list[dict]:
         """Every connection of project `key` as seen from checkout `root` (a worktree's own stack
         for dev): local definitions plus test/prod of verified worktrees of the same repository.
         Shared definitions keep their owner, password and server pin; the dev stack is that owner's.
         `memo` (one request over many projects, db_gui_all): the store and each owner's verified
-        repository are read once, not once per project - every repo_top is a git run.
+        repository are read once, not once per project - every repo_top is a git run. shared=False leaves
+        the repository's test/prod of other checkouts out (no lookup of this checkout's repository).
         """
         memo = {} if memo is None else memo
         if "store" not in memo:
             memo["store"] = self._db_store()
         owners: dict = memo.setdefault("owners", {})   # owner -> (its root, its verified repository)
         foreign = {d.get("project") for d in memo["store"]["connections"]
-                   if d.get("project") != key and d.get("cls") in ("test", "prod")}
+                   if shared and d.get("project") != key and d.get("cls") in ("test", "prod")}
         for owner in foreign - set(owners):
             owner_root = self._db_project_root(owner) if owner else None
             owners[owner] = (owner_root, self._db_repository(owner_root))
@@ -1152,7 +1160,7 @@ class DbTools:
         by_name = {c["name"]: c for c in stored}
         out = []
         # a linked worktree uses the main checkout's stack unless policy worktree_stack is "own"
-        sroot = self.stack_path(root) if root else None
+        sroot = self._db_stack_path(root, memo) if root else None
         for d in extensions.collect("db_dev", sroot) if sroot else []:   # 9.150: a dev stack's databases
             name = "%s/dev/%s" % (key, d["instance"])
             c = dict(d, name=name, project=key, cls="dev", source="stack", reach="stack", root=sroot)
@@ -3186,18 +3194,25 @@ class DbTools:
 
     def db_gui_all(self) -> dict:
         """Every connection of every project (the Database view is not tied to a session or a
-        project): dev from each main checkout's stack, plus the stored ones, grouped by project."""
+        project): dev from each main checkout's stack, plus the stored ones, grouped by project; a linked
+        worktree on its own stack is a group of its own (`<key>@<name>`) with that stack's connections."""
         import projects
         groups = []
         seen = set()
         memo = {"store": self._db_store()}   # one read of the store and one repo_top per owner for every project
         stored = {c["name"]: c for c in memo["store"]["connections"]}
+        listed = []
         for key, p in sorted(projects.load(os.environ.get("PROJECT_PATH", "")).items(), key=lambda kv: kv[0].lower()):
-            if not p.get("exists"):
-                continue
+            if p.get("exists"):
+                # a worktree with its own stack (a substack an agent set up) right after its project: its dev
+                # connections are `<key>@<name>/dev/...`, the names its sessions and their Open ↗ use
+                listed += [p] + self._db_own_stack_worktrees(p, memo)
+        for p in listed:
+            key = p["key"]
             seen.add(key)
             conns = []
-            for c in self._db_defs(key, p["path"], memo):
+            # a worktree's group: its own connections; the repository's shared test/prod stay under their owner
+            for c in self._db_defs(key, p["path"], memo, shared=p.get("source") != "worktree"):
                 pub = self._db_public(c, "gui")
                 pub.update(source=c.get("source"), mask=c.get("mask"), has_password=c["reach"] == "stack" or
                            bool(read_secret(c["name"])), pinned=bool(memo["store"]["pins"].get(c["name"])),
@@ -3209,12 +3224,38 @@ class DbTools:
                     pub["def"]["revision"] = self._db_connection_revision(sc)
                 conns.append(pub)
             conns.sort(key=_gui_order)
-            links = extensions.collect("db_links", self.stack_path(p["path"]))
+            links = extensions.collect("db_links", self._db_stack_path(p["path"], memo))
             if conns or links:
                 groups.append({"project": key, "title": p.get("title") or key, "root": p["path"], "connections": conns,
                                "links": links})
         orphans = sorted({c.get("project") for c in self._db_store()["connections"]} - seen - {None, ""})
         return {"projects": groups, "orphans": orphans, "status": self.db_status()}
+
+    def _db_own_stack_worktrees(self, base: dict, memo: dict) -> list[dict]:
+        """The derived projects `<key>@<name>` (projects.worktree) of base's linked worktrees that use their
+        own dev stack (worktree_stack_mode "own", proven by stack_path). Folder and git-dir names are read
+        without git; only a worktree whose choice is "own" is asked for its stack path."""
+        import projects
+        names = []
+        for d in (os.path.join(base["path"], projects.WORKTREES), os.path.join(base["path"], ".git", "worktrees")):
+            try:
+                names += sorted(e.name for e in os.scandir(d) if e.is_dir())
+            except OSError:
+                pass
+        if "stack_rows" not in memo:   # one read of worktree-stacks.json per request
+            with self._roots_lock:
+                memo["stack_rows"] = self._worktree_stack_rows()
+        rows = memo["stack_rows"]
+        default = "own" if self.policy.get("worktree_stack", "main") == "own" else "main"
+        out, seen = [], set()
+        for name in dict.fromkeys(names):
+            p = projects.worktree(base, name)
+            if not p or p["path"] in seen:
+                continue
+            seen.add(p["path"])
+            if rows.get(p["path"], default) == "own" and self._db_stack_path(p["path"], memo) == p["path"]:
+                out.append(p)
+        return out
 
     def _db_tunnel_targets(self, root: str | None) -> list[dict]:
         if not root:
