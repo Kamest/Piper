@@ -522,7 +522,7 @@ class NotesAgentTest(unittest.TestCase):
         for runtime in ("hole", "direct"):
             with self.subTest(runtime=runtime):
                 s = self.session(runtime)
-                r, err, card = self.call(s, "notes_write", True, name="order export.json", text='{"id": 4812}\n')
+                r, err, card = self.call(s, "notes_write", True, name="order export.json", text='{"id": "secret-body-qz"}\n')
                 self.assertIsNone(err)
                 self.assertEqual(card["kind"], "notes_access")
                 self.assertEqual(card["allow_label"], "Allow for this session")
@@ -533,7 +533,8 @@ class NotesAgentTest(unittest.TestCase):
                 self.assertTrue(card["summary"].startswith(notes.display(self.dir) + " · read and write · no delete\n"))
                 self.assertIn("Wants to write order export.json.", card["summary"])
                 self.assertIn("until it ends", card["summary"])
-                self.assertNotIn("4812", json.dumps(card), "the card never carries the note's text")
+                # a word, not digits: a number could recur in the card's timestamp
+                self.assertNotIn("secret-body-qz", json.dumps(card), "the card never carries the note's text")
                 self.assertEqual(card["why"]["rule"], None)
                 self.assertIn("only with your consent", card["why"]["label"])
                 self.assertTrue(self.granted(s))
@@ -544,7 +545,7 @@ class NotesAgentTest(unittest.TestCase):
                 self.assertIn(name, [f["name"] for f in listed["files"]])
                 self.assertNotIn("path", listed)
                 got, _, _ = self.call(s, "notes_read", name=name)
-                self.assertEqual(got["text"], '{"id": 4812}\n')
+                self.assertEqual(got["text"], '{"id": "secret-body-qz"}\n')
                 a, err, _ = self.call(s, "notes_append", text="Mailed it")
                 self.assertIsNone(err)
                 self.assertEqual(a["name"], "notes.md")
