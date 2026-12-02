@@ -1,4 +1,4 @@
-import { machineStorage, refHost, rawProjectKey } from './environment.js';
+import { baseProjectRef, machineStorage, refHost, rawProjectKey } from './environment.js';
 // The Database view:
 // the human's DB client - what IntelliJ's Database tool window did. Left: the project's connections
 // (class colour first: dev green, test orange, prod red) and the object tree; centre: tabs of tables
@@ -76,6 +76,43 @@ export function databaseLinkMatches(group, query) {
 export function connectionMatches(c, projectTitle, query) {
     const text = [projectTitle, c.project, c.name, c.label, c.class, c.engine, c.database, c.user].join(' ').toLowerCase();
     return query.trim().toLowerCase().split(/\s+/).every((word) => text.includes(word));
+}
+/** The worktree name of a `<key>@<name>` group, '' for a project's own */
+export const stackName = (project) => rawProjectKey(project).split('@')[1] ?? '';
+/** One entry per project: a worktree's own stack goes under its project (a stack picker), not a group of its own */
+export function foldStacks(groups) {
+    const out = [];
+    const by = new Map();
+    for (const g of groups) {
+        if (!stackName(g.project)) {
+            const known = by.get(g.project);
+            if (known)
+                known.base = g; // its project came after a worktree of it
+            else {
+                const e = { base: g, stacks: [] };
+                by.set(g.project, e);
+                out.push(e);
+            }
+            continue;
+        }
+        const key = baseProjectRef(g.project);
+        let e = by.get(key);
+        if (!e) { // the project has no connection of its own: an empty heading still carries the picker
+            e = { base: { project: key, title: g.title.split(' @ ')[0] || rawProjectKey(key), root: '', connections: [] }, stacks: [] };
+            by.set(key, e);
+            out.push(e);
+        }
+        e.stacks.push(g);
+    }
+    return out;
+}
+/** What the overview lists of a project for the picked stack (a `<key>@<name>` project, else the project's own):
+ *  that stack's dev connections and links in place of the project's, the project's other connections as they are */
+export function stackView(f, picked) {
+    const stack = f.stacks.find((s) => s.project === picked) ?? null;
+    if (!stack)
+        return { stack, connections: f.base.connections, links: f.base.links ?? [] };
+    return { stack, connections: [...stack.connections, ...f.base.connections.filter((c) => c.reach !== 'stack')], links: stack.links ?? [] };
 }
 /** Result coordinates are absolute within the cached query, even on a later page. */
 export function cellIsTruncated(result, row, column) {
@@ -948,6 +985,9 @@ export function createDbView(deps) {
     let liveEdit = null; // the open cell editor, kept across repaints and polls
     const refCounts = new Map(); // conn|schema|table.col=value -> rows   // the table tab's right panel shows the history instead of the table
     const errText = (e) => (e instanceof ApiError ? e.message : String(e));
+    // the dev stack each project shows (its own or a worktree's `<key>@<name>`); opening a worktree's connection picks it
+    const pickedStack = new Map();
+    const shownGroups = () => foldStacks(all?.projects ?? []).map((f) => ({ f, ...stackView(f, pickedStack.get(f.base.project) ?? '') }));
     const allConns = () => (all?.projects ?? []).flatMap((g) => g.connections);
     const curConn = (name = conn) => allConns().find((c) => c.name === name) ?? null;
     /** the project a connection belongs to - what every /api/db call names */
@@ -1216,6 +1256,9 @@ export function createDbView(deps) {
         if (conn && activeTab)
             lastTab.set(conn, activeTab);
         conn = name;
+        const opened = curConn(name);
+        if (opened && stackName(opened.project))
+            pickedStack.set(baseProjectRef(opened.project), opened.project);
         const mine = connTabs();
         activeTab = mine.find((t) => t.id === lastTab.get(name))?.id ?? mine[mine.length - 1]?.id ?? '';
         const active = tab();
@@ -1772,8 +1815,8 @@ export function createDbView(deps) {
     /** Switch ▾: every connection of every project, grouped, plus the overview (S4) */
     function switchMenu(anchor) {
         const items = [['All databases · overview', () => openOverview()], null];
-        for (const g of all?.projects ?? []) {
-            items.push([g.title, null]);
+        for (const g of shownGroups()) {
+            items.push([g.stack ? g.stack.title : g.f.base.title, null]);
             for (const c of g.connections) {
                 items.push([h('span', { class: 'db-mi-c' }, classBadge(c.class), h('span', { class: 'db-mi-t' }, short(c)), privateMark(c), busyMark(c.name)), () => openConn(c.name), c.name === conn ? 'on' : '', short(c)]); // typing "de" finds no "dev" chip
             }
@@ -3062,7 +3105,9 @@ export function createDbView(deps) {
             ['Scan stacks', () => void load(true)],
             ['Import from IDEA…', () => ideaImport('')]
         ]));
-        const countEl = h('span', { class: 'mut db-cp-count', title: 'passwords stay in Piper\'s home on this machine, never in a sandbox' }, `${conns.length} connection${conns.length === 1 ? '' : 's'} · ${all.projects.length} project${all.projects.length === 1 ? '' : 's'}`);
+        const folded = foldStacks(all.projects).length;
+        const countText = () => { const n = shownGroups().flatMap((x) => x.connections).length; return `${n} connection${n === 1 ? '' : 's'} · ${folded} project${folded === 1 ? '' : 's'}`; };
+        const countEl = h('span', { class: 'mut db-cp-count', title: 'passwords stay in Piper\'s home on this machine, never in a sandbox' }, countText());
         const head = h('div', { class: 'db-cp-head' }, h('h2', {}, 'Databases'));
         box.append(head);
         if (!st.ready)
@@ -3101,7 +3146,8 @@ export function createDbView(deps) {
             // F10: no visible column heads (the board) - kept for screen readers
             tbl.append(h('div', { class: 'db-crow db-chead', role: 'row' }, ...['Connection', 'Class', 'Engine', 'Database', 'Reach', ''].map((x) => h('div', { role: 'columnheader' }, x))));
             let count = 0, groups = 0;
-            for (const g of all.projects) {
+            for (const { f, stack, connections, links: shownLinks } of shownGroups()) {
+                const g = { ...f.base, connections, links: shownLinks };
                 const matches = g.connections.filter((c) => connectionMatches(c, g.title, connectionFilter));
                 if (connectionFilter.trim() && !matches.length && !databaseLinkMatches(g, connectionFilter))
                     continue;
@@ -3112,13 +3158,26 @@ export function createDbView(deps) {
                 const links = g.links ?? [];
                 const gmore = links.length ? h('button', { class: 'icon ghost', title: 'more', 'aria-label': `more for ${g.title}` }, fi('more')) : null;
                 gmore?.addEventListener('click', () => popMenu(gmore, links.map((l) => [l.label, () => { window.open(l.url, '_blank', 'noopener'); }])));
-                tbl.append(h('div', { class: 'db-cgroup ra-row' }, h('span', { class: 'sec-h' }, g.title), h('span', { class: 'db-mono mut small' }, g.project !== g.title ? g.project : ''), h('span', { class: 'grow' }), missing ? h('span', { class: 'warn' }, `${missing} need${missing === 1 ? 's' : ''} a tunnel target`) : null, gmore ? h('span', { class: 'row-actions' }, gmore) : null));
+                // a project whose worktrees run their own dev stack: one set of dev rows and the stack they come from
+                let picker = null;
+                if (f.stacks.length) {
+                    const pick = h('button', { class: 'ghost', 'aria-haspopup': 'menu', 'aria-label': `dev stack of ${g.title}`,
+                        title: `dev stack: the project's own or a worktree's (${f.stacks.length} worktree${f.stacks.length === 1 ? '' : 's'} with their own)` }, ic('stack'), stack ? stackName(stack.project) : 'main', fi('chev-d'));
+                    pick.addEventListener('click', () => popMenu(pick, [
+                        ['main', () => { pickedStack.delete(f.base.project); drawResults(); }, stack ? '' : 'on'],
+                        ['Worktrees', null],
+                        ...f.stacks.map((s) => [stackName(s.project), () => { pickedStack.set(f.base.project, s.project); drawResults(); }, stack === s ? 'on' : ''])
+                    ]));
+                    picker = pick;
+                }
+                tbl.append(h('div', { class: 'db-cgroup ra-row' }, h('span', { class: 'sec-h' }, g.title), h('span', { class: 'db-mono mut small' }, g.project !== g.title ? g.project : ''), picker, h('span', { class: 'grow' }), missing ? h('span', { class: 'warn' }, `${missing} need${missing === 1 ? 's' : ''} a tunnel target`) : null, gmore ? h('span', { class: 'row-actions' }, gmore) : null));
                 for (const c of matches)
                     tbl.append(connRow(c));
             }
             clearSearch.classList.toggle('hidden', !connectionFilter);
             const filtering = !!connectionFilter.trim();
-            summary.textContent = filtering ? markBidi(`${count} of ${conns.length} connections`) : '';
+            summary.textContent = filtering ? markBidi(`${count} of ${shownGroups().flatMap((x) => x.connections).length} connections`) : '';
+            countEl.textContent = markBidi(countText()); // a stack picked in a project changes what is listed
             countEl.hidden = filtering;
             results.append(groups || !connectionFilter.trim() ? tbl : h('p', { class: 'mut db-pad', role: 'status' }, 'No matching connections.'));
         };

@@ -16,6 +16,28 @@ test('database dashboards remain visible and searchable without SQL connections'
   assert.equal(databaseLinkMatches({ ...group, links: [] }, 'shop'), false);
 });
 
+test('worktree dev stacks fold under their project: one set of dev rows, picked by stack', async () => {
+  const { foldStacks, stackView, stackName } = await import('../../piper/web/dist/dbview.js');
+  const conn = (project, name, cls = 'dev', reach = 'stack') => ({ project, name: `${project}/${name}`, class: cls, reach });
+  const shop = { project: 'acme/shop', title: 'Shop', root: '/p/shop',
+    connections: [conn('acme/shop', 'dev/shop_db'), conn('acme/shop', 'local', 'dev', 'direct'), conn('acme/shop', 'test', 'test', 'tunnel')] };
+  const wt = (name) => ({ project: `acme/shop@${name}`, title: `Shop @ ${name}`, root: `/p/shop/.claude/worktrees/${name}`,
+    connections: [conn(`acme/shop@${name}`, 'dev/shop_db')], links: [{ label: 'Lab', url: `https://db.example.com/${name}` }] });
+  const lone = { project: 'acme/blog@fix', title: 'Blog @ fix', root: '/p/blog/.claude/worktrees/fix', connections: [conn('acme/blog@fix', 'dev/blog')] };
+  const folded = foldStacks([shop, wt('51-pay'), wt('110-maria'), lone]);
+  assert.deepEqual(folded.map((f) => [f.base.project, f.stacks.map((s) => stackName(s.project))]),
+    [['acme/shop', ['51-pay', '110-maria']], ['acme/blog', ['fix']]], 'one entry per project, its worktrees as stacks');
+  assert.equal(folded[1].base.title, 'Blog', 'a project without own connections still heads its worktrees');
+  // the project's own stack: its rows unchanged
+  assert.deepEqual(stackView(folded[0], '').connections.map((c) => c.name), shop.connections.map((c) => c.name));
+  // a worktree's stack replaces only the discovered dev rows; a manual dev and test/prod stay
+  const picked = stackView(folded[0], 'acme/shop@110-maria');
+  assert.deepEqual(picked.connections.map((c) => c.name), ['acme/shop@110-maria/dev/shop_db', 'acme/shop/local', 'acme/shop/test']);
+  assert.equal(picked.links[0].url, 'https://db.example.com/110-maria');
+  assert.equal(stackView(folded[0], 'acme/shop@gone').stack, null, 'a vanished worktree falls back to the project\'s own');
+  assert.equal(stackName('acme/shop'), '');
+});
+
 test('connection ports reject invalid input instead of serializing NaN as the default', async () => {
   const { connectionPort } = await import('../../piper/web/dist/dbview.js');
   assert.equal(connectionPort(''), null);

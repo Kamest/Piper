@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- The Database view lists a project's worktree stacks under the project instead of a group per worktree: the
+  project shows one set of dev connections and a stack picker (main or a worktree with its own stack) in its
+  heading. Test/prod and manually added connections stay as they are, and opening a worktree's connection (Open ↗
+  from its session) picks that worktree. Verified by `db.test.mjs` and headless screenshots of the view.
+
 ## 0.1.54 (2026-12-02)
 
 - The Database view now lists a linked worktree that uses its own dev stack (for example a substack an agent set
