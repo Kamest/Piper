@@ -20,6 +20,12 @@ native-conversation index can reconcile a missing completion hook for the same p
 completion alone never confirms terminal readiness or authorizes automatic input. State decisions
 are recorded in the existing audit journal without conversation text or tool arguments.
 
+Remote delegation (`piper/delegation.py`) links a project parent to one server session.
+The parent controller owns the approval, frozen files and verified server identity. The SSH
+peer calls a dedicated loopback endpoint. The receiving controller verifies the repository and
+commit, prepares a linked worktree, and keeps the start and terminal delivery receipts outside
+the sandbox. The parent's normal tools read its own delegation results over the same SSH path.
+
 ## Extension seam
 
 Organization-specific behavior is loaded from extensions (`PIPER_EXTENSIONS`, a list of

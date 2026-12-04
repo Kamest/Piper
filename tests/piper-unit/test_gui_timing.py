@@ -114,7 +114,7 @@ class GuiHttpFixtureTest(unittest.TestCase):
         self.assertEqual(run([own], alive=False), ([], []))
         self.assertEqual(run([dict(own, summary='start a session in project demo/plain')]), ([], []))
         main = ast.get_source_segment(text, next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main'))
-        self.assertRegex(main, r'if A\.walk_only:\n\s+walk_without_synthetic_spawn\(\)')
+        self.assertRegex(main, r'if A\.walk_only or A\.grid_only:\n\s+walk_without_synthetic_spawn\(\)')
 
     def test_gui_fixture_uses_its_synthetic_transport(self):
         actual, native, fake = self.wrapper_transport('/synthetic/fake-ijhttp.py')

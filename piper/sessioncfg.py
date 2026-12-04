@@ -100,6 +100,9 @@ CLAUDE_MD_BLOCK = """
   and Codex. With isolation enabled the host nested pool is masked, including future worktrees;
   the user creates a new worktree and its session in Piper's GUI. Do not remove or bypass this mask.
   Do not propose a session yourself for that or to split your task; use your native subagents.
+  When the user explicitly asks you to delegate a task to a configured Piper server, use
+  `delegate_session` with user_requested=true. It shows a one-time approval for the task and files.
+  Keep the local work going and use the returned delegation id to check status or obtain results.
   An explicitly configured Hole pool or path takes precedence.
   If the task or project instructions require a separate worktree, use the mounted worktree pool.
   If it is unavailable, inspect the effective Hole settings: `git.worktreeLinks: rw` and `git.worktreePool: true`

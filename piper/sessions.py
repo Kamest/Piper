@@ -45,6 +45,7 @@ import common
 import dbtools
 import digest
 import directruntime
+import delegation
 import doctor
 import evidence
 import extensions
@@ -644,12 +645,13 @@ class Session:
               "transfer",   # "Move to server": the phase record (transfer.py; <session>/transfer.json is the truth)
               "moved",   # {environment, session, at}: the work continues on a server - locked for start/send
               "transferred_from",   # server side: {id, source, branch, commit, title, manual_stop} of a moved session
+              "delegated_from",    # server side: SSH delegation id, approved base and output directory
               "storage_error", "log_error", "questions",
               "agent_wt")   # the linked worktree under .claude/worktrees the agent last edited in (Files follows it)   # independent of activity; never authorizes input
     LISTED = tuple(f for f in FIELDS if f not in ("turns", "turn_failures", "reverts", "revert_note", "settings", "texts", "handoff", "handoff_notify", "idle",
                                                   "notif_ts", "stop_ts", "activity_ts", "layout", "hole_home", "hole_legacy", "native_title", "auto_title",
                                                   "submit_at", "clear_at", "pending_input",
-                                                  "agent_wt"))   # /api/state (turns: GET .../turns)
+                                                  "agent_wt", "delegated_from"))   # /api/state (turns: GET .../turns)
 
     def __init__(self, **kw):
         self.id = kw.get("id") or secrets.token_hex(4)
@@ -777,6 +779,7 @@ class Session:
         self.transfer = kw.get("transfer") if isinstance(kw.get("transfer"), dict) else None
         self.moved = kw.get("moved") if isinstance(kw.get("moved"), dict) else None
         self.transferred_from = kw.get("transferred_from") if isinstance(kw.get("transferred_from"), dict) else None
+        self.delegated_from = kw.get("delegated_from") if isinstance(kw.get("delegated_from"), dict) else None
         # runtime only
         self.ev_live = False   # _events caught up with the hook file: what it reads now is written now
         self.permission_ts = 0.0   # Claude's own permission dialog put the session into attention (replay restores it)
@@ -904,7 +907,7 @@ class Session:
 
 
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, prodcheck.ProdCheck, timesheet.Timesheet,
-              feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers):
+              feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
 
@@ -979,6 +982,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         self._quiet_init()
         self._reap_init()              # stacks a session started: stopped at its end (stackreap.py)
         self._transfer_init()
+        self._delegation_init()
         self.gui_polled_at = time.time()
         self.gui_visible_at = 0.0
         self.mm = mattermost.Notifier(self)
@@ -1430,7 +1434,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                agent: str = "claude", _fork_source: Session | None = None, image_rebuild: bool = False,
                _switched: tuple[dict, bytes] | None = None, _replaces: Session | None = None,
                runtime: str | None = None, images: list | None = None, transfer_in: str | None = None,
-               _imported: bool = False) -> Session:
+               _imported: bool = False, _delegated: dict | None = None) -> Session:
         """`opts`: START_OPTS for this session - the GUI's dialog only (piperd checks the token).
         `agent`: AGENTS, the CLI hole starts - Claude for the Global agent.
         `image_rebuild`: the dialog's "Rebuild image at this start" (9.54) - reserved for this session.
@@ -1546,7 +1550,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             s = Session(project=project_key, path=p["path"], title=title or self._free_title(p), task=task,
                         origin=origin, profile=p["profile"] or holehome.PROJECT_PROFILE, gitlab=gl, issue=issue,
                         issue_projects=[g for g in p.get("issues") or [] if g in gl],
-                        parent=parent, opts=opts, agent=agent, claude_mode="none" if agent == "codex" else "session")
+                        parent=parent, opts=opts, agent=agent, claude_mode="none" if agent == "codex" else "session",
+                        delegated_from=_delegated)
             s.title_source = "issue" if issue else "manual" if title else "auto"
             s.github = self._gh_projects(p) if features.on("github") else []
             # Settings -> Sessions -> New sessions: what every new project session starts unlocked (still lockable per session)
@@ -8910,6 +8915,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return github.call(gh, tool, args, [entry], lambda p: own(p) or any(r(p) for r in rules))
         if tool in ("propose_session", "report_result", "handoff_result"):
             return self.handoff_tool(s, tool, args)
+        if tool == delegation.TOOL:
+            return self.delegation_tool(s, args)
         if tool in propertyfiles.TOOLS:
             return propertyfiles.tool(self, s, tool, args)
         if tool in HTTP_TOOLS:
@@ -9217,13 +9224,17 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     "project": n.project, "worktree": n.project.partition("@")[2] or None,
                     "note": "Piper tells you in the terminal when it reports; then call handoff_result"}
         if tool == "report_result":
-            if not s.parent:
+            if not s.parent and not s.delegated_from:
                 raise ValueError("this session was not proposed by another one")
             summary = str(args.get("summary") or "").strip()
             if not summary:
                 raise ValueError("summary must not be empty")
             if len(summary) > self.MAX_HANDOFF_SUMMARY:
                 raise ValueError("summary is longer than %d characters" % self.MAX_HANDOFF_SUMMARY)
+            if s.delegated_from:
+                return self._delegation_report(s, summary, args.get("outputs"))
+            if args.get("outputs"):
+                raise ValueError("output directories are supported only in remote delegated sessions")
             self._set_handoff(s, summary, True)
             return {"reported": True, "parent": s.parent}
         # handoff_result

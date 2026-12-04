@@ -312,6 +312,13 @@ def transfer(eid: str, body: dict) -> dict:
     return request(entry, dict(body, op="transfer"), timeout=90)
 
 
+def delegation(entry: dict, body: dict) -> dict:
+    if entry["mode"] != "service" or not entry.get("identity"):
+        raise Rejected("delegation requires a verified Piper server service")
+    # Keep the original entry and verified SSH identity pinned throughout this call.
+    return request(entry, {"op": "delegation", "delegation": body}, timeout=95 if body["action"] == "start" else 35)
+
+
 def proxy(eid: str, method: str, path: str, raw: bytes = b"", ctype="application/json") -> dict:
     if method not in ("GET", "POST") or not path.startswith("/api/") or urlsplit(path).netloc:
         raise ValueError("only Piper API requests can be forwarded")

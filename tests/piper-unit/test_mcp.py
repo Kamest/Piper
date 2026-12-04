@@ -44,7 +44,7 @@ class McpTest(unittest.TestCase):
         self.assertEqual(upload["inputSchema"]["required"], ["path"])
         self.assertIn("note_id", upload["description"])
         self.assertNotIn("spawn_session", names)
-        self.assertLessEqual({"propose_session", "report_result", "handoff_result"}, names)
+        self.assertLessEqual({"propose_session", "delegate_session", "report_result", "handoff_result"}, names)
         self.assertLessEqual({"git_run", "edit_file", "write_file"}, names)   # listed; piperd refuses them while locked
         self.assertLessEqual({"piper_session", "piper_settings", "piper_settings_change", "piper_allow_domain"}, names)
         r = self.run_mcp("advisor", [lst])
@@ -53,7 +53,7 @@ class McpTest(unittest.TestCase):
         self.assertNotIn("piper_allow_domain", {t["name"] for t in r[0]["result"]["tools"]})   # no project of its own
         self.assertFalse({"git_run", "edit_file", "write_file"} & {t["name"] for t in r[0]["result"]["tools"]})
         self.assertIn("spawn_session", {t["name"] for t in r[0]["result"]["tools"]})
-        self.assertNotIn("propose_session", {t["name"] for t in r[0]["result"]["tools"]})
+        self.assertFalse({"propose_session", "delegate_session"} & {t["name"] for t in r[0]["result"]["tools"]})
 
     def test_notes_tools_only_with_the_module_flag_in_a_project_session(self):
         # phase 4: --notes (sessioncfg.notes_flag: the module on); no delete tool; a card-long wait (CONFIRMED)

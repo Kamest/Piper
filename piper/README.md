@@ -209,6 +209,32 @@ approval or expired login. Neither disconnect nor process exit proves task compl
 Piper does not automatically replay a lost mutation. A local tool call reserves its
 request ID durably; an unknown outcome requires inspection before a new request.
 
+### Delegate a subtask to a server
+
+Ask the agent in a project session to delegate a specific task to a configured server.
+`delegate_session` lists available Piper service connections and lets the agent propose a
+task, registered target project, branch, shared base commit, agent and runtime. It defaults
+to Hole. The local session continues, and one approval card shows what will go to the server.
+Open **Details** to review the full task and file list. Both controllers need a release with delegation support.
+
+Piper creates an independent server worktree from the verified base. The working patch can
+include changes from local commits plus staged and unstaged changes. The agent can name untracked
+files to keep at their original paths and attach other project files separately. The source branch
+and index are untouched. Both projects must be registered at the checkout root and have matching
+origins. Piper can pick the shared base from the local origin tracking ref when it is available.
+If the server is missing the base commit, fetch the branch on the server or choose a shared
+ancestor already on the selected branch. The transfer carries the resulting file changes and the
+base commit. Work that requires exact unpublished commit history needs an available commit first.
+The transfer limit is 128 files and 8 MiB of file content per direction. Changed symlinks, submodules,
+and protected files are refused. Native login, trust dialogs and the server's ordinary approval rules apply.
+
+The parent can check status, send another instruction at a safe terminal prompt, or stop its
+delegation with the same tool. The child calls `report_result` with a summary and optionally a
+directory within the approved output scope. When the parent requests the result, Piper downloads
+the files into a separate directory in the parent's drop folder. This also works after reconnecting.
+A stopped or exited agent may have no report. If a start or message receipt is lost, check its
+existing id. Piper will not replay an uncertain terminal write.
+
 ## Optional mobile access through an encrypted relay
 
 Answer agents and approve requests from your phone, without a VPN, port forwarding

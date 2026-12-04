@@ -142,6 +142,7 @@ Routes:
        "Move to server" (transfer.py); GET .../move -> {transfer, moved}; POST .../move/check asks the server
        whether the transfer's session exists (after a lost answer, remote_unknown) - never a replay;
        POST .../move/cancel drops a halted move that created nothing on the server
+  POST /api/delegation -> start, inspect, message, stop or retrieve results (server's loopback SSH peer)
   GET  /api/environments/<id>/setup -> ten-step setup snapshot (server_setup.py; full local GUI token)
   POST /api/environments/<id>/setup/configuration/plan {} -> hash-bound diff; .../apply {plan_id}
   GET/POST /api/environments/<id>/setup/secrets -> names + set/unset / {values: {secret_id: value}}
@@ -274,6 +275,7 @@ import notes  # noqa: E402
 import codexlimits  # noqa: E402
 import projectfs  # noqa: E402
 import projects  # noqa: E402
+import delegation  # noqa: E402
 import security  # noqa: E402
 import settings  # noqa: E402
 import remotes  # noqa: E402
@@ -873,7 +875,8 @@ class Handler(BaseHTTPRequestHandler):
             health = {"ok": True, "version": VERSION, "extensions": extensions.names(),
                       "service_instance": codebuild.INSTANCE,
                       "pid": os.getpid(), "capabilities": {"quiet": getattr(MANAGER, "quiet", None) is not None,
-                                                                     "transfer": hasattr(MANAGER, "move")},
+                                                                     "transfer": hasattr(MANAGER, "move"),
+                                                                     "delegation": hasattr(MANAGER, "delegation_request")},
                       "project_root": os.path.realpath(os.environ["PROJECT_PATH"]) if os.environ.get("PROJECT_PATH") else None}
             if not health["capabilities"]["quiet"]:
                 cls = type(MANAGER)
@@ -1300,6 +1303,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         parts = [unquote(p) for p in urlsplit(self.path).path.strip("/").split("/")]
+        if parts == ["api", "delegation"]:
+            self._delegation_api(length)
+            return
         # Clipboard images travel atomically with the initial prompt (10 MiB as base64).
         initial_image_body = parts in (["api", "sessions"], ["api", "inbox", "start"], ["api", "quiet"])
         if len(parts) == 3 and parts[:2] == ["api", "local-provider"]:
@@ -2014,6 +2020,25 @@ class Handler(BaseHTTPRequestHandler):
         return bool(t and t.get("scope") == "*" and t.get("label") == "gui" and not self._remote()
                     and not self.headers.get("X-Piper-Environment")
                     and self.client_address[0] in ("127.0.0.1", "::1"))
+
+    def _delegation_api(self, length: int) -> None:
+        if not self._local_gui() or self.headers.get("Origin") is not None:
+            self.close_connection = True
+            self._err(403, "delegation requires this server's loopback peer")
+            return
+        if length > delegation.MAX_JSON:
+            self.close_connection = True
+            self._err(413, "delegation body too large")
+            return
+        try:
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("delegation body must be an object")
+            self._json(200, MANAGER.delegation_request(body))
+        except (ValueError, KeyError, gitops.GitError) as e:
+            self._err(400, common.scrub(str(e))[:500])
+        except OSError:
+            self._err(500, "delegation storage or transport failed; check the request status")
 
     def _gui_scope(self, why: str = "settings need the GUI token") -> bool:
         """Only the GUI's full-scope token (not `piper attach`'s tty token): settings and isolation

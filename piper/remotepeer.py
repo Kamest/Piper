@@ -160,6 +160,7 @@ def require_service_root(expected):
     actual = canonical_root(actual)
     if actual != expected:
         raise ValueError(f'Projects folder differs: this connection expects {expected}; the service uses {actual}. Use Update service in Settings > Servers to change it explicitly.')
+    return info
 
 
 def check_service_rebind(expected):
@@ -1880,6 +1881,8 @@ def http(req):
 
 
 def _proxy_http(req):
+    if urlsplit(req['path']).path.rstrip('/') == '/api/delegation':
+        raise NotExecuted('Delegation requires its dedicated peer operation.')
     token = (STATE / 'gui-token').read_text().strip()
     timeout = req.get('timeout', 28)
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= 2 * 3600 + 180:
@@ -1928,6 +1931,28 @@ def _service_call(method, path, body=None, timeout=30):
         return r.status, json.loads(r.read(32 << 20) or b'{}')
     finally:
         connection.close()
+
+
+def delegation(req):
+    if req.get('mode') != 'service' or not req.get('expected_identity'):
+        raise NotExecuted('Delegation needs a verified server service.')
+    body = req.get('delegation')
+    if not isinstance(body, dict):
+        raise NotExecuted('Invalid delegation request.')
+    with service_lock():
+        try:
+            info = require_service_root(req.get('project_path'))
+        except ValueError as exc:
+            raise NotExecuted(str(exc)) from None
+        if not (info.get('capabilities') or {}).get('delegation'):
+            raise NotExecuted('Update the Piper server service to enable delegation.')
+        status, reply = _service_call('POST', '/api/delegation', body,
+                                      timeout=85 if body.get('action') == 'start' else 25)
+    if status == 200 and isinstance(reply, dict):
+        return reply
+    if status in (400, 403, 404, 409, 413) and isinstance(reply, dict):
+        raise NotExecuted(str(reply.get('error') or 'The server refused the delegation request.')[:500])
+    raise RuntimeError('Delegation request outcome is unknown')
 
 
 def _transfer(req):
@@ -2182,6 +2207,8 @@ def main():
             if op != 'setup_status' and not req.get('expected_identity'):
                 raise NotExecuted('Setup writes need a verified server identity.')
             result = setup_ops[op](req)
+        elif op == 'delegation':
+            result = delegation(req)
         else:
             result = probe(req) if op == 'probe' else install(req) if op == 'install' else http(req) if op == 'http' else provider(req) if op == 'provider' else transfer(req) if op == 'transfer' else {'error':'unknown operation'}
         result['_peer_identity'] = identity

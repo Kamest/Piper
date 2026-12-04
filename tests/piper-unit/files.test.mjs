@@ -301,7 +301,17 @@ test('N10-B-3: Files beside the context panel (1024 px: editor 340 px) - the tre
   assert.ok(css.includes('@container fright (max-width: 520px)'), 'a narrow editor has its own rules');
   // (.fright-qualified: the later one-line header rules .fhead { flex-wrap: nowrap } would win over a bare .fhead)
   assert.match(q.slice(0, q.indexOf('\n}')), /\.fright \.fhead \{ flex-wrap: wrap;[^}]*\}[\s\S]*\.fright \.fhead \.crumbs \{ flex-basis: 100%;[\s\S]*\.fright \.fstatus \.br, \.fright \.fstatus \.legend \{ display: none; \}/);
+  assert.match(q.slice(0, q.indexOf('\n}')), /\.fright \.fstatus \{ flex-wrap: wrap;/);
   assert.match(src, /if \(br\) bits\.push\(h\('span', \{ class: 'br', title: 'branch' \}, fi\('branch', 'gi'\), showBidi\(br\)\)\);/);
+});
+
+test('a very narrow Files editor reserves space for the name before wrapping the actions', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  const q = css.slice(css.lastIndexOf('@container fright (max-width: 520px)'));
+  const block = q.slice(0, q.indexOf('\n}'));
+  assert.match(block, /\.files\.narrow \.fhead\.cbar \{ flex-wrap: wrap; \}/);
+  assert.match(block, /\.files\.narrow \.fhead\.cbar \.crumbs \{ flex: 1 1 16ch; \}/);
 });
 
 test('N10-B-8: Files beside the agent drawer at 1024 px (editor 325 px, tree 166 px) - no action and no scope cut off', async () => {
