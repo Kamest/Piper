@@ -10,6 +10,9 @@ running sessions survive it.
   **Choose panes…** to select several. Each existing workspace keeps its own layout. Covered by the headless
   workspace regression in `test_feedback_browser.py`.
 
+- New session opened from a linked worktree shows the base project in Project and preselects the worktree
+  under Where. Verified by `startwork.test.mjs` and a headless browser run starting sessions in both checkouts.
+
 ## 0.1.56 (2026-12-02)
 
 - New session: a pasted issue / MR URL (in the task or the issue search) no longer switches away from a project

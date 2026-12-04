@@ -292,6 +292,9 @@ export function scopeResponse(host, path, value) {
             set(row, 'session', 'session');
             set(row, 'project', 'project');
         }
+    if (pathname === '/api/git/branches')
+        for (const row of data.worktrees ?? [])
+            set(row, 'key', 'project');
     if (pathname === '/api/git/worktree' || pathname === '/api/projects/add' || /^\/api\/projects\/create(?:\/[^/]+(?:\/cancel)?)?$/.test(pathname))
         set(data, 'key', 'project');
     if (pathname === '/api/projects/import' && Array.isArray(data.added))

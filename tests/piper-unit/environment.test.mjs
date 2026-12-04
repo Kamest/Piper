@@ -129,6 +129,19 @@ for(const [name,path,value,check] of [
   ['history','/api/conversations',{items:[{session:'same',conversation:'native',project:'repo',import_from:{conversation:'old'},fork_from:{session:'parent',conversation:'base'},first:'unchanged'}],projects:[{key:'repo'}],targets:[{key:'repo'}]},r=>{assert.equal(r.items[0].conversation,ref('conversation','native'));assert.equal(r.items[0].fork_from.session,ref('session','parent'));assert.equal(r.targets[0].key,ref('project','repo'));assert.equal(r.items[0].first,'unchanged');}],
 ])test('response contract scopes '+name,()=>check(scopeResponse('dev',path,value)));
 
+test('worktree choices from a server keep their host when starting a session', () => {
+  const branches = { worktrees: [{ key: 'group/repo@task', branch: 'feat/task' }, { key: '' }] };
+  const remote = scopeResponse('dev', '/api/git/branches?project=group%2Frepo', branches);
+  const [worktree, external] = remote.worktrees;
+  assert.equal(worktree.key, ref('project', 'group/repo@task'));
+  assert.equal(worktree.branch, 'feat/task');
+  assert.equal(external.key, '');
+  const target = routeRequest('/api/sessions', { project: worktree.key });
+  assert.equal(target.host, 'dev');
+  assert.equal(target.body.project, 'group/repo@task');
+  assert.deepEqual(scopeResponse('', '/api/git/branches', branches), branches);
+});
+
 test('offline and SSH-only restrictions are per target, never global',()=>{
   hosts.clear();hosts.set('ssh',{host:{id:'ssh',mode:'ssh'},online:true});hosts.set('offline',{host:{id:'offline',mode:'service'},online:false});
   assert.doesNotThrow(()=>assertHostWrite('','POST','/api/settings'));

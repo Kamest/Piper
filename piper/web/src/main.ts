@@ -5064,7 +5064,8 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
   opts.host(targetId);
   const where = whereBox(() => draw(), () => attachedTitle || task.value);
   const startButton = h('button', { class: 'primary wk-start', type: 'button', title: kbd('⌘⏎ start', 'Ctrl'), onclick: () => launch() }, 'Start session', h('kbd', {}, kbd('⌘⏎', 'Ctrl')));
-  let chosen = prefill?.project ?? pick;
+  let checkout = prefill?.project ?? pick;
+  let chosen = baseProjectRef(checkout);
   let picked = false;   // the human picked `chosen` in this dialog: a pasted URL no longer switches it (refSwitch)
   let title = prefill?.title ?? '';
   let attachedTask = '';
@@ -5093,7 +5094,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
   const visible = () => [...(allOffered() && matches('All projects\nevery project') ? [allRow()] : []),
     ...projects.filter((p) => matches(rawProjectKey(p.key) + '\n' + p.path))];
   const rowOf = (key: string) => isAll(key) ? allRow() : projects.find(p => p.key === key);
-  const trackerAvailable = () => !!chosen && !isAll(chosen) && !unmapped.has(chosen) && (state.projects.find((p) => p.key === chosen || p.key === baseProjectRef(chosen))?.issue_tracker !== false);
+  const trackerAvailable = () => !!chosen && !isAll(chosen) && !unmapped.has(chosen) && state.projects.find((p) => p.key === chosen)?.issue_tracker !== false;
   function syncPickerPath(): void {
     const p = visible()[cursor] ?? rowOf(chosen);
     pickerPath.textContent = markBidi(p?.path ?? '');
@@ -5467,8 +5468,9 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     projectButton.removeAttribute('title');
     syncPickerPath();
     projectButton.disabled = launching || hostLoading || !!targetId && hosts.get(targetId)?.online !== true;
-    where.el.classList.toggle('hidden', all || hosts.get(targetId)?.host.mode === 'ssh');   // All projects has no checkout of its own; [hidden] loses to .where:not(.hidden)
-    where.load(all ? '' : chosen);
+    const hasCheckout = !all && hosts.get(targetId)?.host.mode !== 'ssh';
+    where.load(hasCheckout ? chosen : '', hasCheckout ? checkout : '');
+    where.el.classList.toggle('hidden', !hasCheckout);
     opts.lockDirect(all);
     opts.load(chosen);
     startButton.disabled = !chosen || !opts.canStart() || !all && !where.canStart() || launching || imageDraft.files.some(item => !item.image) || hostLoading || !!targetId && hosts.get(targetId)?.online !== true;
@@ -5528,7 +5530,9 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     }
     draw();
   });
-  function chooseProject(project: string, keepTask = false, byHand = false): void {
+  function chooseProject(target: string, keepTask = false, byHand = false): void {
+    const project = baseProjectRef(target);
+    if (chosen !== project || target !== project) checkout = target;
     if (byHand) picked = true;
     if (carryTaskAcrossHost) { keepTask = true; carryTaskAcrossHost = false; }
     if (!chosen || prefill) keepTask = true;   // the first task / issue prefill still needs its checkout
@@ -5718,7 +5722,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     const go = !prefill && !targetId && localState.quiet?.active ? (async () => {
       const planned = all ? { project: snapshot.project } : where.plan(snapshot.project);
       return start(planned.project, snapshot.task, snapshot.title, snapshot.opts, snapshot.agent, snapshot.remember, snapshot.runtime, planned.worktree, snapshot.images, current);
-    })() : preparedStart(all || hosts.get(targetId)?.host.mode === 'ssh' ? Promise.resolve(snapshot.project) : where.key(snapshot.project, step), current, (key) => { step({ kind: 'start' }); return prefill
+    })() : preparedStart(all || hosts.get(targetId)?.host.mode === 'ssh' ? Promise.resolve(checkout) : where.key(snapshot.project, step), current, (key) => { step({ kind: 'start' }); return prefill
       ? prefill.launch(key, snapshot.task, snapshot.opts, snapshot.agent, snapshot.remember, snapshot.runtime, snapshot.images)
       : start(key, snapshot.task, snapshot.title, snapshot.opts, snapshot.agent, snapshot.remember, snapshot.runtime, undefined, snapshot.images, current); });
     void go.catch((e: unknown) => { toast(String(e instanceof Error ? e.message : e)); return false; })
@@ -5771,7 +5775,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
   }
   async function chooseHost(id: string, reset = true): Promise<void> {
     const mine = ++hostSeq;
-    if (reset) { targetId = id; chosen = ''; carryTaskAcrossHost = true; resumeId = ''; issuesOf = ''; ++refSeq; fromIssue = false; opts.host(id, true); closeProjects(false); where.load(''); }
+    if (reset) { targetId = id; chosen = checkout = ''; carryTaskAcrossHost = true; resumeId = ''; issuesOf = ''; ++refSeq; fromIssue = false; opts.host(id, true); closeProjects(false); where.load(''); }
     hostLoading = !!id; syncHost(); draw();
     if (id) await refreshHost(id, remoteChanged);
     if (mine !== hostSeq || !content.isConnected) return;
@@ -5906,7 +5910,7 @@ function branchPicker(changed: () => void): { el: HTMLElement; value(): string; 
 
 /** S4: where a new session works - the main checkout, one of the project's worktrees, or a new worktree
  *  (`<project>/.claude/worktrees/<name>`, on a new branch of the same name) */
-function whereBox(changed: () => void = () => {}, source: () => string = () => ''): { el: HTMLElement; load(project: string): void; plan(project: string): { project: string; worktree?: QueuedWorktree }; key(project: string, phase?: (p: LaunchPhase) => void): Promise<string>; main(): boolean; canStart(): boolean; suggest(): void } {
+function whereBox(changed: () => void = () => {}, source: () => string = () => ''): { el: HTMLElement; load(project: string, checkout?: string): void; plan(project: string): { project: string; worktree?: QueuedWorktree }; key(project: string, phase?: (p: LaunchPhase) => void): Promise<string>; main(): boolean; canStart(): boolean; suggest(): void } {
   // S4: Main checkout, Existing worktree (its picker), New worktree (name + hint). F02: one segment row, the
   // picker / name below it, the branch a new worktree starts from on the right
   const radio = (v: string) => h('input', { type: 'radio', name: 'where', value: v }) as HTMLInputElement;
@@ -5934,16 +5938,23 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
   // F02c (9.143): the row stays while no project is chosen (disabled) - the dialog does not grow when one is picked
   const el = h('div', { class: 'where off' }, h('span', { class: 'wk-label' }, 'Where'), h('div', { class: 'wrow' },
     h('div', { class: 'wseg seg' }, cMain, cOld, cNew), h('span', { class: 'grow' }), base), h('div', { class: 'wextra' }, sel, newFields, newLine, noCommits));
-  const idle = (why: string) => {
+  const checkoutOption = (checkout: string) => h('option', { value: checkout }, rawProjectKey(checkout).split('@')[1] ?? '');
+  const idle = (why: string, worktree = '') => {
     for (const r of [rMain, rOld, rNew]) r.disabled = true;
-    rMain.checked = true;
+    rMain.checked = !worktree;
+    rOld.checked = !!worktree;
     for (const [c, r] of [[cMain, rMain], [cOld, rOld], [cNew, rNew]] as const) c.classList.toggle('on', r.checked);
-    sel.classList.add('hidden'); newFields.classList.add('hidden'); newLine.classList.add('hidden');
+    sel.replaceChildren(...(worktree ? [checkoutOption(worktree)] : []));
+    sel.disabled = true;
+    sel.classList.toggle('hidden', !worktree);
+    newFields.classList.add('hidden'); newLine.classList.add('hidden');
+    base.classList.remove('hidden');
     base.replaceChildren(why);
     base.title = '';
     el.classList.add('off');
   };
   let of = '';
+  let initialCheckout = '';
   let info: GitBranches | null = null;
   let seq = 0;
   const taken = (n: string) => !!(worktreeNameProblem(n, info?.worktrees ?? []) || branchNameProblem(`feat/${n}`, info?.local.map((b) => b.name) ?? []));
@@ -5974,7 +5985,9 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
   idle('Choose a project first');
   name.addEventListener('input', () => { edited = !!name.value.trim(); sync(); });
   function plan(project: string): { project: string; worktree?: QueuedWorktree } {
-    if (project !== of || !info || rMain.checked) return { project };
+    if (project !== of) return { project };
+    if (!info) return { project: initialCheckout };
+    if (rMain.checked) return { project };
     if (rOld.checked) return { project: sel.value || project };
     const n = name.value.trim();
     if (!info.local.length && !info.remote.length) throw new Error('This repository has no commits yet. Use main checkout or create the first commit.');
@@ -5985,27 +5998,33 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
   return {
     el,
     plan,
-    load(project) {
-      if (project === of) return;
+    load(project, checkout = project) {
+      if (project === of && checkout === initialCheckout) return;
       of = project;
+      initialCheckout = checkout;
       info = null;
       el.classList.remove('hidden');
-      idle(project ? 'Loading branches…' : 'Choose a project first');
+      const worktree = checkout !== project ? checkout : '';
+      idle(project ? 'Loading branches…' : 'Choose a project first', worktree);
       from.unavailable(project ? 'Checking branches…' : 'Choose a project first');
       noCommits.classList.add('hidden');
       const mine = ++seq;
       if (!project) return;
-      if (rawProjectKey(project).includes('@')) { el.classList.add('hidden'); return; }   // a worktree key is already a place
       void api.gitBranches(project).then((r) => {
         if (mine !== seq || !r.data) return;
         info = r.data;
         clear(sel);
         const wts = info.worktrees.filter((w) => !w.main && w.key);
         sel.append(...wts.map((w) => h('option', { value: w.key, title: w.path }, `${worktreeLabel(w).replace(/^@/, '')} · ${w.branch || 'detached'}`)));
+        // Keep the requested checkout if it disappeared from the listing. Starting it will report the server's error.
+        if (worktree && !wts.some((w) => w.key === worktree)) sel.append(checkoutOption(worktree));
+        sel.disabled = false;
         rMain.disabled = rNew.disabled = false;
-        rOld.disabled = !wts.length;
-        cOld.classList.toggle('off', !wts.length);
-        rMain.checked = true;
+        rOld.disabled = !sel.options.length;
+        cOld.classList.toggle('off', rOld.disabled);
+        rMain.checked = initialCheckout === project;
+        rOld.checked = initialCheckout !== project;
+        if (rOld.checked) sel.value = initialCheckout;
         const cur = info.current;
         from.set([...(cur && info.local.some(b => b.name === cur) ? [{ name: cur, remote: false }] : []), ...info.local.filter((b) => b.name !== cur).map((b) => ({ name: b.name, remote: false })),
           ...info.remote.map((b) => ({ name: b.name, remote: true }))], cur);
@@ -6013,7 +6032,7 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
         suggest();
         el.classList.remove('off');
         sync();
-      }).catch(() => { if (mine === seq) { from.unavailable('Branches unavailable'); el.classList.add('hidden'); } /* Main checkout remains available. */ });
+      }).catch(() => { if (mine === seq) idle('Branches unavailable', worktree); });
       changed();
     },
     /** F02: the session will share the main checkout (no worktree picked) */

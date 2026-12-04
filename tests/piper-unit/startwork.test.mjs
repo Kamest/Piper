@@ -133,7 +133,7 @@ test('W15 wiring: New ↔ Issue is one form, Resume is built once and mounted wi
   assert.match(m, /body\.replaceChildren\(formEl\);\s*if \(project\) form\.choose\(project\);\s*form\.issue\(k === 'issue'\);/);
   assert.match(m, /if \(resumeEl\) \{\s*body\.replaceChildren\(resumeEl\);/, 'the Resume pane keeps its search and selection');
   assert.match(m, /mount: \(r\) => pane\.append\(r\),\s*host: o\.initial \? refHost\(o\.initial\) : form\.host\(\)/);
-  assert.match(m, /projectName\.textContent = markBidi\(all \? 'All projects' : chosen \? rawProjectKey\(chosen\)/, 'a chosen worktree is named even outside the configured list; All projects by its title');
+  assert.match(m, /projectName\.textContent = markBidi\(all \? 'All projects' : chosen \? rawProjectKey\(chosen\)/, 'the project is shown by key; All projects by its title');
   const c = read('convo.ts');
   assert.match(c, /mount\?\(root: HTMLElement\): void;/);
   assert.match(c, /deps\.mount \? \[\] : \[h\('div', \{ class: 'resume-head' \}/);
@@ -142,6 +142,16 @@ test('W15 wiring: New ↔ Issue is one form, Resume is built once and mounted wi
   assert.match(c, /if \(deps\.mount\) deps\.mount\(root\);/);
   assert.ok(!/h\('kbd', \{\}, 'Enter'\)/.test(c), '⏎ like the rest of the GUI');
   assert.match(c, /↑↓ select · ⏎ resume · Esc close/);
+});
+
+test('New session from a linked worktree selects its base project and keeps the checkout in Where', () => {
+  const m = read('main.ts');
+  assert.match(m, /let checkout = prefill\?\.project \?\? pick;\s*let chosen = baseProjectRef\(checkout\);/);
+  assert.match(m, /where\.load\(hasCheckout \? chosen : '', hasCheckout \? checkout : ''\)/);
+  const where = m.slice(m.indexOf('function whereBox('), m.indexOf('const layers ='));
+  assert.match(where, /api\.gitBranches\(project\)/, 'list the base project’s branches and worktrees');
+  assert.match(where, /rOld\.checked = initialCheckout !== project;\s*if \(rOld\.checked\) sel\.value = initialCheckout;/);
+  assert.match(where, /if \(rOld\.checked\) return \{ project: sel\.value \|\| project \};/, 'launch in the selected checkout');
 });
 
 test('Options: expanded by default in the form without warning prose', () => {
@@ -328,7 +338,7 @@ test('F02c (9.143, board Kd1T9): New session speaks the app\'s language - tabs, 
   // Where is in the form from the start (disabled) - the dialog does not grow when a project is chosen
   assert.match(where, /h\('div', \{ class: 'where off' \}/);
   assert.match(where, /idle\('Choose a project first'\);/);
-  assert.match(where, /if \(rawProjectKey\(project\)\.includes\('@'\)\) \{ el\.classList\.add\('hidden'\); return; \}/);
+  assert.match(pane, /where\.el\.classList\.toggle\('hidden', !hasCheckout\)/);
   const f02 = css.slice(css.indexOf('/* F02c (9.143'), css.indexOf('/* ==== end F02 ==== */'));
   assert.match(f02, /\.wk-kind\.on \{ color: var\(--fg\); font-weight: 600; border-bottom-color: var\(--fg\); background: transparent; \}/, 'tabs like the session tabs');
   assert.match(f02, /\.wk-kind \.wk-key \{[^}]*font-weight: 400; \}/, 'the keys are shown on desktop');
