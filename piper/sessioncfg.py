@@ -170,6 +170,8 @@ CLAUDE_MD_BLOCK = """
 - In a linked git worktree the dev stack (services, dev database) is the main checkout's unless this
   worktree chose its own (`piper_session` -> `worktree_stack`). When the user wants a separate stack,
   `piper_worktree_stack` switches it or sets up and starts the worktree's own; approval follows Security.
+- For Node build verification blocked by a local socket or unavailable private packages, use
+  `piper_build` on this worktree. It requires a one-time approval and builds in a separate container.
 - A Git worktree alone needs no new runtime stack. Reuse the main stack by default; do not create or
   adopt a stack for a worktree merely to test HTTP. HTTP dev environments
   follow the same main/own choice while request files stay in the selected checkout; test/prod stay local.

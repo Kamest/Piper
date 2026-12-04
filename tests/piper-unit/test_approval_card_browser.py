@@ -135,6 +135,40 @@ class ApprovalCardBrowserTest(unittest.TestCase):
     def clear_toast(self):
         self.cli('eval', 'document.querySelectorAll("[data-approval-card-fixture]").forEach(e=>e.remove());true')
 
+    def test_project_build_card_shows_checkout_and_scope_before_approval(self):
+        self.cli('set', 'viewport', '1280', '900')
+        path = '/workspace/projects/acme/shop/.worktrees/build-check/web'
+        build = {'text': 'next build --turbopack', 'chips': ['BUILD']}
+        scenarios = [
+            ('npm', 'npm run build', False, [
+                {'text': 'node prepare.js', 'chips': ['PREBUILD']}, build,
+                {'text': 'node verify.js', 'chips': ['POSTBUILD']},
+            ]),
+            ('pnpm', 'corepack pnpm@11.9.0 run build', True, [
+                build, {'text': 'https://packages.example.com/npm/', 'chips': ['USES PROVIDER TOKEN']},
+                {'text': 'https://mirror.example.com/npm/', 'chips': ['NO PROVIDER TOKEN']},
+            ]),
+        ]
+        for variant, command, credential, rows in scenarios:
+            with self.subTest(variant=variant):
+                extra = {'command': command, 'cwd': path, 'reason': 'Verify Turbopack', 'private_registry': credential,
+                         'evidence': {'title': 'Build scope', 'state': 'ready', 'checked_at': time.time(), 'rows': rows}}
+                self.ask(kind='project_build', extra=extra, summary='Build the project in an isolated container', suffix=variant)
+                content = self.cli('eval', 'document.querySelector("#pending").innerText')
+                self.assertIn(path, content)
+                self.assertIn(command, content)
+                self.assertIn('local loopback only', content)
+                if credential:
+                    self.assertIn('registry credentials only for downloads', content)
+                for row in rows:
+                    self.assertIn(row['text'], content)
+                    self.assertIn(row['chips'][0], content)
+                self.assertTrue(all(c['visible'] for c in self.geometry()['controls']))
+                self.shot('project-build-card-' + variant)
+                self.cli('click', '#pending .pbtns button:first-child')
+                self.threads[-1].join(3)
+        self.assertEqual(self.answers, [('npm', False), ('pnpm', False)])
+
     def test_phone_card_is_a_sheet_with_pinned_buttons_allow_options_and_paging(self):
         # Claude board A: at phone width with the mobile stylesheet the card is a bottom sheet, Deny / Allow pinned at
         # its foot; Allow ▾ opens its ways to allow as a sheet (S5), and ‹ 1 of N › pages through the waiting cards.

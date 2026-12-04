@@ -424,6 +424,13 @@ SETTINGS = [   # how this sandbox is set up and how to change it - every change 
          "the current choice (worktree_stack). Optional project selects a verified worktree of this same repository "
          "and application, also from a main-checkout session. HTTP dev follows the choice. Approval follows Security; nothing is stopped.",
          {"mode": {"type": "string", "enum": ["main", "own"]}, "project":HTTP_PROJECT, "reason": S}, ["mode"]),
+    tool("piper_build", "Build the current project's Node application from the worktree snapshot, with a one-time "
+         "approval. For Next.js, preserves the package.json build script and supports Turbopack's local sockets "
+         "in an isolated container. Downloads locked npm or pnpm dependencies before building offline. The "
+         "relative directory contains both package.json and the lockfile. By default uses the linked worktree "
+         "shown in Files, if any. Pass an explicit worktree name or an empty worktree to use the session's "
+         "original checkout. Returns the failing phase and exit code.",
+         {"directory": S, "worktree": S, "reason": S}, ["reason"]),
 ]
 ITEM = {"type": "object", "properties": {
     "project": dict(S, description="project key exactly as in the task"),
@@ -482,7 +489,7 @@ HOST_RUN = [   # only with --host-run (modules Host shells + Agent host commands
 
 CONFIRMED = {"gitlab_upload_file", "gitlab_comment", "gitlab_resolve", "gitlab_issue_create", "gitlab_issue_update", "gitlab_issue_link",
              "gitlab_mr_create", "gitlab_mr_update", "gitlab_mr_merge", "gitlab_job_play", "send_to_session", "stop_session", "spawn_session", "git_commit", "git_push", "propose_session",
-             "git_run", "edit_file", "write_file", "piper_settings_change", "piper_allow_domain", "piper_worktree_stack", "http_run",
+             "git_run", "edit_file", "write_file", "piper_settings_change", "piper_allow_domain", "piper_worktree_stack", "piper_build", "http_run",
              # a read of a GitLab project outside the session's scope waits for a card (gitlab_read)
              "gitlab_issue", "gitlab_issues", "gitlab_milestones", "gitlab_mr", "gitlab_mrs", "gitlab_mr_changes",
              "gitlab_pipelines", "gitlab_pipeline_jobs", "gitlab_job_log", "gitlab_upload",
@@ -550,7 +557,7 @@ def main():
     # workspace (All projects, Direct only): it reads every checkout natively - no project, git, http or db tools
     repoless = role in ("advisor", "workspace")
     tools = PROD + [t for t in QUIET if t["name"] in ("quiet_status", "quiet_ack", "quiet_wait")] if role == "prodcheck" else QUIET + [t for t in GITLAB if not repoless or t["name"] != "gitlab_upload_file"] + (ADVISOR if role == "advisor" else [] if role == "workspace" else GIT + HANDOFF + PROJECTS + HTTP + PROPERTIES + DB) + \
-        [t for t in SETTINGS if not repoless or t["name"] not in ("piper_allow_domain", "piper_worktree_stack")] + \
+        [t for t in SETTINGS if not repoless or t["name"] not in ("piper_allow_domain", "piper_worktree_stack", "piper_build")] + \
         (GITHUB if role != "prodcheck" and "--github" in sys.argv else []) + \
         (NOTES if role == "session" and "--notes" in sys.argv else []) + \
         (HOST_RUN if role == "session" and "--host-run" in sys.argv else [])

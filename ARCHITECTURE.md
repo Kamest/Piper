@@ -29,6 +29,13 @@ protected and forbidden paths, allowed and reserved environment names, base rule
 lifecycle, extra project and infrastructure roots, trusted git config and database links.
 Without an extension Piper runs as is. Client features whose backend module is not registered are off.
 
+Project builds (`projectbuild.py`) use an approved snapshot and a disposable local Docker volume.
+Dependency fetching and build execution have separate containers. The build container has only
+its own loopback. A registry extension identifies which declared registry URLs it serves and
+can supply scoped authentication to the approved dependency fetch over stdin. Fetch receives
+only vetted package-manager settings alongside the lockfile. The daemon keeps the approval,
+snapshot and output separate from the agent's terminal.
+
 The optional stack overview consumes a provider inventory of running roots and parent links. The core
 validates and deduplicates that snapshot, dispatches explicit Stop requests and exposes bounded job
 status; discovering containers and implementing their lifecycle remain the provider's responsibility.

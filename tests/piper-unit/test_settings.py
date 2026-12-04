@@ -136,8 +136,10 @@ class SettingsTest(unittest.TestCase):
 
     def test_gitlab_verification_describes_saved_token_and_save_first(self):
         action = next(a for a in self.sec("gitlab")["actions"] if a["id"] == "verify-gitlab")
-        self.assertIn("saved token", action["label"].lower())
+        self.assertEqual(action["label"], "Verify GitLab identity")
         self.assertIn("save a new token first", action["help"].lower())
+        self.assertIn("The build checks access to the actual packages.", action["help"])
+        self.assertIn("api for private npm package access", self.field("gitlab", "token")["help"])
 
     def test_global_agent_runtime_defaults_to_hole_and_direct_needs_confirmation(self):
         field = self.field("sessions", "advisor_runtime")

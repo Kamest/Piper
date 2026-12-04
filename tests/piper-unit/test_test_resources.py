@@ -133,7 +133,7 @@ class TestResourcesTest(unittest.TestCase):
         # an extension's own suites may run beside these
         ext = self.ext
         calls = [c for c in calls if c not in ext]
-        self.assertEqual(len(calls), 9)  # selftest, unit, node, run, replay, http, DB, mobile scroll, GUI
+        self.assertEqual(len(calls), 10)
         self.assertEqual(calls[0], ['--selftest'])
         self.assertIn('run_parallel.py', ' '.join(calls[1]))
         self.assertEqual(calls[1][-2:], ['-j', '2'])
@@ -142,10 +142,13 @@ class TestResourcesTest(unittest.TestCase):
         self.assertIn('/terminal_replay.py', ' '.join(calls[4]))
         self.assertIn('/http_e2e.py', ' '.join(calls[5]))
         self.assertIn('--dind', calls[6])
-        self.assertIn('/mobile-scroll.py', ' '.join(calls[7]))
+        self.assertIn('/dbprod.py', ' '.join(calls[6]))
+        self.assertIn('--dind', calls[7])
+        self.assertIn('/projectbuild_e2e.py', ' '.join(calls[7]))
+        self.assertIn('/mobile-scroll.py', ' '.join(calls[8]))
         for c in ext:
             self.assertTrue(c[-2:] == ['-j', '2'] or '--dind' in c, c)   # bounded workers, Docker in its own dind
-        gui = calls[8]
+        gui = calls[9]
         self.assertIn('/gui.py', ' '.join(gui))
         self.assertEqual(gui[gui.index('--presets') + 1], 'basic,dev,all')
         self.assertEqual(gui[gui.index('--widths') + 1], '1024,1920')

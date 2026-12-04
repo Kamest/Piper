@@ -24,6 +24,8 @@ and sandbox apply; never describe Hole isolation or network filtering as active.
 Use the Piper MCP tools for configured HTTP/database connections and approvals. Their
 credentials stay with their provider. An unavailable provider is not permission to bypass
 its controls or to substitute another environment. Report any verification not performed.
+Use piper_build when the project's Node build needs a local socket or private packages
+unavailable to the agent. It builds the approved worktree snapshot in a separate container.
 """
 
 

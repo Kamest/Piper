@@ -6,6 +6,14 @@ running sessions survive it.
 
 ## Unreleased
 
+- Added `piper_build` for approved npm/pnpm build verification from a snapshot of the session's
+  chosen worktree and build directory. The approval includes npm's pre/post-build scripts and
+  the declared registries that use a provider token. Compilation has its own loopback so
+  builds such as Next.js Turbopack can bind local ports. A registry extension can authenticate
+  the preceding pnpm fetch without giving the credential to the build. npm lockfile options and
+  pnpm workspace policies carry through to dependency setup. Regression coverage in
+  `test_projectbuild.py`, `decision.test.mjs`, `test_approval_card_browser.py` and
+  `projectbuild_e2e.py` (included in `task piper:e2e`).
 - New workspaces open without a selected session or any grid panes. Open a session from the list or use
   **Choose panes…** to select several. Each existing workspace keeps its own layout. Covered by the headless
   workspace regression in `test_feedback_browser.py`.

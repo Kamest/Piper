@@ -266,6 +266,16 @@ test('F17 decisionButtons chips: plain labels, the keys beside them, never on a 
   assert.match(red.at(-1).title, /no y shortcut/);
 });
 
+test('project build displays the exact command, checkout, reason and network scope', () => {
+  const command = 'corepack pnpm@10.34.5 run build';
+  const cwd = '/workspace/projects/acme/shop/worktrees/build-test/web';
+  const card = cardModel({ kind: 'project_build', summary: '', payload: {
+    command, cwd, reason: 'Verify Turbopack', private_registry: true,
+  } }, '');
+  assert.equal(card.fact, `$ ${command}\n${cwd}`);
+  assert.match(card.context, /Verify Turbopack.*registry credentials only for downloads.*local loopback only/);
+});
+
 test('F17 KIND_SHORT: every kind the cards know has a short header word', () => {
   for (const k of Object.keys(KIND_TEXT)) assert.ok(KIND_SHORT[k], `KIND_SHORT.${k}`);
 });

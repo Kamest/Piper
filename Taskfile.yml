@@ -115,7 +115,7 @@ tasks:
         PIPER_TEST
 
   piper:e2e:
-    desc: 'Every Piper suite (tests/piper-e2e/README.md): build --check, unit, mjs, run.py, http_e2e (ijhttp), dbprod (Docker MySQL+PG), gui.py (agent-browser). Skips what this machine lacks, exits non-zero on any failure. Every suite runs inside the OS test sandbox (scripts/piper-sandbox.py), the Docker ones in a throwaway dind; start it outside an agent sandbox'
+    desc: 'Every Piper suite (tests/piper-e2e/README.md), including Docker database and Node builds. Skips what this machine lacks, exits non-zero on failure. Runs inside the OS test sandbox (scripts/piper-sandbox.py), with a throwaway dind for Docker suites'
     silent: true
     cmds:
       - |
@@ -151,6 +151,11 @@ tasks:
             step dbprod env PIPER_SANDBOX_IMAGES="mysql:8.0 postgres:17" $SBX --dind -- sh -c "MYSQL_PORT=13361 PG_PORT=15461 \
               sh $E/dbseed/start.sh -ci && DBSEED_SUFFIX=-ci DBPROD_MYSQL=127.0.0.1:13361:root:e2e-root-pw:shop \
               DBPROD_PG=127.0.0.1:15461:postgres:e2e-pg-pw:e2e python3 $E/dbprod.py --port ${PIPER_E2E_DB_PORT:-17981}"
+          fi
+          if [ $dock = 0 ]; then skip projectbuild "no Docker daemon"
+          elif ! docker image inspect node:24-bookworm-slim >/dev/null 2>&1; then skip projectbuild "image node:24-bookworm-slim not present (pull it once)"
+          else
+            step projectbuild env PIPER_SANDBOX_IMAGES=node:24-bookworm-slim $SBX --dind -- python3 "$E/projectbuild_e2e.py"
           fi
         }
         gui=0

@@ -77,6 +77,7 @@ export const LEVEL = {
 /** a confirmation card's kind as the queue row says it (feed.py KIND_TEXT, the same words; feed.test.mjs
  *  checks they match): "<session>: wants to commit" on the floating card, the queue row, the notification */
 export const KIND_TEXT = {
+    project_build: 'wants to build this project',
     git_commit: 'wants to commit', git_push: 'wants to push', send_to_session: 'wants to write to a session',
     stop_session: 'wants to stop a session', propose_session: 'proposes a new session',
     spawn_session: 'wants to start a session',

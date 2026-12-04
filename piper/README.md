@@ -523,6 +523,35 @@ automatically found checkouts are listed with **Add**); by hand it looks like:
 | `task piper:status` | is piperd up, is the service installed |
 | `piper attach [<id\|project\|.>]` / `task piper:attach -- …` | a session in **this** terminal (below) |
 
+### Build a Node project from a session
+
+Use the `piper_build` MCP tool with a reason and the directory relative to the chosen checkout.
+It uses the active linked worktree shown in Files, when present. Pass `worktree` to select another
+registered worktree of the same project, or `worktree: ""` for the session's original checkout.
+The build directory must contain a `package.json` with `build`, its npm or pnpm lockfile, and its
+local workspace packages. Choose the workspace root for a monorepo build.
+For pnpm, pin the package manager in `package.json`. The build host needs a local Docker Engine
+and the locally installed image `node:24-bookworm-slim`.
+
+The approval shows the exact directory, package manager, command, reason, and npm's `prebuild`
+and `postbuild` scripts when present. Piper copies visible tracked and unignored files from the
+build directory to a disposable Docker volume, including local edits. It
+excludes hidden files, `.env*`, links, existing `node_modules` and unfiltered `.npmrc` content.
+Inputs are fixed when the approval is prepared. The package manager downloads locked
+dependencies with installation scripts disabled. The project's `build` script then runs in a
+fresh container with its own loopback and no external network. This accommodates Next.js
+Turbopack's local sockets. Builds that need external network calls during compilation, local
+services, dotenv values, or dependency install hooks may need a different verification path.
+
+Piper retains literal HTTPS registry URLs and recognized lockfile options such as npm's
+`legacy-peer-deps` and `install-links`. The pnpm download container gets the workspace's
+validated release-age, trust and exotic-dependency policies. An extension can authenticate to
+its configured pnpm registry URLs alongside other registries. The approval identifies which
+declared registry URLs get a provider token. The token is used only in the dependency fetch.
+The tool returns the phase, exit code when a command ran, and
+diagnostic output. The disposable container and volume are removed after the run. No deployment
+is started, and build artifacts do not replace the contents of the checkout.
+
 ### A session in your own terminal (`piper attach`)
 
 For those who live in Ghostty (or iTerm, Terminal): the session runs in your terminal tab

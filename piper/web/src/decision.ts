@@ -82,7 +82,7 @@ export const KIND_SHORT: Record<string, string> = {
   db_write_dev: 'DB write', db_write_test: 'DB write', db_write_prod: 'DB write', db_read_test: 'DB read',
   db_read_prod: 'DB read', db_other: "another project's DB", db_unmask: 'unmask',
   allow_domain: 'allow domain', settings_change: 'settings', stack_mode: 'dev stack',
-  notes_access: 'Notes access', host_run: 'command on this Mac',
+  notes_access: 'Notes access', host_run: 'command on this Mac', project_build: 'isolated project build',
 };
 
 /** host_run: its second button runs the command and keeps the output from the agent */
@@ -167,6 +167,10 @@ export function cardModel(p: CardInput, danger = ''): CardModel {
   } else if (p.kind === 'host_run' && str(pl.command)) {
     fact = '$ ' + str(pl.command);   // the whole command, never cut: it is what runs
     context = [str(pl.reason), `in ${str(pl.cwd)}`, str(pl.shell) ? 'the session’s open host shell' : 'a new host shell beside the session'].join(' · ');
+  } else if (p.kind === 'project_build') {
+    fact = `$ ${str(pl.command)}\n${str(pl.cwd)}`;
+    context = [str(pl.reason), pl.private_registry === true ? 'Uses registry credentials only for downloads.' : 'Dependencies can use the network.',
+      'The build has local loopback only.'].filter(Boolean).join(' · ');
   } else if (p.kind === 'allow_domain' && str(pl.domain)) {
     fact = str(pl.domain);
     context = 'network.allow in .hole/settings.json · applies from the next start';
@@ -233,7 +237,7 @@ export function cardModel(p: CardInput, danger = ''): CardModel {
   const why = p.why?.label ? (p.why.group ? `Security › ${p.why.group} › ${p.why.label.replace(/\s*\([^)]*\)\s*$/, '')}` : p.why.label) : null;
   const runtime = p.kind === 'http_auth_signin' || p.kind === 'http_cert_passphrase' || p.kind === 'http_runtime_file' || p.kind === 'http_runtime_code';
   const short = p.kind === 'db_unmask' && Array.isArray(pl.personal_filter) ? PERSONAL_QUERY.short : KIND_SHORT[p.kind] ?? p.kind;
-  return { short, risk, fact: runtime || p.kind === 'host_run' ? fact : cut(shortPaths(fact)), context: runtime ? context : cut(shortPaths(context), p.kind === 'host_run' ? 900 : 200), warns, why,
+  return { short, risk, fact: runtime || p.kind === 'host_run' || p.kind === 'project_build' ? fact : cut(shortPaths(fact)), context: runtime ? context : cut(shortPaths(context), p.kind === 'host_run' || p.kind === 'project_build' ? 900 : 200), warns, why,
     ...(p.why?.detail ? { whyDetail: p.why.detail } : {}) };
 }
 

@@ -46,6 +46,10 @@ An extension module may define any of these; whatever it leaves out simply contr
   doctor_rows(modules) -> [doctor row | None]   extra rows of the doctor card
   stack_provider(manager) -> provider | None    the dev stack of the Stack section (stackview.py)
                                                 (optional release_data(root): stackreap.py frees a worktree sub-stack's data)
+  node_build_registry(manager, registries) -> (matched URLs, callable) | None
+                  Given scoped .npmrc keys and HTTPS URLs, return the configured endpoints this provider serves.
+                  The callable revalidates the provider and loads scoped auth only after build approval.
+                  Piper sends auth via stdin to the isolated fetch. Other registries can be fetched anonymously.
   forbidden(manager, session) -> [(path, "any"|"rw")]   mounts a sandbox never gets
   protected(manager, session) -> [path]         dirs no generated include may overlap
   protected_what() -> {path: why}               the blocked-start panel's words

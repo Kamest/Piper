@@ -527,7 +527,8 @@ REGISTRY: list[Section] = [
         Field("gitlab_notifications", "GitLab notifications", "bool", default=True, apply="now",
               help="Desktop notifications, Recent alerts and toasts for GitLab inbox updates and failed pipelines. Turn off to keep using GitLab quietly; the inbox and session notifications stay available."),
         Field("token", "Personal token (PAT)", "secret", store="secret:gitlab-token", apply="now",
-              help="Scope api (read_api is enough for reading only). Stored in the Piper home as gitlab-token (mode 600). "
+              help="Use api for private npm package access through a build provider. read_api is enough for read-only GitLab API tools. "
+                   "Stored in the Piper home as gitlab-token (mode 600). "
                    "While none is stored, Piper's start script copies GITLAB_TOKEN/GITLAB_PAT from the environment; a stored token is never overwritten."),
         Field("gitlab_host", "GitLab server", "string", default=extensions.default("gitlab_host", "gitlab.com"), apply="now",
               rx=re.compile(r"^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$"), weakens=_gl_host,
@@ -544,7 +545,7 @@ REGISTRY: list[Section] = [
                                    "approved automatically)."),
               help="Sessions may merge a merge request (on a card, bound to the head the card showed) and "
                    "start a manual / delayed CI job or retry a failed one (on a card)."),
-    ], actions=[["verify-gitlab", "Verify saved token", "Asks GitLab who the saved token belongs to (GET /user). Save a new token first."]], group="vcs",
+    ], actions=[["verify-gitlab", "Verify GitLab identity", "Save a new token first. This checks which account owns the saved token (GET /user). The build checks access to the actual packages."]], group="vcs",
         module="gitlab"),
     Section("github", "GitHub", "Issues, pull requests and Actions of GitHub repositories, through your own gh login. "
             "Piper takes the token from your gh login per host; a session never gets it.", [
@@ -1524,6 +1525,17 @@ def add_root_allow(root: str, patterns: list[str], on_change: Callable[[set], No
     if on_change:
         on_change({"policy"})
     return new
+
+
+def gitlab_build_token(expected_host: str) -> str | None:
+    """Revalidate the approved server against persisted settings before reading its current token."""
+    import gitlab
+    with LOCK:
+        policy = _load(common.POLICY_FILE)
+        host = str(policy.get("gitlab_host") or extensions.default("gitlab_host", "gitlab.com"))
+        if host.lower() != expected_host.lower() or not features.on("gitlab"):
+            raise ValueError("The GitLab provider changed")
+        return gitlab.token()
 
 
 def verify_gitlab(host: str, opener=None) -> dict:

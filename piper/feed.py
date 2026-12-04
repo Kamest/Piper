@@ -276,7 +276,8 @@ def derive_actions(sessions: list[dict], pending: list[dict], inbox_items: list[
     return out
 
 
-KIND_TEXT = {"git_commit": "wants to commit", "git_push": "wants to push", "send_to_session": "wants to write to a session",
+KIND_TEXT = {"project_build": "wants to build this project",
+             "git_commit": "wants to commit", "git_push": "wants to push", "send_to_session": "wants to write to a session",
              "stop_session": "wants to stop a session", "propose_session": "proposes a new session",
              "spawn_session": "wants to start a session",
              "gitlab_comment": "wants to post a GitLab comment",

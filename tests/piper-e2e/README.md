@@ -1,8 +1,9 @@
 # Piper end-to-end tests
 
 Everything here runs a real piperd + ptyhost from this checkout over stand-ins: fake-hole (`tests/piper-unit/fake-hole.sh`),
-fake Docker, a fake ijhttp, a fake GitLab, a logging `open`. No test needs a real `hole`, a GitLab token or the network,
-except `dbprod.py`'s driver install (PyPI) and `http_e2e.py` (JetBrains' ijhttp).
+fake Docker, a fake ijhttp, a fake GitLab, a logging `open`. No test needs a real `hole` or a GitLab token.
+Some suites use public package services, including PyPI for `dbprod.py`, npm for `projectbuild_e2e.py`
+and the JetBrains distribution for `http_e2e.py`.
 
 All of them in one go, skipping what the machine lacks (exit code non-zero on any failure):
 
@@ -35,6 +36,13 @@ tests/piper-e2e/run.py ...` (`serve.py` too; a browser outside still reaches its
 through `--dind`, with the images copied in (`PIPER_SANDBOX_IMAGES`). `python3 scripts/piper-sandbox.py --selftest`
 proves the sandbox holds. An extension brings its own suites (they import `run.py` the same way).
 
+The full gate includes the Node build scenario when `node:24-bookworm-slim` is installed locally.
+To run it alone, use the command below. It downloads public packages and exercises authenticated
+and anonymous synthetic TLS registries in a throwaway Docker daemon.
+
+    PIPER_SANDBOX_IMAGES=node:24-bookworm-slim python3 scripts/piper-sandbox.py --dind -- \
+      python3 "$PWD/tests/piper-e2e/projectbuild_e2e.py"
+
 CI runs the build check, the sandbox selftest and the unit suites on every push.
 
 Fuzz of `git_run` around hidden files with fresh seeds (~15 min): a scheduled or hand-started job. It prints the seeds
@@ -48,6 +56,7 @@ Fuzz of `git_run` around hidden files with fresh seeds (~15 min): a scheduled or
 |---|---|---|
 | `run.py` | T2: sessions, isolation, hidden files, approvals cards, git, GitLab (in-process fake), HTTP, conversations; ~25 sections, every check prints PASS/FAIL, `<work>/results.json` | python3 ≥ 3.10, git |
 | `dbprod.py` | the Database module and the production check against real MySQL 8 + PostgreSQL (and Oracle / SQL Server when `DBPROD_ORACLE` / `DBPROD_MSSQL` name one); drivers installed through the product path | Docker containers from `dbseed/start.sh`, PyPI |
+| `projectbuild_e2e.py` | Next.js Turbopack compilation, private pnpm workspace packages and credential-free loopback compilation, disposable volumes | local Node image, Docker-in-Docker, public npm |
 | `http_e2e.py` | `.http` runs with the real ijhttp: ssh tunnels, `save_to`, hints, masking (no piperd; the Manager in-process) | ijhttp, java, openssl; exit 77 = skipped |
 | `serve.py` | not a test: the GUI harness. piperd + demo data, stays up until SIGTERM | as `run.py` |
 | `gui.py` | the GUI regression gate: every view, dialog, the palette, the session menu and every Settings section under the presets basic / dev / all at 1024 and 1920 px, with the scans below on each screen; module visibility and real terminal and Files (copy-on-select) clipboard checks (`--clipboard-only` for those alone) | `agent-browser` (+ its Chromium), Node 22+ for the clipboard permission fixture |

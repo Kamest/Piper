@@ -59,6 +59,7 @@ import guard
 import holehome
 import hostterm
 import hostrun
+import projectbuild
 import httpclient
 import inbox
 import m2settings
@@ -8915,6 +8916,26 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return self.http_tool(s, tool, args)
         if tool == hostrun.TOOL:   # one command in the session's host shell, by a red card every time (hostrun.py)
             return self.host_run_tool(s, args)
+        if tool == "piper_build":
+            pid = s.pid
+            name = args.get("worktree", s.agent_wt)
+            if not isinstance(name, str) or name and not projects.WORKTREE_RX.fullmatch(name):
+                raise ValueError("worktree must be a registered worktree name, or empty for the session checkout")
+            view, hidden = s, None
+            if name:
+                try:
+                    view = self.git_view(f"{s.id}~{name}")
+                except (KeyError, ValueError):
+                    raise ValueError("The worktree is no longer available. Choose a verified worktree or pass an empty worktree for the session checkout.") from None
+                project = projects.find(view.project, PROJECT_PATH)
+                if project is None:
+                    raise ValueError("The selected build worktree was removed")
+                linked_rule = self.project_hidden(project)
+                session_rule = self.hidden_for(view)
+                hidden = lambda path: session_rule(path) or linked_rule(path)
+            return projectbuild.tool(self, s, args,
+                                     lambda: not self._stop_event.is_set() and s.pid == pid and s.state in ACTIVE,
+                                     view=view, hidden=hidden)
         if tool in notes.TOOLS:   # the human's Notes folder, by card (notes.py); never the filesystem
             return notes.tool(self, s, tool, args)
         if tool in DB_TOOLS:
