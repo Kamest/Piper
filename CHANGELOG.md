@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- New workspaces open without a selected session or any grid panes. Open a session from the list or use
+  **Choose panes…** to select several. Each existing workspace keeps its own layout. Covered by the headless
+  workspace regression in `test_feedback_browser.py`.
+
 ## 0.1.56 (2026-12-02)
 
 - New session: a pasted issue / MR URL (in the task or the issue search) no longer switches away from a project

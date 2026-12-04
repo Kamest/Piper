@@ -340,16 +340,16 @@ class FeedbackBrowserTest(unittest.TestCase):
         finally:
             cli("close")
 
-    def test_workspace_switch_keeps_grid_for_reload(self):
-        """Switching workspaces stored the layout without its grid: a reload showed Single + Restore previous layout."""
+    def test_new_workspace_starts_empty_and_keeps_each_workspace_grid(self):
+        """Only chosen panes open in a new workspace, and switching keeps both layouts for reload."""
         manager = _env.manager(self, background=True)
         self.addCleanup(_env.clear_sessions, manager)
         root = _env.make_project("gridreload", {"README.md": "Synthetic grid fixture\n"})
         key = "acme/gridreload"
         _env.register(key, root)
-        first, second = [sessions.Session(project=key, path=root, title=title, state="waiting", runtime="direct")
-                         for title in ("First session", "Second session")]
-        manager.sessions = {s.id: s for s in (first, second)}
+        first, second, third = [sessions.Session(project=key, path=root, title=title, state="waiting", runtime="direct")
+                                for title in ("First session", "Second session", "Third session")]
+        manager.sessions = {s.id: s for s in (first, second, third)}
         features.save(onboarded=True)
         settings.update("interface", {"restore_view": True})
         server = piperd.ThreadingHTTPServer(("127.0.0.1", 0), piperd.Handler)
@@ -373,24 +373,64 @@ class FeedbackBrowserTest(unittest.TestCase):
             cli("screenshot", str(path))
             print("FEEDBACK_PNG " + name + " " + base64.b64encode(path.read_bytes()).decode(), flush=True)
 
-        grid = 'document.querySelectorAll(".gcell.sessionpane").length===2'
+        visible_panes = '[...document.querySelectorAll(".gcell.sessionpane:not(.hidden)")].map(e=>e.dataset.sid)'
+        grid = f'{visible_panes}.length===2'
         try:
             cli("open", piperd.gui_url())
             cli("set", "viewport", "1440", "1000")
-            cli("wait", "--fn", '!!document.querySelector("#winbar .workspace-tab")')
+            cli("wait", "--fn", "document.querySelector('.head')?.dataset.sid===%s" % json.dumps(first.id))
             cli("eval", "localStorage.setItem('piper.grid',%s);localStorage.setItem('piper.layout',JSON.stringify({v:1,left:'strip',leftBack:'strip',right:'hidden',center:{kind:'grid'}}));localStorage.setItem('piper.last',JSON.stringify({active:%s,view:'term'}));true"
                 % (json.dumps(json.dumps([first.id, second.id])), json.dumps(first.id)))
             cli("reload")
             cli("wait", "--fn", grid)
-            # Away to a new workspace and back: both switches store this workspace's layout.
             cli("click", "#winbar .workspace-add")
-            cli("wait", "--fn", "document.querySelectorAll('#winbar .workspace-tab').length===2")
+            cli("wait", "--fn", "document.querySelector('#winbar .workspace-tab.on')?.dataset.slot==='2'")
+            shot("workspace-new-desktop")
+            empty = '!!document.querySelector(".body .empty.hub") && !document.querySelector(".body.grid")'
+            self.assertTrue(cli("eval", empty), "the new workspace must open without an active session or grid")
+            cli("reload")
+            cli("wait", "--fn", "[...document.querySelectorAll('.empty.hub button')].some(b=>b.textContent==='Choose panes…')")
+            self.assertTrue(cli("eval", empty))
+
+            cli("set", "viewport", "390", "800")
+            shot("workspace-new-narrow")
+            cli("set", "viewport", "1440", "1000")
+            cli("find", "role", "button", "click", "--name", "Choose panes…", "--exact")
+            cli("wait", "--fn", "document.querySelectorAll('.gridchooser input[type=checkbox]').length===3")
+            self.assertEqual(cli("eval", "document.querySelectorAll('.gridchooser input:checked').length"), 0)
+            for s in (second, third):
+                cli("check", '.gridchooser input[data-id="%s"]' % s.id)
+            cli("click", "#overlay .primary")
+            cli("wait", "--fn", grid)
+            self.assertCountEqual(cli("eval", visible_panes), [second.id, third.id])
+            self.assertEqual(cli("eval", "JSON.parse(localStorage.getItem('piper.grid@2'))"), [second.id, third.id])
+            shot("workspace-selected-panes")
+
             cli("click", '#winbar .workspace-tab[data-slot="1"]')
             cli("wait", "--fn", grid)
+            self.assertCountEqual(cli("eval", visible_panes), [first.id, second.id])
             self.assertEqual(cli("eval", "JSON.parse(localStorage.getItem('piper.layout')).center"), {"kind": "grid"})
+            self.assertEqual(cli("eval", "JSON.parse(localStorage.getItem('piper.grid'))"), [first.id, second.id])
             cli("reload")
             cli("wait", "--fn", grid)
             shot("workspace-grid-after-reload")
+
+            cli("click", '#winbar .workspace-tab[data-slot="2"]')
+            cli("wait", "--fn", grid)
+            self.assertEqual(cli("eval", "JSON.parse(localStorage.getItem('piper.grid@2'))"), [second.id, third.id])
+            cli("click", "#winbar .workspace-add")
+            cli("wait", "--fn", empty)
+            cli("click", '.qm[data-sid="%s"]' % third.id)
+            cli("wait", "--fn", "document.querySelector('.head')?.dataset.sid===%s" % json.dumps(third.id))
+            self.assertFalse(cli("eval", '!!document.querySelector(".body.grid")'))
+
+            cli("click", '#winbar .workspace-tab[data-slot="1"] .workspace-close')
+            cli("click", "#winbar .workspace-add")
+            cli("wait", "--fn", "document.querySelector('#winbar .workspace-tab.on')?.dataset.slot==='1'")
+            self.assertTrue(cli("eval", empty), "a recreated main slot starts empty too")
+            cli("reload")
+            cli("wait", "--fn", "[...document.querySelectorAll('.empty.hub button')].some(b=>b.textContent==='Choose panes…')")
+            self.assertTrue(cli("eval", empty))
         finally:
             cli("close")
 

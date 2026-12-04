@@ -117,6 +117,7 @@ function remoteChanged(): void {
 }
 let etag = '';
 let active = '';
+let autoSelectSession = windowSlot() === 1 && readLastView().autoSelect !== false;
 // W12: the one layout (layout.ts) - center Single / Grid (D1/D2: Beside and Split are grid panes), the left and the right; the booleans below
 // are read from it (syncLayout), only dispatch() changes it. The context panel: on by default from 1400 px.
 let lay: Layout = loadLayout();
@@ -527,25 +528,30 @@ window.addEventListener('mouseup', (e) => {
   if (e.button === 3) history.back(); else history.forward();
 }, true);
 
-/** policy restore_view: a reload comes back to the last session and view (onboarding still opens first) */
+type LastView = { active?: string; view?: View; autoSelect?: false };
+function readLastView(): LastView {
+  try { return (JSON.parse(readStore('piper.last') ?? 'null') as LastView | null) ?? {}; }
+  catch { return {}; }
+}
 let lastRestored = false;
 let lastSaved = '';
+/** policy restore_view: a reload comes back to the last session and view (onboarding still opens first) */
 function restoreLast(): void {
   if (lastRestored) return;
   lastRestored = true;
   if (!state.gui_flags?.restore_view) return;
-  try {
-    const last = JSON.parse(readStore('piper.last') ?? 'null') as { view?: View; active?: string } | null;
-    if (last?.active && session(last.active)) activate(last.active);
-    else if (last?.active && refHost(last.active)) restoreHostSession = last.active;
-    if (last?.view) setView(last.view);
-  } catch { /* a bad entry: the default start */ }
+  const last = readLastView();
+  if (typeof last.active === 'string' && last.active) {
+    if (session(last.active)) activate(last.active);
+    else if (refHost(last.active)) restoreHostSession = last.active;
+  }
+  if (typeof last.view === 'string') setView(last.view);
 }
 
-function saveLast(): void {
-  if (!lastRestored || !state.gui_flags?.restore_view) return;
-  const v = JSON.stringify({ view, active });
-  if (v !== lastSaved) { lastSaved = v; writeStore('piper.last', v); }
+function saveLast(force = false): void {
+  if (!force && (!lastRestored || !state.gui_flags?.restore_view)) return;
+  const v = JSON.stringify({ view, active, autoSelect: autoSelectSession ? undefined : false });
+  if (force || v !== lastSaved) { lastSaved = v; writeStore('piper.last', v); }
 }
 
 /** after a poll: the first installation check, a hidden module's view left, the setup card redrawn */
@@ -740,12 +746,19 @@ function rememberWindowWorkspace(): void {
   rememberWorkspace();
   windowWorkspaces.set(windowSlot(), { active, lastActive, view, lay: structuredClone(lay), pick: gridPick && [...gridPick], preset: gridLayout,
     owner: workspaceOwner, global: globalWorkspace, sessions: [...sessionWorkspaces], fr: structuredClone(gridFr) });
-  writeStore('piper.last', JSON.stringify({ active, view }));
+  saveLast(true);
   writeStore(LAYOUT_KEY, JSON.stringify(persisted(lay, !!state.gui_flags?.restore_view)));   // as setLayout: a reload brings the grid back
   saveWorkspaceOrder();
 }
+function clearWindowWorkspace(slot: number): void {
+  windowWorkspaces.delete(slot);
+  try {
+    for (const key of ['piper.last', LAYOUT_KEY, 'piper.grid', 'piper.gridlayout', 'piper.gridfr2', 'piper.gridfr', 'piper.session-workspaces']) localStorage.removeItem(windowKey(key, slot));
+  } catch { /* private window */ }
+}
 async function chooseWindowWorkspace(slot: number): Promise<void> {
   if (slot === windowSlot()) return;
+  const fresh = !workspaceSlots.has(slot);
   if (nativeWorkspaces.has(slot)) { void window.__piperNative?.workspace('open', slot).catch(e => toast(String(e))); return; }
   if (view === 'settings' && settings.dirty()) {
     modal('Unsaved settings', h('p', {}, 'Settings has unsaved changes. Discard them?'), h('div', { class: 'row' },
@@ -755,9 +768,12 @@ async function chooseWindowWorkspace(slot: number): Promise<void> {
   if (window.__piperNative) {
     try { await window.__piperNative.workspace('claim', slot); } catch (e) { toast(String(e)); return; }
   }
+  if (fresh) clearWindowWorkspace(slot);
   const url = new URL(location.href); if (slot === 1) url.searchParams.delete('window'); else url.searchParams.set('window', String(slot));
   history.replaceState(history.state, '', url);
   workspaceSlots.add(slot);
+  const last = fresh ? {} : readLastView();
+  autoSelectSession = !fresh && slot === 1 && last.autoSelect !== false;
   const saved = windowWorkspaces.get(slot);
   sessionWorkspaces.clear();
   if (saved) {
@@ -765,9 +781,7 @@ async function chooseWindowWorkspace(slot: number): Promise<void> {
     gridLayout = saved.preset; workspaceOwner = saved.owner; globalWorkspace = saved.global; workspaceFr = saved.fr;
     for (const [id, w] of saved.sessions) sessionWorkspaces.set(id, w);
   } else {
-    let last: { active?: string; view?: View } = {};
-    try { last = JSON.parse(readStore('piper.last') ?? '{}') as typeof last; } catch { /* empty slot */ }
-    active = last.active ?? ''; lastActive = ''; view = last.view ?? 'term'; lay = loadLayout(); gridPick = loadGridPick();
+    active = last.active ?? ''; lastActive = ''; view = last.view ?? 'term'; lay = loadLayout(); gridPick = fresh ? [] : loadGridPick();
     gridLayout = presetOf(readStore('piper.gridlayout') ?? 'auto').id; workspaceOwner = ''; globalWorkspace = null; workspaceFr = null;
     try {
       const stored = JSON.parse(readStore('piper.session-workspaces') ?? '[]') as [string, SessionWorkspace][];
@@ -788,9 +802,8 @@ async function closeWindowWorkspace(slot: number): Promise<void> {
   if (workspaceSlots.size === 1) return;
   if (slot === windowSlot()) { await chooseWindowWorkspace([...workspaceSlots].find(n => n !== slot)!); if (slot === windowSlot()) return; }
   if (window.__piperNative) { try { await window.__piperNative.workspace('close', slot); nativeWorkspaces.delete(slot); } catch (e) { toast(String(e)); return; } }
-  workspaceSlots.delete(slot); windowWorkspaces.delete(slot);
+  workspaceSlots.delete(slot); clearWindowWorkspace(slot);
   if (workspaceTitles.delete(slot)) saveWorkspaceNames();   // a later workspace in this slot starts unnamed
-  for (const key of ['piper.last', LAYOUT_KEY, 'piper.grid', 'piper.gridlayout', 'piper.gridfr2', 'piper.gridfr', 'piper.session-workspaces']) localStorage.removeItem(windowKey(key, slot));
   saveWorkspaceOrder(); renderWindowBar();
 }
 /** Moves workspace `slot` before `before` (to the end without it); the order is shared by every window */
@@ -925,7 +938,7 @@ function render(): void {
   syncLayout();   // 9.45: the grid shows from its panes - a session that ended may turn it into Single
   migrateLater();
   if (active && !session(active)) active = '';
-  if (!active) {
+  if (!active && autoSelectSession) {
     const first = state.sessions.find((s) => LIVE.has(s.state) && s.kind === 'project' && !s.hidden && !isLater(s.id))
       ?? state.sessions.find((s) => LIVE.has(s.state)) ?? state.sessions[0];
     if (first) active = first.id;
@@ -2649,8 +2662,9 @@ function renderMain(): void {
     return;
   }
   clearGridLayout();
-  // no session: the setup card while it is wanted (a new install, a check that fails), else the hub
-  panelEl = s ? statePanel(s) : setup.wanted(state) ? h('div', { class: 'panel setup-panel' }, setup.el) : emptyHub();
+  const chooseSessions = !s && !autoSelectSession && state.sessions.some((session) => !session.hidden);
+  // Keep the session picker available in an empty workspace even when installation checks have warnings.
+  panelEl = s ? statePanel(s) : !chooseSessions && setup.wanted(state) ? h('div', { class: 'panel setup-panel' }, setup.el) : emptyHub(chooseSessions);
   // the end bar is a strip above the body: inside it (a row beside the file pane) it would be a column
   if (panelEl?.classList.contains('endbar') || panelEl?.classList.contains('statusbars')) bodyEl.before(panelEl);
   else if (panelEl) bodyEl.append(panelEl);
@@ -4884,7 +4898,7 @@ const TIPS: [string, string][] = [
 
 /** no session and nothing to fix: the empty main area starts the first session and shows the first steps
  * . The tips go once any session exists; "n modules are off" keeps the gallery findable. */
-function emptyHub(): HTMLElement {
+function emptyHub(chooseSessions: boolean): HTMLElement {
   const projects = state.projects.filter((p) => p.exists);
   const fresh = !state.sessions.some((x) => !x.hidden);
   const off = offModules(state.features);
@@ -4894,12 +4908,14 @@ function emptyHub(): HTMLElement {
     offerCard(extDeps),
     h('h1', {}, fresh ? 'Start your first session' : 'No session'),
     h('p', {}, fresh ? 'Pick a project on ' + machineCaption() + '. Choose direct execution with the native agent login, or a Hole sandbox when it is installed.'
-      : on('agent') ? 'Start a new session in a project, or start the Global agent.' : 'Start a new session in a project.'),
+      : chooseSessions ? 'Open a session from the list, or start a new one.'
+        : on('agent') ? 'Start a new session in a project, or start the Global agent.' : 'Start a new session in a project.'),
     projects.length ? h('div', { class: 'hub-projects' },
       ...shown.map((p) => h('button', { class: 'pill', title: p.path, onclick: () => newSessionDialog(false, undefined, p.key) }, p.title || rawProjectKey(p.key))),
       more > 0 ? h('button', { class: 'link small', onclick: () => newSessionDialog() }, `+ ${more} more…`) : null) : null,
     h('div', { class: 'hub-start' }, h('button', { class: 'primary', onclick: () => newSessionDialog() }, '+ New session'),
-      h('button', { class: 'link', onclick: () => showResume() }, 'Resume a conversation…')),
+      h('button', { class: 'link', onclick: () => showResume() }, 'Resume a conversation…'),
+      chooseSessions && on('grid') ? h('button', { class: 'link', onclick: () => gridChooser() }, 'Choose panes…') : null),
     fresh ? h('div', { class: 'hub-tips' }, h('div', { class: 'tlabel-text' }, 'THE FIRST 10 MINUTES'),
       h('div', { class: 'hub-tip-row' }, ...TIPS.map(([t, d]) => h('div', { class: 'hub-tip' }, h('b', {}, kbd(t)), h('span', { class: 'mut small' }, d))))) : null,
     h('div', { class: 'hub-links' },
@@ -7118,11 +7134,9 @@ function gridChooser(fromSingle = false): void {
   list.querySelector<HTMLInputElement>('input:not([disabled])')?.focus();   // N10-A-7: the keyboard starts in the dialog (it stayed on body)
 }
 
-function readStore(key: string): string | null {
+function readStore(key: string, slot = windowSlot()): string | null {
   try {
-    // a desktop window's own view (9.173); a new window starts with the main window's sides, not its session or grid
-    const own = window.localStorage.getItem(machineKey(windowKey(key)));
-    return own === null && key === LAYOUT_KEY ? window.localStorage.getItem(machineKey(key)) : own;
+    return window.localStorage.getItem(machineKey(windowKey(key, slot)));
   } catch {
     return null;
   }
@@ -7138,8 +7152,11 @@ function writeStore(key: string, value: string): void {
 
 /** W12: `piper.layout`, the five keys before it migrated once (and removed) */
 function loadLayout(): Layout {
-  const l = migrateLayout(readStore, window.innerWidth);
-  if (readStore(LAYOUT_KEY) === null) {
+  const own = readStore(LAYOUT_KEY);
+  const l = migrateLayout((key) => key === LAYOUT_KEY ? own ?? readStore(key, 1) : readStore(key), window.innerWidth);
+  if (own === null) {
+    // Inherit the side panels from the main workspace and start with an empty center.
+    l.center = { kind: 'single' };
     writeStore(LAYOUT_KEY, JSON.stringify(persisted(l, false)));
     if (readStore(LAYOUT_KEY) !== null) for (const k of LEGACY_KEYS) { try { window.localStorage.removeItem(k); } catch { /* ok */ } }
   }
