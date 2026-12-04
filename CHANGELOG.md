@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.57 (2026-12-04)
+
 - Added `piper_build` for approved npm/pnpm build verification from a snapshot of the session's
   chosen worktree and build directory. The approval includes npm's pre/post-build scripts and
   the declared registries that use a provider token. Compilation has its own loopback so
