@@ -135,6 +135,31 @@ class ApprovalCardBrowserTest(unittest.TestCase):
     def clear_toast(self):
         self.cli('eval', 'document.querySelectorAll("[data-approval-card-fixture]").forEach(e=>e.remove());true')
 
+    def test_remote_delegation_uses_one_card_with_the_full_manifest(self):
+        summary = ("Delegate on Example server (server-alias)\nProject: acme/shop\nBranch: main\n"
+                   "Agent: codex (hole)\nOutput: out\n\nTask:\nAnalyze the checkout\n\n"
+                   "Worktree changes:\nWrite src/example.txt\n\nAttachments:\nnotes.txt")
+        self.ask(kind='delegate_session', summary=summary, suffix='delegation',
+                 rows=[{'text': 'acme/shop · main · codex (hole)'}, {'text': '1 write · 1 attachment'}],
+                 extra={'_approval_reason': {'label': 'Approve this remote delegation once', 'rule': None}})
+        for width, height in ((1440, 900), (390, 844)):
+            self.cli('set', 'viewport', str(width), str(height))
+            if not self.cli('eval', 'document.querySelector("#pending .pdetails").open'):
+                self.cli('click', '#pending .pdetails summary')
+            self.assertTrue(self.cli('eval', '''(()=>{
+                const details=document.querySelector('#pending .pdetails');
+                return details.open && ['server-alias','Analyze the checkout','src/example.txt','notes.txt']
+                    .every(value=>details.innerText.includes(value));
+            })()'''))
+            controls = self.geometry()['controls']
+            self.assertEqual(len(controls), 2)
+            self.assertTrue(all(c['visible'] for c in controls))
+            self.shot('approval-delegation-%d' % width)
+        self.cli('click', '#pending .pbtns button.primary')
+        self.ready('!document.querySelector("#pending")')
+        self.threads[-1].join(3)
+        self.assertIn(('delegation', True), self.answers)
+
     def test_phone_card_is_a_sheet_with_pinned_buttons_allow_options_and_paging(self):
         # Claude board A: at phone width with the mobile stylesheet the card is a bottom sheet, Deny / Allow pinned at
         # its foot; Allow ▾ opens its ways to allow as a sheet (S5), and ‹ 1 of N › pages through the waiting cards.

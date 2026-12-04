@@ -140,6 +140,12 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(demo.git(origin, "rev-parse", "refs/heads/main"), demo.git(project, "rev-parse", "HEAD"))
 
     def test_rerun_keeps_user_work_commits_and_origin(self):
+        # A detached Git maintenance job can remove its lock between the two snapshots.
+        # Keep the fixture synchronous so the entire repository can be compared byte for byte.
+        git = demo.git
+        patch = mock.patch.object(demo, "git", lambda path, *args: git(path, "-c", "maintenance.auto=false", *args))
+        patch.start()
+        self.addCleanup(patch.stop)
         project = demo.prepare()
         source = project / "demo_math" / "__init__.py"
         source.write_text(source.read_text().replace("return a - b", "return a + b"))

@@ -921,7 +921,10 @@ def grid_ux(mods: dict) -> None:
                 click("#main .filespane .tnode", "README.md")
             expect("grid Files editor width", js("(() => { const f=document.querySelector('#main .filespane .files'); const r=f.querySelector('.fright'); return !f.classList.contains('tree-off') || r.getBoundingClientRect().width >= f.getBoundingClientRect().width - 3; })()"),
                    "hidden tree left the editor in a narrow column")
+            expect("grid Files name visible", js("document.querySelector('#main .filespane .fhead .crumbs strong')?.getBoundingClientRect().width > 0"),
+                   "compact editor hides the open file name")
             scan("grid Files open file")
+            shot("grid Files open file")
         expect(label, pane(), "tool did not close")
         check(label + " / tool closed", 1, 1)
         expect(label, js("!document.querySelector('#main .body.grid') && !document.querySelector('#main .gsplit')"),
@@ -1170,6 +1173,9 @@ def grid_ux(mods: dict) -> None:
         expect("grid full restore preserves current", js("!document.querySelector('#main .body.grid') && document.querySelector('#main > header').dataset.sid === %s" % jq(ended)),
                "full restore silently replaced the current session")
         expect("grid full restore explanation", js("document.body.textContent.includes('Remove a pane before adding this session.')"), "capacity refusal must explain how to continue")
+        js("""(() => { for (const toast of document.querySelectorAll('#toasts .toast')) {
+          if (toast.textContent.includes('Remove a pane before adding this session.')) toast.querySelector('button.tclose')?.click();
+        } })()""")
         palette_run(DEMO_TITLE)
         layout_grid()
         check("grid full restore existing member", n, 3)
@@ -1243,21 +1249,28 @@ def grid_ux(mods: dict) -> None:
     if CTX["width"] == 1024:
         expect("grid Files narrow fixture", js("document.querySelector('#main .filespane .fleft').clientWidth < 112"),
                "toolbar regression requires the actual narrow tree column with inspector open")
-    expect("grid Files compact controls share row", js("""(() => {
+    expect("grid Files compact controls fit the tree", js("""(() => {
         const top=document.querySelector('#main .filespane .ftop');
-        if(!top || top.closest('.fleft').clientWidth>=112) return true;
+        if(!top) return false;
+        const tree=top.closest('.fleft');
+        if(tree.clientWidth>=112) return true;
         const chip=top.querySelector('.pchip').getBoundingClientRect();
-        const buttons=[...top.querySelectorAll('button.icon')].filter(b=>b.getClientRects().length).map(b=>b.getBoundingClientRect());   // shown controls (the grid pane hides New scratch file)
-        return buttons.length===2 && Math.abs(buttons[0].top-buttons[1].top)<1
-            && buttons.every(b=>b.top>=chip.bottom && b.width>=22 && b.height>=22)
-            && buttons[1].left>=buttons[0].right;
-    })()"""), "Claude Rev 2 requires two usable 22px controls together below the chip, with no third row")
+        const buttons=[...top.querySelectorAll('button.icon')].filter(b=>b.getClientRects().length);
+        const names=buttons.map(b=>b.getAttribute('aria-label'));
+        const rects=buttons.map(b=>b.getBoundingClientRect());
+        const bounds=tree.getBoundingClientRect();
+        return names.join('|')==='Refresh from disk|collapse all|hide tree'
+            && rects.every(b=>b.top>=chip.bottom && b.width>=22 && b.height>=22 && b.left>=bounds.left && b.right<=bounds.right)
+            && rects.every((b,i)=>!i || b.top>=rects[i-1].bottom || b.left>=rects[i-1].right);
+    })()"""), "compact Files requires three usable 22px controls within the tree below the project switcher")
     shot("grid Files responsive toolbar")
     ab('focus','#main .filespane .pchip')
     ab('press','Enter')
     expect('grid Files keyboard project picker',overlay_open(),'icon-only project switcher did not open with Enter')
     close_overlay()
     ab('focus','#main .filespane .pchip')
+    ab('press','Tab')
+    expect('grid Files keyboard refresh',js("document.activeElement.getAttribute('aria-label')==='Refresh from disk'"),'Tab skipped refresh')
     ab('press','Tab')
     expect('grid Files keyboard collapse',js("document.activeElement.getAttribute('aria-label')==='collapse all'"),'Tab skipped collapse all')
     ab('press','Tab')
@@ -1300,7 +1313,7 @@ def grid_choose_ux(mods: dict) -> None:
         expect("chooser third project", third["state"] in ("ready", "waiting"), "third project did not start")
         sessions = api("/api/state")["sessions"]
         other = next(x["id"] for x in sessions if x["project"] == "demo/hidden")
-        ended = next(x["id"] for x in sessions if x["project"] == "demo/plain")
+        ended = next(x["id"] for x in sessions if x["project"] == "demo/plain" and x["state"] == "exited")
         palette_run(DEMO_TITLE)
         layout_single()
         cells = "[...document.querySelectorAll('#main .body > .term:not(.hidden):not(.slot)')].sort((a,b)=>Number(a.style.order)-Number(b.style.order))"
@@ -1631,12 +1644,11 @@ def files_deep(mods: dict) -> None:
     # "Search 3" once it has hits; a click on the open tab folds the panel
     if click_start(".fstatus .pt", "Search") and (js("!!document.querySelector('.fpanel input.sq')")
                                                    or click_start(".fstatus .pt", "Search")):
-        js("(() => { const i = document.querySelector('.fpanel input.sq'); i.value = 'long-name-hit|PLANTED'; "
+        js("(() => { const i = document.querySelector('.fpanel input.sq'); i.value = 'long-name-hit'; "
            "i.dispatchEvent(new Event('input', {bubbles: true})); "
            "i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); })()")
-        time.sleep(1.2)
-        settle()
-        expect("files: search hits", bool(js("document.querySelectorAll('.fpanel .hfile').length > 1")), "the search found no files")
+        ready = "[%s, %s].every(path=>[...document.querySelectorAll('.fpanel .hfile')].some(node=>node.title===path))" % (jq(LONG), jq(SEARCH_FIXTURE))
+        expect("files: search hits", ab("wait", "--fn", ready).get("success"), "the two public fixture files were not found")
         scan("files: search hits")
     if mods.get("agent") and api("/api/state").get("feed", {}).get("on") and click("#actbar button", "Agent", attr="aria-label"):
         scan("files: long file + agent drawer")
@@ -1974,6 +1986,16 @@ def quiet_windows(widths):
     def wait_js(expression):
         ab('wait', '--fn', expression)
         expect('Quiet DOM condition', js(expression), expression)
+    def restore_desktop(width, queue_open):
+        ab('set', 'viewport', str(width), str(HEIGHT.get(width, 900)))
+        settle()
+        if queue_open:
+            whole_queue(True)
+        visible = "!!document.querySelector('.quiet-view')?.getClientRects().length"
+        if not js(visible):
+            expect('Quiet return after restoring viewport', click('button[aria-label="Back to Quiet window"]'),
+                   'session return chip is not available')
+        wait_js(visible)
     def set_quiet_feature(enabled):
         # Menu entries are a snapshot: wait until the browser has received the change before opening one.
         js("""(async()=>{const {api}=await import('/piper/dist/api.js');const original=api.state;
@@ -2119,15 +2141,16 @@ def quiet_windows(widths):
                    next(p for p in active()['participants'] if p['id'] == workers[1])['status'] == 'finishing', 'progress granted quiet')
             # Browser-only clock/state fixture draws stale/no-reply states; server state and ACKs stay real.
             js("""(async()=>{const {api}=await import('/piper/dist/api.js');const original=api.state;
+              const now=Date.now()/1000;
               window.__quietProgressRestore=()=>{api.state=original};
               api.state=async(...args)=>{const r=await original(...args);if(!r.data?.quiet?.active)return r;
-                const data=structuredClone(r.data),a=data.quiet.active,now=a.now||Date.now()/1000;
-                const p=a.participants;
+                const data=structuredClone(r.data),a=data.quiet.active;
+                const p=%s.map(id=>a.participants.find(row=>row.id===id));
                 Object.assign(p[0],{title:'Storefront checkout migration with a very long session title '.repeat(2),status:'waiting',meta:'Web app',stale:false});
                 Object.assign(p[1],{title:'API',at:now-25,detail:'Running 2 test jobs',stale:false});
                 Object.assign(p[2],{title:'Search',at:now-180,detail:'Stopping indexer',stale:true});
                 Object.assign(p[3],{title:'Docs',at:null,delivered_at:now-120,stale:true});
-                return {...r,data};};window.__quietProgressReady=true;})()""")
+                return {...r,data};};window.__quietProgressReady=true;})()""" % json.dumps(workers))
             wait_js("document.querySelector('.quiet-participants')?.textContent.includes('No update') && document.querySelector('.quiet-participants')?.textContent.includes('No response')")
             expect('Quiet stale progress is advisory', active()['phase'] == 'draining', 'browser fixture changed controller state')
             scan('Quiet supervised long wait'); shot('Quiet supervised long wait')
@@ -2152,16 +2175,23 @@ def quiet_windows(widths):
                   return f.length===3&&f.every((r,i)=>r.left>=0&&r.right<=innerWidth+1&&(!i||r.top>=f[i-1].bottom));
                 })()"""), 'compact work/hold fields overlap or do not follow the narrow design')
                 scan('Quiet long participant mobile'); shot('Quiet long participant mobile')
-                ab('set', 'viewport', str(width), str(HEIGHT.get(width, 900)))
-                if queue_open: whole_queue(True); click('.quiet-banner')
-            if not js("document.querySelector('.quiet-details').open"): click('.quiet-details > summary')
-            if not js("document.querySelector('.quiet-technical').open"): click('.quiet-technical > summary')
+                restore_desktop(width, queue_open)
+            for section in ('.quiet-details', '.quiet-technical'):
+                is_open = "document.querySelector(%s)?.open" % jq(section)
+                if not js(is_open):
+                    result = ab('click', section + ' > summary')
+                    if not result.get('success'):
+                        raise RuntimeError(f"Quiet disclosure {section} could not open: {result.get('error')}")
+                wait_js(is_open)
             manual = '[data-quiet-manual="' + workers[2] + '"] button'
-            expect('Quiet stale manual fallback exists', click(manual), 'stale unconfirmed session cannot be inspected/confirmed')
+            if not click(manual):
+                raise RuntimeError('Quiet manual fallback for the stale worker was unreachable')
             click('#overlay.open button', 'Cancel')
-            expect('Quiet manual Cancel preserves status', active()['participants'][2]['status'] != 'waiting', 'opening modal acknowledged')
+            def search_worker():
+                return next(p for p in active()['participants'] if p['id'] == workers[2])
+            expect('Quiet manual Cancel preserves status', search_worker()['status'] != 'waiting', 'opening modal acknowledged')
             click(manual); click('#overlay.open button', 'Confirm waiting')
-            until(lambda: active()['participants'][2]['status'] == 'waiting')
+            until(lambda: search_worker()['status'] == 'waiting')
             expect('Quiet manual source is recorded', any(e['kind']=='waiting' and e['session']==workers[2] and e['source']=='operator' for e in state()['quiet']['events']), 'operator ACK is indistinguishable from agent ACK')
             js("window.__quietProgressRestore()")
             wait_js("!document.querySelector('.quiet-participants')?.textContent.includes('No update') && !document.querySelector('.quiet-participants')?.textContent.includes('No response')")
@@ -2180,15 +2210,12 @@ def quiet_windows(widths):
                     below:br.top>=tr.bottom,text:t.textContent.includes('Storefront checkout migration')};})()""")
                 expect('Quiet mobile owner context', all(geometry.values()), str(geometry))
                 shot('Quiet owner mobile')
-                ab('set', 'viewport', str(width), str(HEIGHT.get(width, 900)))
-                if queue_open:
-                    whole_queue(True)
-                    click('.quiet-banner')
+                restore_desktop(width, queue_open)
                 api('/api/sessions/' + DEMO_SID + '/title', {'title': 'Quiet owner'})
                 wait_js("document.querySelector('.quiet-owner-name')?.textContent === 'Quiet owner'")
             expect('Quiet fresh sessions need no manual confirmation', not js("[...document.querySelectorAll('.quiet-details button')].some(b=>b.textContent==='Confirm waiting…')"), 'fresh or confirmed session offers manual confirmation')
-            for index, sid in enumerate(workers):
-                if active()['participants'][index]['status'] != 'waiting':
+            for sid in workers:
+                if next(p for p in active()['participants'] if p['id'] == sid)['status'] != 'waiting':
                     reply = mailbox(sid, 'quiet_ack', {'id': rid, 'finished': True, 'detail': 'Own jobs ended; checkpoint saved'})
                     expect('Quiet agent confirms own completion', reply.get('ok'), str(reply))
             until(lambda: active()['phase'] == 'ready')
@@ -2779,7 +2806,7 @@ def own_synthetic_spawn(pending):
 
 def walk_without_synthetic_spawn():
     """The walks of the whole gate start after automatic_session_titles restarted the fixture daemon, which ends
-    serve.py's waiting request. A --walk-only shard has no such scenario before it: the card stayed, lifted the
+    serve.py's waiting request. The --walk-only and --grid-only shards have no such scenario before them: the card stayed, lifted the
     capacity toast over Choose panes and covered the terminal at 1024 px (17 findings on an unchanged tree).
     Start the shard from the gate's state: answer that one request, and only on this run's own fixture."""
     if not (SERVE_PROC and SERVE_WORK and not A.url and SERVE_PROC.poll() is None):
@@ -4569,7 +4596,7 @@ def navigation_pins(widths: list[int]) -> None:
         wait_for("!!document.querySelector('.nav-tools')")
         expect("expanded tools trigger", js("document.querySelector(%s).matches('.expanded[aria-expanded=true]')" % jq(trigger)), "open menu lost its trigger state")
     def pinned():
-        return js("JSON.parse(localStorage.getItem('piper.navigation.pins') || '[\"db\",\"host\",\"stacks\"]')")
+        return js("JSON.parse(localStorage.getItem('piper.navigation.pins') || '{}').pins ?? []")
     for width in widths:
         CTX.update(preset="all", width=width)
         load_preset("all")
@@ -4592,7 +4619,7 @@ def navigation_pins(widths: list[int]) -> None:
         expect("pin survives poll", js("!!document.querySelector('.nav-tools')"), "poll closed the tools picker")
         ab("click", pin("db"))
         # An unavailable Dev stacks tool retains its default pin; unpinning Database must not erase it.
-        expect("pin persists", pinned() == ["host", "audit", "stacks"], "wrong saved pins/order: %r" % pinned())
+        expect("pin persists", pinned() == ["inbox", "host", "audit", "stacks", "notes"], "wrong saved pins/order: %r" % pinned())
         ab("press", "Escape")
         expect("escape focus", js("!document.querySelector('.nav-tools') && document.activeElement.getAttribute('aria-label')==='All tools' && document.activeElement.getAttribute('aria-expanded')==='false'"), "Escape did not restore trigger focus")
         reload()
@@ -4628,7 +4655,7 @@ def navigation_pins(widths: list[int]) -> None:
         wait_for("!!document.querySelector('#actbar [aria-label=Database]') && !!document.querySelector('.nav-tools [data-menu-id=db]')")
         ab("press", "Escape")
         # Storage events use the same path as another tab; reload separately checks durable storage.
-        js("localStorage.setItem('piper.navigation.pins','[]'); window.dispatchEvent(new StorageEvent('storage',{key:'piper.navigation.pins'}))")
+        js("localStorage.setItem('piper.navigation.pins',JSON.stringify({pins:[]})); window.dispatchEvent(new StorageEvent('storage',{key:'piper.navigation.pins'}))")
         expect("empty pin set", js("!document.querySelector('.ab-main [aria-label=Database]') && !document.querySelector('.ab-main [aria-label=\"Host shells\"]')"), "empty choice reverted to defaults")
         menu()
         ab("click", tool("host"))
@@ -4643,16 +4670,18 @@ def navigation_pins(widths: list[int]) -> None:
         menu(); ab("click", tool("keys"))
         expect("keys destination", overlay_open(), "Keys did not open shortcuts")
         close_overlay()
-        # Poll deterministic stack availability and production badge. Never open a real dashboard.
+        # Give both hidden alert sources fixed counts, independent of earlier Inbox scenarios.
+        # Never open a real dashboard.
         js(r"""(() => {const real=window.fetch.bind(window); window.__navRestore=()=>{window.fetch=real};
           window.__navBadge=7; window.__navStack=true;
           window.__PIPER__.dashboardUrl=window.__PIPER__.dashboardUrl||'http://127.0.0.1:9/stacks';   /* an extension's provider page */
           window.fetch=async(input,init)=>{if(new URL(String(input),location.href).pathname!=='/api/state')return real(input,init);
           const headers=new Headers(init?.headers);headers.delete('If-None-Match');
-          const r=await real(input,{...init,headers}),s=await r.json();s.prod={...s.prod,on:true,new:window.__navBadge};s.stack_up=window.__navStack;
+          const r=await real(input,{...init,headers}),s=await r.json();s.prod={...s.prod,on:true,new:window.__navBadge};
+          s.inbox={...s.inbox,new:2};s.stack_up=window.__navStack;
           s.features={...s.features,modules:{...s.features?.modules,stack:true}};   /* the stack module comes from an extension (9.150) */
           return new Response(JSON.stringify(s),{status:200,headers:{'Content-Type':'application/json'}})};})()""")
-        wait_for("document.querySelector(%s+' .ab-badge')?.textContent==='7'" % jq(trigger))
+        wait_for("document.querySelector(%s+' .ab-badge')?.textContent==='9'" % jq(trigger))
         menu()
         wait_for("!!document.querySelector(%s)" % jq(tool("stacks")))
         js("window.__navOpen=window.open; window.__navOpened=null; window.open=(...args)=>{window.__navOpened=args; return null}")
@@ -4667,7 +4696,7 @@ def navigation_pins(widths: list[int]) -> None:
         js("window.__navStack=true")
         wait_for("!!document.querySelector('#actbar [aria-label=\"Dev stacks\"]')")
         ab("click", pin("prod"))
-        wait_for("!document.querySelector(%s+' .ab-badge') && document.querySelector('#actbar [aria-label=Production] .ab-badge')?.textContent==='7'" % jq(trigger))
+        wait_for("document.querySelector(%s+' .ab-badge')?.textContent==='2' && document.querySelector('#actbar [aria-label=Production] .ab-badge')?.textContent==='7'" % jq(trigger))
         ab("press", "Escape")
         menu(); ab("click", trigger)
         expect("second click closes", not js("!!document.querySelector('.nav-tools')"), "second click left menu open")
@@ -4695,7 +4724,12 @@ def navigation_pins(widths: list[int]) -> None:
         js("window.__navBadge=8")
         wait_for("document.querySelector('#actbar [aria-label=Production] .ab-badge')?.textContent==='8'")
         expect("poll preserves rail scroll", js("window.__navScroll>0 && document.querySelector('.ab-main').scrollTop===window.__navScroll"), "badge update reset the scrolled pins")
-        expect("short rail utility reach", js("[...document.querySelectorAll('.ab-foot button')].every(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e||e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))})"), "fixed utilities are unreachable with all pins: " + str(js("JSON.stringify([...document.querySelectorAll('.ab-foot button')].map(e=>{const r=e.getBoundingClientRect(),x=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return [e.getAttribute('aria-label'),Math.round(r.top),Math.round(r.bottom),innerHeight,x===e||e.contains(x)?'ok':(x?.id||x?.className||x?.tagName)]}))")))
+        utilities = js("""[...document.querySelectorAll('.ab-foot button')].filter(e=>e.getClientRects().length).map(e=>{
+          const r=e.getBoundingClientRect(), hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+          return {label:e.getAttribute('aria-label'), reachable:r.top>=0&&r.bottom<=innerHeight&&e.contains(hit)};
+        })""")
+        expect("short rail utility reach", {"All tools", "Settings", "Recent alerts"} <= {u["label"] for u in utilities}
+               and all(u["reachable"] for u in utilities), "fixed utilities are unreachable with all pins: " + str(utilities))
         menu()
         expect("short popup bounds", js("(()=>{const r=document.querySelector('.nav-tools').getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()"), "tools popup outside short window")
         shot("navigation-short-all-pins")
@@ -4746,8 +4780,15 @@ def overview_toggle() -> None:
         # the palette's Grid row can miss right after another view (seen at 1024 px): retry once, then the grid must show
         opened = palette_run(label) and view() == source if label else (grid(True) and js(grid_on)) or (grid(True) and js(grid_on))
         expect("overview source " + source, opened, "source view did not open")
+        returns_before_unfolding = js("document.querySelector(%s).title.includes('click again')" % jq(icon))
         expect("overview return click " + source, ab("click", icon).get("success"), "icon click failed")
         settle()
+        if returns_before_unfolding:
+            expect("overview returns before unfolding " + source,
+                   view() == "term" and js("document.querySelector(%s).getAttribute('aria-pressed') === 'false'" % jq(icon)),
+                   "Overview should return to the session before expanding the queue")
+            expect("overview unfold click " + source, ab("click", icon).get("success"), "icon click failed")
+            settle()
         expect("overview return " + source, view() == "term" and js("document.querySelector(%s).getAttribute('aria-pressed') === 'true'" % jq(icon)), "Overview did not return to the session with the whole queue")
         if source == "grid":
             expect("overview opens the queue beside the grid", js(grid_on), "Overview turned the grid off")
@@ -5197,7 +5238,11 @@ else:
             expect('Narrow footer reachable',js("document.querySelector('.wk-foot').getBoundingClientRect().bottom<=innerHeight && document.documentElement.scrollWidth<=innerWidth"),'launcher overflow')
             choose_host('SSH fixture')
             choose_project(ssh_project)
-            expect('SSH Direct only',js("!!document.querySelector('.wk-direct-only:not(.hidden)') && [...document.querySelectorAll('.wk-runtime button')].every(b=>b.hidden && b.disabled) && document.querySelector('.where').hidden"),'SSH offers Hole or worktrees')
+            expect('SSH Direct only',js("""(() => {
+              const direct=document.querySelector('.wk-direct-only'), worktree=document.querySelector('.where');
+              return direct.getClientRects().length > 0 && worktree.getClientRects().length === 0 &&
+                [...document.querySelectorAll('.wk-runtime button')].every(b=>b.hidden && b.disabled);
+            })()"""),'SSH offers Hole or worktrees')
             scan('ssh-only-start');shot('ssh-only-start')
             missing_codex.touch()
             ab('wait','--fn',"document.querySelector('.wk-agent [data-agent=codex]').disabled")
@@ -5707,10 +5752,12 @@ def main() -> int:
             print("gui.py: no live grp/demo session (is this serve.py?)", file=sys.stderr)
             return 2
         DEMO_SID, DEMO_TITLE = demo[0]["id"], demo[0].get("title") or "grp/demo"
-        try:   # N10-B: a long name with a run of spaces for the Files screens (an existing one from a reused serve.py is fine)
-            api("/api/fs/create", {"project": "grp/demo", "path": LONG, "kind": "file", "text": "long-name-hit\n"})
-        except urllib.error.HTTPError:
-            pass   # it exists already; anything else shows as "the long-named file is not in the tree"
+        for path in (LONG, SEARCH_FIXTURE):
+            try:   # An existing file from a reused serve.py is fine.
+                api("/api/fs/create", {"project": "grp/demo", "path": path, "kind": "file", "text": "long-name-hit\n"})
+            except urllib.error.HTTPError as error:
+                if error.code != 409 or json.load(error).get("error") != f"{path} already exists":
+                    raise
         try:   # N10-D-6: a manual timesheet row with a long unbroken label (once per serve.py)
             ts = api("/api/timesheet")
             if not any(m["label"].startswith("N10-D ") for m in ts.get("manual", [])):
@@ -5847,7 +5894,7 @@ def main() -> int:
             recent_alerts(widths)
         if not only or A.approvals_only:
             allow_in_project()
-        if A.walk_only:
+        if A.walk_only or A.grid_only:
             walk_without_synthetic_spawn()
         print("== gui scenarios before the walks: %d s" % (time.time() - t0), flush=True)
         if A.security_tree:
@@ -5936,5 +5983,6 @@ def main() -> int:
 BASE = TOKEN = DEMO_SID = DEMO_TITLE = SERVE_WORK = ""
 SERVE_PROC = None
 LONG = "docs/" + "very-long-file-name-" * 9 + "end  two spaces.md"
+SEARCH_FIXTURE = "docs/search-fixture.md"
 if __name__ == "__main__":
     sys.exit(main())

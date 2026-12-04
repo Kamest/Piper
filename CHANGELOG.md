@@ -6,6 +6,13 @@ running sessions survive it.
 
 ## Unreleased
 
+- Project agents can delegate a user-requested task to Claude or Codex on a configured Piper
+  server. One approval covers the frozen worktree changes and attachments. The parent can
+  follow up, stop the child, and retrieve its summary and files. Regression coverage in
+  `test_delegation.py` uses separate Git checkouts and simulates a lost server reply.
+- Files preserves room for the filename and status controls when the editor is squeezed between
+  other panes. The browser tests exercise the compact toolbar and status bar.
+
 ## 0.1.56 (2026-12-02)
 
 - New session: a pasted issue / MR URL (in the task or the issue search) no longer switches away from a project

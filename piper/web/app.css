@@ -2612,7 +2612,7 @@ button.db-cname2:hover .db-mono { color: var(--link); text-decoration: underline
   .fright .fhead .crumbs { flex-basis: 100%; min-height: 24px; }
   .fright .fhead .actions { margin-left: auto; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
   .fright .fhead .ib.wide { display: none; }   /* N10-B-8: as beside the terminal (.files.narrow) */
-  .fright .fstatus { gap: 8px; padding: 0 8px; }
+  .fright .fstatus { flex-wrap: wrap; gap: 2px 8px; padding: 2px 8px; }
   .fright .fstatus .br, .fright .fstatus .legend { display: none; }
 }
 .files.narrow { grid-template-columns: minmax(150px, 34%) minmax(0, 1fr); gap: 0; }
@@ -5718,6 +5718,11 @@ body.pending-inline #toasts .toast { flex: none; }
 .cbar .sstate .s { display: none; }
 .cbar .sstate.bad { color: var(--bad); font-weight: 600; } .cbar .sstate.warn { color: var(--warn); font-weight: 600; }
 .files.narrow:has(.fhead.cbar) .fstatus .sstate { display: none; }
+@container fright (max-width: 520px) {
+  .files.narrow .fhead.cbar { flex-wrap: wrap; }
+  .files.narrow .fhead.cbar .crumbs { flex: 1 1 16ch; }
+  .files.narrow .fhead.cbar .actions { margin-left: auto; }
+}
 @media (max-width: 480px) {
   .files.narrow .fhead.cbar { min-height: 44px; padding: 0 2px; gap: 0; }
   .files.narrow .fhead.cbar .ib { width: 44px; height: 44px; justify-content: center; }

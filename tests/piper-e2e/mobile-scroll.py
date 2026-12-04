@@ -196,7 +196,17 @@ try:
     check('completed slow response releases the next refresh', '''const f=fixture;await f.refresh();return f.turns().lastElementChild.textContent.includes('Newest answer');''')
     check('explicit turn navigation remains local', '''fixture.convo.show('a',12);await fixture.frame();const t=fixture.turns(),a=t.querySelector('[data-turn="12"]').getBoundingClientRect(),r=t.getBoundingClientRect();return a.top<r.bottom&&a.bottom>r.top&&scrollY===0;''')
     ab('screenshot', str(OUT / 'conversation.png'))
-    check('short viewport contains the app without root scrolling', '''const viewport=new EventTarget();viewport.height=innerHeight-240;viewport.offsetTop=0;viewport.scale=1;Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});window.dispatchEvent(new Event('resize'));viewport.dispatchEvent(new Event('resize'));await fixture.frame();const r=document.getElementById('app').getBoundingClientRect();return r.bottom<=viewport.height+1&&document.scrollingElement.scrollHeight<=document.scrollingElement.clientHeight;''')
+    check('short viewport contains the app without root scrolling', '''
+      const input=fixture.convo.el.querySelector('input');
+      input.focus(); // A keyboard resize follows focus in an editable control.
+      const viewport=new EventTarget();
+      viewport.height=innerHeight-240;viewport.offsetTop=0;viewport.scale=1;
+      Object.defineProperty(window,'visualViewport',{configurable:true,value:viewport});
+      window.dispatchEvent(new Event('resize'));viewport.dispatchEvent(new Event('resize'));
+      await fixture.frame();
+      const r=document.getElementById('app').getBoundingClientRect();
+      return document.activeElement===input&&r.bottom<=viewport.height+1&&
+        document.scrollingElement.scrollHeight<=document.scrollingElement.clientHeight;''')
     check('viewport resize preserves the visible message', '''const f=fixture;f.turns().scrollTop=1400;await f.frame();const a=f.anchor();visualViewport.height-=120;window.dispatchEvent(new Event('resize'));await f.frame();return Math.abs(f.offset(a)-a.offset)<2;''')
     check('late content layout preserves the visible message', '''const f=fixture,a=f.anchor();f.turns().querySelector('[data-turn="0"]').style.minHeight='2000px';await f.frame();await f.frame();return Math.abs(f.offset(a)-a.offset)<2;''')
     check('filter focus does not move the page', '''fixture.convo.el.querySelector('input').focus();await fixture.frame();return scrollY===0&&document.scrollingElement.scrollWidth<=innerWidth;''')
