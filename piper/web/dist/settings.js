@@ -331,7 +331,7 @@ const FIELD_GROUPS = {
     sandbox: [['Agent configuration', ['claude_dir', 'codex_dir', 'login_spread']], ['Environment', ['env_files']], ['Network & projects', ['unrestricted_network', 'stack_scope_project', 'worktree_stack']], ['Dev stacks after a session', ['stack_stop_on_end', 'stack_data_cleanup']], ['Protection checks', ['settings_auto_tighten', 'l5_action']]],
     git: [['Git behavior', ['git_mode', 'git_host_hint', 'commit_requires_review']], ['Protected branches', ['protected_branches', 'mr_target_protected']], ['Host access', ['git_fail_closed', 'git_run_projects', 'git_run_readonly_extra', 'git_hidden_server_content', 'git_run_output_in_repo']]],
     gitlab: [['Notifications', ['gitlab_notifications']], ['Connection', ['gitlab_host', 'token']], ['Agent access', ['gitlab_read_always', 'gitlab_extra_tools']]],
-    databases: [['Your database console', ['gui_timeout_s', 'console_optimizer_hints', 'ssh_user', 'tunnel_idle_min']], ['Agent query limits', ['max_rows', 'max_bytes', 'max_cell', 'statement_timeout_s', 'max_timeout_s']], ['Production & personal data', ['prod_read', 'prod_require_where', 'mask_test', 'mask_words']]],
+    databases: [['Your database console', ['gui_timeout_s', 'console_optimizer_hints', 'ssh_user', 'tunnel_idle_min']], ['Agent query limits', ['max_rows', 'max_bytes', 'max_cell', 'statement_timeout_s', 'max_timeout_s']], ['Production & personal data', ['prod_require_where', 'mask_test', 'mask_words']]],
     scan: [['Files & exceptions', ['candidates', 'allow', 'skip_dirs', 'scan_skip_roots']], ['Scan limits', ['max_depth', 'symlink_visits', 'max_entries']], ['Configuration & environment', ['forbidden_project_keys', 'forbidden_gateway_ports', 'secret_env', 'allowed_env']]],
     holehome: [['Files & libraries', ['strip_includes', 'rw_includes', 'rw_libraries', 'force_exclude']], ['Environment variables', ['strip_env', 'strip_env_values']], ['Network', ['strip_allow', 'strip_ports']]],
     env: [['Server', ['piper_home', 'project_path', 'port', 'bind']], ['Tools & project data', ['hole_bin', 'docker_bin']], ['Intervals & limits', ['watch_interval', 'pty_buffer', 'mm_interval', 'prod_tick', 'prod_timeout']]],
@@ -1219,7 +1219,7 @@ export function createSettings(deps) {
             recommended: "Apply Recommended? This sets the Recommended switches and profile rules. Later manual checkbox changes save the result as Custom.",
             hole: "Apply Minimal? This sets the Minimal switches and profile rules. Later manual checkbox changes save the result as Custom.",
             guarded: "Apply Strict? This sets the Strict switches and profile rules, denying prod DB writes, merge and CI. Manual checkbox changes save as Custom.",
-            plain: 'Turn off optional Piper guards and approval cards. Production DB and production or unknown-target HTTP approvals stay required; you can allow them for a session. Hole’s own configuration still applies.',
+            plain: 'Turn off optional Piper guards and approval cards. Each production database read still needs its own card. Production database writes and production or unknown-target HTTP approvals stay required. Hole’s own configuration still applies.',
         };
         const current = (cur.get(s.id)?.[f.key] ?? {});
         const visibleTree = secVisibleTree(f.tree ?? [], deps.features?.()?.modules?.github !== false);

@@ -244,11 +244,14 @@ class DbManagerTest(DbBase):
             self.q(session, "db_execute", connection=self.key + "/prod", sql="UPDATE customer SET name='Changed' WHERE id=1")
         self.assertEqual(self.rows("prod", "SELECT name FROM customer WHERE id=1"), before)
 
-    def test_new_profile_unmask_approval_covers_result_pages_but_not_next_query(self):
+    def test_production_unmask_approval_covers_result_pages_but_not_other_results(self):
         session = self.session()
         old = dict(self.m.policy)
         self.addCleanup(setattr, self.m, "policy", old)
-        self.m.policy = dict(old, security_scoped=True)
+        self.m.policy = dict(old, security_scoped=False)
+        connection = self.key + "/prod"
+        self.m._db_ok.add((session.id, connection, "unmask"))  # a grant from the old version
+        earlier = self.q(session, "db_query", connection=connection, sql="SELECT email FROM customer ORDER BY id", max_rows=1)
         result = self.q(session, "db_query", connection=self.key + "/prod",
                         sql="SELECT email FROM customer ORDER BY id", unmask=True, max_rows=1)
         self.assertEqual(result["rows"], [["ann@example.com"]])
@@ -256,6 +259,12 @@ class DbManagerTest(DbBase):
         self.assertIn("for this query result and its later pages", unmask_card)
         page = self.q(session, "db_fetch", result_id=result["result_id"], offset=1)
         self.assertEqual(page["rows"], [["bob@example.com"]])
+        self.assertEqual(self.q(session, "db_cell", result_id=result["result_id"], row=1, column="email")["value"],
+                         "bob@example.com")
+        previous_page = self.q(session, "db_fetch", result_id=earlier["result_id"], offset=1)
+        self.assertEqual(previous_page["rows"], [[dbtools.MASK]])
+        with self.assertRaisesRegex(ValueError, "column email is masked"):
+            self.q(session, "db_cell", result_id=earlier["result_id"], row=1, column="email")
         masked = self.q(session, "db_query", connection=self.key + "/prod", sql="SELECT email FROM customer")
         self.assertEqual(masked["rows"][0], [dbtools.MASK])
         self.q(session, "db_query", connection=self.key + "/prod", sql="SELECT email FROM customer", unmask=True)
@@ -335,12 +344,24 @@ class DbManagerTest(DbBase):
             self.q(s, "db_query", connection=self.key + "/prod", sql="SELECT 1")
         self.assertEqual(self.asked[0][0], "db_read_prod")
 
-    def test_prod_read_each(self):
-        common.write_json(dbtools.CONFIG_FILE, {"prod_read": "each"})
+    def test_each_prod_read_and_metadata_call_asks_with_legacy_configuration(self):
+        common.write_json(dbtools.CONFIG_FILE, {"prod_read": "session"})
         s = self.session()
-        self.q(s, "db_query", connection=self.key + "/prod", sql="SELECT 1")
-        self.q(s, "db_query", connection=self.key + "/prod", sql="SELECT 1")
-        self.assertEqual([a[0] for a in self.asked], ["db_read_prod", "db_read_prod"])
+        conn = self.key + "/prod"
+        self.assertIn("customer", [obj["name"] for obj in self.q(s, "db_objects", connection=conn)["objects"]])
+        self.answer = False
+        for tool, args in (
+            ("db_query", {"sql": "SELECT 1"}),
+            ("db_query", {"sql": "SELECT 2"}),
+            ("db_preview", {"table": "customer"}),
+            ("db_explain", {"sql": "SELECT id FROM customer"}),
+            ("db_schemas", {}),
+            ("db_objects", {}),
+            ("db_describe", {"name": "customer"}),
+        ):
+            with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, "declined reading"):
+                self.q(s, tool, connection=conn, **args)
+        self.assertEqual([a[0] for a in self.asked], ["db_read_prod"] * 8)
 
     def test_parser_boundary_asks_every_read(self):
         """SQL Server has no read-only transaction: on test every agent read asks (5.3)."""
@@ -601,19 +622,22 @@ class DbManagerTest(DbBase):
             self.assertEqual(name(), [("Changed",)])
             self.assertEqual([p["summary"].count(sql) for p in late()], [0])   # only the other statement's card is left
             self.m.decide(late()[0]["id"], False)
-        # production: a read (every one asks) and a write, through the same real cards
+        # Production reads expire with the call. A production write retains its existing late behavior.
         read = "SELECT name FROM customer ORDER BY id"
         with mock.patch.object(dbtools, "CARD_S", 0), \
-                mock.patch.object(self.m, "policy", dict(self.m.policy, ask=["db_read_prod", "db_write_prod"])), \
-                mock.patch.object(self.m, "db_config", return_value=dict(self.m.db_config(), prod_read="each")):
-            for tool, statement in (("db_query", read), ("db_execute", "UPDATE customer SET name='P' WHERE id=2")):
-                with self.assertRaisesRegex(ValueError, "nobody answered.*repeat this exact call"):
-                    self.q(s, tool, connection=self.key + "/prod", sql=statement)
-                card, = late()
-                self.assertIn(statement, card["summary"])
-                self.m.decide(card["id"], True)
-                self.q(s, tool, connection=self.key + "/prod", sql=statement)   # allowed once, no new card
+                mock.patch.object(self.m, "policy", dict(self.m.policy, ask=["db_read_prod", "db_write_prod"])):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "nobody answered.*nothing ran"):
+                    self.q(s, "db_query", connection=self.key + "/prod", sql=read)
                 self.assertEqual(late(), [])
+            statement = "UPDATE customer SET name='P' WHERE id=2"
+            with self.assertRaisesRegex(ValueError, "nobody answered.*repeat this exact call"):
+                self.q(s, "db_execute", connection=self.key + "/prod", sql=statement)
+            card, = late()
+            self.assertIn(statement, card["summary"])
+            self.m.decide(card["id"], True)
+            self.q(s, "db_execute", connection=self.key + "/prod", sql=statement)
+            self.assertEqual(late(), [])
             self.assertEqual(self.rows("prod", "SELECT name FROM customer WHERE id=2"), [("P",)])
 
     def test_disabled_evidence_dry_run_never_executes_a_preview(self):
@@ -1862,11 +1886,16 @@ class DbAnonymizationTest(DbBase):
 
     def test_declined_personal_filter_runs_nothing(self):
         s = self.session()
-        self.q(s, "db_query", connection=self.key + "/prod", sql="SELECT id FROM customer WHERE id = 1")   # read grant
-        self.answer = False
-        with self.assertRaises(ValueError) as e:
+        ask = self.m.ask
+
+        def decline_personal_filter(kind, *args, **kwargs):
+            return ask(kind, *args, **kwargs) and kind != "db_unmask"
+
+        with mock.patch.object(self.m, "ask", side_effect=decline_personal_filter), \
+                self.assertRaisesRegex(ValueError, "nothing ran"):
             self.q(s, "db_query", connection=self.key + "/prod", sql="SELECT id FROM customer ORDER BY email")
-        self.assertIn("nothing ran", str(e.exception))
+        self.assertEqual([kind for kind, *_ in self.asked], ["db_read_prod", "db_unmask"])
+        self.assertEqual(len(self.personal_cards()), 1)
         with open(dbtools.AUDIT_FILE, encoding="utf-8") as f:
             audit = [json.loads(x) for x in f]
         self.assertNotIn("rows", audit[-1])
@@ -1880,12 +1909,12 @@ class DbAnonymizationTest(DbBase):
         self.q(s, "db_query", connection=self.key + "/local", sql="SELECT id FROM customer WHERE email LIKE 'a%'")
         self.assertEqual(self.personal_cards(), [])
 
-    def test_unmasked_session_skips_the_guard(self):
+    def test_production_unmask_does_not_skip_the_next_personal_filter_card(self):
         s = self.session()
         self.q(s, "db_query", connection=self.key + "/prod", sql="SELECT email FROM customer", unmask=True)
         r = self.q(s, "db_query", connection=self.key + "/prod", sql="SELECT email FROM customer WHERE email LIKE 'a%'")
-        self.assertEqual(r["rows"], [["ann@example.com"]])
-        self.assertEqual(self.personal_cards(), [])
+        self.assertEqual(r["rows"], [[dbtools.MASK]])
+        self.assertEqual(len(self.personal_cards()), 1)
 
     def test_rule_columns_without_a_known_source_are_masked_and_guarded(self):
         self.rules = {"tables": {"customer": {"columns": {"name": {"op": "token", "prefix": "A_"}}}}}
@@ -2197,7 +2226,7 @@ class DbAnonymizationTest(DbBase):
             ctx = self.m._db_anon_ctx(c, sql, None)
         masked = self.m._db_mask_cols(c, sql, cols, "mysql", rows, ctx)
         masked, anon, rowmask = self.m._db_anon_plan(cols, rows, ctx, masked)
-        rid = self.m._db_cache("sess", c["name"], {"columns": cols, "rows": rows}, masked, anon, rowmask)
+        rid = self.m._db_cache("sess", c, {"columns": cols, "rows": rows}, masked, anon, rowmask)
         return rid, ctx
 
     @staticmethod

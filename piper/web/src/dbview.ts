@@ -1835,7 +1835,7 @@ export function createDbView(deps: DbDeps) {
       leftEl.append(stateCard('shield', 'Tunnel · sign in', 'kubectl oidc-login waits for your sign-in in the browser.',
         c.tunnel.url ? h('a', { class: 'btn', href: c.tunnel.url, target: '_blank', rel: 'noopener' }, 'Open the sign-in page') : null));
     } else if (c.class === 'prod' && c.def?.agent_enabled !== false) {
-      leftEl.append(stateCard('lock', 'prod · locked for Claude', 'Claude\'s first read on prod waits for your card. Your own queries in this view run at once.'));
+      leftEl.append(stateCard('lock', 'prod · agent reads need approval', 'Each agent read on production waits for your approval. Your own queries in this view run at once.'));
     }
     if (c.def?.agent_enabled !== false && c.masked_for_agents && c.class !== 'dev') {
       leftEl.append(stateCard('eyeoff', 'Masked for Claude only', 'email, phone, street, password hashes… are ••••-masked in Claude\'s results. You see raw data here.'));

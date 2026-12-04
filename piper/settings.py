@@ -570,7 +570,7 @@ REGISTRY: list[Section] = [
     # ---------------------------------------------------------------- Tools
     Section("databases", "Databases", "The DB client: sessions use db_* tools, you the Database view. Connections "
             "are edited in the Database view (Connections); here the limits and the policy for agents, and the "
-            "Database view's own query timeout.", [
+            "Database view's own query timeout. Every agent read on production needs its own approval card.", [
         Field("max_rows", "Rows to an agent per call", "int", store="json:db/config", default=200, min=1, max=5000,
               apply="now", weakens=_db_higher("rows per call", 2000)),
         Field("max_bytes", "Result size to an agent (bytes)", "int", store="json:db/config", default=256 << 10,
@@ -585,9 +585,6 @@ REGISTRY: list[Section] = [
         Field("gui_timeout_s", "Query timeout in the Database view (s)", "int", store="json:db/config", default=300,
               min=1, max=3600, apply="now", help="Your console, inline edits and writes from the GUI; the agents' limits "
               "above do not apply to them. Cancel stops a running statement sooner - yours, or a session's query."),
-        Field("prod_read", "Production reads by an agent", "enum", store="json:db/config", default="session", apply="now",
-              choices=[["session", "a card on the first read of a session"], ["each", "a card on every read"]],
-              weakens=lambda o, n: "production reads: one card per session instead of every read" if o == "each" and n != "each" else None),
         Field("prod_require_where", "Refuse UPDATE/DELETE without WHERE on production", "bool", store="json:db/config",
               default=True, apply="now", weakens=lambda o, n: "UPDATE/DELETE without WHERE allowed on production" if o and not n else None),
         Field("mask_test", "Mask personal data on test too", "bool", store="json:db/config", default=False, apply="now",

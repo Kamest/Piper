@@ -194,6 +194,28 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         self.threads[-1].join(3)
         self.assertIn(('delegation', True), self.answers)
 
+    def test_production_read_has_only_one_shot_decisions(self):
+        self.manager.policy.update(ask=[], security_scoped=False, security_strict=False)
+        menus = []
+        for width, height, sql, allow in ((1440, 1000, 'SELECT 1', True), (390, 844, 'SELECT 2', False)):
+            self.cli('set', 'viewport', str(width), str(height))
+            self.ask(kind='db_read_prod', summary='Production read\n' + sql, suffix=sql, extra={
+                'cls': 'prod', 'connection': 'acme/shop/prod', 'sql': sql, '_force_approval': False,
+                'evidence': {'title': 'What it reads', 'state': 'ready', 'rows': []}})
+            self.assertIn(sql, self.cli('eval', 'document.querySelector("#pending").textContent'))
+            self.assertTrue(all(c['visible'] for c in self.geometry()['controls']))
+            menus.append(self.cli('eval', '!!document.querySelector("#pending .pcaret")'))
+            self.shot('prod-read-%s' % width)
+            if allow:
+                self.cli('find', 'role', 'button', 'click', '--name', 'Allow on PROD', '--exact')
+            else:
+                self.cli('click', '#pending .pbtns > button:first-child')
+            self.ready('!document.querySelector("#pending .pending")')
+        for thread in self.threads:
+            thread.join(3)
+        self.assertEqual(self.answers, [('SELECT 1', True), ('SELECT 2', False)])
+        self.assertEqual(menus, [False, False])
+
     def test_phone_card_is_a_sheet_with_pinned_buttons_allow_options_and_paging(self):
         # Claude board A: at phone width with the mobile stylesheet the card is a bottom sheet, Deny / Allow pinned at
         # its foot; Allow ▾ opens its ways to allow as a sheet (S5), and ‹ 1 of N › pages through the waiting cards.

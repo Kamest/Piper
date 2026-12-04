@@ -314,7 +314,7 @@ def schema(pol: dict | None = None) -> list[dict]:
     tree = [{"id": g["id"], "title": g["title"], "help": g["help"], "items": items(g)}
             for g in TREE if not g.get("approvals")] + \
         [{"id": "approvals", "title": "Approvals",
-          "help": "Agent actions that wait for your card. Production DB and production or unknown-target HTTP cards cannot be disabled globally; scoped profiles require specific authorization instead of blanket session grants.",
+          "help": "Agent actions that wait for your card. Every production database read needs its own card. Production DB writes and production or unknown-target HTTP cards cannot be disabled globally; scoped profiles require specific authorization instead of blanket session grants.",
           "groups": [{"id": g["id"], "title": g["title"], "short": ASK_TITLE.get(g["id"], g["title"]),
                       "items": [{"id": "ask." + k, "label": lb, "kind": k, "short": ASK_SHORT.get(k, ""),
                                  "required": k in REQUIRED_ASK}
@@ -360,7 +360,7 @@ RECOMMENDED_ON = MINIMAL_ON | {
 DEFAULT_ON = RECOMMENDED_ON
 # The extra rules belong to an explicitly applied Strict profile, not matching checkbox bits.
 STRICT_FIELDS = {"l5_action": "stop", "default_unlocks": [], "unrestricted_network": False,
-                 "prod_read": "each", "mask_test": True,
+                 "mask_test": True,
                  "allowed_env": ["CLAUDE_CODE_OAUTH_TOKEN"], "rw_libraries": []}
 
 
@@ -391,7 +391,7 @@ GOVERNED = sorted({k for it in ITEMS for k in (it.get("on") or {})} | {"auto_app
 _SUB_EXTRA = {"settings_auto_tighten": "settings_review", "allow": "sensitive_scan", "skip_dirs": "sensitive_scan",
               "max_depth": "sensitive_scan", "symlink_visits": "sensitive_scan", "max_entries": "sensitive_scan",
               "rw_includes": "git_guarded", "rw_libraries": "git_guarded",
-              "git_hidden_server_content": "hidden_files", "prod_read": "ask.db_read_prod",
+              "git_hidden_server_content": "hidden_files",
               "scan_skip_roots": "sensitive_scan", "allowed_env": "strip_secrets",
               "default_unlocks": "unlocks", "prod_require_where": "db_prod_where", "mask_test": "db_masking",
               "mask_words": "db_masking"}

@@ -7230,6 +7230,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         answered in time stays answerable (result["late"]) and its Allow covers the next identical call once."""
         if session.id.startswith("provider-") and getattr(session, "_provider_active", True) is False:
             return False
+        if kind == "db_read_prod" or (kind == "db_unmask" and payload.get("cls") == "prod"):
+            # A production read or disclosure must be approved while this call is waiting.
+            payload = dict(payload, _force_approval=True)
+            always, late = "", False
         late = late and kind not in LATE_NEVER and not session.id.startswith("provider-")
         late_key = self._late_key(kind, session, summary, payload) if late else ""
         if result is not None:

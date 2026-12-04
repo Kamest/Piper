@@ -166,7 +166,7 @@ export function createDbSection(deps) {
             const state = c.reach === 'stack' ? `stack${n ? ` · ${n} ${n === 1 ? 'query' : 'queries'}` : ''}`
                 : needsPassword(c) ? 'no password'
                     : c.reach === 'tunnel' || c.reach === 'ssh' ? `${c.reach} ${c.tunnel?.state ?? 'closed'}`
-                        : c.class !== 'dev' ? 'first read asks' : c.reach;
+                        : c.class === 'prod' ? 'every read asks' : c.class === 'test' ? 'first read asks' : c.reach;
             rows.append(h('div', { class: 'dbs-conn' }, classDot(c.class), h('span', { class: 'dbs-name' }, c.label || c.name.replace(list.project + '/', '').replace(/\//g, ' / ')), h('span', { class: 'dbs-st' + (state === 'no password' || c.tunnel?.state === 'signin' ? ' warn' : '') }, c.tunnel?.state === 'signin' ? 'sign in' : state)));
         }
         sec.body.append(rows);

@@ -178,7 +178,7 @@ class ProfilePolicyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(common, "POLICY_FILE", os.path.join(root, "policy.json")), mock.patch.object(security, "ENABLED", True):
             settings.update("security", {"security": security.presets()["guarded"]}, security_profile="guarded")
             fields = {f["key"]: f for sec in settings.describe()["sections"] for f in sec["fields"]}
-            self.assertEqual(fields["prod_read"]["value"], "each")
+            self.assertNotIn("prod_read", fields)
             self.assertTrue(fields["mask_test"]["value"])
             self.assertTrue(fields["mask_test"]["readonly"])
             self.assertEqual(fields["mask_test"]["readonly_reason"], "Strict profile")
@@ -186,7 +186,10 @@ class ProfilePolicyTest(unittest.TestCase):
                 settings.update("databases", {"prod_read": "session"})
             settings.update("security", {"security": security.presets()["guarded"]})
             fields = {f["key"]: f for sec in settings.describe()["sections"] for f in sec["fields"]}
+            self.assertNotIn("prod_read", fields)
             self.assertFalse(fields["mask_test"].get("readonly", False))
+            with self.assertRaises(settings.SettingsError):
+                settings.update("databases", {"prod_read": "session"})
 
     def test_no_branch_protection_is_promised_for_an_empty_list(self):
         pol = {"security": security.presets()["recommended"], "security_rev": security.REV}
@@ -219,7 +222,7 @@ class ProfilePolicyTest(unittest.TestCase):
         db = type("Db", (), {"policy": pol})()
         with mock.patch.object(dbtools, "read_json", return_value={"prod_read": "session", "mask_test": False}):
             cfg = dbtools.DbTools.db_config(db)
-        self.assertEqual(cfg["prod_read"], "each")
+        self.assertNotIn("prod_read", cfg)
         self.assertTrue(cfg["mask_test"])
 
     def test_strict_clears_explicit_writable_library_grants_before_generation(self):

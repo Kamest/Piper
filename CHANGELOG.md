@@ -6,6 +6,12 @@ running sessions survive it.
 
 ## Unreleased
 
+- Require a fresh, one-use approval for every agent read of a production database, including metadata.
+  Ignore existing session and hourly read grants and drop the once-per-session setting. Card evidence
+  uses only the supplied SQL. An unmask approval applies only to the approved
+  result and its cached pages. Regression coverage in `test_dbtools.py`, `test_evidence.py`,
+  `test_sessions.py` and `test_approval_card_browser.py`.
+
 ## 0.1.57 (2026-12-04)
 
 - Added `piper_build` for approved npm/pnpm build verification from a snapshot of the session's

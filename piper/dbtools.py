@@ -22,12 +22,12 @@ Where the boundaries are:
 
 Approval kinds (sessions.ALWAYS_ASK / settings.APPROVAL_KINDS):
   db_read_test   first read of a test connection in a session (auto-approvable)
-  db_read_prod   first read of a prod connection in a session (never auto; "each" = every read)
+  db_read_prod   every read of a prod connection, including metadata
   db_other       a connection of another project ("this session"; dev/test also "always")
   db_write_dev   a write on dev (auto-approvable; third button: the rest of the session)
   db_write_test  a write on test, every time
   db_write_prod  a write on prod, every time
-  db_unmask      masked columns of a connection for the rest of the session
+  db_unmask      masked columns of a query result on prod (and in scoped profiles)
 """
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ def mask_words() -> list:
 # "mask_words": [] = mask_words() (db_config): not at import - an extension's modules import this one
 DEFAULTS = {"max_rows": 200, "max_bytes": 256 << 10, "max_cell": 4096, "statement_timeout_s": 30,
             "max_timeout_s": 120, "cache_rows": 5000, "mask_words": [], "mask_test": False,
-            "prod_read": "session", "tunnel_idle_min": 30, "prod_require_where": True, "drift_dev": 0.1,
+            "tunnel_idle_min": 30, "prod_require_where": True, "drift_dev": 0.1,
             "gui_max_rows": 500, "gui_timeout_s": 300,   # gui_timeout_s: the Database view's own (L7)
             "ssh_user": "", "console_optimizer_hints": True}
 CUT = "…⟪truncated - full value: db_cell⟫"
@@ -983,7 +983,7 @@ class DbTools:
         if "db_prod_where" in (getattr(self, "policy", None) or {}):
             cfg["prod_require_where"] = self.policy["db_prod_where"] is True
         if (getattr(self, "policy", None) or {}).get("security_strict"):
-            cfg.update(prod_read="each", mask_test=True)
+            cfg["mask_test"] = True
         return cfg
 
     def _db_store(self) -> dict:
@@ -1704,12 +1704,13 @@ class DbTools:
                 self._db_recent[key] = (at, {k: v for k, v in reply.items() if k not in ("preview_rows", "warnings")})
             self._db_ok.clear()
 
-    def _db_cache(self, owner: str, conn: str, res: dict, masked_cols: list[int], anon: dict | None = None,
+    def _db_cache(self, owner: str, conn: dict, res: dict, masked_cols: list[int], anon: dict | None = None,
                   rowmask: dict | None = None) -> str:
         rid = "r" + secrets.token_hex(6)
         size = len(json.dumps(res.get("rows") or [], default=str))
         with self._db_lock:
-            self._db_results[rid] = {"owner": owner, "connection": conn, "columns": res.get("columns") or [],
+            self._db_results[rid] = {"owner": owner, "connection": conn["name"], "cls": conn["cls"],
+                                     "columns": res.get("columns") or [],
                                      "rows": res.get("rows") or [], "truncated": res.get("truncated"),
                                      "cut_cells": {tuple(cell) for cell in res.get("cut_cells") or []},
                                      "masked": masked_cols, "anon": anon or {}, "rowmask": rowmask or {},
@@ -1853,19 +1854,19 @@ class DbTools:
         return p["path"] if p and p.get("exists") else None
 
     def _db_read_gate(self, s, c: dict, sql_shown: str, schema=None, params=None, max_rows=500) -> str:
-        """test/prod: a card on the first read of the session ("each" for prod: every read)."""
+        """Production always asks. Test may reuse a connection grant for this session."""
         if c["cls"] == "dev":
             return "auto"
-        each = bool(self.policy.get("security_strict")) or c["cls"] == "prod" and self.db_config()["prod_read"] == "each" or \
+        each = c["cls"] == "prod" or self.policy.get("security_strict") or \
             BOUNDARY.get(c.get("engine", "mysql"), "parser") == "parser"   # SQL Server: no server-side read-only
         ok_key = self._db_grant_key(s, c, "read")
-        if ok_key in self._db_ok and not each:
+        if not each and ok_key in self._db_ok:
             return "session"
         kind = "db_read_" + c["cls"]
         safe_sql, _ = _card_statement({"sql": sql_shown}, c.get("engine", "mysql"))
         summary = ("%s read of %s (%s@%s) by session %s%s.\n%s\n\n%s" % (
             c["cls"].upper(), c["name"], c.get("user"), c.get("database") or "default database", s.title,
-            "" if each else " - allowing covers this connection's reads for the rest of the session",
+            " - allowing covers this read only" if each else " - allowing covers this connection's reads for the rest of the session",
             "⚠ PRODUCTION data; personal-data columns are masked for the agent" if c["cls"] == "prod" and
             self._db_masked(c) else "", safe_sql[:4000]))
         job = evidence.Job(lambda: self._db_read_evidence(s, c, sql_shown, schema, params, max_rows), "What it reads")
@@ -1879,7 +1880,7 @@ class DbTools:
     def _db_write_personal(self, s, c: dict, stmts: list[dict], schema) -> list[str]:
         """Why an agent's write on a masked connection selects rows by personal data (`UPDATE … WHERE email
         LIKE 'a%'`: its row count answers). [] = nothing, unmasked, or a plain INSERT … VALUES (no rows selected)."""
-        if (not self.policy.get("security_scoped") and (s.id, c["name"], "unmask") in self._db_ok) or \
+        if (c["cls"] != "prod" and not self.policy.get("security_scoped") and (s.id, c["name"], "unmask") in self._db_ok) or \
                 not self._db_masked_for(c, schema, s, " ; ".join(st["sql"] for st in stmts)):
             return []
         out: list[str] = []
@@ -1936,6 +1937,8 @@ class DbTools:
             if not wild:
                 personal = {v for it in dbsql.select_list(sql, eng) for k, v in it if k in ("word", "ident") and evidence.personal(v)}
                 columns = sorted(items | aliases | personal)
+            if c["cls"] == "prod":
+                return evidence.db_read(c, columns, "Facts from the supplied SQL.", limit)
             w = self._db_evidence_worker(c, "mcp", s, budget)
             if wild and len(tables) == 1:
                 sch, table = tables[0]
@@ -2052,7 +2055,7 @@ class DbTools:
             masked, anon, rowmask = self._db_anon_plan(res.get("columns") or [], res.get("rows") or [], ctx, masked)
         else:
             masked = []
-        rid = self._db_cache(owner, c["name"], res, masked, anon, rowmask)
+        rid = self._db_cache(owner, c, res, masked, anon, rowmask)
         return {"rid": rid, "elapsed_ms": res.get("elapsed_ms"), "raw": res}
 
     @staticmethod
@@ -2861,7 +2864,8 @@ class DbTools:
             r = self._db_results.get(rid)
             if r is None or r["owner"] != s.id:
                 raise DbError("unknown or expired result %r (results are kept 15 min)" % rid)
-            unmasked = bool(r.get("unmask_approved")) if self.policy.get("security_scoped") else (s.id, r["connection"], "unmask") in self._db_ok
+            result_scoped = r["cls"] == "prod" or self.policy.get("security_scoped")
+            unmasked = bool(r.get("unmask_approved")) if result_scoped else (s.id, r["connection"], "unmask") in self._db_ok
             if tool == "db_fetch":
                 off = args.get("offset") or 0
                 mr = args.get("max_rows") or cfg["max_rows"]
@@ -2893,8 +2897,8 @@ class DbTools:
         if tool == "db_connections":
             conns = [self._db_public(c) for c in defs]
             return {"connections": conns, "drivers": self.db_status().get("ready", False),
-                    "hint": "dev runs at once; test and prod reads need the user's approval once per session, every "
-                            "write is approved on a card (prod: each time). Say which connection class you use."
+                    "hint": "dev reads run at once; test reads follow Security settings. Every production read, "
+                            "including metadata, needs its own approval card. Say which connection class you use."
                     if conns else "no database connection for this checkout: no dev stack connection here (an extension provides "
                                   "those) and the user registered none in the Piper GUI (Databases)"}
         name = str(args.get("connection") or "")
@@ -2916,7 +2920,7 @@ class DbTools:
                 n += w.cancel(s.id)
             return {"cancelled": n}
         if tool in ("db_schemas", "db_objects", "db_describe"):
-            self._db_read_gate(s, c, "(metadata: %s)" % tool)
+            rec["approved"] = self._db_read_gate(s, c, "(metadata: %s)" % tool)
             return self._db_meta_tool(c, tool, args, s)
         if tool in ("db_query", "db_preview", "db_explain"):
             if tool == "db_preview":
@@ -2948,18 +2952,19 @@ class DbTools:
                 rec["params"] = len(params)
             dbsql.read_check(("EXPLAIN " if tool == "db_explain" else "") + sql, c.get("engine", "mysql"))
             rec["approved"] = self._db_read_gate(s, c, sql, schema, params, max_rows)
-            unmask = not self.policy.get("security_scoped") and (s.id, c["name"], "unmask") in self._db_ok
+            result_scoped = c["cls"] == "prod" or self.policy.get("security_scoped")
+            unmask = not result_scoped and (s.id, c["name"], "unmask") in self._db_ok
             masked = self._db_masked_for(c, schema, s, sql)
             if args.get("unmask") is True and masked and not unmask:
                 summary = ("Session %s asks to see the MASKED personal-data columns (email, phone, address, password "
                            "hashes...) of %s %s %s.%s" % (
                                s.title, c["cls"].upper(), c["name"],
-                               "for this query result and its later pages" if self.policy.get("security_scoped") else "for the rest of the session",
+                               "for this query result and its later pages" if result_scoped else "for the rest of the session",
                                " ⚠ PRODUCTION data goes to the model provider."
                                if c["cls"] == "prod" else ""))
                 if not self._db_ask(s, "db_unmask", summary, {"connection": c["name"], "cls": c["cls"]}):
                     raise DbError("the user declined unmasking %s" % c["name"])
-                if not self.policy.get("security_scoped"):
+                if not result_scoped:
                     self._db_ok.add((s.id, c["name"], "unmask"))
                 unmask = True
             anon_ctx = None
@@ -2970,7 +2975,7 @@ class DbTools:
                     rec["personal_filter"] = "approved"
             r = self._db_read(c, sql, schema, params, max_rows, timeout, "mcp", s.id, session=s,
                               explain=tool == "db_explain", anon_ctx=anon_ctx, agent_masked=masked)
-            if unmask and self.policy.get("security_scoped"):
+            if unmask and result_scoped:
                 self._db_results[r["rid"]]["unmask_approved"] = True
             view = self._db_view(r["rid"], 0, max_rows, "mcp", unmask)
             view.update(connection=c["name"], **{"class": c["cls"]}, elapsed_ms=r["elapsed_ms"])

@@ -1776,7 +1776,7 @@ def security_profiles(widths):
         click('#overlay.open button', 'Apply Strict')
         expect('security Strict', selected() == set(ids) and active('guarded'), 'Strict did not enable the full tree')
         click('[data-nav="databases"]')
-        expect('Strict effective fields visible', js("document.querySelector('#st-databases-prod_read')?.value === 'each' && document.querySelector('#st-databases-prod_read')?.disabled && document.querySelector('#st-databases-mask_test')?.checked && document.querySelector('#st-databases-mask_test')?.disabled"), 'Strict must display and lock its effective database options')
+        expect('Strict effective fields visible', js("!document.querySelector('#st-databases-prod_read') && document.querySelector('#st-databases-mask_test')?.checked && document.querySelector('#st-databases-mask_test')?.disabled"), 'Production read approvals are mandatory and Strict locks its masking option')
         scan('security Strict database')
         shot('security-strict-database')
         click('[data-nav="security"]')

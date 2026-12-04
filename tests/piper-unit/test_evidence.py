@@ -144,14 +144,14 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(job.initial()["state"], "unavailable")
         self.assertIn("Could not check: timed out", json.dumps(job.value))
 
-    def test_prod_plan_has_no_values_and_personal_column_names(self):
+    def test_test_db_plan_has_no_values_and_marks_personal_column_names(self):
         m = sessions.Manager.__new__(sessions.Manager)
         worker = mock.Mock()
         worker.call.return_value = {"columns": [{"name": "QUERY PLAN"}], "rows": [
             ["Index Scan using customer_email on customer (cost=0..20 rows=120 width=10)"],
             ["Filter: email = 'private@example.com'"]]}
         m._db_evidence_worker = mock.Mock(return_value=worker)
-        c = {"name": "acme/shop/prod", "cls": "prod", "engine": "postgres"}
+        c = {"name": "acme/shop/test", "cls": "test", "engine": "postgres"}
         facts = m._db_read_evidence(None, c, "SELECT email, plan FROM customer", None, None, 50)
         self.assertEqual(facts["title"], "What it reads")
         self.assertIn("Index Scan · estimated rows 120", [r["text"] for r in facts["rows"]])
@@ -160,6 +160,15 @@ class EvidenceTest(unittest.TestCase):
         self.assertTrue(all(call.args[0] == "explain" for call in worker.call.call_args_list))
         self.assertIn("at most 50 rows", facts["notes"][0])
         self.assertTrue(all(evidence.personal(n) for n in ("email", "phone", "customer_name", "address", "birth_date", "iban", "ip")))
+
+    def test_prod_read_card_evidence_does_not_contact_the_database(self):
+        m = sessions.Manager.__new__(sessions.Manager)
+        m._db_evidence_worker = mock.Mock()
+        c = {"name": "acme/shop/prod", "cls": "prod", "engine": "mysql"}
+        for sql in ("SELECT email FROM customers", "SELECT * FROM customers"):
+            facts = m._db_read_evidence(None, c, sql, None, None, 50)
+            self.assertIn("Facts from the supplied SQL.", [r["text"] for r in facts["rows"]])
+        m._db_evidence_worker.assert_not_called()
 
     def test_secret_columns_are_whole_names_not_words_in_comments(self):
         for sql in ("DELETE FROM passengers WHERE id = 5", "UPDATE users SET role='admin' WHERE id=9 -- bypass",
@@ -187,7 +196,7 @@ class EvidenceTest(unittest.TestCase):
         c = {"name": "acme/shop/prod", "cls": "prod", "engine": "mysql", "reach": "ssh"}
         with self.assertRaises(dbtools.EvidenceClosed):
             m._db_evidence_worker(c, "mcp", None, evidence.Budget())
-        facts = m._db_read_evidence(None, c, "SELECT id FROM customer", None, None, 50)
+        facts = m._db_read_evidence(None, dict(c, cls="test"), "SELECT id FROM customer", None, None, 50)
         texts = [r["text"] for r in facts["rows"]]
         self.assertIn(dbtools.CLOSED_FACT, texts)
         self.assertFalse(any("timed out" in t for t in texts))

@@ -202,7 +202,7 @@ def db_read(c, columns, plan, limit):
     rows.extend({"text": name, "mono": True, "chips": ["PERSONAL"] if personal(name) else []} for name in columns)
     if not columns:
         rows.append({"text": "Could not check: column names unavailable"})
-    return box("What it reads", rows, ["The agent gets at most %d rows." % limit])
+    return box("What it reads", rows, ["The first page shows at most %d rows. More pages reuse this result." % limit])
 
 
 def personal(name):

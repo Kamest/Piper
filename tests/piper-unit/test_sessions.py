@@ -551,7 +551,7 @@ class SessionsTest(unittest.TestCase):
         s, other = self._live(), self._live()
         with mock.patch.object(self.m, "policy", {**self.m.policy, "ask": [],
                                                 "auto_approve": list(security.REQUIRED_ASK)}):
-            for kind in security.REQUIRED_ASK:
+            for kind in security.REQUIRED_ASK - {"db_read_prod"}:
                 payload = {"cls": "prod"}
                 self.assertFalse(self.m.ask(kind, s, "Must ask", payload, timeout=0))
                 answer = []
@@ -754,11 +754,20 @@ class SessionsTest(unittest.TestCase):
             finally:
                 t.join(6)
 
-    def test_session_db_production_grants_keep_reads_and_writes_separate(self):
+    def test_production_read_card_ignores_saved_grants_and_cannot_grant_future_reads(self):
         s = self._live()
         conn = {"name": "live/prod", "cls": "prod", "engine": "mysql", "user": "test", "database": "test"}
-        with mock.patch.object(self.m, "policy", {**self.m.policy, "ask": ["db_read_prod", "db_write_prod"]}), \
-                mock.patch.object(self.m, "db_config", return_value={"prod_read": "each"}), \
+        scope = self.m.approval_scope("db_read_prod", conn)
+        s.approvals = [scope]
+        old_hour_scope = json.dumps(["db_read_prod", s.project, "prod", False, [conn["name"], [], []]],
+                                    separators=(",", ":"), sort_keys=True)
+        common.write_json(sessions.APPROVAL_GRANTS_FILE, [
+            {"scope": old_hour_scope, "project": s.project, "expires_at": time.time() + 3600}])
+        self.addCleanup(common.write_json, sessions.APPROVAL_GRANTS_FILE, [])
+        self.m._db_ok.add(self.m._db_grant_key(s, conn, "read"))
+        with mock.patch.object(self.m, "policy", {**self.m.policy, "ask": [], "security_scoped": False,
+                                                "security_strict": False}), \
+                mock.patch.object(self.m, "db_config", return_value={"prod_read": "session"}), \
                 mock.patch.object(self.m, "_db_masked", return_value=True):
             answer = {}
             t = threading.Thread(target=lambda: answer.setdefault("r", self.m._db_read_gate(s, conn, "SELECT 1")))
@@ -766,12 +775,17 @@ class SessionsTest(unittest.TestCase):
             try:
                 self.assertTrue(wait_for(lambda: any(p["session"] == s.id for p in self.m.pending_list())))
                 card = next(p for p in self.m.pending_list() if p["session"] == s.id)
-                self.m.decide(card["id"], True, session_always=True)
+                self.assertIn("SELECT 1", card["summary"])
+                self.assertNotIn("session_always", card)
+                self.assertNotIn("similar", card)
+                s.approvals.clear()
+                self.m.decide(card["id"], True, session_always=True, similar_hour=True)
             finally:
                 t.join(6)
             self.assertEqual(answer["r"], "card")
-            self.assertEqual(self.m._db_read_gate(s, conn, "SELECT 2"), "auto")
-            self.assertFalse(self.m.ask("db_write_prod", s, "UPDATE", {"cls": "prod"}, timeout=0))
+            self.assertEqual(s.approvals, [])
+            self.assertFalse(self.m.ask("db_read_prod", s, "SELECT 2", conn, timeout=0, late=True))
+            self.assertFalse(self.m._late_cards)
 
     def test_claude_screen_waits_for_the_main_screen_after_a_dialog(self):
         trust = ("Accessingworkspace: Quick safety check: Is this a project you created or one you trust?\n"

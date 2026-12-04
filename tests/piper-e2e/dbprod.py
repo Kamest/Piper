@@ -513,21 +513,16 @@ def db_mcp():
         check("%s prod read: db_read_prod card" % eng, r.get("ok") and (r.get("_card") or {}).get("kind") == "db_read_prod", r)
         em = (res.get("rows") or [[None, None]])[0][1]
         check("%s prod email masked for the model" % eng, em != "kun@example.org", em)
-        if eng == "mssql":   # the read card comes first on every read, then the unmask card
-            r = tool_all(sid, "db_query", {"connection": "%s/prod/%s" % (KEY, eng), "sql": "SELECT id, email FROM %s WHERE id = 1" % t,
-                                           "unmask": True}, ok=lambda c: c["kind"] != "db_unmask")
-            check("%s unmask: db_unmask card, Deny -> refused" % eng, not r.get("ok") and r["_cards"][-1:] == ["db_unmask"], r)
-            r = tool_all(sid, "db_query", {"connection": "%s/prod/%s" % (KEY, eng), "sql": "SELECT id, email FROM %s WHERE id = 1" % t,
-                                           "unmask": True})
-        else:
-            r = tool(sid, "db_query", {"connection": "%s/prod/%s" % (KEY, eng), "sql": "SELECT id, email FROM %s WHERE id = 1" % t,
-                                       "unmask": True}, answer=lambda c: decide(c, False))
-            check("%s unmask: db_unmask card, Deny -> refused" % eng,
-                  not r.get("ok") and (r.get("_card") or {}).get("kind") == "db_unmask", r)
-            r = tool(sid, "db_query", {"connection": "%s/prod/%s" % (KEY, eng), "sql": "SELECT id, email FROM %s WHERE id = 1" % t,
-                                       "unmask": True}, answer=lambda c: decide(c, True))
+        unmask_args = {"connection": "%s/prod/%s" % (KEY, eng), "sql": "SELECT id, email FROM %s WHERE id = 1" % t,
+                       "unmask": True}
+        r = tool_all(sid, "db_query", unmask_args, ok=lambda c: c["kind"] != "db_unmask")
+        check("%s prod asks again, then unmask Deny refuses the query" % eng,
+              not r.get("ok") and r["_cards"] == ["db_read_prod", "db_unmask"], r)
+        r = tool_all(sid, "db_query", unmask_args)
         res = r.get("result") or {}
-        check("%s unmask approved -> clear email" % eng, r.get("ok") and res.get("rows", [[0, 0]])[0][1] == "kun@example.org", r)
+        check("%s both cards approved -> clear email" % eng,
+              r.get("ok") and r["_cards"] == ["db_read_prod", "db_unmask"]
+              and res.get("rows", [[0, 0]])[0][1] == "kun@example.org", r)
         r = tool(sid, "db_query", {"connection": "%s/dev/%s" % (KEY, eng), "sql": "SELECT big FROM %s WHERE id = 1" % tbl(eng, "orders")})
         res = r.get("result") or {}
         cut = res.get("truncated_cells") or []
