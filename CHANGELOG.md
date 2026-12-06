@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.59 (2026-12-06)
+
 - **Import from IDEA** finds database connections in nested IntelliJ projects within the selected checkout.
   Each IDEA project keeps its own data source and SSH settings. Covered by the DB import unit and headless browser tests.
 
