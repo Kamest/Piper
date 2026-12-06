@@ -559,8 +559,9 @@ local workspace packages. Choose the workspace root for a monorepo build.
 For pnpm, pin the package manager in `package.json`. The build host needs a local Docker Engine
 and the locally installed image `node:24-bookworm-slim`.
 
-The approval shows the exact directory, package manager, command, reason, and npm's `prebuild`
-and `postbuild` scripts when present. Piper copies visible tracked and unignored files from the
+Pass `memory_gib` as an integer from 3 to 8 if compilation needs more memory. It applies to the
+build container only and defaults to 3 GiB. The approval shows the exact directory, package manager,
+command, reason, build memory limit, and npm's `prebuild` and `postbuild` scripts when present. Piper copies visible tracked and unignored files from the
 build directory to a disposable Docker volume, including local edits. It
 excludes hidden files, `.env*`, links, existing `node_modules` and unfiltered `.npmrc` content.
 Inputs are fixed when the approval is prepared. The package manager downloads locked

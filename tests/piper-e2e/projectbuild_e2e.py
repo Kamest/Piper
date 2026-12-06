@@ -59,7 +59,7 @@ class BuildE2E(unittest.TestCase):
     def assert_volumes_unchanged(self):
         self.assertEqual(self.before, docker("volume", "ls", "--filter", "label=piper.project-build=1", "-q"))
 
-    def run_build(self, files, provider=None):
+    def run_build(self, files, provider=None, **options):
         root = Path(_env.make_project(self._testMethodName, files))
         subprocess.run(["git", "init", "--quiet", str(root)], check=True)
         session = SimpleNamespace(kind="project", path=str(root), id="fixture-build")
@@ -76,7 +76,7 @@ class BuildE2E(unittest.TestCase):
 
         with mock.patch.object(projectbuild, "local_docker", side_effect=docker_in_test_daemon), \
                 mock.patch.object(projectbuild.extensions, "each", side_effect=registry_hook):
-            result = projectbuild.tool(manager, session, {"reason": "Verify the fixture build"}, lambda: True)
+            result = projectbuild.tool(manager, session, {"reason": "Verify the fixture build", **options}, lambda: True)
         manager.ask.assert_called_once()
         self.assertTrue(result["ok"], result)
         self.assertNotIn("Error loading config file", result["output"])
@@ -106,7 +106,7 @@ class BuildE2E(unittest.TestCase):
                              "return <html lang='en'><body>{children}</body></html> }",
             "app/page.js": "export default function Page() { return <main>Piper build fixture</main> }",
             "app/style.css": "main { padding: 2rem; }",
-        })
+        }, memory_gib=6)
         self.assertIn("Turbopack", output)
         self.assertIn("Compiled successfully", output)
         self.assertIn("npm-postbuild-verified", output)
@@ -163,7 +163,7 @@ class BuildE2E(unittest.TestCase):
             threading.Thread(target=registry.serve_forever, daemon=True).start()
             self.addCleanup(registry.server_close)
             self.addCleanup(registry.shutdown)
-            tag = "piper-node-package-fixture"
+            tag = "piper-node-package-fixture:latest"
             dockerfile = (f"FROM {projectbuild.IMAGE}\nCOPY fixture.pem /usr/local/share/piper-fixture.pem\n"
                           "ENV NODE_EXTRA_CA_CERTS=/usr/local/share/piper-fixture.pem\n").encode()
             docker("build", "--network=none", "-t", tag, "-",

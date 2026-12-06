@@ -143,9 +143,11 @@ class ApprovalCardBrowserTest(unittest.TestCase):
             ('npm', 'npm run build', False, [
                 {'text': 'node prepare.js', 'chips': ['PREBUILD']}, build,
                 {'text': 'node verify.js', 'chips': ['POSTBUILD']},
+                {'text': '3 GiB', 'chips': ['BUILD MEMORY LIMIT']},
             ]),
             ('pnpm', 'corepack pnpm@11.9.0 run build', True, [
-                build, {'text': 'https://packages.example.com/npm/', 'chips': ['USES PROVIDER TOKEN']},
+                build, {'text': '6 GiB', 'chips': ['BUILD MEMORY LIMIT']},
+                {'text': 'https://packages.example.com/npm/', 'chips': ['USES PROVIDER TOKEN']},
                 {'text': 'https://mirror.example.com/npm/', 'chips': ['NO PROVIDER TOKEN']},
             ]),
         ]
@@ -165,6 +167,11 @@ class ApprovalCardBrowserTest(unittest.TestCase):
                     self.assertIn(row['chips'][0], content)
                 self.assertTrue(all(c['visible'] for c in self.geometry()['controls']))
                 self.shot('project-build-card-' + variant)
+                if variant == 'pnpm':
+                    self.cli('set', 'viewport', '390', '844')
+                    self.assertIn('6 GiB', self.cli('eval', 'document.querySelector("#pending").innerText'))
+                    self.assertTrue(all(c['visible'] for c in self.geometry()['controls']))
+                    self.shot('project-build-card-pnpm-mobile')
                 self.cli('click', '#pending .pbtns button:first-child')
                 self.threads[-1].join(3)
         self.assertEqual(self.answers, [('npm', False), ('pnpm', False)])

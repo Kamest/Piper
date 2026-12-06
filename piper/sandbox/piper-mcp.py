@@ -449,8 +449,12 @@ SETTINGS = [   # how this sandbox is set up and how to change it - every change 
          "in an isolated container. Downloads locked npm or pnpm dependencies before building offline. The "
          "relative directory contains both package.json and the lockfile. By default uses the linked worktree "
          "shown in Files, if any. Pass an explicit worktree name or an empty worktree to use the session's "
-         "original checkout. Returns the failing phase and exit code.",
-         {"directory": S, "worktree": S, "reason": S}, ["reason"]),
+         "original checkout. The approval includes the build container's memory limit. Returns the failing phase "
+         "and exit code.",
+         {"directory": S, "worktree": S, "reason": S,
+          "memory_gib": {"type": "integer", "minimum": 3, "maximum": 8, "default": 3,
+                         "description": "Memory limit in GiB for compilation. Dependency setup keeps its usual limit."}},
+         ["reason"]),
 ]
 ITEM = {"type": "object", "properties": {
     "project": dict(S, description="project key exactly as in the task"),

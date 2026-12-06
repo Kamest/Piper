@@ -59,6 +59,7 @@ class ProjectBuildTest(unittest.TestCase):
     def test_build_uses_one_card_with_hooks_and_the_approved_snapshot(self):
         manifest = {"scripts": {**NPM["scripts"], "prebuild": "node setup.js", "postbuild": "node verify.js"}}
         (self.root / "web/package.json").write_text(json.dumps(manifest))
+        request = {"directory": "web", "reason": "Verify Next.js", "memory_gib": 6}
 
         def approve(kind, session, summary, payload, **kw):
             self.assertEqual(kind, "project_build")
@@ -68,15 +69,19 @@ class ProjectBuildTest(unittest.TestCase):
             self.assertEqual(payload["cwd"], str(self.root / "web"))
             self.assertIn("next build --turbopack", summary)
             self.assertIn("network", summary)
+            self.assertIn("6 GiB", summary)
             self.assertEqual(payload["evidence"]["rows"], [
                 {"chips": ["PREBUILD"], "text": "node setup.js"},
                 {"chips": ["BUILD"], "text": "next build --turbopack"},
                 {"chips": ["POSTBUILD"], "text": "node verify.js"},
+                {"chips": ["BUILD MEMORY LIMIT"], "text": "6 GiB"},
             ])
+            request["memory_gib"] = 8
             (self.root / "web/package.json").write_text('{"scripts":{"build":"changed after approval"}}')
             return True
 
-        def execute(docker, image, source, cwd, plan, lock, provider, active):
+        def execute(docker, image, source, cwd, plan, lock, provider, active, *, memory_gib):
+            self.assertEqual(memory_gib, 6)
             with tarfile.open(fileobj=source) as archive:
                 self.assertEqual(json.load(archive.extractfile("project/web/package.json")), manifest)
             self.assertEqual(plan.script, NPM["scripts"]["build"])
@@ -89,7 +94,7 @@ class ProjectBuildTest(unittest.TestCase):
                 mock.patch.object(projectbuild, "_docker", return_value=SimpleNamespace(
                     returncode=0, stdout=IMAGE.encode())), \
                 mock.patch.object(projectbuild, "execute", side_effect=execute):
-            self.assertTrue(self.manager.tool(self.session, "piper_build", {"directory": "web", "reason": "Verify Next.js"})["ok"])
+            self.assertTrue(self.manager.tool(self.session, "piper_build", request)["ok"])
         self.assertEqual(card.call_count, 1)
 
     def test_dispatch_selects_linked_worktree_and_fails_closed_when_missing(self):
@@ -128,7 +133,8 @@ class ProjectBuildTest(unittest.TestCase):
         (linked / "web/package.json").write_text(json.dumps(updated))
         self.session.agent_wt = "feature"
 
-        def collect(_docker, _image, source, *_):
+        def collect(_docker, _image, source, *_, memory_gib):
+            self.assertEqual(memory_gib, 3)
             with tarfile.open(fileobj=source) as archive:
                 self.assertEqual(json.load(archive.extractfile("project/web/package.json")), updated)
             return {"ok": True, "stage": "build"}
@@ -140,7 +146,9 @@ class ProjectBuildTest(unittest.TestCase):
                     returncode=0, stdout=IMAGE.encode())), \
                 mock.patch.object(projectbuild, "execute", side_effect=collect):
             self.assertTrue(self.manager.tool(self.session, "piper_build", {"directory": "web", "reason": "Verify"})["ok"])
-        self.assertEqual(approve.call_args.args[3]["cwd"], str(linked / "web"))
+        payload = approve.call_args.args[3]
+        self.assertEqual(payload["cwd"], str(linked / "web"))
+        self.assertIn({"chips": ["BUILD MEMORY LIMIT"], "text": "3 GiB"}, payload["evidence"]["rows"])
 
     def test_large_file_inside_selected_directory_names_the_limit(self):
         with (self.root / "web/large.css").open("wb") as file:
@@ -177,7 +185,10 @@ class ProjectBuildTest(unittest.TestCase):
             projectbuild._entry(archive, "project/package.json", json.dumps(PNPM).encode())
         calls = []
 
+        limits = []
+
         def run(docker, argv, name, deadline, active, *, source):
+            limits.append(next(arg for arg in argv if arg.startswith("--memory=")))
             if argv[argv.index("--entrypoint") + 1] == "/bin/tar":
                 with tarfile.open(fileobj=source) as archive:
                     calls.append(("stage", archive.getnames()))
@@ -199,8 +210,9 @@ class ProjectBuildTest(unittest.TestCase):
         with mock.patch.object(projectbuild, "_docker", return_value=SimpleNamespace(returncode=0)) as docker, \
                 mock.patch.object(projectbuild, "_run", side_effect=run):
             out = projectbuild.execute(("docker",), IMAGE, files, PurePosixPath("."), build, b"lock",
-                                       lambda: "fixture-token", lambda: True)
+                                       lambda: "fixture-token", lambda: True, memory_gib=6)
         self.assertTrue(out["ok"], out)
+        self.assertEqual(limits, ["--memory=3g"] * 4 + ["--memory=6g"])
         self.assertNotIn("project/package.json", calls[0][1])
         self.assertIn("fetch/pnpm-workspace.yaml", calls[0][1])
         self.assertIn("bridge", calls[1][1])
@@ -236,6 +248,33 @@ class ProjectBuildTest(unittest.TestCase):
                              ("docker", "--config", "/tmp/private-config", "--host", "unix:///tmp/docker.sock"))
         with self.assertRaisesRegex(ValueError, "pin npm or pnpm"):
             projectbuild.recipe({"package.json": json.dumps({**NPM, "packageManager": "pnpm@https://example.com/a.tgz"})})
+
+    def test_memory_limit_is_validated_before_preflight_or_approval(self):
+        with mock.patch.object(projectbuild.shutil, "which") as docker, \
+                mock.patch.object(self.manager, "ask") as approve:
+            for value in (2, 9, True, 6.0, "6", None):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "memory_gib.*3.*8"):
+                    self.manager.tool(self.session, "piper_build", {"reason": "Verify", "memory_gib": value})
+            docker.assert_not_called()
+            approve.assert_not_called()
+
+    def test_docker_preflight_distinguishes_unavailable_engine_and_missing_image(self):
+        for rc, stdout, note in (
+                (1, b"", "Docker Engine is unavailable"),
+                (0, b"", "node:24-bookworm-slim is missing"),
+                (0, b"unexpected image metadata", "Could not identify")):
+            with self.subTest(rc=rc, stdout=stdout), \
+                    mock.patch.object(self.manager, "_turn_top", return_value=str(self.root)), \
+                    mock.patch.object(projectbuild.shutil, "which", return_value="/usr/bin/docker"), \
+                    mock.patch.object(projectbuild, "local_docker", return_value=("/usr/bin/docker",)), \
+                    mock.patch.object(projectbuild, "_docker", return_value=SimpleNamespace(
+                        returncode=rc, stdout=stdout)), \
+                    mock.patch.object(self.manager, "ask") as approve:
+                result = self.manager.tool(self.session, "piper_build", {"directory": "web", "reason": "Verify"})
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["stage"], "setup")
+                self.assertIn(note, result["error"])
+                approve.assert_not_called()
 
     def test_pnpm_fetch_policy_rejects_nonliteral_values_and_keeps_safe_diagnostics(self):
         for policy in (b"minimumReleaseAge: &unknown 3", b"minimumReleaseAgeExclude: [!!map]",

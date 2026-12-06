@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- `piper_build` can request a 3–8 GiB limit for compilation and displays it on the approval card.
+  The default and dependency setup remain at 3 GiB. Setup distinguishes an unavailable Docker Engine
+  from a missing build image. Covered by the project build and headless approval card tests.
+
 ## 0.1.59 (2026-12-06)
 
 - **Import from IDEA** finds database connections in nested IntelliJ projects within the selected checkout.

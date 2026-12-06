@@ -31,6 +31,8 @@ MAX_PROJECT = 256 << 20
 LOG_TAIL = 16 << 10
 ASK_SECONDS = 120
 RUN_SECONDS = 720
+DEFAULT_MEMORY_GIB = 3
+MAX_MEMORY_GIB = 8
 LOCKS = {"npm": "package-lock.json", "pnpm": "pnpm-lock.yaml"}
 SKIP = {".git", "node_modules", ".next", ".npmrc", ".pnpmfile.cjs", ".pnpmfile.mjs"}
 PIN = re.compile(r"(npm|pnpm)@(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)(?:\+sha(?:224|256|384|512)\.[0-9a-f]+)?")
@@ -277,11 +279,11 @@ def local_docker(binary: str, config_dir: str) -> tuple:
     return binary, "--config", config_dir, "--host", endpoint
 
 
-def _container(docker, image, volume, name, cwd, argv, *, downloads=False, stdin=False, populate=False):
+def _container(docker, image, volume, name, cwd, argv, *, memory_gib, downloads=False, stdin=False, populate=False):
     return [*docker, "run", "--rm", "--name", name, "--pull=never", "--log-driver=none",
             "--network", "bridge" if downloads else "none", "--read-only",
             "--cap-drop=ALL", *(["--cap-add=CHOWN", "--cap-add=FOWNER", "--cap-add=DAC_OVERRIDE"] if populate else []),
-            "--security-opt=no-new-privileges", "--pids-limit=512", "--memory=3g",
+            "--security-opt=no-new-privileges", "--pids-limit=512", f"--memory={memory_gib}g",
             "--user", "0:0" if populate else "1000:1000",
             "--tmpfs", "/tmp:rw,mode=1777,size=256m",
             "--mount", f"type=volume,source={volume},target=/work",
@@ -338,14 +340,15 @@ FETCH_AUTH = 'umask 077; cat > /tmp/registry; export NPM_CONFIG_USERCONFIG=/tmp/
 PNPM_SHIM = 'mkdir -p /tmp/bin; corepack enable --install-directory /tmp/bin pnpm; export PATH=/tmp/bin:$PATH; exec "$@"'
 
 
-def execute(docker, image, source, cwd: PurePosixPath, build: Recipe, lock: bytes, provider, active) -> dict:
+def execute(docker, image, source, cwd: PurePosixPath, build: Recipe, lock: bytes, provider, active, *,
+            memory_gib=DEFAULT_MEMORY_GIB) -> dict:
     deadline = time.monotonic() + RUN_SECONDS
     where = (PurePosixPath("/work/project") / cwd).as_posix()
     name = "piper-build-" + secrets.token_hex(8)
 
-    def run(argv: tuple, *, downloads=False, at=where, source=None, populate=False):
-        cmd = _container(docker, image, name, name, at, argv, downloads=downloads, stdin=source is not None,
-                         populate=populate)
+    def run(argv: tuple, *, downloads=False, at=where, source=None, populate=False, limit=DEFAULT_MEMORY_GIB):
+        cmd = _container(docker, image, name, name, at, argv, memory_gib=limit, downloads=downloads,
+                         stdin=source is not None, populate=populate)
         return _run(docker, cmd, name, deadline, active, source=source)
 
     def populate(archive):
@@ -415,7 +418,7 @@ def execute(docker, image, source, cwd: PurePosixPath, build: Recipe, lock: byte
         # A workspace's build script can call pnpm itself. The base image need not enable shims globally.
         if build.manager == "pnpm":
             build_argv = ("/bin/sh", "-ec", PNPM_SHIM, "build", *build_argv)
-        rc, output = run(build_argv)
+        rc, output = run(build_argv, limit=memory_gib)
         return (_failure("build", rc, output) if rc else
                 {"ok": True, "stage": "build", "exit_code": 0, "output": gitlab.scrub_strict(output)})
     finally:
@@ -450,6 +453,9 @@ def tool(manager, session, args: dict, active, *, view=None, hidden=None) -> dic
     if session.kind != "project" or not session.path or not active():
         raise ValueError("Only a running project session can request a build")
     cwd = directory(args.get("directory", "."))
+    memory_gib = args.get("memory_gib", DEFAULT_MEMORY_GIB)
+    if type(memory_gib) is not int or not DEFAULT_MEMORY_GIB <= memory_gib <= MAX_MEMORY_GIB:
+        raise ValueError(f"memory_gib must be an integer from {DEFAULT_MEMORY_GIB} to {MAX_MEMORY_GIB}")
     reason = args.get("reason")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 300 or not reason.isprintable():
         raise ValueError("Give a short reason for the build")
@@ -460,14 +466,20 @@ def tool(manager, session, args: dict, active, *, view=None, hidden=None) -> dic
         raise ValueError("The session project is outside its verified worktree")
     binary = shutil.which("docker")
     if not binary:
-        raise ValueError("Docker is required for an isolated project build")
+        return {"ok": False, "stage": "setup", "error": "The Docker CLI is required for an isolated project build."}
     with tempfile.TemporaryDirectory(prefix="piper-build-docker-") as config_dir, tempfile.TemporaryFile() as source:
         try:
             docker = local_docker(binary, config_dir)
-            check = _docker(docker, "image", "inspect", "--format", "{{.Id}}", IMAGE)
-            image = check.stdout.decode().strip()
-            if check.returncode or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
-                return {"ok": False, "stage": "setup", "error": f"Docker is unavailable or {IMAGE} is missing. Install that image first."}
+            check = _docker(docker, "image", "ls", "--quiet", "--no-trunc", "--filter", f"reference={IMAGE}")
+            if check.returncode:
+                return {"ok": False, "stage": "setup",
+                        "error": "Docker Engine is unavailable. Check the selected local Docker context and retry."}
+            image = check.stdout.decode("ascii", errors="replace").strip()
+            if not image:
+                return {"ok": False, "stage": "setup",
+                        "error": f"Docker image {IMAGE} is missing from the selected local context. Install it first."}
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+                return {"ok": False, "stage": "setup", "error": f"Could not identify Docker image {IMAGE}."}
         except (OSError, subprocess.TimeoutExpired):
             return {"ok": False, "stage": "setup", "error": "Docker did not respond. Check its local engine and retry."}
         build, lock, registries = snapshot(top, project, cwd, hidden or manager.hidden_for(view), source)
@@ -479,11 +491,13 @@ def tool(manager, session, args: dict, active, *, view=None, hidden=None) -> dic
         steps = [(label, scripts[label]) for label in ("prebuild", "build", "postbuild") if label in scripts]
         if build.manager == "pnpm":
             steps = [(label + " if enabled" if label != "build" else label, script) for label, script in steps]
+        memory_label = f"{memory_gib} GiB"
         summary = (f"{command} in {path}\n" + "\n".join(f"{label}: {script}" for label, script in steps) +
                    f"\nReason: {reason}\n"
                    f"Install locked dependencies in {IMAGE} with network access. "
-                   "Build in a fresh container with its own loopback and no external network.")
+                   f"Build in a fresh container with a {memory_label} memory limit, its own loopback and no external network.")
         rows = [{"text": script, "chips": [label.upper()]} for label, script in steps]
+        rows.append({"text": memory_label, "chips": ["BUILD MEMORY LIMIT"]})
         for target in sorted(set(registries.values()) - {REGISTRY}):
             use_token = target in authenticated
             label = "USES PROVIDER TOKEN" if use_token else "NO PROVIDER TOKEN"
@@ -499,7 +513,7 @@ def tool(manager, session, args: dict, active, *, view=None, hidden=None) -> dic
         if not active():
             raise ValueError("The session ended before the build started")
         try:
-            result = execute(docker, image, source, cwd, build, lock, provider, active)
+            result = execute(docker, image, source, cwd, build, lock, provider, active, memory_gib=memory_gib)
         except (OSError, subprocess.TimeoutExpired):
             return {"ok": False, "stage": "setup", "error": "Docker did not respond. Check its local engine and retry."}
         common.audit({"event": "project-build", "session": session.id, "stage": result["stage"], "ok": result["ok"]})
