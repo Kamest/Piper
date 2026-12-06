@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.58 (2026-12-06)
+
 - Require a fresh, one-use approval for every agent read of a production database, including metadata.
   Ignore existing session and hourly read grants and drop the once-per-session setting. Card evidence
   uses only the supplied SQL. An unmask approval applies only to the approved
