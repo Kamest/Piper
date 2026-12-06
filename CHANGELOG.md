@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.60 (2026-12-07)
+
 - `piper_build` can request a 3–8 GiB limit for compilation and displays it on the approval card.
   The default and dependency setup remain at 3 GiB. Setup distinguishes an unavailable Docker Engine
   from a missing build image. Covered by the project build and headless approval card tests.
