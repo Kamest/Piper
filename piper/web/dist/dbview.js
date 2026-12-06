@@ -156,7 +156,7 @@ export const dbApi = {
     all: (host = '') => call('GET', '/api/db/all', undefined, undefined, 12000, host),
     /** the machine's kubeconfig files for the K8S reach - not a project's (the editor lists them before one is picked) */
     kube: () => call('GET', '/api/db/kube'),
-    connections: (project, session = '') => call('GET', `/api/db/connections?${qs({ project, session })}`),
+    connections: (project, session = '', scanIdea = false) => call('GET', `/api/db/connections?${qs({ project, session, scan_idea: scanIdea ? '1' : '' })}`),
     meta: (project, connection, what, schema = '', name = '', session = '', refresh = false) => call('GET', `/api/db/meta?${qs({ project, connection, what, schema, name, session, refresh: refresh ? '1' : '' })}`),
     history: (project, session = '', limit = 200) => call('GET', `/api/db/history?${qs({ project, session, limit: String(limit) })}`),
     query: (b) => call('POST', '/api/db/query', b),
@@ -1095,11 +1095,11 @@ export function createDbView(deps) {
             void loadObjects(conn);
         void loadHistory();
     }
-    async function projectInfo(key, force = false) {
-        if (projInfo.has(key) && !force)
+    async function projectInfo(key, scanIdea = false) {
+        if (projInfo.has(key) && !scanIdea)
             return projInfo.get(key);
         try {
-            const { data } = await dbApi.connections(key, session);
+            const { data } = await dbApi.connections(key, key === deps.scope?.() ? session : '', scanIdea);
             if (data)
                 projInfo.set(key, data);
             return data;
@@ -3332,7 +3332,7 @@ export function createDbView(deps) {
                 rows.append(h('p', { class: 'mut' }, 'No IDEA datasource in this project.'));
             for (const d of sources) {
                 const supported = ['mysql', 'postgres', 'oracle', 'mssql'].includes(d.engine);
-                rows.append(h('div', { class: 'db-ider' }, classBadge(d.cls_guess), h('span', { class: 'db-mono grow' }, d.name), h('span', { class: 'mut db-mono' }, `${d.engine} · ${d.endpoint || '?'} · ${d.user || '?'}@${d.database || 'default'}`), supported ? null : h('span', { class: 'warn' }, `Unsupported engine: ${(d.engine || 'unknown').toUpperCase()}`), d.ssh ? h('span', { class: 'mut small', title: "IDEA's SSH tunnel" }, `ssh ${d.ssh.user ? d.ssh.user + '@' : ''}${d.ssh.host}`) : null, h('button', { 'aria-label': `Use ${d.name}`, disabled: !supported, 'aria-disabled': String(!supported), title: supported ? '' : `Unsupported engine: ${(d.engine || 'unknown').toUpperCase()}`, onclick: () => {
+                rows.append(h('div', { class: 'db-ider' }, classBadge(d.cls_guess), h('span', { class: 'db-mono grow', title: d.file }, d.name), h('span', { class: 'mut db-mono' }, `${d.engine} · ${d.endpoint || '?'} · ${d.user || '?'}@${d.database || 'default'}`), supported ? null : h('span', { class: 'warn' }, `Unsupported engine: ${(d.engine || 'unknown').toUpperCase()}`), d.ssh ? h('span', { class: 'mut small', title: "IDEA's SSH tunnel" }, `ssh ${d.ssh.user ? d.ssh.user + '@' : ''}${d.ssh.host}`) : null, h('button', { 'aria-label': `Use ${d.name}`, disabled: !supported, 'aria-disabled': String(!supported), title: supported ? '' : `Unsupported engine: ${(d.engine || 'unknown').toUpperCase()}`, onclick: () => {
                         if (!supported)
                             return;
                         deps.closeModal();
@@ -3356,8 +3356,8 @@ export function createDbView(deps) {
             if (!project)
                 return;
             if (!force)
-                rows.append(h('p', { class: 'mut' }, 'reading .idea/dataSources.xml…'));
-            const info = await projectInfo(project, force);
+                rows.append(h('p', { class: 'mut' }, 'Looking for IDEA database connections…'));
+            const info = await projectInfo(project, true);
             if (request !== generation || !rows.isConnected)
                 return;
             if (!info) {

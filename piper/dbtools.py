@@ -53,6 +53,7 @@ import evidence
 import dbanon
 import dbsql
 import extensions
+import projectfs
 import stackview
 from common import audit, read_json, write_json
 
@@ -490,6 +491,36 @@ def ide_ssh_configs() -> list[str]:
     if common.is_wsl():
         pats.append("/mnt/c/Users/*/AppData/Roaming/JetBrains/*/options/sshConfigs.xml")
     return [p for pat in pats for p in glob.glob(os.path.expanduser(pat))]
+
+
+IDEA_SCAN_DIRS = 1024
+IDEA_SCAN_SECONDS = 0.75
+IDEA_SOURCE_LIMIT = 50
+
+
+def _idea_directories(root: str, errors: list[str] | None):
+    """Find IDEA project directories breadth-first within one checkout."""
+    pending = collections.deque([""])
+    deadline = time.monotonic() + IDEA_SCAN_SECONDS
+    skipped = projectfs.NOISE | {"build", "dist", "out", "vendor"}
+    for _ in range(IDEA_SCAN_DIRS):
+        if not pending or time.monotonic() >= deadline:
+            break
+        rel = pending.popleft()
+        if rel and os.path.lexists(os.path.join(root, rel, ".git")):
+            continue
+        try:
+            children = common.safe_listdir(root, rel, directories_only=True)
+        except OSError:
+            if errors is not None:
+                errors.append("Cannot search %s for IDEA datasources." % (rel or "."))
+            continue
+        if ".idea" in children:
+            yield os.path.join(rel, ".idea")
+        pending.extend(os.path.join(rel, child) for child in sorted(children)
+                       if not child.startswith(".") and child not in skipped)
+    if pending and errors is not None:
+        errors.append("IDEA search reached its limit. Results are partial.")
 
 
 def ssh_label(c: dict) -> str:
@@ -3165,7 +3196,7 @@ class DbTools:
         p = self.gui_project(key)
         return p["key"], p["path"], None
 
-    def db_gui_connections(self, key: str, session: str = "") -> dict:
+    def db_gui_connections(self, key: str, session: str = "", scan_idea: bool = False) -> dict:
         k, root, _ = self._db_gui_ctx(key, session)
         memo = {"store": self._db_store()}
         defs = self._db_defs(k, root, memo)
@@ -3186,7 +3217,7 @@ class DbTools:
                     c.get("enabled") is False]
         out.sort(key=_gui_order)
         idea_errors: list[str] = []
-        idea = self._db_idea_harvest(root, errors=idea_errors)
+        idea = self._db_idea_harvest(root, errors=idea_errors, subdirs=scan_idea)
         return {"project": k, "root": root, "connections": out, "disabled": disabled, "status": self.db_status(),
                 "tunnel_targets": self._db_tunnel_targets(root), "idea": idea, "idea_errors": idea_errors,
                 "links": extensions.collect("db_links", self.stack_path(root)) if root else [],
@@ -3275,25 +3306,32 @@ class DbTools:
                  "why": t.get("why", "")} for t in (card or {}).get("tunnels") or []]
 
     @staticmethod
-    def _db_idea_harvest(root: str | None, *, errors: list[str] | None = None) -> list[dict]:
-        """IDEA's data sources: endpoint is display-only (localhost may be a user's own forward),
-        never credentials or raw JDBC URLs. A data source
-        with IDEA's SSH tunnel brings it (sshConfigs.xml) and the database host as the SSH server sees it."""
+    def _db_idea_harvest(root: str | None, *, errors: list[str] | None = None, subdirs: bool = False) -> list[dict]:
+        """Read IDEA metadata, with a broader checkout scan on explicit import.
+
+        JDBC endpoints are display-only. Configured SSH tunnels include the database host as
+        seen by the SSH server. Credentials and raw JDBC URLs stay out of the result.
+        """
         if not root:
             return []
         import xml.etree.ElementTree as ET
+        root = os.path.realpath(root)
 
-        def load(p: str, report: bool = False):
+        def load(path: str, *, project: bool, report: bool = False):
             def failed(reason: str):
                 if report and errors is not None:
-                    errors.append("Cannot read .idea/%s: %s." % (os.path.basename(p), reason))
+                    errors.append("Cannot read %s: %s." % (path, reason))
             try:   # a sandbox can write these files: no DTD / entities (billion laughs), at most 1 MiB
-                with open(p, "rb") as f:
-                    raw = f.read((1 << 20) + 1)
+                if project:
+                    raw = common.safe_read(root, path, (1 << 20) + 1, single_link=True)
+                else:
+                    with open(path, "rb") as f:
+                        raw = f.read((1 << 20) + 1)
                 if len(raw) > 1 << 20:
                     failed("file exceeds 1 MiB")
                     return None
-                if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+                markup = raw.replace(b"\0", b"")
+                if b"<!DOCTYPE" in markup or b"<!ENTITY" in markup:
                     failed("DTD and entities are not supported")
                     return None
                 return ET.ElementTree(ET.fromstring(raw))
@@ -3302,16 +3340,16 @@ class DbTools:
             except PermissionError:
                 failed("permission denied")
                 return None
-            except OSError:
+            except (OSError, common.UnsafePath):
                 failed("file is unavailable")
                 return None
             except ET.ParseError:
                 failed("invalid XML")
                 return None
 
-        sshs: dict = {}   # IDEA's ssh config id -> ssh spec (the project's, then the IDE's own)
-        for p in [os.path.join(root, ".idea", "sshConfigs.xml")] + sorted(ide_ssh_configs(), reverse=True):
-            tree = load(p)
+        def read_ssh(path: str, *, project: bool) -> dict:
+            sshs = {}
+            tree = load(path, project=project)
             for sc in tree.iter("sshConfig") if tree is not None else []:
                 raw = {"host": sc.get("host"), "port": int(sc.get("port") or 22) if str(sc.get("port") or "22").isdigit() else 0,
                        "user": sc.get("username"), "key": sc.get("keyPath") or ""}
@@ -3323,22 +3361,41 @@ class DbTools:
                     except DbError:
                         continue
                 sshs.setdefault(sc.get("id") or "", spec)
-        seen: dict = {}   # uuid (or name) -> the data source, merged over both files
-        for fn in ("dataSources.xml", "dataSources.local.xml"):
-            tree = load(os.path.join(root, ".idea", fn), report=True)
-            for ds in tree.iter("data-source") if tree is not None else []:
-                k = ds.get("uuid") or ds.get("name") or ""
-                d = seen.setdefault(k, {"name": ds.get("name") or "", "url": "", "user": "", "ssh": None, "file": fn, "schema": ""})
-                for nm in ds.iterfind("schema-mapping/introspection-scope/node/name"):   # the schema IDEA shows
-                    if not d["schema"] and (nm.get("qname") or "@") != "@":
-                        d["schema"] = nm.get("qname") or ""
-                d["url"] = d["url"] or (ds.findtext("jdbc-url") or "").strip()
-                d["user"] = d["user"] or (ds.findtext("user-name") or "").strip()
-                sp = ds.find("ssh-properties")
-                if sp is not None and (sp.findtext("enabled") or "").strip() == "true":
-                    d["ssh"] = sshs.get((sp.findtext("ssh-config-id") or "").strip())
+            return sshs
+
+        def sources():
+            global_ssh = None
+            for directory in _idea_directories(root, errors) if subdirs else (".idea",):
+                seen = {}   # uuid (or name) is scoped to one IDEA project
+                sshs = None
+                for fn in ("dataSources.xml", "dataSources.local.xml"):
+                    path = os.path.join(directory, fn)
+                    tree = load(path, project=True, report=True)
+                    for ds in tree.iter("data-source") if tree is not None else ():
+                        k = ds.get("uuid") or ds.get("name") or ""
+                        d = seen.setdefault(k, {"name": ds.get("name") or "", "url": "", "user": "", "ssh": None,
+                                                "file": fn if directory == ".idea" else path, "schema": ""})
+                        for nm in ds.iterfind("schema-mapping/introspection-scope/node/name"):
+                            if not d["schema"] and (nm.get("qname") or "@") != "@":
+                                d["schema"] = nm.get("qname") or ""
+                        d["url"] = d["url"] or (ds.findtext("jdbc-url") or "").strip()
+                        d["user"] = d["user"] or (ds.findtext("user-name") or "").strip()
+                        sp = ds.find("ssh-properties")
+                        if sp is not None and (sp.findtext("enabled") or "").strip() == "true":
+                            if sshs is None:
+                                sshs = read_ssh(os.path.join(directory, "sshConfigs.xml"), project=True)
+                            config_id = (sp.findtext("ssh-config-id") or "").strip()
+                            d["ssh"] = sshs.get(config_id)
+                            if d["ssh"] is None:
+                                if global_ssh is None:
+                                    global_ssh = {}
+                                    for p in sorted(ide_ssh_configs(), reverse=True):
+                                        for ident, spec in read_ssh(p, project=False).items():
+                                            global_ssh.setdefault(ident, spec)
+                                d["ssh"] = global_ssh.get(config_id)
+                yield from seen.values()
         out = []
-        for d in seen.values():
+        for d in sources():
             m = re.match(r"jdbc:(mysql|mariadb|postgresql|oracle|sqlserver)[:/]+(?:[^/]*@)?([^/:;]+)?(?::(\d+))?/?([^?;]*)",
                          d["url"])
             jdbc = re.match(r"jdbc:([A-Za-z0-9_-]+):", d["url"])
@@ -3362,8 +3419,12 @@ class DbTools:
                 host = (m.group(2) if m else "") or "127.0.0.1"
                 r["db_host"] = "127.0.0.1" if host == "localhost" else host
                 r["db_port"] = int(m.group(3)) if m and m.group(3) else None
+            if len(out) >= IDEA_SOURCE_LIMIT:
+                if subdirs and errors is not None:
+                    errors.append("IDEA source limit reached. Results are partial.")
+                break
             out.append(r)
-        return out[:50]
+        return out
 
     @staticmethod
     def _db_connection_revision(rec: dict) -> str:

@@ -135,7 +135,29 @@ try:
         button('Use dev supported'); wait('document.querySelector("select[name=engine]")?.value==="postgres"')
         check(js('document.querySelector("input[name=database]").value') == 'shop', 'supported import retains actual engine and database ' + str(cycle))
         button('Cancel')
+    for folder, name in [('java_web', 'nested mysql'), ('apps/backend', 'nested postgres')]:
+        directory = project / folder / '.idea'; directory.mkdir(parents=True)
+        jdbc = 'mysql' if folder == 'java_web' else 'postgresql'
+        (directory / 'dataSources.xml').write_text(
+            f'<project><data-source name="{name}"><jdbc-url>jdbc:{jdbc}://db.example.com/module</jdbc-url></data-source></project>')
+    check(len(manager.db_gui_connections(key)['idea']) == 2, 'ordinary connections only read root IDEA metadata')
+    import_picker()
+    wait('document.querySelector(".db-ideal")?.innerText.includes("nested postgres")')
+    check(js('requests.some(r=>r.name==="connections" && r.args[2]===true)'), 'IDEA picker requests a fresh nested scan')
+    check(js('document.querySelector(".db-ideal")?.innerText.includes("dev supported")'), 'root and nested sources appear together')
+    check(js('document.querySelector(".db-ideal [title=\\"apps/backend/.idea/dataSources.xml\\"]")?.textContent === "nested postgres"'),
+          'deeper source tooltip identifies its IDEA project')
+    screen('db-config-idea-nested.png')
+    button('Use nested mysql'); wait('document.querySelector("input[name=database]")?.value==="module"')
+    check(js('document.querySelector("select[name=engine]")?.value === "mysql"'), 'reported java_web layout prefills the editor')
+    button('Cancel')
+    source.write_text('<project/>')
     ab('set', 'viewport', '390', '844')
+    import_picker(); wait('document.querySelector(".db-ideal")?.innerText.includes("nested postgres")')
+    check(js('!document.querySelector(".db-ideal")?.innerText.includes("dev supported")'), 'fresh import also works with nested sources alone')
+    screen('db-config-idea-nested-390.png'); button('Use nested postgres')
+    wait('document.querySelector("select[name=engine]")?.value==="postgres"')
+    button('Cancel')
     for suffix in ('first', 'second'):
         button('Add connection'); wait('!!document.querySelector(".db-form")'); ab('click', 'button[name=project]'); ab('click', '.db-project-option')
         wait('!!document.querySelector("select[name=via] option[value=direct]")')

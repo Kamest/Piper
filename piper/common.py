@@ -681,9 +681,12 @@ def safe_size(root: str, rel: str) -> int:
     return safe_stat(root, rel).st_size
 
 
-def safe_listdir(root: str, rel: str = "") -> list[str]:
+def safe_listdir(root: str, rel: str = "", *, directories_only: bool = False) -> list[str]:
     fd = _open_dir(root, _parts(rel))
     try:
+        if directories_only:
+            with os.scandir(fd) as entries:
+                return [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
         return os.listdir(fd)
     finally:
         os.close(fd)

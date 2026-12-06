@@ -146,7 +146,7 @@ class DbManagerTest(DbBase):
         self.assertEqual(group["links"], [link])
 
     def test_connection_metadata_includes_sanitized_idea_read_errors(self):
-        def harvest(root, *, errors=None):
+        def harvest(root, *, errors=None, subdirs=False):
             errors.append("Cannot read .idea/dataSources.xml: permission denied.")
             return []
         with mock.patch.object(self.m, "_db_idea_harvest", side_effect=harvest):
@@ -154,6 +154,28 @@ class DbManagerTest(DbBase):
         self.assertEqual(result["idea"], [])
         self.assertEqual(result["idea_errors"], ["Cannot read .idea/dataSources.xml: permission denied."])
         self.assertTrue(result["connections"])
+
+    def test_explicit_idea_scan_keeps_stack_databases_and_extension_links(self):
+        root = _env.make_project("dbidea-stack", {
+            "apps/backend/.idea/dataSources.xml": '<project><data-source name="local"><jdbc-url>jdbc:mysql://db.example.com/shop</jdbc-url></data-source></project>',
+        })
+        key = "acme/idea-stack"
+        _env.register(key, root)
+        link = {"label": "Database dashboard", "url": "https://db.example.com/"}
+        stack_db = {"instance": "shop", "engine": "mysql", "host": "127.0.0.1", "port": 3306,
+                    "user": "reader", "database": "shop"}
+        contributions = {"db_dev": [stack_db], "db_links": [link]}
+        with mock.patch.object(dbtools.extensions, "collect", side_effect=lambda hook, *_: contributions.get(hook, [])):
+            basic = self.m.db_gui_connections(key)
+            imported = self.m.db_gui_connections(key, scan_idea=True)
+        self.assertEqual(basic["idea"], [])
+        self.assertEqual([d["database"] for d in imported["idea"]], ["shop"])
+        self.assertEqual(imported["links"], [link])
+        self.assertEqual(imported["connections"], basic["connections"])
+        self.assertEqual([d["name"] for d in imported["connections"]], [key + "/dev/shop"])
+        worktree = _env.make_project("dbidea-stack-worktree", {"README.md": ""})
+        session = self.session(key=key, root=worktree)
+        self.assertEqual(self.m.db_gui_connections(key, session.id, scan_idea=True)["idea"], [])
 
     def editor(self, name):
         return next(c["def"] for c in self.m.db_gui_connections(self.key)["connections"] if c["name"] == name)
@@ -2808,16 +2830,65 @@ class DbTunnelTest(DbBase):
 
 
 class PureTest(unittest.TestCase):
+    def test_idea_import_finds_nested_projects_and_keeps_their_ssh_profiles_separate(self):
+        source = '<project><data-source name="TEST" uuid="same"><jdbc-url>jdbc:mysql://localhost/shop</jdbc-url></data-source></project>'
+        local = ('<project><data-source name="TEST" uuid="same"><user-name>reader</user-name>'
+                 '<ssh-properties><enabled>true</enabled><ssh-config-id>same</ssh-config-id>'
+                 '</ssh-properties></data-source></project>')
+        root = _env.make_project("dbidea-nested", {
+            f"{directory}/.idea/{filename}": data
+            for directory, host in ((".", "root.example.com"), ("apps/backend", "nested.example.com"),
+                                    ("java_web", "module.example.com"), ("node_modules/example", "skip.example.com"),
+                                    ("vendor/example", "skip.example.com"), ("other/repo", "skip.example.com"))
+            for filename, data in (
+                ("dataSources.xml", source), ("dataSources.local.xml", local),
+                ("sshConfigs.xml", f'<project><sshConfig id="same" host="{host}" username="ssh_user" /></project>'),
+            )
+        })
+        os.mkdir(os.path.join(root, "other/repo/.git"))
+        outside = _env.make_project("dbidea-outside", {".idea/dataSources.xml": source})
+        os.symlink(outside, os.path.join(root, "external"))
+        errors = []
+        with mock.patch.object(dbtools, "ide_ssh_configs", return_value=[]):
+            ordinary = dbtools.DbTools._db_idea_harvest(root)
+            imported = dbtools.DbTools._db_idea_harvest(root, errors=errors, subdirs=True)
+        self.assertEqual([d["ssh"]["host"] for d in ordinary], ["root.example.com"])
+        self.assertEqual([(d["user"], d["ssh"]["host"]) for d in imported],
+                         [("reader", "root.example.com"), ("reader", "module.example.com"),
+                          ("reader", "nested.example.com")])
+        self.assertEqual(errors, [])
+
+    def test_idea_import_reports_partial_scan_and_nested_xml_errors(self):
+        root = _env.make_project("dbidea-partial", {
+            "apps/backend/.idea/dataSources.xml": "<broken",
+            "other/library/.idea/dataSources.local.xml": "<project/>",
+        })
+        errors = []
+        with mock.patch.object(dbtools, "IDEA_SCAN_DIRS", 4):
+            self.assertEqual(dbtools.DbTools._db_idea_harvest(root, errors=errors, subdirs=True), [])
+        self.assertIn("Cannot read apps/backend/.idea/dataSources.xml: invalid XML.", errors)
+        self.assertTrue(any("partial" in msg for msg in errors), errors)
+        self.assertNotIn(root, json.dumps(errors))
+
+    def test_idea_import_does_not_read_xml_links_outside_checkout(self):
+        root = _env.make_project("dbidea-file-link", {"apps/backend/.idea/.gitkeep": ""})
+        outside = _env.make_project("dbidea-link-source", {
+            "dataSources.xml": '<project><data-source name="external"><jdbc-url>jdbc:mysql://db.example.com/shop</jdbc-url></data-source></project>',
+        })
+        os.symlink(os.path.join(outside, "dataSources.xml"), os.path.join(root, "apps/backend/.idea/dataSources.xml"))
+        errors = []
+        self.assertEqual(dbtools.DbTools._db_idea_harvest(root, errors=errors, subdirs=True), [])
+        self.assertEqual(errors, ["Cannot read apps/backend/.idea/dataSources.xml: file is unavailable."])
+
     def test_idea_read_errors_are_distinct_from_missing_sources(self):
         root = _env.make_project("dbidea-errors", {".idea/dataSources.xml": '<project><data-source name="local"><jdbc-url>jdbc:h2:mem:shop</jdbc-url><user-name>sa</user-name></data-source></project>'})
-        source = os.path.join(root, ".idea", "dataSources.xml")
         errors = []
-        original = open
-        def denied(path, *args, **kwargs):
-            if path == source:
+        original = common.safe_read
+        def denied(base, path, *args, **kwargs):
+            if base == os.path.realpath(root) and path == ".idea/dataSources.xml":
                 raise PermissionError("fixture secret must not escape")
-            return original(path, *args, **kwargs)
-        with mock.patch("builtins.open", side_effect=denied):
+            return original(base, path, *args, **kwargs)
+        with mock.patch.object(common, "safe_read", side_effect=denied):
             self.assertEqual(dbtools.DbTools._db_idea_harvest(root, errors=errors), [])
         self.assertEqual(errors, ["Cannot read .idea/dataSources.xml: permission denied."])
         self.assertNotIn(root, json.dumps(errors))
@@ -2974,8 +3045,8 @@ class PiperdDbRoutesTest(unittest.TestCase):
         import test_piperd as tp
 
         class M(tp.FakeManager):
-            def db_gui_connections(self, project, session=""):
-                return {"project": project, "connections": []}
+            def db_gui_connections(self, project, session="", scan_idea=False):
+                return {"project": project, "connections": [], "scan_idea": scan_idea}
 
             def db_gui_query(self, *a):
                 return {"rows": [[1]], "args": list(a)}
@@ -2999,8 +3070,11 @@ class PiperdDbRoutesTest(unittest.TestCase):
         self.addCleanup(setattr, piperd, "MANAGER", old)
         tok, tty = common.mint_token("gui"), common.mint_token("tty")
         code, _, body = tp.get("/api/db/connections?project=p", token=tok)
-        self.assertEqual((code, json.loads(body)["project"]), (200, "p"))
+        self.assertEqual((code, json.loads(body)["project"], json.loads(body)["scan_idea"]), (200, "p", False))
         self.assertEqual(tp.get("/api/db/connections?project=p", token=tty)[0], 403)
+        code, _, body = tp.get("/api/db/connections?project=p&scan_idea=1", token=tok)
+        self.assertEqual((code, json.loads(body)["scan_idea"]), (200, True))
+        self.assertEqual(tp.get("/api/db/connections?project=p&scan_idea=1", token=tty)[0], 403)
         code, _, body = tp.get("/api/db/kube", token=tok)   # 9.159: no project
         self.assertEqual((code, json.loads(body)["kube_dir"]), (200, "/k"))
         self.assertEqual(tp.get("/api/db/kube", token=tty)[0], 403)

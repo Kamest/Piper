@@ -209,7 +209,7 @@ Routes:
   POST /api/http/tunnel {project, path, env, op: open|close|test}
   databases (dbtools.py; every route needs the `*` GUI token - results are raw, unmasked data):
   GET  /api/db/all   every connection of every project, grouped (the Database view)
-  GET  /api/db/connections ?project=&session=   connections (no passwords), tunnel targets, IDEA harvest, drivers
+  GET  /api/db/connections ?project=&session=&scan_idea=1   connections, tunnel targets, IDEA harvest, drivers
   GET  /api/db/kube                             kubeconfig files for the K8S reach (not tied to a project)
   GET  /api/db/meta ?project=&connection=&what=schemas|objects|describe&schema=&name=&session=&refresh=1
   GET  /api/db/history ?project=&session=&limit=   GET /api/db/status
@@ -1051,7 +1051,7 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[2] == "all":
                     self._json(200, MANAGER.db_gui_all())
                 elif parts[2] == "connections":
-                    self._json(200, MANAGER.db_gui_connections(arg("project"), sess))
+                    self._json(200, MANAGER.db_gui_connections(arg("project"), sess, arg("scan_idea") == "1"))
                 elif parts[2] == "kube":
                     self._json(200, MANAGER.db_gui_kube())
                 elif parts[2] == "meta":
