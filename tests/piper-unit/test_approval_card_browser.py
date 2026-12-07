@@ -223,6 +223,41 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         self.assertEqual(self.answers, [('SELECT 1', True), ('SELECT 2', False)])
         self.assertEqual(menus, [False, False])
 
+    def test_production_metadata_card_shows_exact_target_before_approval(self):
+        connection = {
+            'cls': 'prod', 'name': 'acme/shop/prod',
+            'project': self.session.project, 'engine': 'mysql', 'reach': 'stack',
+            'database': 'shop', 'user': 'reader',
+        }
+        meta = self.enterContext(mock.patch.object(self.manager, '_db_meta_tool', return_value={}))
+        self.enterContext(mock.patch.object(self.manager, '_db_session_defs', return_value=[connection]))
+        snapshots = []
+        for width, height in ((1440, 1000), (390, 844)):
+            self.cli('set', 'viewport', str(width), str(height))
+            args = {'connection': connection['name'], 'schema': 'fulfillment', 'name': 'ORDER_ITEMS'}
+            thread = threading.Thread(target=self.manager.db_tool, args=(self.session, 'db_describe', args), daemon=True)
+            thread.start()
+            self.threads.append(thread)
+            self.ready('!!document.querySelector("#pending .pending")')
+            self.assertEqual(meta.call_count, len(snapshots))
+            self.shot('prod-metadata-%s' % width)
+            snapshots.append(self.cli('eval', 'document.querySelector("#pending .pbody").innerText'))
+            self.assertFalse(self.cli('eval', '!!document.querySelector("#pending .pcaret")'))
+            self.assertFalse(self.cli('eval', '!!document.querySelector("#pending .pevidence")'))
+            self.assertTrue(all(c['visible'] for c in self.geometry()['controls']))
+            self.cli('find', 'role', 'button', 'click', '--name', 'Allow on PROD', '--exact')
+            self.ready('!document.querySelector("#pending .pending")')
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(meta.call_count, 2)
+        for shown in snapshots:
+            self.assertIn('Describe ORDER_ITEMS', shown)
+            self.assertIn('Schema: fulfillment', shown)
+            self.assertIn(connection['name'], shown)
+            self.assertIn('Allow covers this request only.', shown)
+            self.assertIn('Does not read table rows.', shown)
+            self.assertNotIn('metadata: db_describe', shown)
+
     def test_phone_card_is_a_sheet_with_pinned_buttons_allow_options_and_paging(self):
         # Claude board A: at phone width with the mobile stylesheet the card is a bottom sheet, Deny / Allow pinned at
         # its foot; Allow ▾ opens its ways to allow as a sheet (S5), and ‹ 1 of N › pages through the waiting cards.

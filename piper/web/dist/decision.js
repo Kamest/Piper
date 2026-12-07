@@ -86,6 +86,8 @@ export function cardModel(p, danger = '') {
     const warns = all.filter((l) => l.startsWith('⚠'));
     const plain = all.filter((l) => !l.startsWith('⚠'));
     const pl = p.payload ?? {};
+    const read = p.kind.startsWith('db_read_') && pl.db_read && typeof pl.db_read === 'object'
+        ? pl.db_read : null;
     let fact = '';
     let context = '';
     let m;
@@ -169,6 +171,9 @@ export function cardModel(p, danger = '') {
         fact = str(pl.sql); // a query that selects rows by personal data (dbtools._db_personal_gate)
         context = pl.personal_filter.map(String).join(' · ');
     }
+    else if (read) {
+        fact = str(read.target);
+    }
     else if (p.kind.startsWith('db_read_') && str(pl.sql)) {
         fact = str(pl.sql);
     }
@@ -191,8 +196,10 @@ export function cardModel(p, danger = '') {
         : LOW.has(p.kind) ? { word: 'LOW', level: 'low' } : { word: 'MEDIUM', level: 'medium' };
     const why = p.why?.label ? (p.why.group ? `Security › ${p.why.group} › ${p.why.label.replace(/\s*\([^)]*\)\s*$/, '')}` : p.why.label) : null;
     const runtime = p.kind === 'http_auth_signin' || p.kind === 'http_cert_passphrase' || p.kind === 'http_runtime_file' || p.kind === 'http_runtime_code';
-    const short = p.kind === 'db_unmask' && Array.isArray(pl.personal_filter) ? PERSONAL_QUERY.short : KIND_SHORT[p.kind] ?? p.kind;
-    return { short, risk, fact: runtime || p.kind === 'host_run' || p.kind === 'project_build' ? fact : cut(shortPaths(fact)), context: runtime ? context : cut(shortPaths(context), p.kind === 'host_run' || p.kind === 'project_build' ? 900 : 200), warns, why,
+    const short = str(read?.action) ||
+        (p.kind === 'db_unmask' && Array.isArray(pl.personal_filter) ? PERSONAL_QUERY.short : KIND_SHORT[p.kind] ?? p.kind);
+    return { short, risk, fact: read || runtime || p.kind === 'host_run' || p.kind === 'project_build' ? fact : cut(shortPaths(fact)), context: runtime ? context : cut(shortPaths(context), p.kind === 'host_run' || p.kind === 'project_build' ? 900 : 200), warns, why,
+        ...(read ? { dbRead: { scope: str(read.scope), note: str(read.note), sql: str(pl.sql), metadata: read.metadata === true } } : {}),
         ...(p.why?.detail ? { whyDetail: p.why.detail } : {}) };
 }
 /** the bar under the card: "2 more waiting · question · allow domain" */

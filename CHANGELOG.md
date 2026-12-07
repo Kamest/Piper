@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- Database read approvals show the exact operation, connection, schema or object, and the grant's
+  scope before the decision. Metadata approvals explain what structure they return. The shared card
+  shows the action first. Covered by the DB approval and headless browser regressions.
+
 - Production database connections default to read-only for agents. The connection editor can enable agent
   writes per connection, subject to the existing production approval policy. Turning the switch off also blocks
   writes awaiting approval. Covered by the database permission regressions and connection editor checks.

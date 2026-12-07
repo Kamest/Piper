@@ -1903,7 +1903,8 @@ class DbTools:
         p = projects.find(key, os.environ.get("PROJECT_PATH", ""))
         return p["path"] if p and p.get("exists") else None
 
-    def _db_read_gate(self, s, c: dict, sql_shown: str, schema=None, params=None, max_rows=500) -> str:
+    def _db_read_gate(self, s, c: dict, sql_shown: str, schema=None, params=None, max_rows=500, *,
+                      tool="db_query", name=None, object_kind=None) -> str:
         """Production always asks. Test may reuse a connection grant for this session."""
         if c["cls"] == "dev":
             return "auto"
@@ -1913,19 +1914,84 @@ class DbTools:
         if not each and ok_key in self._db_ok:
             return "session"
         kind = "db_read_" + c["cls"]
-        safe_sql, _ = _card_statement({"sql": sql_shown}, c.get("engine", "mysql"))
-        summary = ("%s read of %s (%s@%s) by session %s%s.\n%s\n\n%s" % (
-            c["cls"].upper(), c["name"], c.get("user"), c.get("database") or "default database", s.title,
-            " - allowing covers this read only" if each else " - allowing covers this connection's reads for the rest of the session",
-            "⚠ PRODUCTION data; personal-data columns are masked for the agent" if c["cls"] == "prod" and
-            self._db_masked(c) else "", safe_sql[:4000]))
-        job = evidence.Job(lambda: self._db_read_evidence(s, c, sql_shown, schema, params, max_rows), "What it reads")
-        if not self._db_ask(s, kind, summary, {"connection": c["name"], "cls": c["cls"], "project": c.get("project"),
-                                             "sql": safe_sql, "_evidence_job": job}):
+        engine = c.get("engine", "mysql")
+        connection = c["name"]
+        scope = ("Allow covers this request only." if each else
+                 f"Allow also allows reads on {connection} for the rest of this session.")
+        safe_sql, _ = _card_statement({"sql": sql_shown}, engine)
+        read = self._db_read_presentation(c, tool, schema, name, object_kind, sql_shown, safe_sql, params)
+        warning = read.pop("warning")
+        summary = "\n".join(filter(None, (
+            read["target"], scope, warning, read["note"],
+            f"Database: {c.get('database') or 'connection default'} · {engine} · {c['cls'].upper()}",
+            f"Database user: {c['user']}" if c.get("user") else "",
+            safe_sql[:4000],
+        )))
+        payload = {"connection": connection, "cls": c["cls"], "project": c.get("project"),
+                   "sql": safe_sql, "db_read": dict(read, scope=scope)}
+        if read["metadata"]:
+            payload["evidence"] = evidence.box("What it reads", [
+                {"text": f"{connection} · {engine} · read-only",
+                 "chips": ["PRODUCTION" if c["cls"] == "prod" else c["cls"].upper()]},
+            ])
+        else:
+            limit = None if tool == "db_explain" else max_rows
+            payload["_evidence_job"] = evidence.Job(
+                lambda: self._db_read_evidence(s, c, sql_shown, schema, params, limit), "What it reads")
+        if not self._db_ask(s, kind, summary, payload):
             raise DbError("the user declined reading %s" % c["name"])
         if not each:
             self._db_ok.add(ok_key)
         return "auto" if getattr(self._db_req, "auto", False) else "card"
+
+    def _db_read_presentation(self, c, tool, schema, name, object_kind, sql, safe_sql, params):
+        def display(value):
+            return json.dumps(value, ensure_ascii=False) if isinstance(value, str) and not value.isprintable() else str(value)
+
+        schema_label = display(schema) if schema else "connection default (resolved by the engine at run time)"
+        lines = [f"Connection: {c['name']}"]
+        metadata = tool in ("db_describe", "db_schemas", "db_objects")
+        detail = ""
+        if tool == "db_describe":
+            action = "Describe " + display(name)
+            detail = "columns (types, defaults, comments), keys, indexes and DDL where supported"
+        elif tool == "db_schemas":
+            action = "List schemas"
+            detail = "schema names"
+        elif tool == "db_objects":
+            action = {"table": "List tables", "view": "List views"}.get(object_kind, "List database objects")
+            detail = "names, approximate row counts and comments where available"
+            if object_kind and object_kind not in ("table", "view"):
+                lines.append("Requested kind: " + display(object_kind))
+        else:
+            action = {"db_explain": "Explain this query", "db_preview": "Preview table rows"}.get(
+                tool, "Run this read-only query")
+        if tool != "db_schemas":
+            lines.append("Schema: " + schema_label)
+
+        warning = ""
+        if c["cls"] == "prod":
+            if metadata:
+                warning = "⚠ PROD · returns structure: " + detail
+            elif self._db_masked(c):
+                warning = "⚠ PRODUCTION data; personal-data columns are masked for the agent"
+        note = ""
+        if metadata:
+            note = "Does not read table rows." if warning else f"Returns {detail}. Does not read table rows."
+        else:
+            try:
+                tables = dbsql.tables(safe_sql, c.get("engine", "mysql")) if sql == safe_sql else None
+            except dbsql.SqlError:
+                tables = None
+            if tables:
+                names = ", ".join(".".join(filter(None, pair)) for pair in tables)
+                note = f"Mentioned in SQL: {names}. Views, routines or the search path may read other objects."
+            elif tables is None:
+                note = "Sources could not be listed from the SQL."
+            if params:
+                note = " ".join(filter(None, (note, "Bound parameter values are hidden.")))
+        return {"action": tool.removeprefix("db_"), "target": "\n".join([action, *lines]),
+                "metadata": metadata, "warning": warning, "note": note}
 
     def _db_write_personal(self, s, c: dict, stmts: list[dict], schema) -> list[str]:
         """Why an agent's write on a masked connection selects rows by personal data (`UPDATE … WHERE email
@@ -2976,7 +3042,14 @@ class DbTools:
                 n += w.cancel(s.id)
             return {"cancelled": n}
         if tool in ("db_schemas", "db_objects", "db_describe"):
-            rec["approved"] = self._db_read_gate(s, c, "(metadata: %s)" % tool)
+            name = args.get("name") or args.get("table")
+            if schema and (not isinstance(schema, str) or not IDENT_RX.fullmatch(schema)):
+                raise DbError("invalid schema name")
+            if tool == "db_describe" and (not isinstance(name, str) or not IDENT_RX.fullmatch(name)):
+                raise DbError("name (a table or view) is required")
+            object_kind = args.get("kind")
+            rec["approved"] = self._db_read_gate(s, c, "", schema, tool=tool, name=name,
+                                                 object_kind=object_kind if isinstance(object_kind, str) else None)
             return self._db_meta_tool(c, tool, args, s)
         if tool in ("db_query", "db_preview", "db_explain"):
             if tool == "db_preview":
@@ -3007,7 +3080,7 @@ class DbTools:
             if params:
                 rec["params"] = len(params)
             dbsql.read_check(("EXPLAIN " if tool == "db_explain" else "") + sql, c.get("engine", "mysql"))
-            rec["approved"] = self._db_read_gate(s, c, sql, schema, params, max_rows)
+            rec["approved"] = self._db_read_gate(s, c, sql, schema, params, max_rows, tool=tool)
             result_scoped = c["cls"] == "prod" or self.policy.get("security_scoped")
             unmask = not result_scoped and (s.id, c["name"], "unmask") in self._db_ok
             masked = self._db_masked_for(c, schema, s, sql)

@@ -4573,16 +4573,19 @@ function pendingCard(p: Pending): HTMLElement {
     db && !p.payload?.evidence ? dbCard(`${p.title}: ${pendingText(p)}`, db, h('span', {}))
       // the evidence box names the class and connection; the card keeps the other warnings (NO WHERE, full scans)
       : db ? h('div', { class: 'pbody' },
-        ...db.warnings.filter((w) => !w.startsWith('PROD · ')).map((w) => h('div', { class: 'pwarn' }, markBidi(w))),
         h('pre', { class: 'dbc-sql' }, db.sql),
+        ...db.warnings.filter((w) => !w.startsWith('PROD · ')).map((w) => h('div', { class: 'pwarn' }, markBidi(w))),
         db.reason ? h('div', { class: 'pctx' }, markBidi(`Reason: ${db.reason}`)) : null,
         db.note ? h('div', { class: 'pctx' }, markBidi(db.note)) : null)
       : h('div', { class: 'pbody' },
-        ...m.warns.map((w) => h('div', { class: 'pwarn' }, markBidi(w))),
         m.fact ? h('div', { class: 'pfact' }, markBidi(m.fact),
           signin && typeof p.payload?.user_code === 'string' ? h('div', {class:'row', style:'justify-content:flex-start;align-items:center;margin-top:8px'},
             h('strong', {style:'font-size:var(--t-lg);font-weight:600'}, markBidi(p.payload.user_code)),
             h('button', {class:'link', onclick: () => void navigator.clipboard?.writeText(String(p.payload!.user_code)).catch(() => toast('Copy refused by the browser'))}, 'copy code')) : null) : null,
+        m.dbRead?.scope ? h('div', { class: 'pctx' }, markBidi(m.dbRead.scope)) : null,
+        ...m.warns.map((w) => h('div', { class: 'pwarn' }, markBidi(w))),
+        m.dbRead?.note ? h('div', { class: 'pctx' }, markBidi(m.dbRead.note)) : null,
+        m.dbRead?.sql ? h('pre', { class: 'dbc-sql' }, markBidi(m.dbRead.sql)) : null,
         m.context && !waiting ? h('div', { class: 'pctx' }, markBidi(m.context)) : null,
         p.kind === 'http_runtime_file' || p.kind === 'http_runtime_code' ? typeof p.payload?.preview === 'string'
           ? h('pre', {}, markBidi(p.payload.preview), h('span', {class: 'mut'}, '\n' + String(p.payload.preview_note ?? '')))
@@ -4598,7 +4601,7 @@ function pendingCard(p: Pending): HTMLElement {
     waiting ? h('div', {class:'pbody'}, h('div', {class:'pctx'}, h('span', {class:'spinner'}), 'Waiting for the sign-in in your browser · ' + (p.payload?.after_browser === true ? 'close the sign-in tab when finished · ' : '') + m.context)) : null,
     input ? h('div', {class: 'pbody'}, h('label', {}, 'Passphrase', input),
       h('div', {class: 'pctx'}, 'Kept in memory for this run, cleared when the certificate is loaded; never stored, never sent to the session. Piper does not read keychains for it.')) : null,
-    evidenceBox(p.payload?.evidence as Evidence | undefined), details, why, whyDetail,
+    m.dbRead?.metadata ? null : evidenceBox(p.payload?.evidence as Evidence | undefined), details, why, whyDetail,
     p.suggestion ? h('div', { class: 'pe-suggestion' }, h('span', {}, p.suggestion.text), h('button', { class: 'link', onclick: openRule }, p.suggestion.link)) : null),
     buttons);
   function refreshCredentialButton(): void {

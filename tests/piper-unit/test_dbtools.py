@@ -443,6 +443,28 @@ class DbManagerTest(DbBase):
                 self.q(s, tool, connection=conn, **args)
         self.assertEqual([a[0] for a in self.asked], ["db_read_prod"] * 8)
 
+    def test_production_metadata_approval_identifies_each_requested_target(self):
+        s = self.session()
+        conn = self.key + "/prod"
+        self.answer = False
+        requests = (
+            ("db_schemas", {}, ("schemas", conn)),
+            ("db_objects", {"schema": "main", "kind": "view"}, ("Schema: main", "List views")),
+            ("db_describe", {"schema": "main", "name": "customer"}, ("main", "customer")),
+            ("db_describe", {"schema": "main", "name": "mem_cache"}, ("main", "mem_cache")),
+        )
+        with mock.patch.object(self.m, "_db_meta_tool") as read:
+            for tool, args, expected in requests:
+                with self.subTest(tool=tool, args=args), self.assertRaisesRegex(ValueError, "declined reading"):
+                    self.q(s, tool, connection=conn, **args)
+                kind, summary, always = self.asked[-1]
+                self.assertEqual(kind, "db_read_prod")
+                self.assertFalse(always)
+                for value in expected:
+                    self.assertIn(value, summary)
+            read.assert_not_called()
+        self.assertEqual(len(self.asked), len(requests))
+
     def test_parser_boundary_asks_every_read(self):
         """SQL Server has no read-only transaction: on test every agent read asks (5.3)."""
         dbtools.BOUNDARY["sqlite"] = "parser"
