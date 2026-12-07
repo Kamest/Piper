@@ -3513,10 +3513,9 @@ export function createDbView(deps) {
         cls.addEventListener('change', () => {
             if (!c)
                 name.value = nameForClass(name.value, cls.value);
-            if (!c && !agentTouched) {
+            if (!c && !agentTouched)
                 agentAccess.checked = cls.value === 'dev';
-                syncAgents();
-            }
+            syncAgents();
             const t = kubeList.find((x) => x.file === kubeFile);
             if (t && t.env !== cls.value)
                 kubeFile = ''; // the other class's file is not offered
@@ -3532,14 +3531,27 @@ export function createDbView(deps) {
         let agentTouched = false;
         const agentText = h('strong');
         const agentHint = h('p', { class: 'mut small' });
+        const agentWrite = h('input', { type: 'checkbox', name: 'agent_write_enabled', role: 'switch',
+            'aria-label': 'Agents can run writes on this production connection' });
+        agentWrite.checked = d.agent_write_enabled === true;
+        const agentWriteText = h('strong');
+        const agentWriteHint = h('p', { class: 'mut small' });
+        const agentWriteGroup = h('div', {}, h('div', { class: 'row left' }, h('label', { class: 'switch' }, agentWrite, h('span', { class: 'track', 'aria-hidden': 'true' })), agentWriteText), agentWriteHint);
         const syncAgents = () => {
             agentText.textContent = agentAccess.checked ? 'Agents can use it' : 'Only you';
             agentHint.textContent = agentAccess.checked ? 'Sessions see this connection in their database tools. Approval rules still apply.'
                 : 'Only in your Database view. Hidden from session tools and MCP.';
             mask.disabled = !agentAccess.checked;
             mask.title = agentAccess.checked ? '' : 'Not used: agents have no access. Your masking choice is kept.';
+            agentWriteGroup.classList.toggle('hidden', cls.value !== 'prod');
+            agentWrite.disabled = !agentAccess.checked;
+            agentWrite.title = agentAccess.checked ? '' : 'Not used: agents have no access. Your choice is kept.';
+            agentWriteText.textContent = !agentAccess.checked ? 'Agent writes' : agentWrite.checked ? 'Agents can run writes' : 'Read-only for agents';
+            agentWriteHint.textContent = !agentAccess.checked ? 'Agents are off for this connection. Your saved choice is kept.'
+                : agentWrite.checked ? 'Writes still follow the production approval policy.' : 'Agents can read data but can\'t change it.';
         };
         agentAccess.addEventListener('change', () => { agentTouched = true; syncAgents(); });
+        agentWrite.addEventListener('change', syncAgents);
         syncAgents();
         const err = h('p', { class: 'bad' });
         const saveBtn = h('button', { class: 'primary', disabled: !stackConn, onclick: () => void save() }, 'Save');
@@ -3612,6 +3624,8 @@ export function createDbView(deps) {
             try {
                 const def = connectionGuard({ name: name.value.trim(), cls: cls.value, engine: eng.value, database: db.value.trim(), user: user.value.trim(), label: label.value.trim() }, c);
                 def.agent_enabled = agentAccess.checked;
+                if (def.cls === 'prod')
+                    def.agent_write_enabled = agentWrite.checked;
                 if (via.value.startsWith('tunnel:')) {
                     const [, env, target] = via.value.split(':');
                     def.tunnel = { env: env, target: target };
@@ -3650,7 +3664,7 @@ export function createDbView(deps) {
         };
         const testOut = h('p', { class: 'ok small' });
         const testBtn = h('button', { onclick: () => void save(true), title: 'Test this draft without saving' }, 'Test');
-        deps.modal(c ? `Edit · ${short(c)}` : 'Add connection', h('div', { class: 'db-form' }, h('div', { class: 'db-form-row db-form-top' }, h('label', {}, 'Project'), projPick.el), row('Name', name), row('Alias', label), h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'Class'), cls, h('label', {}, 'Engine'), eng), stackConn ? null : row('Database', db), stackConn ? null : row('User', user), stackConn ? null : row('Reach', via), stackConn ? null : k8sRows, stackConn ? null : sshRows, stackConn ? null : directRow, stackConn ? null : hostWarn, stackConn ? null : row('Password', pw), row('Agents', h('div', {}, h('div', { class: 'row left' }, h('label', { class: 'switch' }, agentAccess, h('span', { class: 'track', 'aria-hidden': 'true' })), agentText), agentHint)), row('Masking', mask), h('p', { class: 'mut small' }, stackConn ? 'A dev connection comes from the checkout\'s dev stack; the alias, agent access and masking are yours.'
+        deps.modal(c ? `Edit · ${short(c)}` : 'Add connection', h('div', { class: 'db-form' }, h('div', { class: 'db-form-row db-form-top' }, h('label', {}, 'Project'), projPick.el), row('Name', name), row('Alias', label), h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'Class'), cls, h('label', {}, 'Engine'), eng), stackConn ? null : row('Database', db), stackConn ? null : row('User', user), stackConn ? null : row('Reach', via), stackConn ? null : k8sRows, stackConn ? null : sshRows, stackConn ? null : directRow, stackConn ? null : hostWarn, stackConn ? null : row('Password', pw), row('Agents', h('div', {}, h('div', { class: 'row left' }, h('label', { class: 'switch' }, agentAccess, h('span', { class: 'track', 'aria-hidden': 'true' })), agentText), agentHint, agentWriteGroup)), row('Masking', mask), h('p', { class: 'mut small' }, stackConn ? 'A dev connection comes from the checkout\'s dev stack; the alias, agent access and masking are yours.'
             : 'test / prod go best through a tunnel Piper opens (dev stack, K8S or ssh); your own port-forward on localhost works, with a warning. The server is pinned at first use. SSH runs without a terminal: the key must be in ssh-agent / the keychain and the server in known_hosts. The password stays in Piper\'s home on this machine (mode 600); sessions never see it.'), err, testOut, h('div', { class: 'row' }, h('button', { onclick: deps.closeModal }, 'Cancel'), stackConn ? null : testBtn, saveBtn)));
         focusForm();
     }

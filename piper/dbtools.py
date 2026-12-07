@@ -26,7 +26,7 @@ Approval kinds (sessions.ALWAYS_ASK / settings.APPROVAL_KINDS):
   db_other       a connection of another project ("this session"; dev/test also "always")
   db_write_dev   a write on dev (auto-approvable; third button: the rest of the session)
   db_write_test  a write on test, every time
-  db_write_prod  a write on prod, every time
+  db_write_prod  a write on prod, only on connections that explicitly allow agent writes
   db_unmask      masked columns of a query result on prod (and in scoped profiles)
 """
 from __future__ import annotations
@@ -1266,6 +1266,8 @@ class DbTools:
                                  "a read result names the columns in anonymized_columns")
         if c.get("label"):
             out["label"] = c["label"]
+        if origin == "mcp" and c["cls"] == "prod":
+            out["agent_write_enabled"] = c.get("agent_write_enabled") is True and not self.policy.get("security_strict")
         if c["reach"] == "tunnel":
             t = self._db_tunnel_state(c)
             out["tunnel"] = {"env": c["tunnel"].get("env"), "target": c["tunnel"].get("target"),
@@ -1321,6 +1323,21 @@ class DbTools:
         """Recheck revocation after a card wait or in-flight query, before exposing data."""
         if any(c.get("name") == name and c.get("agent_enabled") is False for c in self._db_store()["connections"]):
             raise DbError("unknown connection")
+
+    def _db_require_agent_prod_write(self, c: dict, *, recheck: bool = False) -> None:
+        if c["cls"] != "prod":
+            return
+        if self.policy.get("security_strict"):
+            raise DbError("Strict refuses production database writes; nothing ran")
+        current = c
+        if recheck:
+            current = next((rec for rec in self._db_store()["connections"] if rec["name"] == c["name"]), None)
+            if not current or current["cls"] != "prod" or current.get("enabled") is False or current.get("agent_enabled") is False:
+                raise DbError("Production connection changed or is no longer available to agents; nothing ran")
+        if current.get("agent_write_enabled") is not True:
+            raise DbError("Production writes for agents are disabled. The user can enable them in the Database connection editor; nothing ran")
+        if current.get("_version") != c.get("_version"):
+            raise DbError("Production connection changed while the write was pending; nothing ran")
 
     def _db_worker(self, c: dict, origin: str, session=None, slot: str = "", budget=None) -> WorkerProc:
         """slot "gui-tx": the GUI console's own worker - its held transaction never meets a session's write."""
@@ -1861,6 +1878,8 @@ class DbTools:
             raise DbError("Strict: reading another project's database requires the Other projects unlock")
         if write and c.get("project") != s.project and not self.unlocked(s, "db_write_other"):
             raise DbError(OTHER_WRITE_LOCKED % c["name"])
+        if write:
+            self._db_require_agent_prod_write(c)
         ok_key = self._db_grant_key(s, c, "other")
         if not self.policy.get("security_strict") and (ok_key in self._db_ok or not self.policy.get("security_scoped") and c["name"] in self._db_store()["always"] and c["cls"] != "prod"):
             return c
@@ -2837,7 +2856,11 @@ class DbTools:
         tol = cfg["drift_dev"] if c["cls"] == "dev" else 0
         expect = [r.get("rowcount") for r in preview["results"]] if preview else None
         t0 = time.time()
+        if origin == "mcp":
+            self._db_require_agent_prod_write(c, recheck=True)
         w = self._db_worker(c, origin, session)
+        if origin == "mcp":
+            self._db_require_agent_prod_write(c, recheck=True)
         res = w.call("execute", timeout_s + 15, owner=owner, statements=[{"sql": s["sql"], "params": s.get("params"),
                      **({"expect_rowcount": s["expect_rowcount"]} if "expect_rowcount" in s else {})} for s in stmts],
                      schema=schema, preview=False, timeout_s=timeout_s, expect=expect, tolerance=tol, max_rows=20)
@@ -2937,6 +2960,8 @@ class DbTools:
             name = [c for c in defs if c["cls"] == "dev"][0]["name"]
         c = self._db_scope(s, name, defs, write=tool in ("db_execute", "db_script"))
         rec.update(connection=c["name"], **{"class": c["cls"]})
+        if tool in ("db_execute", "db_script"):
+            self._db_require_agent_prod_write(c, recheck=True)
         if c["reach"] != "stack" and c["cls"] != "dev" and not read_secret(c["name"]) and tool != "db_cancel":
             # before any card: a card the user approves only to see "no password" wastes their attention
             raise DbError("connection %s has no password stored - ask the user to enter it in the Piper GUI "
@@ -3018,8 +3043,6 @@ class DbTools:
             if not any(d["name"] == c["name"] for d in defs) and not self.unlocked(s, "db_write_other"):
                 raise DbError(OTHER_WRITE_LOCKED % c["name"])
             reason = " ".join(str(args.get("reason") or "").split())[:500]
-            if self.policy.get("security_strict") and c["cls"] == "prod":
-                raise DbError("Strict refuses production database writes; nothing ran")
             if tool == "db_script":
                 if not args.get("path"):
                     raise DbError("path of a .sql file in this checkout is required")
@@ -3208,10 +3231,7 @@ class DbTools:
                        bool(read_secret(c["name"])), pinned=bool(memo["store"]["pins"].get(c["name"])),
                        masked_for_agents=self._db_masked_known(c))
             if c["name"] in stored:
-                sc = stored[c["name"]]
-                pub["def"] = {k2: sc.get(k2) for k2 in ("name", "label", "cls", "engine", "database", "user", "tunnel",
-                                                        "host", "port", "ssh", "k8s", "mask", "enabled", "agent_enabled")}
-                pub["def"]["revision"] = self._db_connection_revision(sc)
+                pub["def"] = self._db_editor_definition(stored[c["name"]])
             out.append(pub)
         disabled = [c["name"] for c in memo["store"]["connections"] if c.get("project") == k and
                     c.get("enabled") is False]
@@ -3254,10 +3274,7 @@ class DbTools:
                            bool(read_secret(c["name"])), pinned=bool(memo["store"]["pins"].get(c["name"])),
                            masked_for_agents=self._db_masked_known(c))
                 if c["name"] in stored:   # the editor's starting point (Edit)
-                    sc = stored[c["name"]]
-                    pub["def"] = {k2: sc.get(k2) for k2 in ("name", "label", "cls", "engine", "database", "user", "tunnel",
-                                                            "host", "port", "ssh", "k8s", "mask", "enabled", "agent_enabled")}
-                    pub["def"]["revision"] = self._db_connection_revision(sc)
+                    pub["def"] = self._db_editor_definition(stored[c["name"]])
                 conns.append(pub)
             conns.sort(key=_gui_order)
             links = extensions.collect("db_links", self._db_stack_path(p["path"], memo))
@@ -3437,6 +3454,14 @@ class DbTools:
             stamp = ""
         return hashlib.sha256((raw + "\0" + stamp).encode()).hexdigest()
 
+    def _db_editor_definition(self, rec: dict) -> dict:
+        draft = {key: rec.get(key) for key in ("name", "label", "cls", "engine", "database", "user", "tunnel", "host",
+                                                "port", "ssh", "k8s", "mask", "enabled", "agent_enabled")}
+        if rec["cls"] == "prod":
+            draft["agent_write_enabled"] = rec.get("agent_write_enabled") is True
+        draft["revision"] = self._db_connection_revision(rec)
+        return draft
+
     def _db_connection_record(self, key: str, conn: dict) -> dict:
         """Validate a draft without changing config, credentials, grants or server pins."""
         p = self.gui_project(key)
@@ -3464,6 +3489,10 @@ class DbTools:
             if not isinstance(conn["agent_enabled"], bool):
                 raise DbError("agent_enabled must be a boolean")
             rec["agent_enabled"] = conn["agent_enabled"]
+        if cls == "prod" and conn.get("agent_write_enabled") is not None:
+            if not isinstance(conn["agent_write_enabled"], bool):
+                raise DbError("agent_write_enabled must be a boolean")
+            rec["agent_write_enabled"] = conn["agent_write_enabled"]
         tun = conn.get("tunnel")
         if tun:
             if not isinstance(tun, dict) or tun.get("env") not in ("test", "prod") or \
@@ -3567,6 +3596,8 @@ class DbTools:
                 rec["agent_enabled"] = before["agent_enabled"]
             target = ("cls", "engine", "host", "port", "user", "database", "tunnel", "ssh", "k8s")
             moved = before is None or any(before.get(f) != rec.get(f) for f in target)
+            if cls == "prod" and not moved and "agent_write_enabled" not in rec and "agent_write_enabled" in before:
+                rec["agent_write_enabled"] = before["agent_write_enabled"]
             rec["_version"] = secrets.token_hex(16)   # also rejects delete/recreate with identical fields
             d["connections"] = [c for c in d["connections"] if c.get("name") not in (old, name)] + [rec]
             if renamed and old in d["pins"]:

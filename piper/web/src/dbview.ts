@@ -29,6 +29,7 @@ export interface DbConnDef {
   k8s?: { file: string; resource: string; port: number } | null;
   enabled?: boolean | null;
   agent_enabled?: boolean | null;
+  agent_write_enabled?: boolean;
   revision?: string;
 }
 export type DbConnDraft = DbConnDef & { old_name?: string; expected_revision?: string; create?: boolean };
@@ -3211,7 +3212,8 @@ export function createDbView(deps: DbDeps) {
     // a new connection's suggested name follows the class (…/test/main → …/dev/main), a name typed by hand stays
     cls.addEventListener('change', () => {
       if (!c) name.value = nameForClass(name.value, cls.value as DbClass);
-      if (!c && !agentTouched) { agentAccess.checked = cls.value === 'dev'; syncAgents(); }
+      if (!c && !agentTouched) agentAccess.checked = cls.value === 'dev';
+      syncAgents();
       const t = kubeList.find((x) => x.file === kubeFile);
       if (t && t.env !== cls.value) kubeFile = '';   // the other class's file is not offered
       kube.redraw();
@@ -3227,14 +3229,29 @@ export function createDbView(deps: DbDeps) {
     let agentTouched = false;
     const agentText = h('strong');
     const agentHint = h('p', { class: 'mut small' });
+    const agentWrite = h('input', { type: 'checkbox', name: 'agent_write_enabled', role: 'switch',
+      'aria-label': 'Agents can run writes on this production connection' }) as HTMLInputElement;
+    agentWrite.checked = d.agent_write_enabled === true;
+    const agentWriteText = h('strong');
+    const agentWriteHint = h('p', { class: 'mut small' });
+    const agentWriteGroup = h('div', {},
+      h('div', { class: 'row left' }, h('label', { class: 'switch' }, agentWrite, h('span', { class: 'track', 'aria-hidden': 'true' })), agentWriteText),
+      agentWriteHint);
     const syncAgents = () => {
       agentText.textContent = agentAccess.checked ? 'Agents can use it' : 'Only you';
       agentHint.textContent = agentAccess.checked ? 'Sessions see this connection in their database tools. Approval rules still apply.'
         : 'Only in your Database view. Hidden from session tools and MCP.';
       mask.disabled = !agentAccess.checked;
       mask.title = agentAccess.checked ? '' : 'Not used: agents have no access. Your masking choice is kept.';
+      agentWriteGroup.classList.toggle('hidden', cls.value !== 'prod');
+      agentWrite.disabled = !agentAccess.checked;
+      agentWrite.title = agentAccess.checked ? '' : 'Not used: agents have no access. Your choice is kept.';
+      agentWriteText.textContent = !agentAccess.checked ? 'Agent writes' : agentWrite.checked ? 'Agents can run writes' : 'Read-only for agents';
+      agentWriteHint.textContent = !agentAccess.checked ? 'Agents are off for this connection. Your saved choice is kept.'
+        : agentWrite.checked ? 'Writes still follow the production approval policy.' : 'Agents can read data but can\'t change it.';
     };
     agentAccess.addEventListener('change', () => { agentTouched = true; syncAgents(); });
+    agentWrite.addEventListener('change', syncAgents);
     syncAgents();
     const err = h('p', { class: 'bad' });
     const saveBtn = h('button', { class: 'primary', disabled: !stackConn, onclick: () => void save() }, 'Save') as HTMLButtonElement;
@@ -3297,6 +3314,7 @@ export function createDbView(deps: DbDeps) {
       try {
         const def = connectionGuard({ name: name.value.trim(), cls: cls.value as DbClass, engine: eng.value, database: db.value.trim(), user: user.value.trim(), label: label.value.trim() }, c);
         def.agent_enabled = agentAccess.checked;
+        if (def.cls === 'prod') def.agent_write_enabled = agentWrite.checked;
         if (via.value.startsWith('tunnel:')) { const [, env, target] = via.value.split(':'); def.tunnel = { env: env!, target: target! }; }
         else if (via.value === 'k8s') def.k8s = { file: kubeFile, resource: kubeRes.value.trim(), port: connectionPort(kubePort.value) ?? 0 };
         else if (via.value === 'direct') { def.host = host.value.trim(); def.port = connectionPort(port.value); }
@@ -3331,7 +3349,7 @@ export function createDbView(deps: DbDeps) {
         stackConn ? null : row('Database', db), stackConn ? null : row('User', user),
         stackConn ? null : row('Reach', via), stackConn ? null : k8sRows, stackConn ? null : sshRows, stackConn ? null : directRow, stackConn ? null : hostWarn,
         stackConn ? null : row('Password', pw),
-        row('Agents', h('div', {}, h('div', { class: 'row left' }, h('label', { class: 'switch' }, agentAccess, h('span', { class: 'track', 'aria-hidden': 'true' })), agentText), agentHint)),
+        row('Agents', h('div', {}, h('div', { class: 'row left' }, h('label', { class: 'switch' }, agentAccess, h('span', { class: 'track', 'aria-hidden': 'true' })), agentText), agentHint, agentWriteGroup)),
         row('Masking', mask),
         h('p', { class: 'mut small' }, stackConn ? 'A dev connection comes from the checkout\'s dev stack; the alias, agent access and masking are yours.'
           : 'test / prod go best through a tunnel Piper opens (dev stack, K8S or ssh); your own port-forward on localhost works, with a warning. The server is pinned at first use. SSH runs without a terminal: the key must be in ssh-agent / the keychain and the server in known_hosts. The password stays in Piper\'s home on this machine (mode 600); sessions never see it.'),

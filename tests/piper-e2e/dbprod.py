@@ -552,11 +552,16 @@ def db_mcp():
         r = tool(sid, "db_execute", {"connection": "%s/test/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'mcp-test' WHERE id = 10" % t})
         check("%s the same write again = idempotent replay, no card" % eng,
               r.get("ok") and "replay" in (r.get("result") or {}), r)
+        prod = {"connection": "%s/prod/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'mcp-prod' WHERE id = 11" % t}
+        r = tool(sid, "db_execute", prod)
+        check("%s prod writes default to off without a card" % eng,
+              not r.get("ok") and r.get("_card") is None and "writes for agents are disabled" in str(r.get("error")), r)
+        st, j, _ = save(eng, "prod", agent_write_enabled=True)
+        check("%s prod writes explicitly enabled in the connection editor" % eng, st == 200 and j.get("ok"), j)
         r = tool(sid, "db_execute", {"connection": "%s/prod/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'q'" % t})
         check("%s prod UPDATE without WHERE refused before any card" % eng,
               not r.get("ok") and r.get("_card") is None and "WHERE" in str(r.get("error")), r)
-        r = tool(sid, "db_execute", {"connection": "%s/prod/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'mcp-prod' WHERE id = 11" % t},
-                 answer=lambda c: decide(c, True, always=True))
+        r = tool(sid, "db_execute", prod, answer=lambda c: decide(c, True, always=True))
         card = r.get("_card") or {}
         check("%s prod write: db_write_prod card (red) -> committed" % eng,
               r.get("ok") and card.get("kind") == "db_write_prod", r)

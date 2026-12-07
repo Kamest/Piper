@@ -400,7 +400,8 @@ DB = [   # databases through piperd's drivers on the host (dbtools.py) - no pass
     tool("db_execute", "WRITE: run INSERT/UPDATE/DELETE/DDL - one `sql` or a list `statements` in ONE transaction. "
          "Piper previews DML in a rolled-back transaction (rows affected, InnoDB/PostgreSQL only); Settings > Security "
          "controls the exact-SQL approval card (dev approval may be remembered). It runs with the preview's "
-         "row counts as the expectation. DDL commits implicitly in MySQL: no preview. Never "
+         "row counts as the expectation. Production writes are off by default and require an explicit opt-in in the "
+         "connection editor before the production approval policy applies. DDL commits implicitly in MySQL: no preview. Never "
          "repeat a call that timed out without checking db_history - the same statements within 2 min are answered "
          "from the first run.",
          dict(CONN, **SCHEMA, **PARAMS, sql=S,

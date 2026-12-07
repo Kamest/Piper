@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- Production database connections default to read-only for agents. The connection editor can enable agent
+  writes per connection, subject to the existing production approval policy. Turning the switch off also blocks
+  writes awaiting approval. Covered by the database permission regressions and connection editor checks.
+
 ## 0.1.60 (2026-12-07)
 
 - `piper_build` can request a 3–8 GiB limit for compilation and displays it on the approval card.

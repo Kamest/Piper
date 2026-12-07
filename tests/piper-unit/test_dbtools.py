@@ -77,7 +77,7 @@ class DbBase(unittest.TestCase):
             {"name": self.key + "/test", "project": self.key, "cls": "test", "engine": "sqlite", "host": "test-db",
              "port": 1, "database": self.dbs["test"], "user": "u"},
             {"name": self.key + "/prod", "project": self.key, "cls": "prod", "engine": "sqlite", "host": "prod-db",
-             "port": 1, "database": self.dbs["prod"], "user": "u"},
+             "port": 1, "database": self.dbs["prod"], "user": "u", "agent_write_enabled": True},
             {"name": "team-x/dbo/test", "project": "team-x/dbo", "cls": "test", "engine": "sqlite", "host": "o",
              "port": 1, "database": self.dbs["other"], "user": "u"},
         ]
@@ -132,6 +132,64 @@ class DbBase(unittest.TestCase):
 
 
 class DbManagerTest(DbBase):
+    def test_production_agent_writes_default_to_off_for_legacy_connections(self):
+        name = self.key + "/prod"
+        s = self.session()
+        store = self.m._db_store()
+        next(c for c in store["connections"] if c["name"] == name).pop("agent_write_enabled")
+        self.m._db_save(store)
+        for tool, args in (
+            ("db_execute", {"sql": "UPDATE customer SET name='Changed' WHERE id=1"}),
+            ("db_execute", {"sql": "CREATE TABLE extra (id INT)"}),
+            ("db_script", {"path": "sql/fix.sql"}),
+        ):
+            with self.subTest(tool=tool, args=args), self.assertRaisesRegex(dbtools.DbError, "Production writes for agents are disabled"):
+                self.q(s, tool, connection=name, **args)
+        self.assertEqual(self.asked, [])
+        self.assertFalse(self.m._db_workers)
+        self.assertEqual(self.rows("prod", "SELECT name FROM customer ORDER BY id"), [("Ann",), ("Bob",)])
+        self.assertEqual(self.rows("prod", "SELECT name FROM sqlite_master WHERE name='extra'"), [])
+        self.assertEqual(self.q(s, "db_query", connection=name, sql="SELECT name FROM customer WHERE id=1")["rows"], [["Ann"]])
+        self.assertEqual([kind for kind, *_ in self.asked], ["db_read_prod"])
+        res = self.m.db_gui_execute(self.key, name, ["UPDATE customer SET name='Human' WHERE id=1"], confirm="prod")
+        self.assertTrue(res["committed"])
+
+    def test_production_agent_write_permission_is_rechecked_after_approval(self):
+        name = self.key + "/prod"
+        s = self.session()
+        asked = []
+
+        def approve(kind, *args, **kwargs):
+            asked.append(kind)
+            store = self.m._db_store()
+            next(c for c in store["connections"] if c["name"] == name)["agent_write_enabled"] = False
+            self.m._db_save(store)
+            return True
+
+        self.m.ask = approve
+        with self.assertRaisesRegex(dbtools.DbError, "Production writes for agents are disabled"):
+            self.q(s, "db_script", connection=name, path="sql/fix.sql")
+        self.assertEqual(asked, ["db_write_prod"])
+        self.assertEqual(self.rows("prod", "SELECT name FROM customer ORDER BY id"), [("Ann",), ("Bob",)])
+
+    def test_production_agent_write_setting_round_trips_in_connection_editors(self):
+        name = self.key + "/prod/new"
+        draft = {"name": name, "cls": "prod", "host": "prod-db.example.com", "agent_enabled": True}
+
+        def editor():
+            return next(c["def"] for c in self.m.db_gui_connections(self.key)["connections"] if c["name"] == name)
+
+        self.m.db_gui_save(self.key, draft, "pw")
+        self.assertIs(editor()["agent_write_enabled"], False)
+        self.m.db_gui_save(self.key, dict(editor(), agent_write_enabled=True))
+        self.assertIs(editor()["agent_write_enabled"], True)
+        overview = next(c["def"] for p in self.m.db_gui_all()["projects"] for c in p["connections"] if c["name"] == name)
+        self.assertIs(overview["agent_write_enabled"], True)
+        with self.assertRaisesRegex(dbtools.DbError, "agent_write_enabled must be a boolean"):
+            self.m.db_gui_save(self.key, dict(editor(), agent_write_enabled="true"))
+        self.m.db_gui_save(self.key, dict(editor(), agent_write_enabled=False))
+        self.assertIs(editor()["agent_write_enabled"], False)
+
     def test_overview_keeps_extension_database_links_without_sql_connections(self):
         root = _env.make_project("database-dashboard", {"README.md": "dashboard only"})
         _env.register("database-dashboard", root)
