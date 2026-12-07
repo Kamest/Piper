@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- Approval cards show the redacted query and scope before unmasking a database result, whether a
+  production HTTP run shares response bodies, and every setting in a batch change. Covered by the
+  database, HTTP, settings and headless approval regressions.
+
 - Database read approvals show the exact operation, connection, schema or object, and the grant's
   scope before the decision. Metadata approvals explain what structure they return. The shared card
   shows the action first. Covered by the DB approval and headless browser regressions.

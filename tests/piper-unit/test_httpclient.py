@@ -2295,6 +2295,7 @@ class ManagerHttpTest(unittest.TestCase):
         import sessions
         s = self.session()
         self.m._allow_hosts(self.key, ["upload.example.com"])   # the literal host of the Upload request
+        ask = self.enterContext(mock.patch.object(self.m, "ask", wraps=self.m.ask))
         r = self.m.tool(s, "http_run", {"file": "http-client/api.http", "env": "prod", "reason": "verify fix"})
         self.assertEqual([a[0] for a in self.asked], ["http_prod"])
         self.assertIn("PROD", self.asked[0][1])
@@ -2304,9 +2305,14 @@ class ManagerHttpTest(unittest.TestCase):
         self.assertNotIn("prodpass9", self.asked[0][1])
         self.assertNotIn("body", r["requests"][0])
         self.assertIn("withheld", r["bodies"])
+        first_card = ask.call_args.args[3]
+        self.assertEqual(first_card["request_count"], 3)  # all selected requests in http-client/api.http
+        self.assertEqual(first_card["request_count"], len(first_card["request_line"].splitlines()))
+        self.assertIs(first_card["response_bodies"], False)
         self.m.tool(s, "http_run", {"file": "http-client/api.http", "env": "prod", "include_body": True})
         self.assertEqual(len(self.asked), 2)
         self.assertIn("Response bodies to the agent: YES", self.asked[1][1])
+        self.assertIs(ask.call_args.args[3]["response_bodies"], True)
         self.assertIn("body", self.m.tool(s, "http_last_result", {"file": "http-client/api.http"})["requests"][0])
         self.assertIn("http_prod", sessions.ALWAYS_ASK)
 

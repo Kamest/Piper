@@ -9132,15 +9132,18 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("unknown section %r - see piper_settings" % sid)
         if not changes:
             return {"saved": [], "note": "nothing to change - the values are already set"}
-        lines = []
+        lines, setting_changes = [], []
         for c in changes:
-            lines.append("%s: %s → %s" % (c["label"], json.dumps(c["old"], ensure_ascii=False),
-                                          json.dumps(c["new"], ensure_ascii=False)))
+            change = "%s: %s → %s" % (c["label"], json.dumps(c["old"], ensure_ascii=False),
+                                      json.dumps(c["new"], ensure_ascii=False))
+            setting_changes.append(change)
+            lines.append(change)
             if c["warning"]:
                 lines.append("⚠ " + c["warning"])
         summary = "Session %s wants to change Piper's settings (%s):\n\n%s%s" % (
             s.title, sid, "\n".join(lines), "\n\nReason: " + reason if reason else "")
         if not self.ask("settings_change", s, summary, {"section": sid, "keys": [c["key"] for c in changes],
+                                                       "setting_changes": setting_changes,
                                                        "weakens": any(c["warning"] for c in changes)}):   # the GUI's red Allow
             raise ValueError("the user declined the change")
         keys = [c["key"] for c in changes]

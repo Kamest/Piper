@@ -86,8 +86,13 @@ export function cardModel(p, danger = '') {
     const warns = all.filter((l) => l.startsWith('⚠'));
     const plain = all.filter((l) => !l.startsWith('⚠'));
     const pl = p.payload ?? {};
-    const read = p.kind.startsWith('db_read_') && pl.db_read && typeof pl.db_read === 'object'
+    const read = (p.kind.startsWith('db_read_') || p.kind === 'db_unmask') && pl.db_read && typeof pl.db_read === 'object'
         ? pl.db_read : null;
+    const productionHttp = (p.kind === 'http_prod' || p.kind === 'http_host') && pl.cls === 'prod' &&
+        typeof pl.request_count === 'number' && Number.isInteger(pl.request_count) && pl.request_count > 0;
+    const settings = p.kind === 'settings_change' && Array.isArray(pl.setting_changes)
+        ? pl.setting_changes.map(str).filter(Boolean) : [];
+    let httpApproval;
     let fact = '';
     let context = '';
     let m;
@@ -150,7 +155,17 @@ export function cardModel(p, danger = '') {
         context = `picked by the pre-request script of ${cut(str(origin.file), 64)}${index} ${cut(str(origin.method), 24)} ${cut(str(origin.target), 64)} · environment ${cut(str(pl.env), 32) || '-'} · this file, this run only · run deadline ${deadline}`;
     }
     else if (p.kind.startsWith('http_') && str(pl.file)) {
-        fact = str(pl.request_line) || str(pl.file);
+        if (productionHttp) {
+            fact = `Send ${pl.request_count} ${pl.request_count === 1 ? 'request' : 'requests'} to production`;
+            httpApproval = {
+                bodies: typeof pl.response_bodies === 'boolean'
+                    ? `Response bodies to the agent: ${pl.response_bodies ? 'YES' : 'no (withheld)'}` : '',
+                requests: lines(str(pl.request_line)).map((line, i) => `${i + 1}. ${line}`).join('\n'),
+            };
+        }
+        else {
+            fact = str(pl.request_line) || str(pl.file);
+        }
         const hosts = Array.isArray(pl.hosts) ? pl.hosts.map(String) : [];
         context = [`environment ${str(pl.env) || '-'}`, hosts.length ? `outside host ${hosts.join(', ')}` : ''].filter(Boolean).join(' · ');
         if (Array.isArray(pl.auth)) {
@@ -163,8 +178,8 @@ export function cardModel(p, danger = '') {
         }
     }
     else if (p.kind === 'settings_change') {
-        fact = plain.find((l) => / → /.test(l)) ?? plain[0] ?? '';
-        const n = plain.filter((l) => / → /.test(l)).length;
+        fact = settings.length ? settings.join('\n') : plain.find((l) => / → /.test(l)) ?? plain[0] ?? '';
+        const n = settings.length ? 0 : plain.filter((l) => / → /.test(l)).length;
         context = [str(pl.section) && `Settings › ${str(pl.section).charAt(0).toUpperCase()}${str(pl.section).slice(1)}`, n > 1 ? `${n} values` : ''].filter(Boolean).join(' · ');
     }
     else if (p.kind === 'db_unmask' && Array.isArray(pl.personal_filter) && str(pl.sql)) {
@@ -191,15 +206,16 @@ export function cardModel(p, danger = '') {
         fact = plain[0] ?? '';
         context = plain[1] ?? '';
     }
-    const prod = /prod/.test(p.kind) || /\bPROD\b/.test(danger);
+    const prod = productionHttp || /prod/.test(p.kind) || /\bPROD\b/.test(danger);
     const risk = danger ? { word: prod ? 'PROD' : 'HIGH', level: 'high' }
         : LOW.has(p.kind) ? { word: 'LOW', level: 'low' } : { word: 'MEDIUM', level: 'medium' };
     const why = p.why?.label ? (p.why.group ? `Security › ${p.why.group} › ${p.why.label.replace(/\s*\([^)]*\)\s*$/, '')}` : p.why.label) : null;
     const runtime = p.kind === 'http_auth_signin' || p.kind === 'http_cert_passphrase' || p.kind === 'http_runtime_file' || p.kind === 'http_runtime_code';
     const short = str(read?.action) ||
         (p.kind === 'db_unmask' && Array.isArray(pl.personal_filter) ? PERSONAL_QUERY.short : KIND_SHORT[p.kind] ?? p.kind);
-    return { short, risk, fact: read || runtime || p.kind === 'host_run' || p.kind === 'project_build' ? fact : cut(shortPaths(fact)), context: runtime ? context : cut(shortPaths(context), p.kind === 'host_run' || p.kind === 'project_build' ? 900 : 200), warns, why,
+    return { short, risk, fact: read || settings.length || runtime || p.kind === 'host_run' || p.kind === 'project_build' ? fact : cut(shortPaths(fact)), context: runtime ? context : cut(shortPaths(context), p.kind === 'host_run' || p.kind === 'project_build' ? 900 : 200), warns, why,
         ...(read ? { dbRead: { scope: str(read.scope), note: str(read.note), sql: str(pl.sql), metadata: read.metadata === true } } : {}),
+        ...(httpApproval ? { httpApproval } : {}),
         ...(p.why?.detail ? { whyDetail: p.why.detail } : {}) };
 }
 /** the bar under the card: "2 more waiting · question · allow domain" */

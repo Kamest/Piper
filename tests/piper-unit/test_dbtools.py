@@ -333,10 +333,15 @@ class DbManagerTest(DbBase):
         self.m._db_ok.add((session.id, connection, "unmask"))  # a grant from the old version
         earlier = self.q(session, "db_query", connection=connection, sql="SELECT email FROM customer ORDER BY id", max_rows=1)
         result = self.q(session, "db_query", connection=self.key + "/prod",
-                        sql="SELECT email FROM customer ORDER BY id", unmask=True, max_rows=1)
+                        sql="SELECT email FROM customer WHERE name != 'REDACTION_SAMPLE' AND id < 12345 ORDER BY id",
+                        unmask=True, max_rows=1)
         self.assertEqual(result["rows"], [["ann@example.com"]])
         unmask_card = next(summary for kind, summary, *_ in self.asked if kind == "db_unmask")
-        self.assertIn("for this query result and its later pages", unmask_card)
+        self.assertIn("this query result and its later pages", unmask_card)
+        self.assertIn("Unmasked production data goes to the model provider.", unmask_card)
+        self.assertIn("SELECT email FROM customer WHERE name != ? AND id < ? ORDER BY id", unmask_card)
+        self.assertNotIn("REDACTION_SAMPLE", unmask_card)
+        self.assertNotIn("12345", unmask_card)
         page = self.q(session, "db_fetch", result_id=result["result_id"], offset=1)
         self.assertEqual(page["rows"], [["bob@example.com"]])
         self.assertEqual(self.q(session, "db_cell", result_id=result["result_id"], row=1, column="email")["value"],
@@ -349,6 +354,18 @@ class DbManagerTest(DbBase):
         self.assertEqual(masked["rows"][0], [dbtools.MASK])
         self.q(session, "db_query", connection=self.key + "/prod", sql="SELECT email FROM customer", unmask=True)
         self.assertEqual(sum(kind == "db_unmask" for kind, *_ in self.asked), 2)
+
+    def test_unmask_card_hides_queries_with_literal_syntax_it_cannot_redact(self):
+        examples = (
+            ("mysql", "SELECT email FROM customer WHERE id = 0xDEADBEEF"),
+            ("postgres", "SELECT email FROM customer WHERE id = 12_345"),
+            ("oracle", "SELECT email FROM customer WHERE name = q'[sample text]'"),
+            ("mysql", r"SELECT email FROM customer WHERE name = 'sample\\value'"),
+            ("postgres", "SELECT email FROM customer WHERE name = 'unterminated"),
+        )
+        for engine, sql in examples:
+            with self.subTest(engine=engine, sql=sql):
+                self.assertEqual(dbtools._unmask_card_sql(sql, engine), "")
 
     def test_new_profile_read_grant_is_bound_to_connection_identity(self):
         session = self.session()

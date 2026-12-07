@@ -335,6 +335,18 @@ test('F17 cardModel: commit, git run, http, settings, a generic kind; PROD for p
   assert.equal(shortPaths('in /a/b/c/d.json (x)'), 'in …/c/d.json (x)');
 });
 
+test('production HTTP cards state whether the approval includes response bodies', () => {
+  const request = 'GET https://example.com/orders/' + 'a'.repeat(160);
+  const payload = { file: 'api/demo.http', cls: 'prod', env: 'prod', request_count: 1, request_line: request };
+  const model = (extra) => cardModel({ kind: 'http_host', summary: 'HTTP requests on PROD',
+    payload: { ...payload, ...extra } }, 'Allow host');
+  assert.equal(model({ response_bodies: false }).httpApproval.bodies, 'Response bodies to the agent: no (withheld)');
+  assert.equal(model({ response_bodies: true }).httpApproval.bodies, 'Response bodies to the agent: YES');
+  assert.equal(model({}).httpApproval.bodies, '');
+  assert.equal(model({}).httpApproval.requests, '1. ' + request);
+  assert.equal(model({}).risk.word, 'PROD');
+});
+
 test('F17 stack: the picked card, else the first red one, else the oldest; the bar line', () => {
   const l = [{ id: 'a' }, { id: 'b', red: true }, { id: 'c' }];
   assert.equal(shownCard(l, '', (p) => !!p.red).id, 'b');

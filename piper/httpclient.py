@@ -4161,6 +4161,8 @@ class HttpRunner:
                 lines.append('Dev environment from the main stack checkout %s (%s)' % (source['project'], source.get('env_dir') or '.'))
             if writes:
                 lines.append("⚠ %d of them change data (%s)" % (len(writes), ", ".join(sorted(set(writes)))))
+            if cls == "prod":
+                lines.append("Response bodies to the agent: %s" % ("YES" if include else "no (withheld)"))
             lines += ["%d. %s %s" % (n + 1, r["method"], r["url"]) for n, r in enumerate(info["requests"])]
             if info.get("runtime_files"):
                 lines.append("Runtime input files are approved individually after their paths are known; earlier requests may already have run.")
@@ -4178,8 +4180,6 @@ class HttpRunner:
                           "secrets in reach; allow only hosts you know." % hosts]
             if reason:
                 lines.append("Why: " + reason)
-            if cls == "prod":
-                lines.append("Response bodies to the agent: %s" % ("YES" if include else "no (status and tests only)"))
             lines += ["Warning: " + w for w in info["warnings"]]
             for backend in info.get('auth') or []:
                 lines.append('Auth backend (%s): %s · Piper acquires a token from %s only when first needed; credentials and tokens are never sent to the session' %
@@ -4202,6 +4202,7 @@ class HttpRunner:
                           "project": ctx["key"], "request_scope": info["request_scope"], "evidence": info["evidence"],
                           "request_line": "\n".join(r["method"] + " " + r["url"] for r in info["requests"]),
                           "content_sha": info["digest"], "_evidence_job": info["_evidence_job"],
+                          **({"request_count": len(info["requests"]), "response_bodies": include} if cls == "prod" else {}),
                           **({'auth':info['auth']} if info.get('auth') else {}),
                           "_force_approval": privileged or strict},
                           timeout=CARD_S, always="" if strict or privileged else always, result=res, late=True)

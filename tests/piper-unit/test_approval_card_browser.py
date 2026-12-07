@@ -13,6 +13,7 @@ from unittest import mock
 
 import _env
 import common
+import evidence
 import features
 import piperd
 import sessions
@@ -257,6 +258,52 @@ class ApprovalCardBrowserTest(unittest.TestCase):
             self.assertIn('Allow covers this request only.', shown)
             self.assertIn('Does not read table rows.', shown)
             self.assertNotIn('metadata: db_describe', shown)
+
+    def test_follow_up_cards_show_decision_facts_with_details_closed(self):
+        paths = (('POST', 'status'), ('GET', 'items'), ('GET', 'discounts'), ('GET', 'documents'), ('GET', 'events'))
+        requests = '\n'.join(method + ' https://example.com/api/orders/' + part for method, part in paths)
+        http_evidence = evidence.box('What it sends', [row for method, _ in paths for row in (
+            {'text': 'example.com', 'chips': ['UNKNOWN HOST']},
+            {'text': method + ' · 0 B body · 0 declared headers'},
+        )])
+        unavailable = evidence.unavailable('no collector for this action')
+        changes = ['Tightening settings pass the preflight: false → true', 'Unfiltered network: false → true']
+        examples = (
+            ('db_unmask', {
+                'cls': 'prod', 'connection': 'acme/shop/prod', 'evidence': unavailable,
+                'sql': 'SELECT email FROM ORDERS WHERE id = ?',
+                'db_read': {'action': 'unmask', 'target': 'Unmask query result\nConnection: acme/shop/prod\nSchema: "fulfillment"',
+                            'scope': 'Allow covers this query result and its later pages.'},
+            }, 'Allow unmasked values on acme/shop/prod.\n⚠ Unmasked production data goes to the model provider.',
+             ('SELECT email FROM ORDERS WHERE id = ?', 'Schema: "fulfillment"', 'this query result and its later pages.', 'model provider.')),
+            ('http_host', {
+                'cls': 'prod', 'env': 'prod', 'request_line': requests, 'request_count': 5,
+                'response_bodies': True, 'evidence': http_evidence,
+            }, 'HTTP requests on PROD\n⚠ 1 of them change data (POST)\n' + requests + '\nResponse bodies to the agent: YES',
+             ('5 requests', 'https://example.com/api/orders/events', 'Response bodies to the agent: YES',
+              '⚠ 1 of them change data (POST)')),
+            ('settings_change', {
+                'section': 'sandbox', 'weakens': True, 'setting_changes': changes, 'evidence': unavailable,
+            }, 'Change Settings\n' + '\n'.join(changes) + '\n⚠ Sessions will run without the outbound network filter',
+             tuple(changes)),
+        )
+        recorded = []
+        for width, height in ((1440, 1000), (390, 844)):
+            self.cli('set', 'viewport', str(width), str(height))
+            for kind, payload, summary, expected in examples:
+                self.ask(kind=kind, extra=payload, summary=summary)
+                self.assertFalse(self.cli('eval', 'document.querySelector("#pending .pdetails").open'))
+                self.assertTrue(all(c['visible'] for c in self.geometry()['controls']))
+                self.shot('decision-facts-%s-%s' % (kind, width))
+                recorded.append((kind, width, expected, self.cli('eval', 'document.querySelector("#pending .pbody").innerText')))
+                self.cli('click', '#pending .pbtns button:first-child')
+                self.ready('!document.querySelector("#pending .pending")')
+        for kind, width, expected, shown in recorded:
+            with self.subTest(kind=kind, width=width):
+                for value in expected:
+                    self.assertIn(value, shown)
+                if kind == 'http_host':
+                    self.assertLess(shown.index('change data (POST)'), shown.index('1. POST'))
 
     def test_phone_card_is_a_sheet_with_pinned_buttons_allow_options_and_paging(self):
         # Claude board A: at phone width with the mobile stylesheet the card is a bottom sheet, Deny / Allow pinned at

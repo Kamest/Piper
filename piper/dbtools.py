@@ -3085,13 +3085,19 @@ class DbTools:
             unmask = not result_scoped and (s.id, c["name"], "unmask") in self._db_ok
             masked = self._db_masked_for(c, schema, s, sql)
             if args.get("unmask") is True and masked and not unmask:
-                summary = ("Session %s asks to see the MASKED personal-data columns (email, phone, address, password "
-                           "hashes...) of %s %s %s.%s" % (
-                               s.title, c["cls"].upper(), c["name"],
-                               "for this query result and its later pages" if result_scoped else "for the rest of the session",
-                               " ⚠ PRODUCTION data goes to the model provider."
-                               if c["cls"] == "prod" else ""))
-                if not self._db_ask(s, "db_unmask", summary, {"connection": c["name"], "cls": c["cls"]}):
+                shown = _unmask_card_sql(sql, c.get("engine", "mysql"))
+                if shown and tool == "db_explain":
+                    shown = "EXPLAIN " + shown
+                schema_label = json.dumps(schema, ensure_ascii=False) if schema else "connection default"
+                target = f"Unmask query result\nConnection: {c['name']}\nSchema: {schema_label}"
+                scope = ("Allow covers this query result and its later pages." if result_scoped else
+                         f"Allow covers unmasking reads on {c['name']} for the rest of this session.")
+                warning = "⚠ Unmasked production data goes to the model provider." if c["cls"] == "prod" else ""
+                note = "" if shown else "Query hidden: it could not be safely redacted."
+                summary = "\n".join(filter(None, (target, scope, warning, note, shown)))
+                payload = {"connection": c["name"], "cls": c["cls"], "sql": shown,
+                           "db_read": {"action": "unmask", "target": target, "scope": scope, "note": note}}
+                if not self._db_ask(s, "db_unmask", summary, payload):
                     raise DbError("the user declined unmasking %s" % c["name"])
                 if not result_scoped:
                     self._db_ok.add((s.id, c["name"], "unmask"))
@@ -4077,6 +4083,28 @@ def _card_statement(st: dict, engine: str = "mysql") -> tuple:
             sql = "[SQL hidden: secret-column statement could not be safely redacted]"
         params = ["[scrubbed]"] * len(params) if params else params
     return sql, params
+
+
+def _unmask_card_sql(sql: str, engine: str) -> str:
+    """Review the query shape without showing literal or bound values."""
+    # The shared lexer cannot safely display all numeric prefixes, alternate Oracle
+    # quoting or backslash escapes under both possible server string modes.
+    if re.search(r"\\|(?<![\w$])\d+(?:[xbo]\w+|_\d)|\b(?:n?q)'", sql, re.I):
+        return ""
+    try:
+        parts = []
+        for kind, token in dbsql.tokens(sql, engine):
+            if kind in ("str", "num", "hint") or (kind == "ident" and engine in ("mssql", "sqlite")):
+                token = "?"
+            elif kind == "ident":
+                token = dbsql.quote_ident(token, engine)
+            if kind == "op" and parts and parts[-1] + token in ("!=", "<=", ">=", "<>", "::", "||", "->", "->>"):
+                parts[-1] += token
+            else:
+                parts.append(token)
+        return " ".join(parts)
+    except dbsql.SqlError:
+        return ""
 
 
 def _card_sql(stmts: list[dict], limit: int = 20000, engine: str = "mysql") -> str:

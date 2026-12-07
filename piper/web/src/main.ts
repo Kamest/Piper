@@ -4582,11 +4582,14 @@ function pendingCard(p: Pending): HTMLElement {
           signin && typeof p.payload?.user_code === 'string' ? h('div', {class:'row', style:'justify-content:flex-start;align-items:center;margin-top:8px'},
             h('strong', {style:'font-size:var(--t-lg);font-weight:600'}, markBidi(p.payload.user_code)),
             h('button', {class:'link', onclick: () => void navigator.clipboard?.writeText(String(p.payload!.user_code)).catch(() => toast('Copy refused by the browser'))}, 'copy code')) : null) : null,
+        m.httpApproval?.bodies ? h('div', { class: 'pctx' }, markBidi(m.httpApproval.bodies)) : null,
         m.dbRead?.scope ? h('div', { class: 'pctx' }, markBidi(m.dbRead.scope)) : null,
         ...m.warns.map((w) => h('div', { class: 'pwarn' }, markBidi(w))),
+        m.httpApproval && m.context ? h('div', { class: 'pctx' }, markBidi(m.context)) : null,
+        m.httpApproval?.requests ? h('div', { class: 'pfact' }, markBidi(m.httpApproval.requests)) : null,
         m.dbRead?.note ? h('div', { class: 'pctx' }, markBidi(m.dbRead.note)) : null,
         m.dbRead?.sql ? h('pre', { class: 'dbc-sql' }, markBidi(m.dbRead.sql)) : null,
-        m.context && !waiting ? h('div', { class: 'pctx' }, markBidi(m.context)) : null,
+        m.context && !waiting && !m.httpApproval ? h('div', { class: 'pctx' }, markBidi(m.context)) : null,
         p.kind === 'http_runtime_file' || p.kind === 'http_runtime_code' ? typeof p.payload?.preview === 'string'
           ? h('pre', {}, markBidi(p.payload.preview), h('span', {class: 'mut'}, '\n' + String(p.payload.preview_note ?? '')))
           : h('div', {class: 'pctx'}, `binary (${String(p.payload?.binary ?? 'application/octet-stream')}) - no preview; check the bytes and sha256${p.payload?.preview_note ? ' · ' + String(p.payload.preview_note) : ''}`)

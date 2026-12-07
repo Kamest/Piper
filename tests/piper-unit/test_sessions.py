@@ -7672,6 +7672,17 @@ class SessionsTest(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertTrue(common.read_json(common.POLICY_FILE, {})["unrestricted_network"])
 
+    def test_settings_batch_approval_shows_every_old_and_new_value(self):
+        s = self._live()
+        values = {"unrestricted_network": True, "settings_auto_tighten": True}
+        p, r = self._card(s, "piper_settings_change", {"section": "sandbox", "values": values}, False)
+        self.assertEqual(p["payload"]["setting_changes"], [
+            "Tightening settings pass the preflight: false → true",
+            "Unfiltered network: false → true",
+        ])
+        self.assertFalse(r["ok"])
+        self.assertFalse(os.path.exists(common.POLICY_FILE))
+
     def test_spawn_session_asks_with_the_whole_task(self):
         """review 2026-10-05: the Global agent's new session (whose git_run needs no card in git_mode
         "hole") is confirmed like propose_session; auto_approve can switch the card off"""
