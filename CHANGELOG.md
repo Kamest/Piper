@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.61 (2026-12-07)
+
 - Approval cards show the redacted query and scope before unmasking a database result, whether a
   production HTTP run shares response bodies, and every setting in a batch change. Covered by the
   database, HTTP, settings and headless approval regressions.
