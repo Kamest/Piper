@@ -229,8 +229,8 @@ export interface ExternalOnly {
   chipTitle: string;
   /** a bar between the editor and the status bar (the Notes capture bar) */
   footer?: HTMLElement;
-  /** a Markdown file's first mode (the main note opens in Edit); undefined = Preview as in Files */
-  mode?(id: string): 'code' | 'preview' | undefined;
+  /** open Markdown in Edit even when its tab was previously shown in Preview */
+  editMarkdownOnOpen?: boolean;
   /** the editor side without a tab */
   empty?(): HTMLElement;
 }
@@ -754,6 +754,8 @@ export function createFiles(deps: FilesDeps) {
     let t = v.tabs.find((x) => x.path === path) ?? null;
     const fresh = !t;
     const x = externalSplit(path);
+    const markdown = langOf(path) === 'md';
+    const editMarkdown = markdown && xo?.editMarkdownOnOpen;
     try {
       if (!t) {
         t = newTab(path);
@@ -775,7 +777,7 @@ export function createFiles(deps: FilesDeps) {
             if (t.hidden) v.hidden.add(path);
             else v.hidden.delete(path);
             t.text = textOf(f);
-            if (langOf(path) === 'md' && !line) t.mode = xo?.mode?.(path) ?? 'preview';
+            if (markdown && !line && !editMarkdown) t.mode = 'preview';
           }
         }
       }
@@ -798,7 +800,10 @@ export function createFiles(deps: FilesDeps) {
     v.active = path;
     if (!quiet) deps.opened?.(project, path, line);
     t.used = ++useClock;
-    if (line && t.mode !== 'code') t.mode = 'code';
+    if (editMarkdown && t.file && t.mode !== 'code') {
+      t.mode = 'code';
+      schedule(t);
+    } else if (line && t.mode !== 'code') t.mode = 'code';
     if (x) { v.extError = ''; revealExt(x.root, x.rel); }   // External: the tree opens down to it (a stale "Refused" goes); ⌘P's recent files stay the project's
     else {
       v.recent = [path, ...v.recent.filter((p) => p !== path)].slice(0, RECENT_MAX);

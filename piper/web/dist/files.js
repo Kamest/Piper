@@ -601,6 +601,8 @@ export function createFiles(deps) {
         let t = v.tabs.find((x) => x.path === path) ?? null;
         const fresh = !t;
         const x = externalSplit(path);
+        const markdown = langOf(path) === 'md';
+        const editMarkdown = markdown && xo?.editMarkdownOnOpen;
         try {
             if (!t) {
                 t = newTab(path);
@@ -639,8 +641,8 @@ export function createFiles(deps) {
                         else
                             v.hidden.delete(path);
                         t.text = textOf(f);
-                        if (langOf(path) === 'md' && !line)
-                            t.mode = xo?.mode?.(path) ?? 'preview';
+                        if (markdown && !line && !editMarkdown)
+                            t.mode = 'preview';
                     }
                 }
             }
@@ -677,7 +679,11 @@ export function createFiles(deps) {
         if (!quiet)
             deps.opened?.(project, path, line);
         t.used = ++useClock;
-        if (line && t.mode !== 'code')
+        if (editMarkdown && t.file && t.mode !== 'code') {
+            t.mode = 'code';
+            schedule(t);
+        }
+        else if (line && t.mode !== 'code')
             t.mode = 'code';
         if (x) {
             v.extError = '';

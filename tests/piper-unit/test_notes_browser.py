@@ -4,11 +4,13 @@ first run (06), the phone's More › Notes (07) and a session's Notes access car
 Opt-in like the other *_browser tests (PIPER_BROWSER_TESTS=1 and agent-browser); the card is raised through
 notes.tool() - the real phase-4 path of a notes_* call, only the MCP hop of piper-mcp is skipped."""
 import base64
+import errno
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -130,6 +132,35 @@ class NotesBrowserTest(unittest.TestCase):
                 'document.querySelector(".modal .qn-text").dispatchEvent(new Event("input",{bubbles:true}));true')
         self.shot('02-quick-note')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'uses the native macOS File Provider I/O policy')
+    def test_desktop_opens_cloud_note(self):
+        self.seed()
+        real_read = common.safe_read
+        libc = common._dataless_iopolicy()
+        reads = []
+
+        def read(root, rel, *args, **kwargs):
+            if (root, rel) == (self.dir, 'standup.md'):
+                policy = libc.getiopolicy_np(3, 1)
+                reads.append(policy)
+                if policy != 2:
+                    raise OSError(errno.EDEADLK, 'Resource deadlock avoided')
+            return real_read(root, rel, *args, **kwargs)
+
+        self.open(1280, 800)
+        self.js('document.querySelector("#actbar [aria-label=\'Notes\'], #actbar [title^=\'your own notes\']")?.click();true')
+        self.ready('!!document.querySelector(".notes .nt-row[title=\'standup.md\']")')
+        with mock.patch.object(common, 'safe_read', side_effect=read):
+            self.js('document.querySelector(".notes .nt-row[title=\'standup.md\']").click();true')
+            self.ready('document.querySelector(".notes .files .cm-content, .notes .files .mdv h1")?.textContent.includes("Standup")')
+        self.assertEqual(reads[:2], [0, 2])
+        self.assertEqual(self.js('document.querySelector(".notes .file-md-mode .db-seg.on")?.textContent'), 'Edit')
+        self.shot('desktop-note-edit-default')
+        self.js('[...document.querySelectorAll(".notes .file-md-mode .db-seg")].find(b=>b.textContent==="Preview").click();true')
+        self.ready('document.querySelector(".notes .files .mdv h1")?.textContent === "Standup"')
+        self.js('document.querySelector(".notes .nt-row[title=\'standup.md\']").click();true')
+        self.ready('document.querySelector(".notes .files .cm-content")?.textContent.includes("Standup")')
+
     def test_phone_notes_list_capture_and_file(self):
         # board 07: More › Notes - ‹ Notes · Paste as file, where the folder is, the files, the capture bar
         self.seed()
@@ -170,16 +201,15 @@ class NotesBrowserTest(unittest.TestCase):
         self.assertEqual(self.js('document.querySelector(".notes .nt-cap-in").value'), '')
         # a file opens as its own screen; its ⋯ has Save as… and no Reveal; ‹ goes back to the list
         self.js('[...document.querySelectorAll(".notes .nt-ph-row")].find(r=>r.textContent.includes("standup.md")).click();true')
-        self.ready('!document.querySelector(".notes .nt-ph-row") && !!document.querySelector(".notes > .files .mdv h1")')
+        self.ready('!document.querySelector(".notes .nt-ph-row") && !!document.querySelector(".notes > .files .cm-content, .notes > .files .mdv h1")')
+        self.assertEqual(self.js('document.querySelector(".notes .file-md-mode .db-seg.on")?.textContent'), 'Edit')
         head = self.js('''(()=>{const h=document.querySelector('.notes .files .fhead'),r=h.getBoundingClientRect();
             return {tabs:!!document.querySelector('.notes .files .ftabs')?.checkVisibility(),copy:[...h.querySelectorAll('button')].some(b=>b.textContent.includes('Copy path')),
               clipped:[...h.querySelectorAll('button, .crumbs')].filter(b=>b.getBoundingClientRect().right>r.right+1).length}})()''')
         self.assertEqual(head, {'tabs': False, 'copy': False, 'clipped': 0}, 'the phone editor: no tab strip, actions in ⋯')
-        self.shot('07b-phone-note')
+        self.shot('phone-note-edit-default')
         self.assertEqual(self.js('document.querySelector(".notes .nt-ph-back").getAttribute("aria-label")'), 'Back to Notes')
-        # Edit: typing saves in place (autosave)
-        self.js('[...document.querySelectorAll(".notes .files .file-md-mode .db-seg")].find(b=>b.textContent.includes("Edit")).click();true')
-        self.ready('!!document.querySelector(".notes .files .cm-content")')
+        # Typing in the editor opened by the note click saves in place.
         self.js('document.querySelector(".notes .files .cm-content").focus();true')
         self.cli('press', 'Control+End')
         self.cli('keyboard', 'type', '- todo: phone edit')

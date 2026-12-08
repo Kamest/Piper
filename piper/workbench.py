@@ -578,7 +578,7 @@ class Workbench:
             if st.st_size > projectfs.MAX_READ:
                 raise projectfs.TooLarge("%s is larger than 2 MiB (%d bytes) - not opened" % (rel, st.st_size))
             try:
-                raw = common.safe_read(root, rel, projectfs.MAX_READ + 1)
+                raw = common.with_dataless_retry(common.safe_read, root, rel, projectfs.MAX_READ + 1)
             except OSError as e:
                 raise projectfs.FsError("%s cannot be read: %s" % (rel, e)) from None
             if len(raw) > projectfs.MAX_READ:
@@ -651,7 +651,7 @@ class Workbench:
             raise ValueError("%s is not an image (png jpg gif webp svg ico bmp)" % path)
         if st.st_size > RAW_MAX:
             raise ValueError("%s is larger than 10 MiB" % path)
-        data = common.safe_read(root, rel, RAW_MAX + 1)
+        data = common.with_dataless_retry(common.safe_read, root, rel, RAW_MAX + 1)
         if len(data) > RAW_MAX:
             raise ValueError("%s is larger than 10 MiB" % path)
         return ctype, data
@@ -662,7 +662,7 @@ class Workbench:
         _, rel, st = self._ext_file(root, path, g)
         if st.st_size > RAW_MAX:
             raise projectfs.TooLarge("artifact is larger than 10 MiB")
-        data = common.safe_read(root, rel, RAW_MAX + 1)
+        data = common.with_dataless_retry(common.safe_read, root, rel, RAW_MAX + 1)
         if len(data) > RAW_MAX:
             raise projectfs.TooLarge("artifact is larger than 10 MiB")
         return data
@@ -690,7 +690,7 @@ class Workbench:
                 raise projectfs.Gone("%s does not exist (the GUI edits existing files only)" % path) from None
             if st.st_size > WRITE_MAX:
                 raise projectfs.TooLarge("%s is larger than 2 MiB" % path)
-            cur = common.safe_read(root, rel, WRITE_MAX + 1)
+            cur = common.with_dataless_retry(common.safe_read, root, rel, WRITE_MAX + 1)
             if hashlib.sha256(cur).hexdigest() != sha.lower():
                 raise projectfs.WriteConflict("%s changed since you opened it - reload it" % path)
             projectfs.editable_text(cur, rel)

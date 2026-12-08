@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from datetime import datetime
+from urllib.parse import urlencode
 from unittest import mock
 
 import _env
@@ -408,6 +409,73 @@ class NotesTest(unittest.TestCase):
         self.assertNotIn("notes", [s["id"] for s in settings.describe()["sections"]])
 
     # ------------------------------------------------------------ routes
+    def test_cloud_note_download_is_retried_by_editor_and_notes_api(self):
+        note = notes.create(self.m, "# Cloud note\n", "cloud.md")
+        self.enterContext(mock.patch.object(piperd, "MANAGER", self.m))
+        gui = common.mint_token("notes-test")
+        editor_query = urlencode({"project": note["key"], "path": note["name"]})
+        real_read = common.safe_read
+        policy = mock.Mock()
+        setting = threading.local()
+        policy.getiopolicy_np.side_effect = lambda *_: getattr(setting, "value", 0)
+
+        def set_policy(_kind, _scope, value):
+            setting.value = value
+            return 0
+
+        def read(root, rel, *args, **kwargs):
+            if (root, rel) == (self.dir, note["name"]) and getattr(setting, "value", 0) != 2:
+                raise OSError(errno.EDEADLK, "Resource deadlock avoided")
+            return real_read(root, rel, *args, **kwargs)
+
+        policy.setiopolicy_np.side_effect = set_policy
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(common, "_dataless_iopolicy", return_value=policy, create=True), \
+                mock.patch.object(common, "safe_read", side_effect=read):
+            code, editor = get("/api/fs/read?" + editor_query, gui)
+            self.assertEqual((code, editor.get("lines")), (200, ["1\t# Cloud note"]))
+            code, direct = get("/api/notes/read?name=cloud.md", gui)
+            self.assertEqual((code, direct.get("text"), direct.get("sha")), (200, "# Cloud note\n", note["sha"]))
+            code, saved = post("/api/notes/write", {"name": note["name"], "text": "Edited", "sha": note["sha"]}, gui)
+            self.assertEqual((code, saved.get("sha")), (200, sha(b"Edited\n")))
+        self.assertEqual(policy.setiopolicy_np.call_args_list, [mock.call(3, 1, 2), mock.call(3, 1, 0)] * 3)
+        self.assertEqual(self.text(note["name"]), "Edited\n")
+
+    def test_unavailable_cloud_note_fails_once_with_offline_instructions(self):
+        note = notes.create(self.m, "Existing text\n", "cloud.md")
+        policy = mock.Mock()
+        policy.getiopolicy_np.return_value = 0
+        policy.setiopolicy_np.return_value = 0
+        error = OSError(errno.EDEADLK, "Resource deadlock avoided")
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(common, "_dataless_iopolicy", return_value=policy, create=True), \
+                mock.patch.object(common, "safe_read", side_effect=error) as read:
+            with self.assertRaisesRegex(projectfs.FsError, "available offline in Finder"):
+                self.m.ext_fs(note["key"], "read", {"path": note["name"]})
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(policy.setiopolicy_np.call_args_list, [mock.call(3, 1, 2), mock.call(3, 1, 0)])
+        self.assertEqual(self.text(note["name"]), "Existing text\n")
+
+    def test_append_hydrates_before_writing_and_keeps_existing_content(self):
+        note = notes.create(self.m, "Existing text\n", "cloud.md")
+        real_open = os.open
+        policy = mock.Mock()
+        policy.getiopolicy_np.return_value = 0
+        policy.setiopolicy_np.return_value = 0
+
+        def open_file(path, flags, *args, **kwargs):
+            if path == note["name"] and flags & os.O_APPEND and policy.setiopolicy_np.call_count == 0:
+                raise OSError(errno.EDEADLK, "Resource deadlock avoided")
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(common, "_dataless_iopolicy", return_value=policy), \
+                mock.patch.object(os, "open", side_effect=open_file):
+            result = notes.append(self.m, "New entry", note["name"], now=DAY1)
+        expected = "Existing text\n\n## 2026-11-12\n\n- 14:32 New entry\n"
+        self.assertEqual(self.text(note["name"]), expected)
+        self.assertEqual(result["sha"], sha(expected.encode()))
+
     def test_routes_full_gui_token_module_switch_and_local_only(self):
         old = piperd.MANAGER
         piperd.MANAGER = self.m

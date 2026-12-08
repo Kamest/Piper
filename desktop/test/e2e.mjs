@@ -432,6 +432,13 @@ test('a real piperd (tests/piper-e2e/serve.py): attach through the real CLI, rea
   t.after(async()=>{serve.kill('SIGTERM');await new Promise(r=>serve.once('exit',r));await rm(work,{recursive:true,force:true,maxRetries:20,retryDelay:250});});
   await new Promise((resolve,reject)=>{let out='';serve.stdout.on('data',d=>{out+=d;if(out.includes('SERVE '))resolve();});serve.once('exit',c=>reject(Error('serve.py exited '+c)));});
   const served=JSON.parse(await readFile(path.join(work,'serve.json'),'utf8'));
+  const noteName='native-notes-fixture.md';
+  for(const [route,body] of [['features',{modules:{notes:true}}],['notes/file',{name:noteName,text:'# Electron note\n'}]]){
+    const response=await fetch(`http://127.0.0.1:${port}/api/${route}`,{method:'POST',
+      headers:{Authorization:'Bearer '+served.gui_token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.ok(response.ok,`Could not prepare Notes fixture over ${route}: HTTP ${response.status}`);
+    await response.json();
+  }
   const app_=path.join(work,'desktop-app');
   const env={...process.env,HOME:path.join(work,'fakehome'),PIPER_HOME:path.join(work,'ph'),PIPER_PORT:String(port),PIPER_NO_EXTENSIONS:'1',
     PIPER_DESKTOP_HOME:app_,PIPER_DESKTOP_CLI:path.join(repo,'scripts/piper.sh'),PIPER_DESKTOP_INSTALL_SH:path.join(work,'no-installer.sh'),PIPER_DESKTOP_NO_CHROMIUM_SANDBOX:'1',MAC_CHROMIUM_TMPDIR:os.tmpdir()};
@@ -450,6 +457,16 @@ test('a real piperd (tests/piper-e2e/serve.py): attach through the real CLI, rea
   const target=tiles.find(x=>!x.current);assert.ok(target,'no unselected session tile: '+JSON.stringify(tiles));
   await app.evaluate(({app},id)=>app.piperTest.openSession(id),target.sid);
   await main.waitForSelector(`button.qm[data-sid="${target.sid}"][aria-current="true"]`,{timeout:10000});
+  await main.locator('#actbar [aria-label="Notes"], #actbar [title^="your own notes"]').click({timeout:10000});
+  const note=main.locator(`.notes .nt-row[title="${noteName}"]`);
+  const editor=main.locator('.notes .files .cm-content').filter({hasText:'# Electron note'});
+  await note.click({timeout:10000});
+  await editor.waitFor({state:'visible',timeout:10000});
+  await main.locator('.notes .file-md-mode').getByRole('button',{name:'Preview',exact:true}).click({timeout:10000});
+  await main.locator('.notes .files .mdv h1').filter({hasText:'Electron note'}).waitFor({state:'visible',timeout:10000});
+  await note.click({timeout:10000});
+  await editor.waitFor({state:'visible',timeout:10000});
+  await shot(main,'Notes-open-in-edit');
   assert.ok(!JSON.stringify(await readFile(path.join(app_,'setup.log'),'utf8').catch(()=>'')).includes(served.gui_token),'token in the app log');
   await app.close();
   assert.equal((await fetch(`http://127.0.0.1:${port}/api/state`)).status,401,'piperd still answers after the app quit');

@@ -618,6 +618,40 @@ class UnsafePath(OSError):
     pass
 
 
+def _dataless_iopolicy():
+    import ctypes
+    return ctypes.CDLL(None)
+
+
+def with_dataless_retry(operation, *args, **kwargs):
+    """Retry an open or read with macOS File Provider downloads enabled for this thread only."""
+    try:
+        return operation(*args, **kwargs)
+    except OSError as e:
+        if sys.platform != "darwin" or e.errno != errno.EDEADLK:
+            raise
+
+    # Apple TN3150: dataless files can return EDEADLK when materialization is off.
+    # sys/resource.h: IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, *_ON.
+    kind, scope, enabled = 3, 1, 2
+    try:
+        libc = _dataless_iopolicy()
+        previous = libc.getiopolicy_np(kind, scope)
+        changed = previous >= 0 and previous != enabled and libc.setiopolicy_np(kind, scope, enabled) == 0
+    except (AttributeError, OSError):
+        changed = False
+    if changed:
+        try:
+            return operation(*args, **kwargs)
+        except OSError as e:
+            if e.errno != errno.EDEADLK:
+                raise
+        finally:
+            libc.setiopolicy_np(kind, scope, previous)
+    raise OSError(errno.EDEADLK, "macOS could not read the file. If it is stored in the cloud, make it available "
+                                "offline in Finder on the Mac running Piper and try again.")
+
+
 def _parts(rel: str) -> list[str]:
     parts = [p for p in rel.split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts):

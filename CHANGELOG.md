@@ -6,6 +6,13 @@ running sessions survive it.
 
 ## Unreleased
 
+- Opening a Markdown note from Notes starts in Edit, including when reopening a note previously shown in
+  Preview. Covered by the desktop and phone browser tests.
+- On macOS, opening, downloading or editing an external file (including a note) retries after `EDEADLK`
+  with File Provider downloads enabled on the request thread. Quick append also recovers before writing.
+  If macOS still cannot read the file, Piper explains how to make a cloud file available offline.
+  Covered by Notes API regressions and a headless editor check using the native macOS I/O policy.
+
 ## 0.1.61 (2026-12-07)
 
 - Approval cards show the redacted query and scope before unmasking a database result, whether a

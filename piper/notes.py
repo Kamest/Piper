@@ -398,13 +398,15 @@ def read(m, name) -> dict:
         st = common.safe_stat(real, name)
         if st.st_size > READ_MAX:
             raise projectfs.TooLarge("%s is larger than 2 MiB - not opened" % name)
-        raw = common.safe_read(real, name, READ_MAX + 1)
+        raw = common.with_dataless_retry(common.safe_read, real, name, READ_MAX + 1)
     except PermissionError as e:
         raise _denied(real, e) from None
     except FileNotFoundError:
         raise projectfs.FsError("%s does not exist" % name) from None
-    except OSError:
+    except common.UnsafePath:
         raise projectfs.FsError("%s is not a regular file (a link or a folder)" % name) from None
+    except OSError as e:
+        raise projectfs.FsError("%s cannot be read: %s" % (name, e)) from None
     if len(raw) > READ_MAX:
         raise projectfs.TooLarge("%s is larger than 2 MiB - not opened" % name)
     return {"name": name, "text": projectfs.editable_text(raw, name), "sha": hashlib.sha256(raw).hexdigest(),
@@ -451,7 +453,8 @@ def append(m, text, name: str | None = None, now: datetime | None = None) -> dic
         try:
             dfd = common._open_dir(real, [])
             try:
-                fd = os.open(name, os.O_RDWR | os.O_APPEND | os.O_CREAT | _NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=dfd)
+                flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | _NOFOLLOW | os.O_NONBLOCK
+                fd = common.with_dataless_retry(os.open, name, flags, 0o644, dir_fd=dfd)
             finally:
                 os.close(dfd)
         except PermissionError as e:
@@ -467,7 +470,8 @@ def append(m, text, name: str | None = None, now: datetime | None = None) -> dic
             size = st.st_size
             if size > FILE_MAX:
                 raise Refused("%s is larger than 2 MiB - choose a new main note in Settings" % name)
-            tail = os.pread(fd, min(size, TAIL), size - min(size, TAIL)) if size else b""
+            tail_size = min(size, TAIL)
+            tail = common.with_dataless_retry(os.pread, fd, tail_size, size - tail_size) if size else b""
             eol = "\r\n" if b"\r\n" in tail else "\n"
             day = now.strftime("%Y-%m-%d")
             heads = HEADING_RX.findall(tail)

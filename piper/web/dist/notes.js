@@ -201,7 +201,7 @@ export function createNotes(deps) {
             chip: 'AGENTS ONLY BY CARD',
             chipTitle: 'A session reads or writes these files only after you allow it on a card, for that session only.',
             footer: captureBar,
-            mode: (id) => status && id.endsWith('//' + status.main) ? 'code' : undefined,
+            editMarkdownOnOpen: true,
             empty: () => h('div', { class: 'nt-empty mut' }, 'Pick a note on the left, or write a line below.'),
         },
     });
