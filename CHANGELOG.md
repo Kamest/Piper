@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.62 (2026-12-08)
+
 - Opening a Markdown note from Notes starts in Edit, including when reopening a note previously shown in
   Preview. Covered by the desktop and phone browser tests.
 - On macOS, opening, downloading or editing an external file (including a note) retries after `EDEADLK`
