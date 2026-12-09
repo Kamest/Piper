@@ -6,11 +6,16 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.63 (2026-12-09)
+
 - `/api/state` no longer carries each session's mount bookkeeping (`coverage`, `excludes`, `mount_roots`),
   which no client reads. With about 400 ended sessions this cut every poll from 4.5 MB to 1.2 MB and its
   serialisation from 33 ms to 9 ms. Covered by a `manager.list()` regression.
 - The desktop window title and tray count running sessions only, not every ended session still listed.
-  Covered by the desktop tray model test.
+  "Open Session in New Window" offers running sessions only; it used to list the 30 oldest, long ended ones.
+  Covered by the desktop tray model tests and the real-piperd desktop E2E.
+- The desktop app polls `/api/state` with its ETag and reuses the last state on `304`, instead of reading
+  the whole state every 5 seconds. Covered by a desktop service test.
 
 ## 0.1.62 (2026-12-08)
 
