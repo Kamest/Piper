@@ -451,7 +451,7 @@ test('a real piperd (tests/piper-e2e/serve.py): attach through the real CLI, rea
   await main.waitForFunction(()=>document.querySelectorAll('[data-sid], .session, [data-session]').length>0 || /Overview/.test(document.body.innerText),null,{timeout:30000});
   await shot(main,'D6-real');
   const state=await (await fetch(`http://127.0.0.1:${port}/api/state`,{headers:{Authorization:'Bearer '+served.gui_token}})).json();
-  await app.evaluate(async({app},n)=>{for(let i=0;i<150;i++){if(app.piperTest.tray().sessions===n)return;await new Promise(r=>setTimeout(r,100));}throw Error('tray did not count '+n+' sessions: '+JSON.stringify(app.piperTest.tray()));},state.sessions.length);
+  await app.evaluate(async({app},n)=>{for(let i=0;i<150;i++){if(app.piperTest.tray().sessions===n)return;await new Promise(r=>setTimeout(r,100));}throw Error('tray did not count '+n+' sessions: '+JSON.stringify(app.piperTest.tray()));},state.sessions.filter(s=>s.alive).length);   // running ones only
   // a notification click's route into the real GUI: #session= selects that session (its rail tile is current)
   const tiles=await main.$$eval('button.qm[data-sid]',els=>els.map(e=>({sid:e.dataset.sid,current:e.getAttribute('aria-current')==='true'})));
   const target=tiles.find(x=>!x.current);assert.ok(target,'no unselected session tile: '+JSON.stringify(tiles));
