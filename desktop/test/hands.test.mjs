@@ -57,6 +57,9 @@ test('the tray model lists its rows with their card and the sessions a new windo
   // an old piperd: a session row opens that session
   assert.equal(trayModel({ sessions: [{ id: 's9', state: 'attention' }] }).entries[0].session, 's9');
   assert.deepEqual(trayModel(null, false).list, []);
+  // an ended session is no window to open (it was the 30 oldest, all long ended, with ~400 listed)
+  assert.deepEqual(trayModel({ sessions: [{ id: 'e1', state: 'exited', alive: false }, { id: 'r1', title: 'Run', state: 'working', alive: true }] }).list,
+    [{ id: 'r1', title: 'Run', state: 'working' }]);
 });
 
 function api(answers = {}) {

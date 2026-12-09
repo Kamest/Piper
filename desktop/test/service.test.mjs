@@ -127,6 +127,17 @@ test('a surviving service without CLI attaches read-only using its existing toke
 test('ensure timeout does not stop any service or session',async()=>{
   const {s,calls}=fake({fail:true});await assert.rejects(s.start(),/30 s/);assert.deepEqual(calls.map(c=>c[1]),['extensions','ensure']);
 });
+// every poll reread the whole state (4.5 MB with ~400 sessions); piperd answers an unchanged one with 304
+test('state polling sends the last ETag and reuses the state on 304',async()=>{
+  const seen=[];let changed=false;const body={sessions:[{id:'a'}]};
+  const s=service({port:18995,platform:'linux',locate:async()=>null,run:async()=>({stdout:''}),readFile:async()=>token,tokenFile:'/t',delay:async()=>{},
+    fetch:async(full,opts)=>{seen.push(opts.headers['If-None-Match']||'');
+      if(!changed&&opts.headers['If-None-Match']==='"e1"')return {ok:false,status:304,headers:{get:()=>'"e1"'},json:async()=>{throw SyntaxError('no body');}};
+      return {ok:true,status:200,headers:{get:k=>k==='ETag'?(changed?'"e2"':'"e1"'):null},json:async()=>changed?{sessions:[]}:body};}});
+  assert.deepEqual(await s.state(),body);assert.deepEqual(await s.state(),body);
+  changed=true;assert.deepEqual(await s.state(),{sessions:[]});
+  assert.deepEqual(seen.slice(-3),['','"e1"','"e1"']);
+});
 test('state polling authenticates and never puts token in a query string',async()=>{
   const {s}=fake({online:true});assert.deepEqual(await s.state(),{sessions:[],queue:{actions:[]}});
 });

@@ -46,7 +46,7 @@ function extensionState(e) {
 
 function service({ port, run, fetch, platform, distro, serviceEnv = {}, locate, tokenFile, declinedFile, readFile, delay = ms => new Promise(r => setTimeout(r, ms)), now = () => performance.now() }) {
   const origin = `http://127.0.0.1:${port}`;
-  let cli, credentials;
+  let cli, credentials, lastState = null;   // lastState: {etag, body} of the last /api/state
   const command = async (args, opts) => {
     cli ||= await locate();
     if (!cli) throw new Error('Piper command was not found');
@@ -283,10 +283,15 @@ function service({ port, run, fetch, platform, distro, serviceEnv = {}, locate, 
       if (!credentials) {
         try { await url(); } catch (error) { throw Object.assign(error, { reason: 'no window URL' }); }
       }
-      const r = await fetch(origin + '/api/state', { headers: { Authorization: 'Bearer ' + credentials.token }, signal: AbortSignal.timeout(4000), redirect: 'error' });
+      // with its ETag: an unchanged state is a 304 without a body (piperd hashes every answer), not a full reread
+      const headers = { Authorization: 'Bearer ' + credentials.token, ...(lastState ? { 'If-None-Match': lastState.etag } : {}) };
+      const r = await fetch(origin + '/api/state', { headers, signal: AbortSignal.timeout(4000), redirect: 'error' });
+      if (r.status === 304 && lastState) return lastState.body;
       if (!r.ok) throw Object.assign(new Error('Piper is not responding'), { reason: 'HTTP ' + Number(r.status) });
       const body = await r.json();
       if (!Array.isArray(body?.sessions)) throw Object.assign(new Error('Invalid Piper state'), { reason: 'invalid state' });
+      const etag = r.headers?.get?.('ETag');
+      lastState = etag ? { etag, body } : null;
       return body;
     }
   };

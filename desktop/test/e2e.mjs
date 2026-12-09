@@ -866,7 +866,9 @@ test('a real piperd: independent windows, tray approvals and linked-worktree nat
   await main.waitForURL(u=>u.toString().startsWith(`http://127.0.0.1:${port}/`),{timeout:30000});
   await main.waitForSelector('button.qm[data-sid]',{timeout:30000});
   const tiles=await main.$$eval('button.qm[data-sid]',els=>els.map(e=>({sid:e.dataset.sid,current:e.getAttribute('aria-current')==='true'})));
-  const mine=tiles.find(x=>x.current)?.sid, other=tiles.find(x=>!x.current)?.sid;assert.ok(mine&&other,JSON.stringify(tiles));
+  // "Open Session in New Window" offers running sessions only: the other one is a running one
+  const alive=new Set((await (await fetch(`http://127.0.0.1:${port}/api/state`,{headers:{Authorization:'Bearer '+served.gui_token}})).json()).sessions.filter(s=>s.alive).map(s=>s.id));
+  const mine=tiles.find(x=>x.current)?.sid, other=tiles.find(x=>!x.current&&alive.has(x.sid))?.sid;assert.ok(mine&&other,JSON.stringify(tiles));
   // Actual workspace labels must click through native titlebar hit testing, not drag.
   // Only the outdated flag is a fixture; the renderer, IPC ownership and window are real.
   await main.route('**/api/state',async route=>{
