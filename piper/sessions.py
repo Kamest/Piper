@@ -651,7 +651,10 @@ class Session:
     LISTED = tuple(f for f in FIELDS if f not in ("turns", "turn_failures", "reverts", "revert_note", "settings", "texts", "handoff", "handoff_notify", "idle",
                                                   "notif_ts", "stop_ts", "activity_ts", "layout", "hole_home", "hole_legacy", "native_title", "auto_title",
                                                   "submit_at", "clear_at", "pending_input",
-                                                  "agent_wt", "delegated_from"))   # /api/state (turns: GET .../turns)
+                                                  "agent_wt", "delegated_from",
+                                                  # mount bookkeeping (attestation, L5 watch): no client reads it, and
+                                                  # it was ~3/4 of /api/state over a few hundred ended sessions
+                                                  "coverage", "excludes", "mount_roots"))   # /api/state (turns: GET .../turns)
 
     def __init__(self, **kw):
         self.id = kw.get("id") or secrets.token_hex(4)

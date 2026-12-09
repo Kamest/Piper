@@ -339,6 +339,15 @@ class BoardGitPerformanceTest(unittest.TestCase):
         self.assertEqual(rows[self.rows[0].id]['branch'], 'renamed')
         self.assertTrue(all(not r['approval_grants'] for r in rows.values()))
 
+    def test_state_list_leaves_out_mount_bookkeeping(self):
+        """Regression: coverage/excludes/mount_roots made /api/state several MB per poll with ~400 ended sessions."""
+        for s in self.rows:
+            s.coverage = [{'path': '/x/%d' % i, 'covered': True} for i in range(50)]
+            s.excludes, s.mount_roots = ['secret.txt'], ['/x']
+        for r in self.manager.list():
+            self.assertFalse({'coverage', 'excludes', 'mount_roots'} & r.keys(), r['id'])
+        self.assertEqual(self.rows[0].excludes, ['secret.txt'])   # kept on the session itself
+
     def test_hidden_rule_resolves_each_session_path_once_and_keeps_every_pinned_exclude(self):
         import os
         for i, s in enumerate(self.rows):

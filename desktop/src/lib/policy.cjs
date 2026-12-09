@@ -78,7 +78,10 @@ function trayModel(state, online = true) {
   const label = a => String(a.title || a.text || a.label || a.kind || 'Waiting for you').slice(0, 140);
   // entries: the tray's rows - a card it can answer (cardChoices) or the session a row opens;
   // list: the sessions "Open Session in New Window" offers
-  return { online, sessions: sessions.length, count: needs.length, waiting, inbox,
+  // the title's "N sessions": running ones only - /api/state also lists every ended session until it is removed
+  // (`alive`, sessions.ACTIVE); an older piperd without it: everything that has not exited
+  const live = sessions.filter(s => s && (typeof s.alive === 'boolean' ? s.alive : s.state !== 'exited')).length;
+  return { online, sessions: live, count: needs.length, waiting, inbox,
     items: needs.slice(0, 8).map(label),
     entries: needs.slice(0, 8).map(a => ({ label: label(a), card: cardChoices(a), session: subjectSession(a) || String(a.session || (a.state ? a.id : '') || '') })),
     list: sessions.filter(s => s && s.id && !s.hidden).slice(0, 30)

@@ -6,6 +6,12 @@ running sessions survive it.
 
 ## Unreleased
 
+- `/api/state` no longer carries each session's mount bookkeeping (`coverage`, `excludes`, `mount_roots`),
+  which no client reads. With about 400 ended sessions this cut every poll from 4.5 MB to 1.2 MB and its
+  serialisation from 33 ms to 9 ms. Covered by a `manager.list()` regression.
+- The desktop window title and tray count running sessions only, not every ended session still listed.
+  Covered by the desktop tray model test.
+
 ## 0.1.62 (2026-12-08)
 
 - Opening a Markdown note from Notes starts in Edit, including when reopening a note previously shown in

@@ -57,6 +57,12 @@ test('tray badge counts blocking actions; waiting sessions and the inbox are sep
   const old = trayModel({sessions:[{state:'waiting'},{state:'waiting'},{state:'trust'},{state:'blocked'},{state:'attention'},{state:'ready'}],pending:[{title:'Build',kind:'git_push'}]});
   assert.deepEqual([old.count, old.waiting, old.inbox], [4, 2, 0]);
 });
+// "403 sessions" in the window title: 397 of them had ended long ago
+test('tray counts running sessions only; an older piperd without alive counts all but exited', () => {
+  const ended = Array(5).fill({state:'exited', alive:false});
+  assert.equal(trayModel({sessions:[...ended, {state:'working', alive:true}, {state:'waiting', alive:true}]}).sessions, 2);
+  assert.equal(trayModel({sessions:[{state:'exited'}, {state:'exited'}, {state:'waiting'}]}).sessions, 1);
+});
 test('only desktop releases update; unsigned macOS downloads, other systems install on quit', () => {
   const url = 'https://github.com/Kamest/Piper/releases/tag/desktop-v0.2.0';
   assert.equal(updateDecision('darwin',false,'desktop-v0.2.0',url),'download');
