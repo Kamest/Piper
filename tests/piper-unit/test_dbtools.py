@@ -3716,6 +3716,9 @@ class DbK8sTest(DbBase):
         self.assertEqual(dbtools.k8s_spec(ok, "test"), {"file": self.RELAY_FILE, "relay": {"host": "db.example.com", "port": 25060}})
         img = dict(ok, relay=dict(ok["relay"], image="registry.example.com/mirror/socat:1.8"))
         self.assertEqual(dbtools.k8s_spec(img, "test")["relay"]["image"], "registry.example.com/mirror/socat:1.8")
+        for mirror in ("registry.example.com:5000/socat:1", "registry.example.com:5000/tools/socat@sha256:" + "a" * 64):
+            self.assertEqual(dbtools.k8s_spec(dict(ok, relay=dict(ok["relay"], image=mirror)), "test")["relay"]["image"],
+                             mirror)   # a mirror with its registry's port
         for bad in ({"host": "localhost", "port": 3306}, {"host": "127.0.0.1", "port": 3306}, {"host": "-x.example", "port": 3306},
                     {"host": "db example", "port": 3306}, {"host": "db.example.com", "port": 0},
                     {"host": "db.example.com", "port": 3306, "image": "Bad Image;rm"}, "db.example.com"):
@@ -3770,7 +3773,16 @@ class DbK8sTest(DbBase):
         self.assertIn("refused the relay pod", str(e.exception))
         self.assertIn("may not create pods", str(e.exception))
         self.assertEqual(self.pub(name)["tunnel"]["state"], "closed")
-        self.assertEqual([x[0] for x in self.calls()], ["delete", "create"])   # no wait, no port-forward
+        self.assertEqual([x[0] for x in self.calls()[:2]], ["delete", "create"])   # no wait, no port-forward
+        self.assertNotIn("port-forward", [x[0] for x in self.calls()])
+        # the pod's name unknown (a refused or killed create): this machine's pod of the connection by its label
+        stored = next(x for x in common.read_json(dbtools.CONN_FILE, {})["connections"] if x["name"] == name)
+        sel = ["pods", "-l", "piper/db-relay=" + dbtools.relay_label(stored)]
+        for _ in range(50):   # the sweep before create, then the cleanup after it (not waited for)
+            if len([c for c in self.calls("delete") if c[1:4] == sel]) >= 2:
+                break
+            time.sleep(0.1)
+        self.assertEqual(len([c for c in self.calls("delete") if c[1:4] == sel]), 2)
 
     def test_relay_pod_not_ready_says_why_and_is_deleted(self):
         name = self.relay_conn(image="registry.example.com/mirror/socat:1.8")
@@ -3817,6 +3829,67 @@ class DbK8sTest(DbBase):
         self.q(s, "db_objects", connection=name)   # the open relay is reused without another card
         self.assertNotIn("db_relay", [k for k, *_ in self.asked])
         self.assertEqual([x[0] for x in self.calls()].count("create"), 1)
+
+    def test_a_restarted_piperd_deletes_the_relay_pod_it_left(self):
+        name = self.relay_conn()
+        self.m.db_gui_meta(self.key, name, "objects")
+        self.assertEqual(self.pub(name)["tunnel"]["state"], "open")
+        for w in list(self.m._db_workers.values()):
+            w.kill()
+        forwards = list(self.m._db_ssh.values())
+        self.m._db_init()   # what a new piperd does with the tunnels the previous one recorded
+        for p in forwards:   # this test process still holds them: reap them
+            p.kill()
+            p.wait(5)
+        self.assertEqual(self.pub(name)["tunnel"].get("state", "closed"), "closed")
+        self.assertIn(["delete", "pod/piper-db-relay-x7k2q", "--wait=false", "--ignore-not-found"],
+                      self.calls("delete", wait_for=["delete", "pod/piper-db-relay-x7k2q"]))
+
+    def test_a_close_while_the_relay_starts_opens_nothing_and_deletes_the_pod(self):
+        name = self.relay_conn()
+        c = next(x for x in self.m._db_defs(self.key, self.root) if x["name"] == name)
+        tk = self.m._db_tkey(c)
+        step = self.m._db_kube_step
+
+        def closing(c_, tk_, cmd, *a, **k):
+            if "wait" in cmd:   # the user closes (or saves a changed connection) while the pod starts
+                self.m._db_tunnel_close(tk_, "user")
+            return step(c_, tk_, cmd, *a, **k)
+        with mock.patch.object(self.m, "_db_kube_step", side_effect=closing):
+            with self.assertRaises(dbtools.DbError) as e:
+                self.m.db_gui_tunnel(self.key, name, "open")
+        self.assertIn("closed while its relay pod was starting", str(e.exception))
+        self.assertNotIn(tk, self.m._db_tunnels)
+        self.assertNotIn(tk, self.m._db_ssh)
+        self.assertNotIn("port-forward", [x[0] for x in self.calls()])
+        self.assertIn(["delete", "pod/piper-db-relay-x7k2q", "--wait=false", "--ignore-not-found"],
+                      self.calls("delete", wait_for=["delete", "pod/piper-db-relay-x7k2q"]))
+
+    def test_evidence_does_not_restart_a_relay_whose_forward_ended(self):
+        # the worker process lives on while the port-forward ended (pod deadline, eviction, sleep): evidence still
+        # must not start a new pod nor ask its card inside another card's budget
+        name = self.relay_conn()
+        s = self.session()
+        self.q(s, "db_objects", connection=name)
+        c = next(x for x in self.m._db_defs(self.key, self.root) if x["name"] == name)
+        p = self.m._db_ssh[self.m._db_tkey(c)]
+        p.kill()
+        p.wait(5)
+        self.assertTrue(any(w.alive() for k, w in self.m._db_workers.items() if k[0] == name))
+        self.asked.clear()
+        creates = [x[0] for x in self.calls()].count("create")
+        with self.assertRaises(dbtools.EvidenceClosed):
+            self.m._db_evidence_worker(c, "mcp", s, mock.Mock(left=lambda: 5.0))
+        self.assertEqual([x[0] for x in self.calls()].count("create"), creates)
+        self.assertNotIn("db_relay", [k for k, *_ in self.asked])
+
+    def test_a_declined_relay_is_not_remembered_as_an_anonymization_failure(self):
+        name = self.relay_conn()
+        c = next(x for x in self.m._db_defs(self.key, self.root) if x["name"] == name)
+        with mock.patch.object(self.m, "_db_worker", side_effect=dbtools.RelayDeclined("no")):
+            with self.assertRaises(dbtools.RelayDeclined):
+                self.m._db_anon_rules_of(c, "shop", [], self.session())
+        self.assertNotIn((name, "shop"), self.m._db_anon_cache)
 
     def test_evidence_never_starts_a_relay_pod(self):
         # A card's evidence runs inside a short budget while the human looks at the card: a relay card or pod

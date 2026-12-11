@@ -347,6 +347,14 @@ class EvidenceClosed(DbError):
     """An approval card's facts need an open connection: evidence never starts an SSH tunnel."""
 
 
+class RelayNeeded(DbError):
+    """Opening this tunnel would start a relay pod, which the caller did not allow (a session's call asks first)."""
+
+
+class RelayDeclined(DbError):
+    """The user did not allow a session's call to start a relay pod."""
+
+
 CLOSED_FACT = "Could not check: the connection is closed (open it in Database to see this before approving)"
 
 
@@ -552,7 +560,8 @@ def ssh_command(c: dict, port: int) -> list[str]:
 KUBE_WAIT_S = 120            # kubelogin may wait for the browser sign-in before kubectl listens (a dev stack's own tunnel waits 120 s too)
 KUBE_NAME_RX = re.compile(r"^([a-z0-9][a-z0-9-]{0,80})-([a-z0-9]{1,20})((?:\.[a-z0-9]{1,20})?\.ya?ml)$")   # <cluster_id>-<kind>[.<tag>].yaml
 RELAY_HOST_RX = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-RELAY_IMAGE_RX = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,200}(?::[A-Za-z0-9_.-]{1,128})?(?:@sha256:[a-f0-9]{64})?$")
+RELAY_IMAGE_RX = re.compile(r"^(?:[a-z0-9][a-z0-9.-]{0,253}(?::[0-9]{1,5})?/)?[a-z0-9][a-z0-9._/-]{0,200}"
+                            r"(?::[A-Za-z0-9_.-]{1,128})?(?:@sha256:[a-f0-9]{64})?$")   # a mirror may name host:port/
 # the relay's default image, pinned to the digest checked to run socat as uid 65534 on a read-only root without
 # capabilities (per connection: a mirror for clusters without Docker Hub)
 RELAY_IMAGE = "alpine/socat:latest@sha256:0e7fa20211dba39c1759e602901c4b0121a17ab626cdce7f2c001ad73a5f6771"
@@ -820,18 +829,23 @@ def k8s_command(c: dict, port: int, pod: str = "") -> tuple[list[str], dict]:
 
 
 def relay_delete(t: dict) -> None:
-    """Delete a tunnel record's relay pod without waiting (a closing tunnel never blocks on the cluster)."""
-    pod, f = t.get("relay_pod"), t.get("kubeconfig")
-    if not pod or not f:
+    """Delete a tunnel record's relay pod without waiting (a closing tunnel never blocks on the cluster): by its
+    name, or - its name not known yet (closed or failed while kubectl create ran) - by this machine's label of
+    that connection."""
+    pod, sel, f = t.get("relay_pod"), t.get("relay_selector"), t.get("kubeconfig")
+    if not (pod or sel) or not f:
         return
     try:
         base, env = kubectl_base({"k8s": {"file": f}})
-        p = subprocess.Popen(base + ["delete", pod, "--wait=false", "--ignore-not-found"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+        p = subprocess.Popen(base + ["delete"] + ([pod] if pod else ["pods", "-l", sel]) + ["--wait=false", "--ignore-not-found"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, env=env)
         threading.Thread(target=p.wait, name="piper-db-relay-delete", daemon=True).start()   # reaped, no zombie
-    except (DbError, OSError):   # kubectl gone: the pod's activeDeadlineSeconds stops it
-        pass
-    audit({"event": "db-relay-delete", "connection": t.get("connection"), "pod": pod})
+    except (DbError, OSError) as e:   # kubectl gone: the pod's activeDeadlineSeconds stops it
+        audit({"event": "db-relay-delete-failed", "connection": t.get("connection"), "pod": pod or sel,
+               "error": type(e).__name__})
+        return
+    audit({"event": "db-relay-delete", "connection": t.get("connection"), "pod": pod or sel})
 
 
 def _kube_signin_url(log: str) -> str:
@@ -1114,6 +1128,7 @@ class DbTools:
         for tk, t in list(self._db_tunnels.items()):   # a previous piperd's ssh: stop it, the next use opens a new one
             if t.get("kind") in ("ssh", "k8s"):
                 _ssh_kill(t)
+                relay_delete(t)   # its relay pod too (only a record that has one: a kubectl call per open relay)
                 self._db_tunnels.pop(tk, None)
         self._db_install = {"state": "", "error": "", "log": ""}
         self._db_req = threading.local()     # .t0: when piperd read the session's request (budget, 2b)
@@ -1451,7 +1466,7 @@ class DbTools:
         raise DbError("unknown connection %r - db_connections lists them" % name)
 
     # ------------------------------------------------------------ connecting
-    def _db_endpoint(self, c: dict, origin: str, session=None) -> dict:
+    def _db_endpoint(self, c: dict, origin: str, session=None, evidence: bool = False) -> dict:
         """The worker spec of a connection: dev from disk, test/prod through Piper's tunnel."""
         spec = {"engine": c.get("engine", "mysql"), "user": c.get("user") or "", "database": c.get("database") or ""}
         if c["reach"] == "stack":
@@ -1470,10 +1485,18 @@ class DbTools:
             spec.update(host=str(c["host"]), port=int(c.get("port") or 3306))
             return spec
         if c["reach"] in ("ssh", "k8s"):
-            if origin == "mcp" and session is not None and (c.get("k8s") or {}).get("relay") and \
-                    self._db_tunnel_state(c).get("state") != "open":
+            # a session's call reuses an open relay; starting one asks first (the opener decides, so a relay that
+            # closes meanwhile is never started without the card); a card's evidence never starts one
+            relay = "start" if origin != "mcp" else "never" if evidence else "reuse"
+            try:
+                port = self._db_ssh_open(c, session, relay=relay)
+            except RelayNeeded:
+                if session is None:
+                    raise DbError("connection %s needs its relay pod: open the tunnel in the Piper GUI (Database)"
+                                  % c["name"]) from None
                 self._db_relay_card(session, c)
-            spec.update(host="127.0.0.1", port=self._db_ssh_open(c, session))
+                port = self._db_ssh_open(c, session, relay="start")
+            spec.update(host="127.0.0.1", port=port)
             return spec
         if c["reach"] != "tunnel":
             raise DbError("connection %s has neither a tunnel target nor a host" % c["name"])
@@ -1491,8 +1514,8 @@ class DbTools:
                 r.get("image") or RELAY_IMAGE, RELAY_DEADLINE_S // 3600)])
         if not self._db_ask(s, "db_relay", summary, {"connection": c["name"], "cls": c["cls"], "project": c.get("project"),
                                                       "k8s": k8s_label(c), "_force_approval": True}):
-            raise DbError("the user did not allow starting the relay pod for %s - nothing was created on the cluster"
-                          % c["name"])
+            raise RelayDeclined("the user did not allow starting the relay pod for %s - nothing was created on the "
+                                "cluster" % c["name"])
 
     def _db_tls_spec(self, c: dict) -> dict:
         """The worker's TLS: mode, the CA as a file (mode 600 in DB_DIR: libpq reads a path), the name to verify."""
@@ -1540,7 +1563,7 @@ class DbTools:
         """slot "gui-tx": the GUI console's own worker - its held transaction never meets a session's write."""
         if origin == "mcp":
             self._db_agent_access(c["name"])
-        spec = self._db_endpoint(c, origin, session)
+        spec = self._db_endpoint(c, origin, session, evidence=slot == "evidence")
         if origin == "gui":
             self._db_gui_check_cancelled()
         if budget:
@@ -1724,25 +1747,35 @@ class DbTools:
             pass
         return proc.returncode, out, err
 
-    def _db_relay_start(self, c: dict, tk: str, log: str) -> tuple[str, bool]:
-        """Start the connection's relay pod and wait until it is Ready: (pod/<name>, a sign-in was announced).
-        Any failure deletes the pod again; a pod this machine left for this connection earlier is deleted first."""
+    def _db_relay_start(self, c: dict, tk: str, log: str) -> tuple[str, bool, str]:
+        """Start the connection's relay pod and wait until it is Ready: (pod/<name>, a sign-in was announced, the
+        start's id in its tunnel record). Any failure, and a close of the tunnel meanwhile, deletes the pod again; a
+        pod this machine left for this connection earlier is deleted first."""
         base, env = kubectl_base(c)
         label = k8s_label(c)
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.close(fd)
         now = time.time()
+        token = secrets.token_hex(16)
+        selector = "%s=%s" % (RELAY_LABEL, relay_label(c))
         with self._db_lock:
             self._db_tunnels[tk] = {"kind": "k8s", "pid": None, "port": 0, "connection": c["name"], "target": label,
                                     "state": "connecting", "url": "", "sessions": [], "used": now, "opened": now,
-                                    "starting": True, "kubeconfig": c["k8s"]["file"], "relay_pod": ""}
+                                    "starting": True, "start_id": token, "kubeconfig": c["k8s"]["file"],
+                                    "relay_pod": "", "relay_selector": selector}
             self._db_tunnels_save()
+
+        def still_ours() -> None:
+            with self._db_lock:
+                if (self._db_tunnels.get(tk) or {}).get("start_id") != token:
+                    raise DbError("the tunnel of %s was closed while its relay pod was starting" % c["name"])
         self.bump()
         state = {"signed": False}
         pod = ""
         try:
-            self._db_kube_step(c, tk, base + ["delete", "pods", "-l", "%s=%s" % (RELAY_LABEL, relay_label(c)),
-                                              "--wait=false", "--ignore-not-found"], env, log, state)
+            self._db_kube_step(c, tk, base + ["delete", "pods", "-l", selector, "--wait=false", "--ignore-not-found"],
+                               env, log, state)
+            still_ours()
             rc, out, err = self._db_kube_step(c, tk, base + ["create", "-f", "-", "-o", "name"], env, log, state,
                                               stdin=relay_manifest(c))
             pod = next((x.strip() for x in out.splitlines() if re.fullmatch(r"pod/[a-z0-9][a-z0-9.-]{0,252}", x.strip())), "")
@@ -1754,7 +1787,7 @@ class DbTools:
                 raise DbError("the cluster refused the relay pod for %s: %s%s" % (
                     label, common.scrub(err)[-400:] or "kubectl create failed", hint))
             with self._db_lock:
-                if tk in self._db_tunnels:
+                if (self._db_tunnels.get(tk) or {}).get("start_id") == token:
                     self._db_tunnels[tk]["relay_pod"] = pod
                     self._db_tunnels_save()
             audit({"event": "db-relay-create", "connection": c["name"], "k8s": label, "pod": pod})
@@ -1772,14 +1805,17 @@ class DbTools:
                     label, RELAY_READY_S, why or common.scrub(err)[-300:] or "not Ready",
                     " - the image could not be pulled: set a mirror in the connection's relay image"
                     if re.search(r"ImagePull|ErrImage", why) else ""))
-            return pod, state["signed"]
+            still_ours()
+            return pod, state["signed"], token
         except BaseException:
             with self._db_lock:
                 t = self._db_tunnels.get(tk)
-                if t is not None and t.get("starting"):
+                if t is not None and t.get("start_id") == token:
                     self._db_tunnels.pop(tk, None)
                     self._db_tunnels_save()
-            relay_delete({"relay_pod": pod, "kubeconfig": c["k8s"]["file"], "connection": c["name"]})
+            # a killed `kubectl create` may have created the pod without telling its name: then by the label
+            relay_delete({"relay_pod": pod, "relay_selector": selector, "kubeconfig": c["k8s"]["file"],
+                          "connection": c["name"]})
             audit({"event": "db-tunnel-failed", "connection": c["name"], "k8s": label})
             self.bump()
             raise
@@ -1843,7 +1879,7 @@ class DbTools:
                "session": getattr(session, "id", None)})
         return self._db_tunnel_wait(tk, c, td, j.get("id"), port, session)
 
-    def _db_ssh_open(self, c: dict, session=None) -> int:
+    def _db_ssh_open(self, c: dict, session=None, relay: str = "start") -> int:
         """The local port of Piper's ssh tunnel (IDEA's SSH/SSL tab): `ssh -N -L 127.0.0.1:<port>:<db>` on the
         host with the user's ssh config, keys and agent. Piper picks the port and owns the process - never a
         listener Piper did not start (2c); the server behind it is pinned at first use like a stack tunnel."""
@@ -1851,9 +1887,9 @@ class DbTools:
         with self._db_lock:
             gate = self._db_ssh_gates.setdefault(tk, threading.Lock())
         with gate:   # one opener per connection: a session's call and the GUI never start two ssh
-            return self._db_ssh_open_locked(c, tk, session)
+            return self._db_ssh_open_locked(c, tk, session, relay)
 
-    def _db_ssh_open_locked(self, c: dict, tk: str, session) -> int:
+    def _db_ssh_open_locked(self, c: dict, tk: str, session, relay_policy: str = "start") -> int:
         with self._db_lock:
             t = self._db_tunnels.get(tk)
             p = self._db_ssh.get(tk)
@@ -1861,6 +1897,10 @@ class DbTools:
                 and not port_free(t["port"]):
             self._db_tunnel_touch(tk, session)
             return t["port"]
+        if c.get("k8s") and c["k8s"].get("relay") and relay_policy != "start":   # it would create a pod
+            if relay_policy == "never":
+                raise EvidenceClosed("no open relay tunnel for evidence; evidence never starts a relay pod")
+            raise RelayNeeded("the relay tunnel of %s is not open" % c["name"])
         if t:
             self._db_tunnel_close(tk, "restarted")
         start = TUNNEL_PORT_BASE + zlib.crc32(tk.encode()) % TUNNEL_PORT_SPAN
@@ -1873,8 +1913,9 @@ class DbTools:
         os.makedirs(DB_DIR, mode=0o700, exist_ok=True)
         relay = {}
         signed = False
+        token = None
         if kube and c["k8s"].get("relay"):   # a database outside the cluster: Piper's relay pod first
-            pod, signed = self._db_relay_start(c, tk, log)
+            pod, signed, token = self._db_relay_start(c, tk, log)
             relay = {"relay_pod": pod, "kubeconfig": c["k8s"]["file"]}
         cmd, env = k8s_command(c, port, relay.get("relay_pod", "")) if kube else (ssh_command(c, port), None)
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if relay else os.O_TRUNC), 0o600)
@@ -1889,11 +1930,19 @@ class DbTools:
         finally:
             os.close(fd)
         with self._db_lock:
-            self._db_ssh[tk] = proc
-            self._db_tunnels[tk] = dict({"kind": kind, "pid": proc.pid, "port": port, "connection": c["name"],
-                                         "target": label, "state": "connecting", "url": "", "sessions": [],
-                                         "used": time.time(), "opened": time.time()}, **relay)
-            self._db_tunnels_save()
+            # closed (Close, a changed or deleted connection) while its relay pod started: nothing is opened
+            gone = token is not None and (self._db_tunnels.get(tk) or {}).get("start_id") != token
+            if not gone:
+                self._db_ssh[tk] = proc
+                self._db_tunnels[tk] = dict({"kind": kind, "pid": proc.pid, "port": port, "connection": c["name"],
+                                             "target": label, "state": "connecting", "url": "", "sessions": [],
+                                             "used": time.time(), "opened": time.time()}, **relay)
+                self._db_tunnels_save()
+        if gone:
+            proc.kill()
+            proc.wait(5)
+            relay_delete(dict(relay, connection=c["name"]))
+            raise DbError("the tunnel of %s was closed while its relay pod was starting - nothing stays open" % c["name"])
         audit({"event": "db-tunnel-open", "connection": c["name"], kind: label, "port": port,
                "session": getattr(session, "id", None)})
         self.bump()
@@ -2170,7 +2219,7 @@ class DbTools:
         """Bind new profile grants to the classified connection, not a reusable display name."""
         resource = c["name"]
         if self.policy.get("security_scoped"):
-            resource = json.dumps([c.get(k) for k in ("project", "name", "cls", "engine", "host", "port", "database", "user", "ssh", "tls")],
+            resource = json.dumps([c.get(k) for k in ("project", "name", "cls", "engine", "host", "port", "database", "user", "ssh", "k8s", "tls")],
                                   sort_keys=True, separators=(",", ":"))
         return s.id, resource, action
 
@@ -2651,6 +2700,8 @@ class DbTools:
             return hit[1], ""
         try:
             w = self._db_worker(c, "mcp", session)
+        except RelayDeclined:   # the user's answer to the relay card: not a failure to remember
+            raise
         except DbError as e:
             return self._db_anon_failed(key, "the anonymization rules of %s could not be read (%s)"
                                         % (db or c["name"], type(e).__name__))

@@ -547,6 +547,24 @@ class TlsDrivers(unittest.TestCase):
         W.MySQL(dict(spec, tls={"mode": "verify", "name": "db.example.com"}), Mod).connect("read")
         self.assertEqual(seen["ssl"].piper_name, "db.example.com")
 
+    def test_mysql_refuses_a_connection_that_stayed_plaintext(self):
+        class Conn:
+            _secure = False   # an older PyMySQL continued without TLS when the server offered none
+            closed = False
+
+            def close(self):
+                Conn.closed = True
+
+        class Mod:
+            @staticmethod
+            def connect(**kw):
+                return Conn()
+        with self.assertRaises(W.WorkerError) as e:
+            W.MySQL({"engine": "mysql", "host": "127.0.0.1", "port": 3306, "user": "u", "password": "p",
+                     "tls": {"mode": "require"}}, Mod).connect("read")
+        self.assertIn("did not start TLS", str(e.exception))
+        self.assertTrue(Conn.closed)
+
     def test_postgres_verifies_the_name_and_dials_the_tunnel(self):
         self.assertEqual(W.pg_tls({"mode": "require"}, "127.0.0.1"), {"sslmode": "require"})
         self.assertEqual(W.pg_tls({"mode": "require", "ca_file": "/ca.pem"}, "127.0.0.1"),

@@ -179,6 +179,9 @@ class MySQL(Driver):
         if s.get("tls"):
             kw["ssl"] = tls_context(s["tls"])
         c = m.connect(**kw)
+        if s.get("tls") and getattr(c, "_secure", None) is False:   # an older PyMySQL went on in plaintext
+            c.close()
+            raise WorkerError("the server did not start TLS, but the connection requires it", "driver")
         flags = getattr(c, "client_flag", 0)
         multi = getattr(getattr(m, "constants", None), "CLIENT", None)
         if multi is not None and flags & multi.MULTI_STATEMENTS:   # pinned: one statement per execute

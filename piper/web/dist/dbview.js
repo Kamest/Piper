@@ -3679,7 +3679,7 @@ export function createDbView(deps) {
                 }
                 else if (via.value === 'k8s') {
                     def.k8s = kubeMode.value === 'relay'
-                        ? { file: kubeFile, relay: { host: relayHost.value.trim(), port: connectionPort(relayPort.value) ?? (eng.value === 'postgres' ? 5432 : 3306),
+                        ? { file: kubeFile, relay: { host: relayHost.value.trim(), port: connectionPort(relayPort.value) ?? { postgres: 5432, oracle: 1521, mssql: 1433 }[eng.value] ?? 3306,
                                 ...(relayImage.value.trim() ? { image: relayImage.value.trim() } : {}) } }
                         : { file: kubeFile, resource: kubeRes.value.trim(), port: connectionPort(kubePort.value) ?? 0 };
                 }
