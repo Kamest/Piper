@@ -3467,10 +3467,38 @@ class LiveMySQLManagerTest(unittest.TestCase):
 
 
 FAKE_KUBECTL = """#!/usr/bin/env python3
-import os, socket, sys, time
+import json, os, socket, sys, time
 a = sys.argv[1:]
 with open(os.environ["FAKE_KUBE_ARGS"], "w") as f:
     f.write("\\n".join(a))
+with open(os.environ["FAKE_KUBE_ARGS"] + ".calls", "a") as f:   # every call, one JSON line (a relay makes several)
+    f.write(json.dumps(a) + "\\n")
+sub = a[2] if len(a) > 2 else ""
+if sub == "delete":
+    sys.exit(0)
+if sub == "create":
+    manifest = sys.stdin.read()
+    with open(os.environ["FAKE_KUBE_ARGS"] + ".manifest", "w") as f:
+        f.write(manifest)
+    if os.environ.get("FAKE_KUBE_CREATE_SIGNIN"):
+        sys.stderr.write("Please visit the following URL in your browser: http://localhost:8000\\n")
+        sys.stderr.flush()
+        time.sleep(float(os.environ["FAKE_KUBE_CREATE_SIGNIN"]))
+    if os.environ.get("FAKE_KUBE_CREATE_FAIL"):
+        sys.stderr.write('Error from server (Forbidden): pods is forbidden: User "u" cannot create resource "pods"\\n')
+        sys.exit(1)
+    print("pod/piper-db-relay-x7k2q")
+    sys.exit(0)
+if sub == "wait":
+    if os.environ.get("FAKE_KUBE_NOT_READY"):
+        sys.stderr.write("error: timed out waiting for the condition on pods/piper-db-relay-x7k2q\\n")
+        sys.exit(1)
+    print("pod/piper-db-relay-x7k2q condition met")
+    sys.exit(0)
+if sub == "get":
+    print(json.dumps({"status": {"phase": "Pending", "containerStatuses": [{"state": {"waiting": {
+        "reason": "ImagePullBackOff", "message": "Back-off pulling image"}}}]}}))
+    sys.exit(0)
 if os.environ.get("FAKE_KUBE_FAIL"):
     sys.stderr.write("error: error: listen tcp 127.0.0.1:8888: bind: address already in use\\n")
     sys.exit(1)
@@ -3518,7 +3546,8 @@ class DbK8sTest(DbBase):
         self.args = os.path.join(_env.ROOT, "fake-kube.args")
         os.environ.update(PIPER_KUBECTL_BIN=self.bin, FAKE_KUBE_ARGS=self.args, PIPER_KUBECONFIG_DIR=self.kdir)
         self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("PIPER_KUBECTL_BIN", "FAKE_KUBE_ARGS", "PIPER_KUBECONFIG_DIR",
-                                                                    "FAKE_KUBE_FAIL", "FAKE_KUBE_SIGNIN")])
+                                                                    "FAKE_KUBE_FAIL", "FAKE_KUBE_SIGNIN", "FAKE_KUBE_CREATE_FAIL",
+                                                                    "FAKE_KUBE_CREATE_SIGNIN", "FAKE_KUBE_NOT_READY")])
         self.name = self.key + "/test/k8s"
         self.m.db_gui_save(self.key, {"name": self.name, "cls": "test", "engine": "mysql", "database": self.dbs["test"],
                                       "user": "u", "k8s": {"file": "hooli/hooli-shop-test-mysql.ctx.yaml",
@@ -3647,6 +3676,199 @@ class DbK8sTest(DbBase):
             self.m.db_gui_tunnel(self.key, self.name, "open")
         self.assertIn("callback port 127.0.0.1:8888 is taken", str(e.exception))
         self.assertEqual(self.conn()["tunnel"]["state"], "closed")
+
+    # --- a relay: a managed database outside the cluster that allows only the cluster (synthetic hosts)
+    RELAY_FILE = "hooli/hooli-shop-test-app.ctx.yaml"
+
+    def relay_conn(self, **relay):
+        for f in (self.args + ".calls", self.args + ".manifest"):
+            if os.path.exists(f):
+                os.unlink(f)
+        name = self.key + "/test/managed"
+        self.m.db_gui_save(self.key, {"name": name, "cls": "test", "engine": "mysql", "database": self.dbs["test"], "user": "u",
+                                      "k8s": {"file": self.RELAY_FILE, "relay": dict({"host": "db.example.com", "port": 25060}, **relay)}},
+                           "pw-relay")
+        d = common.read_json(dbtools.CONN_FILE, {})
+        for c in d["connections"]:
+            if c["name"] == name:
+                c["engine"] = "sqlite"
+        common.write_json(dbtools.CONN_FILE, d)
+        self.addCleanup(lambda: self.m.db_gui_tunnel(self.key, name, "close"))
+        return name
+
+    def calls(self, sub=None, wait_for=None):
+        for _ in range(50):   # a relay's delete is not waited for (Popen): give it a moment
+            try:
+                with open(self.args + ".calls") as f:
+                    out = [json.loads(x) for x in f if x.strip()]
+            except OSError:
+                out = []
+            if wait_for is None or any(c[2:4] == wait_for for c in out):
+                break
+            time.sleep(0.1)
+        return [c[2:] for c in out if sub is None or c[2] == sub]
+
+    def pub(self, name):
+        return [c for g in self.m.db_gui_all()["projects"] for c in g["connections"] if c["name"] == name][0]
+
+    def test_relay_spec_is_validated(self):
+        ok = {"file": self.RELAY_FILE, "relay": {"host": "db.example.com", "port": "25060"}}
+        self.assertEqual(dbtools.k8s_spec(ok, "test"), {"file": self.RELAY_FILE, "relay": {"host": "db.example.com", "port": 25060}})
+        img = dict(ok, relay=dict(ok["relay"], image="registry.example.com/mirror/socat:1.8"))
+        self.assertEqual(dbtools.k8s_spec(img, "test")["relay"]["image"], "registry.example.com/mirror/socat:1.8")
+        for bad in ({"host": "localhost", "port": 3306}, {"host": "127.0.0.1", "port": 3306}, {"host": "-x.example", "port": 3306},
+                    {"host": "db example", "port": 3306}, {"host": "db.example.com", "port": 0},
+                    {"host": "db.example.com", "port": 3306, "image": "Bad Image;rm"}, "db.example.com"):
+            with self.assertRaises(dbtools.DbError, msg=bad):
+                dbtools.k8s_spec(dict(ok, relay=bad), "test")
+        with self.assertRaises(dbtools.DbError):   # the kubeconfig's class still decides
+            dbtools.k8s_spec(ok, "prod")
+        self.assertEqual(dbtools.k8s_label({"k8s": ok}), "hooli-shop-test-app relay db.example.com:25060")
+        # MariaDB's pin: a relay's hostname is the managed server's own, no pod suffix cut and no cluster attached
+        c = {"name": "x", "cls": "test", "reach": "k8s", "k8s": dbtools.k8s_spec(ok, "test")}
+        self.assertEqual(dbtools.pin_id(c, {"server_id": "mariadb:7@db-host-0"}), "mariadb:7@db-host-0")
+
+    def test_relay_pod_is_created_forwarded_and_deleted(self):
+        name = self.relay_conn()
+        c = self.pub(name)
+        self.assertEqual((c["reach"], c["tunnel"]["target"]), ("k8s", "hooli-shop-test-app relay db.example.com:25060"))
+        self.assertEqual(c["def"]["k8s"]["relay"], {"host": "db.example.com", "port": 25060})   # Edit reopens it as a relay
+        r = self.m.db_gui_meta(self.key, name, "objects")
+        self.assertIn("customer", [o["name"] for o in r["objects"]])
+        self.assertEqual(self.pub(name)["tunnel"]["state"], "open")
+        stored = next(x for x in common.read_json(dbtools.CONN_FILE, {})["connections"] if x["name"] == name)
+        label = dbtools.relay_label(stored)
+        seq = self.calls()
+        self.assertEqual([x[0] for x in seq], ["delete", "create", "wait", "port-forward"])
+        self.assertEqual(seq[0], ["delete", "pods", "-l", "piper/db-relay=" + label, "--wait=false", "--ignore-not-found"])
+        self.assertEqual(seq[2][:3], ["wait", "--for=condition=Ready", "pod/piper-db-relay-x7k2q"])
+        self.assertEqual(seq[3][:4], ["port-forward", "--address", "127.0.0.1", "pod/piper-db-relay-x7k2q"])
+        self.assertEqual(seq[3][4].split(":")[1], str(dbtools.RELAY_LISTEN))
+        with open(self.args + ".manifest") as f:
+            pod = json.loads(f.read())
+        spec, ctr = pod["spec"], pod["spec"]["containers"][0]
+        self.assertEqual(pod["metadata"]["labels"]["piper/db-relay"], label)
+        self.assertNotIn(name, json.dumps(pod["metadata"]))   # no connection name on the cluster
+        self.assertEqual(ctr["args"], ["TCP-LISTEN:%d,bind=127.0.0.1,fork,reuseaddr" % dbtools.RELAY_LISTEN,
+                                       "TCP:db.example.com:25060"])
+        self.assertEqual(ctr["image"], dbtools.RELAY_IMAGE)
+        self.assertEqual((spec["restartPolicy"], spec["activeDeadlineSeconds"], spec["automountServiceAccountToken"]),
+                         ("Never", dbtools.RELAY_DEADLINE_S, False))
+        self.assertTrue(spec["securityContext"]["runAsNonRoot"])
+        self.assertEqual((ctr["securityContext"]["allowPrivilegeEscalation"], ctr["securityContext"]["capabilities"]),
+                         (False, {"drop": ["ALL"]}))
+        self.m.db_gui_tunnel(self.key, name, "close")
+        self.assertEqual(self.pub(name)["tunnel"]["state"], "closed")
+        dels = self.calls("delete", wait_for=["delete", "pod/piper-db-relay-x7k2q"])
+        self.assertIn(["delete", "pod/piper-db-relay-x7k2q", "--wait=false", "--ignore-not-found"], dels)
+
+    def test_relay_refused_by_the_cluster_leaves_nothing(self):
+        name = self.relay_conn()
+        os.environ["FAKE_KUBE_CREATE_FAIL"] = "1"
+        with self.assertRaises(dbtools.DbError) as e:
+            self.m.db_gui_tunnel(self.key, name, "open")
+        self.assertIn("refused the relay pod", str(e.exception))
+        self.assertIn("may not create pods", str(e.exception))
+        self.assertEqual(self.pub(name)["tunnel"]["state"], "closed")
+        self.assertEqual([x[0] for x in self.calls()], ["delete", "create"])   # no wait, no port-forward
+
+    def test_relay_pod_not_ready_says_why_and_is_deleted(self):
+        name = self.relay_conn(image="registry.example.com/mirror/socat:1.8")
+        os.environ["FAKE_KUBE_NOT_READY"] = "1"
+        with self.assertRaises(dbtools.DbError) as e:
+            self.m.db_gui_tunnel(self.key, name, "open")
+        self.assertIn("ImagePullBackOff", str(e.exception))
+        self.assertIn("mirror", str(e.exception))
+        self.assertEqual(self.pub(name)["tunnel"]["state"], "closed")
+        self.assertNotIn("port-forward", [x[0] for x in self.calls()])
+        self.assertIn(["delete", "pod/piper-db-relay-x7k2q", "--wait=false", "--ignore-not-found"],
+                      self.calls("delete", wait_for=["delete", "pod/piper-db-relay-x7k2q"]))
+        with open(self.args + ".manifest") as f:
+            self.assertEqual(json.loads(f.read())["spec"]["containers"][0]["image"], "registry.example.com/mirror/socat:1.8")
+
+    def test_relay_signin_on_the_first_kubectl_call_is_announced(self):
+        name = self.relay_conn()
+        os.environ["FAKE_KUBE_CREATE_SIGNIN"] = "1"
+        from unittest import mock
+        with mock.patch.object(self.m, "_db_signin_event") as ev:
+            self.m.db_gui_tunnel(self.key, name, "open")
+        ev.assert_called_once()
+        self.assertEqual(ev.call_args[0][1], "http://localhost:8000")
+        self.assertEqual(self.pub(name)["tunnel"]["state"], "open")
+
+    def test_a_session_starts_a_relay_only_after_a_card(self):
+        name = self.relay_conn()
+        s = self.session()
+        ask = self.m.ask
+        self.m.ask = lambda kind, *a, **k: ask(kind, *a, **k) and kind != "db_relay"   # reading allowed, the pod not
+        with self.assertRaises(dbtools.DbError) as e:
+            self.q(s, "db_objects", connection=name)
+        self.assertIn("did not allow starting the relay pod", str(e.exception))
+        self.assertIn("db_relay", [k for k, *_ in self.asked])
+        self.assertEqual(self.calls(), [])   # nothing on the cluster
+        self.assertFalse(self.m.auto_ok("db_relay", {"_force_approval": True}))   # whatever the profile says
+        self.m.ask = ask
+        self.asked.clear()
+        self.q(s, "db_objects", connection=name)
+        relay = [x for x in self.asked if x[0] == "db_relay"]
+        self.assertEqual(len(relay), 1)
+        self.assertIn("db.example.com:25060", relay[0][1])
+        self.asked.clear()
+        self.q(s, "db_objects", connection=name)   # the open relay is reused without another card
+        self.assertNotIn("db_relay", [k for k, *_ in self.asked])
+        self.assertEqual([x[0] for x in self.calls()].count("create"), 1)
+
+    def test_evidence_never_starts_a_relay_pod(self):
+        # A card's evidence runs inside a short budget while the human looks at the card: a relay card or pod
+        # there would wait for the human inside it. Like an ssh tunnel, evidence only reuses an open relay.
+        name = self.relay_conn()
+        c = next(x for x in self.m._db_defs(self.key, self.root) if x["name"] == name)
+        with self.assertRaises(dbtools.EvidenceClosed):
+            self.m._db_evidence_worker(c, "mcp", self.session(), mock.Mock(left=lambda: 5.0))
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("db_relay", [k for k, *_ in self.asked])
+
+    def test_the_relay_card_is_never_auto_approved_by_the_real_ask(self):
+        # The fixture stubs Manager.ask; here the real one, with a profile that switches every card off: a test read
+        # passes without a card, the relay card still waits for the human (and runs out unanswered).
+        import sessions
+        s = self.session()
+        old = dict(self.m.policy)
+        self.addCleanup(lambda: (self.m.policy.clear(), self.m.policy.update(old)))
+        for scoped in (False, True):
+            self.m.policy.update(ask=[], security_scoped=scoped)
+            self.assertTrue(sessions.Manager.ask(self.m, "db_read_test", s, "read", {"connection": "c"}, timeout=0.2))
+            self.assertFalse(sessions.Manager.ask(self.m, "db_relay", s, "relay",
+                                                  {"connection": "c", "_force_approval": True}, timeout=0.2))
+
+    def test_tls_settings_are_validated_and_reach_the_worker(self):
+        pem = "-----BEGIN CERTIFICATE-----\nMIIBsynthetic\n-----END CERTIFICATE-----"
+        self.assertIsNone(dbtools.tls_spec(None, "mysql"))
+        self.assertEqual(dbtools.tls_spec({"mode": "verify", "ca": pem, "name": "db.example.com"}, "postgres"),
+                         {"mode": "verify", "ca": pem + "\n", "name": "db.example.com"})
+        for bad, eng in (({"mode": "maybe"}, "mysql"), ({"mode": "require"}, "oracle"), ({"mode": "require"}, "mssql"),
+                         ({"mode": "require", "ca": "not a pem"}, "mysql"),
+                         ({"mode": "require", "ca": pem + "\n-----BEGIN PRIVATE KEY-----"}, "mysql"),
+                         ({"mode": "verify", "name": "a b"}, "mysql")):
+            with self.assertRaises(dbtools.DbError, msg=(bad, eng)):
+                dbtools.tls_spec(bad, eng)
+        name = self.key + "/test/tls"
+        self.m.db_gui_save(self.key, {"name": name, "cls": "test", "engine": "mysql", "user": "u", "database": "d",
+                                      "k8s": {"file": self.RELAY_FILE, "relay": {"host": "db.example.com", "port": 25060}},
+                                      "tls": {"mode": "verify", "ca": pem}}, "pw")
+        c = next(x for x in self.m._db_defs(self.key, self.root) if x["name"] == name)
+        self.assertEqual(self.pub(name)["def"]["tls"], {"mode": "verify", "ca": pem + "\n"})
+        t = self.m._db_tls_spec(c)
+        self.assertEqual((t["mode"], t["name"]), ("verify", "db.example.com"))   # the relay's host, not 127.0.0.1
+        self.assertEqual(os.stat(t["ca_file"]).st_mode & 0o777, 0o600)
+        with open(t["ca_file"]) as f:
+            self.assertEqual(f.read(), pem + "\n")
+        # through a resource or a stack tunnel the name is unknown: verify asks for it instead of checking 127.0.0.1
+        res = dict(c, k8s={"file": self.RELAY_FILE, "resource": "service/mysql", "port": 3306})
+        with self.assertRaisesRegex(dbtools.DbError, "no server name"):
+            self.m._db_tls_spec(res)
+        self.assertEqual(self.m._db_tls_spec(dict(res, tls={"mode": "verify", "name": "db.example.com"}))["name"], "db.example.com")
+        self.assertNotIn("name", self.m._db_tls_spec(dict(res, tls={"mode": "require"})))
 
 
 @unittest.skipUnless(E2E, "PIPER_DB_E2E_MYSQL=host:port:user:password:db not set (run with the drivers' venv python)")

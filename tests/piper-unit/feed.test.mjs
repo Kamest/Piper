@@ -78,6 +78,7 @@ test('G8: the floating card says a kind in the words of the queue row (feed.py K
   assert.equal(KIND_TEXT.gitlab_note, 'wants to post a GitLab comment');
   assert.equal(KIND_TEXT.properties_set, 'wants to update properties');
   assert.equal(KIND_TEXT.http_env_set, 'wants to update HTTP environment values');
+  assert.equal(KIND_TEXT.db_relay, 'wants to start a database relay pod on a cluster');   // a K8S relay pod's card
 });
 
 test('N3: every feed.py DANGER_KINDS kind has a red Allow label; a job on a protected branch is one of them', () => {

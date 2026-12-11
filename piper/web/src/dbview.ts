@@ -25,14 +25,30 @@ export interface DbConnDef {
   tunnel?: { env: string; target: string } | null; host?: string | null; port?: number | null; mask?: boolean | null;
   /** IDEA's SSH/SSL tab: Piper runs `ssh -N -L` to this server; host / port = the database as the server sees it */
   ssh?: { host: string; port?: number; user?: string; key?: string } | null;
-  /** Piper runs `kubectl port-forward` with a cluster kubeconfig file (kube_dir on the server) */
-  k8s?: { file: string; resource: string; port: number } | null;
+  /** Piper runs `kubectl port-forward` with a cluster kubeconfig file (kube_dir on the server); relay: a database outside the
+   * cluster that only the cluster may reach - Piper starts a short-lived relay pod there and forwards to it */
+  k8s?: { file: string; resource?: string; port?: number; relay?: { host: string; port: number; image?: string } } | null;
+  /** TLS beyond the driver's default (encrypted when offered, unchecked): require, or verify the certificate and its name */
+  tls?: DbTls | null;
   enabled?: boolean | null;
   agent_enabled?: boolean | null;
   agent_write_enabled?: boolean;
   revision?: string;
 }
 export type DbConnDraft = DbConnDef & { old_name?: string; expected_revision?: string; create?: boolean };
+
+export interface DbTls { mode: 'require' | 'verify'; ca?: string; name?: string }
+
+/** The editor's TLS choice as stored: '' = the driver's default (nothing sent), else the mode with the optional CA / name. */
+export function tlsDraft(mode: string, ca: string, name: string): DbTls | null {
+  if (mode !== 'require' && mode !== 'verify') return null;
+  const pem = ca.trim();
+  if (pem && !pem.includes('-----BEGIN CERTIFICATE-----')) throw new Error('TLS CA: paste the PEM certificate (-----BEGIN CERTIFICATE-----)');
+  return { mode, ...(pem ? { ca: pem } : {}), ...(name.trim() ? { name: name.trim() } : {}) };
+}
+
+/** TLS settings apply to MySQL / MariaDB and PostgreSQL only. */
+export const tlsEngine = (engine: string): boolean => engine === 'mysql' || engine === 'postgres';
 
 /** Empty means the engine default; any explicit port must be a decimal TCP port. */
 export function connectionPort(value: string): number | null {
@@ -3127,6 +3143,13 @@ export function createDbView(deps: DbDeps) {
     const via = h('select', { name: 'via' }) as HTMLSelectElement;
     const kubeRes = f('k8s_resource', d.k8s?.resource ?? '', { placeholder: 'service/mysql' });
     const kubePort = f('k8s_port', d.k8s?.port ? String(d.k8s.port) : '', { placeholder: '3306', inputmode: 'numeric' });
+    // a database outside the cluster (a managed one that allows only the cluster): Piper's relay pod forwards to it
+    const kubeMode = h('select', { name: 'k8s_mode', 'aria-label': 'K8S target' },
+      h('option', { value: 'resource', selected: !d.k8s?.relay }, 'a service or pod in the cluster'),
+      h('option', { value: 'relay', selected: !!d.k8s?.relay }, 'a host outside the cluster (relay pod)')) as HTMLSelectElement;
+    const relayHost = f('relay_host', d.k8s?.relay?.host ?? '', { placeholder: 'db.example.com (as the cluster reaches it)' });
+    const relayPort = f('relay_port', d.k8s?.relay?.port ? String(d.k8s.relay.port) : '', { placeholder: '3306', inputmode: 'numeric' });
+    const relayImage = f('relay_image', d.k8s?.relay?.image ?? '', { placeholder: 'default: alpine/socat, pinned (or your registry\'s mirror)' });
     // Kubeconfig and Project: typeaheads like Import from IDEA's project picker
     let kubeList: DbKubeTarget[] = [];
     let kubeLoaded = false;
@@ -3265,9 +3288,40 @@ export function createDbView(deps: DbDeps) {
     const sshKey = f('ssh_key', d.ssh?.key ?? '', { placeholder: '~/.ssh/id_ed25519 (empty: config + agent)' });
     const sshRows = h('div', { class: 'db-form-group' }, h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'SSH host'), sshHost, h('label', {}, 'Port'), sshPort),
       h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'SSH user'), sshUser, h('label', {}, 'Key'), sshKey));
+    const resRow = h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'Resource'), kubeRes, h('label', {}, 'Port'), kubePort);
+    const relayRows = [h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'DB host'), relayHost, h('label', {}, 'Port'), relayPort),
+      h('div', { class: 'db-form-row' }, h('label', {}, 'Relay image'), relayImage)];
+    const kubeHint = h('p', { class: 'mut small' });
     const k8sRows = h('div', { class: 'db-form-group' }, h('div', { class: 'db-form-row db-form-top' }, h('label', {}, 'Kubeconfig'), kube.el),
-      h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'Resource'), kubeRes, h('label', {}, 'Port'), kubePort),
-      h('p', { class: 'mut small' }, 'Piper runs kubectl port-forward on this machine with this kubeconfig - no dev stack needed. The first open may ask for the cluster sign-in in your browser (kubelogin).'));
+      h('div', { class: 'db-form-row' }, h('label', {}, 'Target'), kubeMode), resRow, ...relayRows, kubeHint);
+    const syncKube = () => {
+      const relay = kubeMode.value === 'relay';
+      resRow.classList.toggle('hidden', relay);
+      for (const r of relayRows) r.classList.toggle('hidden', !relay);
+      kubeHint.textContent = relay
+        ? 'For a database outside the cluster that allows only the cluster (a managed database\'s allow-list). Opening the tunnel starts a small socat pod in the kubeconfig\'s namespace, port-forwards to it and deletes it when the tunnel closes (it ends by itself after 12 h). Your cluster account must be allowed to create pods there. A session\'s first use asks you on a card.'
+        : 'Piper runs kubectl port-forward on this machine with this kubeconfig - no dev stack needed. The first open may ask for the cluster sign-in in your browser (kubelogin).';
+    };
+    kubeMode.addEventListener('change', syncKube);
+    syncKube();
+    // TLS beyond the driver's default (MySQL / PostgreSQL): require, or verify the certificate against a CA and a name
+    const tlsMode = h('select', { name: 'tls_mode', 'aria-label': 'TLS' },
+      h('option', { value: '', selected: !d.tls }, 'driver default (encrypted when the server offers it, not verified)'),
+      h('option', { value: 'require', selected: d.tls?.mode === 'require' }, 'require encryption'),
+      h('option', { value: 'verify', selected: d.tls?.mode === 'verify' }, 'require and verify the certificate')) as HTMLSelectElement;
+    const tlsCa = h('textarea', { name: 'tls_ca', rows: '3', spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----  (the provider\'s CA; empty: the system\'s trust store)' }) as HTMLTextAreaElement;
+    tlsCa.value = d.tls?.ca ?? '';
+    const tlsName = f('tls_name', d.tls?.name ?? '', { placeholder: 'server name in the certificate (empty: the DB host)' });
+    const tlsMore = [h('div', { class: 'db-form-row db-form-top' }, h('label', {}, 'CA'), tlsCa), h('div', { class: 'db-form-row' }, h('label', {}, 'Name'), tlsName)];
+    const tlsRows = h('div', { class: 'db-form-group' }, h('div', { class: 'db-form-row' }, h('label', {}, 'TLS'), tlsMode), ...tlsMore);
+    const syncTls = () => {
+      tlsRows.classList.toggle('hidden', !tlsEngine(eng.value));
+      for (const r of tlsMore) r.classList.toggle('hidden', !tlsMode.value);
+      tlsName.disabled = tlsMode.value !== 'verify';
+    };
+    tlsMode.addEventListener('change', syncTls);
+    eng.addEventListener('change', syncTls);
+    syncTls();
     const hostWarn = h('p', { class: 'warn small hidden' });
     // the project's IDEA SSH configurations: a known SSH host brings its user and key (IDEA's sshConfigs.xml)
     const fromIdea = async () => {
@@ -3316,7 +3370,12 @@ export function createDbView(deps: DbDeps) {
         def.agent_enabled = agentAccess.checked;
         if (def.cls === 'prod') def.agent_write_enabled = agentWrite.checked;
         if (via.value.startsWith('tunnel:')) { const [, env, target] = via.value.split(':'); def.tunnel = { env: env!, target: target! }; }
-        else if (via.value === 'k8s') def.k8s = { file: kubeFile, resource: kubeRes.value.trim(), port: connectionPort(kubePort.value) ?? 0 };
+        else if (via.value === 'k8s') {
+          def.k8s = kubeMode.value === 'relay'
+            ? { file: kubeFile, relay: { host: relayHost.value.trim(), port: connectionPort(relayPort.value) ?? (eng.value === 'postgres' ? 5432 : 3306),
+              ...(relayImage.value.trim() ? { image: relayImage.value.trim() } : {}) } }
+            : { file: kubeFile, resource: kubeRes.value.trim(), port: connectionPort(kubePort.value) ?? 0 };
+        }
         else if (via.value === 'direct') { def.host = host.value.trim(); def.port = connectionPort(port.value); }
         else if (via.value === 'ssh') {
           def.ssh = { host: sshHost.value.trim(), ...(sshPort.value.trim() ? { port: connectionPort(sshPort.value)! } : {}), ...(sshUser.value.trim() ? { user: sshUser.value.trim() } : {}),
@@ -3325,6 +3384,7 @@ export function createDbView(deps: DbDeps) {
           def.port = connectionPort(port.value);
         }
         if (mask.value) def.mask = mask.value === 'on';
+        if (tlsEngine(eng.value)) def.tls = tlsDraft(tlsMode.value, tlsCa.value, tlsName.value);
         const password = pw.value ? pw.value : c ? undefined : '';
         if (test) {
           testOut.textContent = 'Connecting…';
@@ -3348,7 +3408,7 @@ export function createDbView(deps: DbDeps) {
         h('div', { class: 'db-form-row db-form-2' }, h('label', {}, 'Class'), cls, h('label', {}, 'Engine'), eng),
         stackConn ? null : row('Database', db), stackConn ? null : row('User', user),
         stackConn ? null : row('Reach', via), stackConn ? null : k8sRows, stackConn ? null : sshRows, stackConn ? null : directRow, stackConn ? null : hostWarn,
-        stackConn ? null : row('Password', pw),
+        stackConn ? null : row('Password', pw), stackConn ? null : tlsRows,
         row('Agents', h('div', {}, h('div', { class: 'row left' }, h('label', { class: 'switch' }, agentAccess, h('span', { class: 'track', 'aria-hidden': 'true' })), agentText), agentHint, agentWriteGroup)),
         row('Masking', mask),
         h('p', { class: 'mut small' }, stackConn ? 'A dev connection comes from the checkout\'s dev stack; the alias, agent access and masking are yours.'

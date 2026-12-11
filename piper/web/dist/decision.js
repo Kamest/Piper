@@ -48,7 +48,7 @@ export const KIND_SHORT = {
     http_auth_signin: 'HTTP sign-in', http_cert_passphrase: 'certificate passphrase', http_runtime_file: 'HTTP runtime file', http_runtime_code: 'HTTP runtime code', http_env_set: 'HTTP environment update', properties_set: 'properties update',
     http_dev: 'HTTP on dev', http_test: 'HTTP on test', http_prod: 'HTTP on PROD', http_host: 'HTTP, outside host',
     db_write_dev: 'DB write', db_write_test: 'DB write', db_write_prod: 'DB write', db_read_test: 'DB read',
-    db_read_prod: 'DB read', db_other: "another project's DB", db_unmask: 'unmask',
+    db_read_prod: 'DB read', db_other: "another project's DB", db_unmask: 'unmask', db_relay: 'DB relay pod',
     allow_domain: 'allow domain', settings_change: 'settings', stack_mode: 'dev stack',
     notes_access: 'Notes access', host_run: 'command on this Mac', project_build: 'isolated project build',
 };

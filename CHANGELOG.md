@@ -6,6 +6,24 @@ running sessions survive it.
 
 ## Unreleased
 
+- Databases: a K8S reach can now target a database **outside** the cluster that only the cluster may reach (a
+  managed database's allow-list). Choose Target "a host outside the cluster (relay pod)" with the database's
+  host and port. Opening the tunnel deletes this machine's earlier relay of that connection, creates a short-lived
+  socat pod in the kubeconfig's namespace, waits for it to be Ready, port-forwards to it and deletes it on close.
+  The pod is non-root, drops every capability, has no service account token, listens on its loopback only and
+  stops by itself after 12 h (the stopped Pod object is swept by the next open of that connection). The default
+  image is `alpine/socat` pinned to a digest that was run once with these constraints (socat as uid 65534,
+  read-only root, no capabilities); a connection can name its own (a registry mirror). A session's call that
+  would start the pod always asks on a `db_relay` card, never inside a card's evidence (which reuses an open
+  relay only). A cluster sign-in during pod creation is announced like the port-forward's. Covered by
+  fake-kubectl regressions; not yet exercised against a real cluster.
+- Databases: MySQL / MariaDB and PostgreSQL connections get an optional TLS setting: **require** encryption, or
+  **verify** the certificate against a pasted CA (or the system trust store) and the server's name. Through a
+  tunnel the name is the database's own (the relay's host, the host behind ssh, or a name set by hand), not
+  127.0.0.1 (PostgreSQL dials the resolved address). Without the setting the drivers keep their default (the
+  bundled PyMySQL already encrypts when the server offers TLS, without verifying). Covered by driver and
+  connection regressions.
+
 ## 0.1.63 (2026-12-09)
 
 - `/api/state` no longer carries each session's mount bookkeeping (`coverage`, `excludes`, `mount_roots`),
