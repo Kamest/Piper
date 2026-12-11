@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.64 (2026-12-11)
+
 - Databases: a K8S reach can now target a database **outside** the cluster that only the cluster may reach (a
   managed database's allow-list). Choose Target "a host outside the cluster (relay pod)" with the database's
   host and port. Opening the tunnel deletes this machine's earlier relay of that connection, creates a short-lived
