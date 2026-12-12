@@ -197,7 +197,6 @@ export const KIND_TEXT: Record<string, string> = {
   db_write_prod: 'wants to write to a PRODUCTION database', db_read_test: 'wants to read a test database',
   db_read_prod: 'wants to read a PRODUCTION database', db_other: 'wants a database of another project',
   db_unmask: 'wants to see masked personal data',
-  db_relay: 'wants to start a database relay pod on a cluster',
   allow_domain: 'wants to allow a network domain', settings_change: 'wants to change Piper\'s settings',
   stack_mode: 'wants to switch or set up the worktree\'s dev stack',
   notes_access: 'wants to read and write your Notes',

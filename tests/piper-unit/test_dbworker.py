@@ -6,7 +6,6 @@ unchanged, KILL QUERY stops a long statement, a big result is cut, not drained."
 import io
 import json
 import os
-import socket
 import threading
 import time
 import unittest
@@ -509,84 +508,6 @@ class MariaDb10(unittest.TestCase):
             self.assertTrue(d.ro_ok(conn), known)   # the variable's name is remembered: no second failed probe
             self.assertEqual(sum(1 for q in seen["sql"] if q.endswith(known[0])), 2, seen["sql"])
             self.assertLessEqual(len(seen["sql"]), 3, seen["sql"])
-
-
-class TlsDrivers(unittest.TestCase):
-    """A connection's TLS (dbtools.tls_spec) in the drivers: through a tunnel the driver dials 127.0.0.1, the certificate
-    is checked against the database's own name."""
-
-    def test_mysql_context_checks_the_servers_name_not_the_tunnel(self):
-        import ssl
-        import socket as so
-        ctx = W.tls_context({"mode": "verify", "name": "db.example.com"})
-        self.assertEqual((ctx.check_hostname, ctx.verify_mode), (True, ssl.CERT_REQUIRED))
-        a, b = so.socketpair()
-        self.addCleanup(a.close)
-        self.addCleanup(b.close)
-        w = ctx.wrap_socket(a, server_hostname="127.0.0.1", do_handshake_on_connect=False)   # pymysql passes its host
-        self.addCleanup(w.close)
-        self.assertEqual(w.server_hostname, "db.example.com")
-        req = W.tls_context({"mode": "require"})
-        self.assertEqual((req.check_hostname, req.verify_mode), (False, ssl.CERT_NONE))
-
-    def test_mysql_connect_passes_the_context_only_when_set(self):
-        seen = {}
-
-        class Conn:
-            client_flag = 0
-
-        class Mod:
-            @staticmethod
-            def connect(**kw):
-                seen.update(kw)
-                return Conn()
-        spec = {"engine": "mysql", "host": "127.0.0.1", "port": 43306, "user": "u", "password": "p"}
-        W.MySQL(spec, Mod).connect("read")
-        self.assertNotIn("ssl", seen)   # the driver's own default
-        seen.clear()
-        W.MySQL(dict(spec, tls={"mode": "verify", "name": "db.example.com"}), Mod).connect("read")
-        self.assertEqual(seen["ssl"].piper_name, "db.example.com")
-
-    def test_mysql_refuses_a_connection_that_stayed_plaintext(self):
-        class Conn:
-            _secure = False   # an older PyMySQL continued without TLS when the server offered none
-            closed = False
-
-            def close(self):
-                Conn.closed = True
-
-        class Mod:
-            @staticmethod
-            def connect(**kw):
-                return Conn()
-        with self.assertRaises(W.WorkerError) as e:
-            W.MySQL({"engine": "mysql", "host": "127.0.0.1", "port": 3306, "user": "u", "password": "p",
-                     "tls": {"mode": "require"}}, Mod).connect("read")
-        self.assertIn("did not start TLS", str(e.exception))
-        self.assertTrue(Conn.closed)
-
-    def test_postgres_verifies_the_name_and_dials_the_tunnel(self):
-        self.assertEqual(W.pg_tls({"mode": "require"}, "127.0.0.1"), {"sslmode": "require"})
-        self.assertEqual(W.pg_tls({"mode": "require", "ca_file": "/ca.pem"}, "127.0.0.1"),
-                         {"sslmode": "require", "sslrootcert": "/ca.pem"})
-        self.assertEqual(W.pg_tls({"mode": "verify", "name": "db.example.com", "ca_file": "/ca.pem"}, "127.0.0.1"),
-                         {"sslmode": "verify-full", "sslrootcert": "/ca.pem", "host": "db.example.com", "hostaddr": "127.0.0.1"})
-        self.assertEqual(W.pg_tls({"mode": "verify", "name": "db.example.com"}, "db.example.com"),   # direct: nothing to split
-                         {"sslmode": "verify-full", "sslrootcert": "system"})
-        # direct to a host name with another certificate name: libpq's hostaddr takes an address only
-        self.assertEqual(W.pg_tls({"mode": "verify", "name": "db.example.com"}, "localhost")["hostaddr"],
-                         socket.getaddrinfo("localhost", None, type=socket.SOCK_STREAM)[0][4][0])
-        self.assertEqual(W.pg_tls({"mode": "verify", "name": "db.example.com"}, "::1")["hostaddr"], "::1")
-        seen = {}
-
-        class Mod:
-            @staticmethod
-            def connect(**kw):
-                seen.update(kw)
-                return object()
-        W.Postgres({"engine": "postgres", "host": "127.0.0.1", "port": 43306, "user": "u", "password": "p",
-                    "tls": {"mode": "verify", "name": "db.example.com"}}, Mod).connect("read")
-        self.assertEqual((seen["host"], seen["hostaddr"], seen["sslmode"]), ("db.example.com", "127.0.0.1", "verify-full"))
 
 
 class OracleMssqlDrivers(unittest.TestCase):

@@ -730,13 +730,3 @@ test('CSV Cancel rolls back a late successful batch and never sends Commit', asy
   assert.equal(closed, 1);
   assert.equal(messages.at(-1), 'Import cancelled; nothing was written.');
 });
-
-test('connection editor TLS: the driver default sends nothing, a CA must be a PEM certificate', async () => {
-  const { tlsDraft, tlsEngine } = await import('../../piper/web/dist/dbview.js');
-  const pem = '-----BEGIN CERTIFICATE-----\nMIIBsynthetic\n-----END CERTIFICATE-----';
-  assert.equal(tlsDraft('', pem, 'db.example.com'), null);
-  assert.deepEqual(tlsDraft('require', '', ''), { mode: 'require' });
-  assert.deepEqual(tlsDraft('verify', ` ${pem}\n`, ' db.example.com '), { mode: 'verify', ca: pem, name: 'db.example.com' });
-  assert.throws(() => tlsDraft('verify', 'not a certificate', ''), /PEM certificate/);
-  assert.deepEqual(['mysql', 'postgres', 'oracle', 'mssql'].map(tlsEngine), [true, true, false, false]);
-});

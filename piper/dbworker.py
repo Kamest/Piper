@@ -19,8 +19,7 @@ A third short-lived connection sends KILL QUERY (MySQL lets a user kill its own 
 PROCESS); PostgreSQL cancels through the driver.
 
 Requests: {"id", "op", ...}; answers: {"id", "ok": true, "result"} or {"id", "ok": false, "error", "code"}.
-  open {spec}            spec: engine host port user password database program tls?
-                         tls: {mode: require|verify, ca_file?, name?} (MySQL / PostgreSQL)
+  open {spec}            spec: engine host port user password database program
   query {sql, params?, schema?, max_rows, max_cell, timeout_s, console?}
   execute {statements: [{sql, params?}], schema?, preview, timeout_s, expect?, tolerance?}
   explain {sql, schema?, timeout_s}
@@ -33,11 +32,9 @@ import base64
 import datetime
 import decimal
 import json
-import ipaddress
 import os
 import re
 import select
-import socket
 import sys
 import threading
 import time
@@ -78,51 +75,6 @@ def jsonable(v, limit: int):
 def bit_value(v):
     """MySQL BIT(n) comes as bytes (b'\\x01'): the number it holds, not '0x01' (a boolean column is BIT(1))."""
     return int.from_bytes(bytes(v), "big") if isinstance(v, (bytes, bytearray, memoryview)) else v
-
-
-def tls_context(tls: dict, ssl=None):
-    """MySQL's TLS context. require: encrypted (with a CA file: the chain checked too); verify: also the server's
-    name - `name`, not the address the driver dials (through a tunnel that is 127.0.0.1)."""
-    if ssl is None:
-        import ssl   # noqa: PLC0415 - only a TLS connection needs it
-
-    class Named(ssl.SSLContext):
-        piper_name = ""
-
-        def wrap_socket(self, sock, *a, server_hostname=None, **kw):
-            return super().wrap_socket(sock, *a, server_hostname=self.piper_name or server_hostname, **kw)
-
-    ctx = Named(ssl.PROTOCOL_TLS_CLIENT)
-    if tls.get("ca_file"):
-        ctx.load_verify_locations(cafile=tls["ca_file"])
-    else:
-        ctx.load_default_certs()
-    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)   # managed servers' CAs often miss strict extensions
-    if tls.get("mode") == "verify":
-        ctx.piper_name = tls.get("name") or ""
-        ctx.check_hostname, ctx.verify_mode = True, ssl.CERT_REQUIRED
-    else:
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_REQUIRED if tls.get("ca_file") else ssl.CERT_NONE
-    return ctx
-
-
-def pg_tls(tls: dict, host: str) -> dict:
-    """libpq's TLS: sslmode require / verify-full; through a tunnel libpq dials hostaddr and checks `host` (the name)."""
-    out = {"sslmode": "verify-full" if tls.get("mode") == "verify" else "require"}
-    if tls.get("ca_file"):
-        out["sslrootcert"] = tls["ca_file"]
-    elif tls.get("mode") == "verify":
-        out["sslrootcert"] = "system"   # the system's trust store (libpq 16+)
-    name = tls.get("name") or ""
-    if tls.get("mode") == "verify" and name and name != host:
-        # libpq's hostaddr is an address only: a direct connection to a host name dials its resolved address
-        try:
-            addr = str(ipaddress.ip_address(host))
-        except ValueError:
-            addr = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)[0][4][0]
-        out.update(host=name, hostaddr=addr)
-    return out
 
 
 # ------------------------------------------------------------------ drivers
@@ -176,12 +128,7 @@ class MySQL(Driver):
         clients = getattr(getattr(m, "constants", None), "CLIENT", None)
         if mode == "write" and clients is not None:   # rowcount = rows MATCHED (an UPDATE to the same value counts)
             kw["client_flag"] = clients.FOUND_ROWS
-        if s.get("tls"):
-            kw["ssl"] = tls_context(s["tls"])
         c = m.connect(**kw)
-        if s.get("tls") and getattr(c, "_secure", None) is False:   # an older PyMySQL went on in plaintext
-            c.close()
-            raise WorkerError("the server did not start TLS, but the connection requires it", "driver")
         flags = getattr(c, "client_flag", 0)
         multi = getattr(getattr(m, "constants", None), "CLIENT", None)
         if multi is not None and flags & multi.MULTI_STATEMENTS:   # pinned: one statement per execute
@@ -357,8 +304,6 @@ class Postgres(Driver):
                   application_name="piper-%s" % mode, connect_timeout=10, autocommit=mode != "write")
         if mode == "read":
             kw["options"] = "-c default_transaction_read_only=on"
-        if s.get("tls"):
-            kw.update(pg_tls(s["tls"], kw["host"]))
         return self.mod.connect(**kw)
 
     def cursor(self, conn, unbuffered: bool):

@@ -6,6 +6,9 @@ running sessions survive it.
 
 ## Unreleased
 
+- Databases: the K8S relay pod and the TLS setting of 0.1.64 are removed again; the code is that of 0.1.63.
+  Covered by the 0.1.63 database regressions.
+
 ## 0.1.64 (2026-12-11)
 
 - Databases: a K8S reach can now target a database **outside** the cluster that only the cluster may reach (a
