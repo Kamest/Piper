@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.65 (2026-12-12)
+
 - Databases: the K8S relay pod and the TLS setting of 0.1.64 are removed again; the code is that of 0.1.63.
   Covered by the 0.1.63 database regressions.
 
