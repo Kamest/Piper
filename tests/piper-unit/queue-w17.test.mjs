@@ -3,7 +3,7 @@ import './_sandbox.mjs';   // only inside the test sandbox
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildQueue, capChips, rowChips, rowSummary } from '../../piper/web/dist/queue.js';
+import { buildQueue, capChips, closableChip, rowChips, rowSummary } from '../../piper/web/dist/queue.js';
 
 const SRC = new URL('../../piper/web/src/', import.meta.url);
 const read = (f) => readFileSync(new URL(f, SRC), 'utf8');
@@ -219,4 +219,31 @@ test('P1 closable chip: the agent\'s closing line - can close / unfinished with 
   assert.deepEqual(rowChips(sess('w', { closable: true }), undefined, [], 'w', NOW).map((c) => c.label), ['team-x/demo'],
     'hidden while a turn runs');
   assert.ok(rowChips(sess('e', { state: 'exited', closable: true }), undefined, [], 'e', NOW).some((c) => c.label === 'can close'));
+  // a session that just finished its turn is listed in "Your turn" from its waiting action, chip capped at four
+  const waiting = buildQueue(input({ sessions: [sess('s', { state: 'waiting', closable: false, closable_reason: 'push pending',
+    issue: { iid: 9, type: 'issue', title: 'T' }, watch: ['/a'], subagents: { a: 'x' }, tty: true, hold: 'draft' })],
+    actions: [act('w', 'waiting', 'session', { type: 'session', key: 's', session: 's' })] }));
+  assert.equal(waiting.needs.length, 1);
+  assert.ok(capChips(waiting.needs[0].chips).some((c) => c.label === 'unfinished: push pending'), 'shown in Your turn');
+});
+
+test('P1 closable: the context panel shows the closing line under the workflow, the session header does not', () => {
+  // the row chip keeps its one helper
+  const s = sess('h', { state: 'ready', closable: false, closable_reason: 'push pending' });
+  assert.deepEqual(closableChip(s), rowChips(s, undefined, [], 'h', NOW).find((c) => c.label.startsWith('unfinished')));
+  assert.equal(closableChip(sess('h', { state: 'working', closable: true })), null, 'hidden while a turn runs');
+  // main.ts is not importable here: read its source (design of record: variant A, a box under the workflow bar)
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  const box = main.slice(main.indexOf('function closeBox('), main.indexOf('function workSections('));
+  assert.match(box, /\['working', 'stopping'\]\.includes\(s\.state\)\) return null/);
+  assert.match(box, /'✓ Can close' : '◐ Not ready to close'/);
+  assert.match(box, /why \? h\('div', \{ class: 'cb-why' \}, why\)/, 'the whole reason, not a cut one');
+  assert.match(box, /agoText\(s\.closable_at\)/);
+  const work = main.slice(main.indexOf('function workSections('), main.indexOf('// a Git panel id'));
+  assert.ok(work.indexOf('sec.body.append(flowBar(flow))') < work.indexOf('if (close) sec.body.append(close)'), 'right under the workflow bar');
+  assert.match(work, /if \(close && !withIssue\) \{[^}]*fold\('closing', 'Closing'\)/, 'without an issue: a section of its own');
+  assert.ok(!main.includes('closableChip'), 'not in the session header nor the phone header line');
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.closebox \{[^}]*border-left: 2px solid var\(--warn\); background: var\(--warn-soft\);/);
+  assert.match(css, /\.closebox\.ok \{ border-left-color: var\(--ok\); background: var\(--ok-soft\); \}/);
 });

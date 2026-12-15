@@ -551,7 +551,7 @@ def asking_detail(detail: str) -> bool:
 
 
 # policy keys that only change what the GUI shows: saving them keeps the sessions' card approvals
-PRESENTATION_KEYS = frozenset({"language", "progress_rx"})
+PRESENTATION_KEYS = frozenset({"language", "progress_rx", "closable_rx"})
 
 class TreeView:
     """A project session's Git panel and Review over one linked worktree of its checkout (`<sid>~<name>`, the
@@ -620,7 +620,7 @@ class Session:
               "background_since",   # current agent process: old resumed tasks are no longer running
               "background_detail",   # display only: {task id: {label, since}} - the agent's description, never the command
               "progress",   # display only: {done, total, step, src, since} - the latest TodoWrite list or progress line
-              "closable", "closable_reason",   # display only: the agent's last closing line (digest.closable_line); None = none
+              "closable", "closable_reason", "closable_at",   # display only: the agent's last closing line (digest.closable_line); None = none
               "unlock",   # {projects}: what the user unlocked for this session at runtime (GUI, warned)
               "approvals",   # card scopes explicitly allowed for this session, including environment class
               "gitlab_extra",   # GitLab projects outside s.gitlab allowed for this session
@@ -757,6 +757,8 @@ class Session:
         self.closable = kw.get("closable") if isinstance(kw.get("closable"), bool) else None
         reason = kw.get("closable_reason") if self.closable is False and isinstance(kw.get("closable_reason"), str) else ""
         self.closable_reason = common.scrub(" ".join(common.no_bidi(reason).split()))[:digest.CLOSABLE_REASON_MAX]
+        at = kw.get("closable_at")   # the time of the answer that carried the line (the context panel's "4 min ago")
+        self.closable_at = float(at) if self.closable is not None and isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else 0
         since = kw.get("background_since")
         self.background_since = float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) and math.isfinite(since) else 0.0
         self.unlock = {k: True for k in UNLOCKS if (kw.get("unlock") or {}).get(k) is True} \
@@ -7827,34 +7829,45 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             s.save()
             self.bump()
 
+    def closable_rx(self) -> str:
+        """Settings › Interface: the pattern of the agents' closing line ("" = digest.CLOSABLE_DEFAULT)."""
+        value = (getattr(self, "policy", None) or {}).get("closable_rx")
+        return value if isinstance(value, str) and not digest.closable_rx_check(value) else ""
+
     def _closable(self, s: Session) -> None:
-        """The closing line ("Lze zavrit: ano|ne - ...") of the agent's newest answer, read from its own
+        """The closing line (Settings › Interface, default "Can close: yes|no - ...") of the agent's newest answer, read from its own
         transcript newest first and only when that file changed. Display only: a new prompt clears it,
-        nothing is closed. Keeps a bool and the short reason, never the message."""
+        nothing is closed. Keeps a bool and the short reason, never the message. A running turn (and a
+        conversation without a transcript yet, after /clear) has none: no re-read while the file grows."""
         if s.state not in ("ready", "working", "waiting", "attention"):
             return
-        src = self._transcript_src(s)
-        if not src or not src[1]:
-            return
-        hit = self._closable_cache.get(s.id)
-        rel = hit[1] if hit and hit[0] == src else (
-            digest.session_file(src[0], src[1], "codex") if s.agent == "codex" else digest.transcript(*src))
+        src = self._transcript_src(s) if s.state != "working" else None
+        hit = self._closable_cache.get(s.id) if src and src[1] else None
+        rel = (hit[1] if hit and hit[0] == src else (
+            digest.session_file(src[0], src[1], "codex") if s.agent == "codex" else digest.transcript(*src))) \
+            if src and src[1] else None
         if not rel:
+            self._closable_cache.pop(s.id, None)
+            if s.closable is not None:
+                s.closable, s.closable_reason, s.closable_at = None, "", 0
+                s.save_activity()
+                self.bump()
             return
         if rel.endswith(digest.ZST):
             rel = digest.current_rel(src[0], rel)
         try:
             st = common.safe_stat(src[0], rel)
-            key = (st.st_ino, st.st_mtime_ns, st.st_size)
+            rx = self.closable_rx()
+            key = (st.st_ino, st.st_mtime_ns, st.st_size, rx)   # a changed pattern re-reads the answer
             if hit and hit[0] == src and hit[1] == rel and hit[2] == key:
                 return
-            found = digest.last_turn_closable(digest.reverse_records(src[0], rel, st.st_size), src[1], s.agent)
+            found = digest.last_turn_closable(digest.reverse_records(src[0], rel, st.st_size), src[1], s.agent, rx)
         except OSError:
             self._closable_cache.pop(s.id, None)
             return
         self._closable_cache[s.id] = (src, rel, key)
-        if (s.closable, s.closable_reason) != found:
-            s.closable, s.closable_reason = found
+        if (s.closable, s.closable_reason, s.closable_at) != found:
+            s.closable, s.closable_reason, s.closable_at = found
             s.save_activity()
             self.bump()
 
@@ -9302,7 +9315,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         "idle_at_prompt": k.idle and k.state in ("waiting", "attention"),
                         "reported": bool(h.get("reported")), "reported_at": h.get("at"),
                         "summary_from_other_agent": h.get("summary", ""),
-                        # the child's own closing line ("Lze zavrit"), a claim like its summary: not a Piper fact
+                        # the child's own closing line (closable_rx), a claim like its summary: not a Piper fact
                         "closable_from_other_agent": k.closable, "closable_reason_from_other_agent": k.closable_reason,
                         "facts_from_piper": h.get("facts") or {}})
         return out

@@ -113,6 +113,7 @@ DEFAULT_POLICY = {
     "core_auto_update": True,        # a release-following Piper checkout installs a new release when quiet
     "theme": "dark",                 # GUI: auto (the OS) / dark / light / indigo (N1)
     "progress_rx": "",               # GUI: a regex of the progress line agents write themselves ("" = off)
+    "closable_rx": "",               # GUI: a regex of the agents' closing line ("" = "Can close: yes|no - reason")
     "git_host_hint": False,          # sessions are told to switch / merge branches through git_run (masked files)
     "commit_requires_review": False, # GUI: Commit only after every checked file's current version was viewed in Review
     "git_run_output_in_repo": True,  # git_run archive --output=<file inside the repository> needs no card (not hidden, not host-run)

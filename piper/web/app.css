@@ -1016,6 +1016,12 @@ button.mini.stack-primary:disabled { opacity: .5; }
 .stackjob { margin: 6px 0 8px -6px; padding: 6px 8px 7px; border-radius: var(--r-sm); border-left: 2px solid var(--warn); background: var(--warn-soft); }
 .stackjob.ok { border-left-color: var(--ok); background: var(--well); }
 .stackjob.bad { border-left-color: var(--bad); background: var(--bad-soft); }
+/* P1: the agent's closing line under the workflow - the job box's look: amber not ready, green can close */
+.closebox { margin: 8px 0 4px; padding: 6px 8px 7px; border-radius: var(--r-sm); border-left: 2px solid var(--warn); background: var(--warn-soft); }
+.closebox.ok { border-left-color: var(--ok); background: var(--ok-soft); }
+.closebox .cb-t { font-weight: 600; color: var(--warn); } .closebox.ok .cb-t { color: var(--ok); }
+.closebox .cb-why { margin-top: 2px; color: var(--fg); overflow-wrap: anywhere; }
+.closebox .cb-m { margin-top: 3px; color: var(--faint-t); font-size: var(--t-xs); }
 .stackjob .jh { display: flex; align-items: center; gap: 6px; min-height: 20px; }
 .stackjob .jt { font-size: calc(12px * var(--ui-scale, 1)); font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stackjob .jacts { display: flex; gap: 4px; align-items: center; flex: none; }

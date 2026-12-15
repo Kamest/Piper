@@ -19,7 +19,7 @@ import { appKey, appMod, hostKey, scratchKey, isMac, kbd } from './clipkeys.js';
 import { createComposer } from './composer.js';
 import { createMoveUI, moveDisabled, movedReason } from './move.js';
 import { createConvo, hiddenPaths, resumePicker } from './convo.js';
-import { ago, clear, fi, fold, h, unfold, sideSplitter } from './dom.js';
+import { ago, agoText, clear, fi, fold, h, unfold, sideSplitter } from './dom.js';
 import { createFiles, externalKey, FILES_FLAGS, headerBranch, IMAGE_RE, splitPathLine, worktreeEdits, worktreeFollow, worktreeGitId, type WorktreeHint } from './files.js';
 import { openImageView } from './imageview.js';
 import { createHttpPanel, httpTabWanted } from './httppanel.js';
@@ -3346,14 +3346,27 @@ function prop(label: string, value: string, tone: Tone | `${Tone} tail`, title?:
     h('span', { class: 'prop-v ' + tone, title: value }, h('span', {}, value)), action ?? h('span', {}));
 }
 
-/** Linked issue, optional workflow and waiting input in the context panel. */
+/** P1: the agent's closing line of its last answer under the workflow - what it says is left, in full; a claim,
+ *  not a check. None without a line or while a turn runs (the server clears it then too). */
+function closeBox(s: Session): HTMLElement | null {
+  if (typeof s.closable !== 'boolean' || ['working', 'stopping'].includes(s.state)) return null;
+  const why = s.closable ? '' : s.closable_reason ?? '';
+  return h('div', { class: 'closebox' + (s.closable ? ' ok' : ''), role: 'status' },
+    h('div', { class: 'cb-t' }, s.closable ? '✓ Can close' : '◐ Not ready to close'),
+    why ? h('div', { class: 'cb-why' }, why) : null,
+    h('div', { class: 'cb-m' }, 'from the agent’s last answer' + (s.closable_at ? ` · ${agoText(s.closable_at)}` : '')));
+}
+
+/** Linked issue, optional workflow, the agent's closing line and waiting input in the context panel. */
 function workSections(s: Session): HTMLElement[] {
   const out: HTMLElement[] = [];
   const card = boardData.get(s.id);
   const issue = card?.issue ?? s.issue ?? null;
   const flow = on('workflow') && card?.flow ? sessionFlow(card.flow, s) : null;
   const ist = card?.istate ?? null;
-  if ((issue || flow) && on(issue ? issueForge(issue) : 'gitlab')) {
+  const close = closeBox(s);
+  const withIssue = (issue || flow) && on(issue ? issueForge(issue) : 'gitlab');
+  if (withIssue) {
     const ref = issue ? `${issue.type === 'mr' ? (issueForge(issue) === 'github' ? 'PR ' : 'MR ') : 'Issue '}${issueRef(issue)}` : 'Workflow';
     const sec = fold('issue', issue ? h('span', { title: issue.title }, ref) : ref);
     if (issue) {
@@ -3363,11 +3376,18 @@ function workSections(s: Session): HTMLElement[] {
       if (!s.title.includes(issue.title)) sec.body.append(h('p', { class: 'wk-issue' }, issue.title));
     }
     if (flow) sec.body.append(flowBar(flow));
+    if (close) sec.body.append(close);
     if (flow?.draft && !flow.draft.sent) {
       sec.body.append(h('button', { class: 'cdraft', title: flow.draft.path, onclick: () => inbox.openDraft(s.id, issue) }, '✎ Comment draft ready - review and send'));
     }
     // a live session gets the button only at its prompt; an ended one gets piperd's summary
     if (ist?.stale && (!ist.live || ist.prompt)) sec.body.append(h('p', {}, istateButton(s, ist)));
+    sec.auto(true);
+    out.push(sec.el);
+  }
+  if (close && !withIssue) {   // no issue section to sit under: a section of its own
+    const sec = fold('closing', 'Closing');
+    sec.body.append(close);
     sec.auto(true);
     out.push(sec.el);
   }

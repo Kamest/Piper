@@ -345,6 +345,9 @@ REGISTRY: list[Section] = [
         Field("progress_rx", "Progress line in agent replies", "string", default="", apply="now",
               check=digest.progress_rx_check,
               help="Regex with groups (?P<done>…) and (?P<total>…), optional step; the session list shows X/Y. Empty: off."),
+        Field("closable_rx", "Closing line in agent replies", "string", default="", apply="now",
+              check=digest.closable_rx_check,
+              help="Regex with (?P<yes>…), (?P<no>…), optional (?P<reason>…). Empty: “Can close: yes | no – reason”."),
     ], group="general"),
     Section("terminal", "Terminal", "Where Open in terminal (piper attach) opens a session: that terminal then sets the "
             "session's size, Ctrl-] in it detaches.", [

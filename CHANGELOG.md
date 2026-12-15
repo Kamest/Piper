@@ -7,13 +7,16 @@ running sessions survive it.
 ## Unreleased
 
 - Sessions: a session row shows whether the agent's last answer says the work can be closed. When the final line
-  of its newest answer is `Lze zavrit: ano` (Czech, diacritics optional) / `Can close: yes`, the row gets a green **can close** chip; with
-  `… ne – reason` / `… no – reason` an amber **unfinished: reason** chip (the full reason in its tooltip). No line,
-  a new prompt or a running turn: no chip. piperd reads it from the agent's own transcript (Claude and Codex),
-  newest first and only when that file changed, and keeps only the yes/no and the scrubbed reason (at most 200
-  characters), never the message; nothing is closed automatically. `handoff_result` returns a child session's
-  value as `closable_from_other_agent`. Covered by `test_closable_line_parser`,
-  `test_closable_follows_the_last_answer_for_claude_and_codex` and the `queue-w17` chip test.
+  of its newest answer is `Can close: yes`, the row gets a green **can close** chip; with `Can close: no – reason`
+  an amber **unfinished: reason** chip (the full reason in its tooltip). No line, a new prompt or a running turn:
+  no chip. The context panel shows the line in full right under the issue workflow bar - a green *Can close* or an
+  amber *Not ready to close* box with the reason and the answer's time - and as its own *Closing* section for a
+  session without an issue. Settings › Interface › Session list › *Closing line in agent replies* takes the pattern of your own
+  instructions (groups `(?P<yes>…)`, `(?P<no>…)`, optional `(?P<reason>…)`). piperd reads the line from the agent's
+  own transcript (Claude and Codex), newest first and only when that file changed, and keeps only the yes/no and the
+  scrubbed reason (at most 200 characters), never the message; nothing is closed automatically. `handoff_result`
+  returns a child session's value as `closable_from_other_agent`. Covered by `test_closable_line_parser`,
+  `test_closable_follows_the_last_answer_for_claude_and_codex` and the `queue-w17` chip tests.
 
 ## 0.1.65 (2026-12-12)
 

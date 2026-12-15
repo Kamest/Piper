@@ -181,47 +181,69 @@ def line_progress(text, pattern: str) -> dict | None:
     return found
 
 
-# The closing line of an agent's final report: "Lze zavrit: ano" / "Lze zavrit: ne - what is missing"
-# (Czech, with or without diacritics; or "Can close: yes|no - ..."). Display only; never closes or changes a session.
-CLOSABLE_RX = re.compile(r"(?:lze\s+zav[\u0159r][\u00edi]t|can\s+close)\s*:\s*(ano|yes|ne|no)(?![\w])\s*(.*)", re.I)
+# The closing line of an agent's final report, display only: never closes or changes a session.
+# Settings > Interface holds the user's own pattern (their instructions' language); empty = this English default.
+CLOSABLE_DEFAULT = r"can\s+close\s*:\s*(?:(?P<yes>yes)[.!]?|(?P<no>no)(?:\s*[-\u2013\u2014:,;(]\s*(?P<reason>.*?)\)?)?\.?)"
+CLOSABLE_RX_MAX = 300
 CLOSABLE_REASON_MAX = 200
 
 
-def closable_line(text) -> tuple[bool | None, str]:
+def closable_rx_check(value: str) -> str | None:
+    """Settings validation of the closing-line pattern: empty (the default) or a regex with (?P<yes>) and (?P<no>)."""
+    if not value:
+        return None
+    if len(value) > CLOSABLE_RX_MAX:
+        return "at most %d characters" % CLOSABLE_RX_MAX
+    try:
+        rx = re.compile(value)
+    except re.error as e:
+        return "not a regular expression: %s" % e
+    return None if {"yes", "no"} <= set(rx.groupindex) else "needs the named groups (?P<yes>\u2026) and (?P<no>\u2026)"
+
+
+@functools.lru_cache(maxsize=8)
+def _closable_rx(value: str) -> re.Pattern:
+    """The user's valid pattern, else the default; matched case-insensitively against a whole line."""
+    return re.compile(value if isinstance(value, str) and value and not closable_rx_check(value) else CLOSABLE_DEFAULT, re.I)
+
+
+def closable_line(text, pattern: str = "") -> tuple[bool | None, str]:
     """(closable, reason) from the LAST non-empty line of one agent message; (None, "") when that line is
     not the closing line. A marker earlier in the message (a quote, an example, a plan) does not count.
-    Only a clean "ano"/"yes" is True: a "yes, but ..." is no claim the human can rely on."""
+    The pattern must match the whole line (Markdown emphasis, backticks and list markers removed), so a
+    "yes, but ..." is no claim the human can rely on unless the pattern says so."""
     if not isinstance(text, str):
         return None, ""
     lines = [x.strip() for x in unicodedata.normalize("NFC", text[-4000:]).splitlines()]
     lines = [x for x in lines if x and not re.fullmatch(r"(?:`{3,}|~{3,})\w*|[-*_]{3,}", x)]
     if not lines:
         return None, ""
-    line = re.sub(r"^(?:[>#\-*•+]\s*)+", "", lines[-1].replace("**", "").replace("__", "").replace("`", ""))
-    m = CLOSABLE_RX.fullmatch(line.strip())
-    if not m:
+    line = re.sub(r"^(?:[>#\-*+\u2022]\s*)+", "", lines[-1].replace("**", "").replace("__", "").replace("`", ""))
+    m = _closable_rx(pattern).fullmatch(line.strip()[:500])
+    if not m or (m["yes"] is None) == (m["no"] is None):
         return None, ""
-    rest = m[2].strip()
-    if m[1].lower() in ("ano", "yes"):
-        return (True, "") if re.fullmatch(r"[.!]?", rest) else (None, "")
-    reason = re.sub(r"^[–—\-:,;(]+\s*", "", rest).rstrip(" .")
-    if reason.endswith(")") and rest.startswith("("):
-        reason = reason[:-1].rstrip()
+    if m["yes"] is not None:
+        return True, ""
+    reason = (m.groupdict().get("reason") or "").strip().rstrip(" .")
     reason = scrub(" ".join(common.no_bidi(reason).split()))
     return False, reason[:CLOSABLE_REASON_MAX]
 
 
-def last_turn_closable(records, sid: str, agent: str, limit: int = 400) -> tuple[bool | None, str]:
-    """The closing line of the newest readable message when the agent wrote it (records newest first).
-    A newer human message is a new turn: nothing until the agent answers again."""
+def last_turn_closable(records, sid: str, agent: str, pattern: str = "", limit: int = 400) -> tuple[bool | None, str, float]:
+    """The closing line of the newest readable message when the agent wrote it (records newest first), with that
+    answer's time (0 when there is no line). A newer human message is a new turn: nothing until the agent answers again."""
     for n, rec in enumerate(records):
         if n >= limit:
             break
         row = readable_record(rec, sid, agent) if isinstance(rec, dict) else None
         if not row or row.get("role") not in ("user", "assistant"):
             continue
-        return closable_line(row["text"]) if row["role"] == "assistant" else (None, "")
-    return None, ""
+        if row["role"] != "assistant":
+            return None, "", 0
+        value, reason = closable_line(row["text"], pattern)
+        ts = row.get("ts")
+        return value, reason, float(ts) if value is not None and isinstance(ts, (int, float)) and ts > 0 else 0
+    return None, "", 0
 
 
 def message_text(rec: dict, agent: str) -> tuple[str, float] | None:
