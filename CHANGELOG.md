@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.67 (2026-12-15)
+
 - Sessions: an extension can supply the closing-line pattern (`DEFAULTS["closable_rx"]`), so a team gets its own
   language's *Can close* line without each member setting it; the pattern a user saved still wins, without an
   extension the English line stays. Covered by `test_boundary.test_extension_supplies_the_closing_line_default`.
