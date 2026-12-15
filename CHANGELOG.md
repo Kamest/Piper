@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.68 (2026-12-15)
+
 - Resume conversation: the project filter lists projects, not each of their worktrees. Choosing a project shows the
   conversations of its main checkout and all its worktrees (`project@412-slug`), its count includes them, and the
   conversation's metadata line names the project without the worktree. Covered by
