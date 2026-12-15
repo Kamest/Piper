@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- Resume conversation: the project filter lists projects, not each of their worktrees. Choosing a project shows the
+  conversations of its main checkout and all its worktrees (`project@412-slug`), its count includes them, and the
+  conversation's metadata line names the project without the worktree. Covered by
+  `test_sessions.test_history_project_filter_groups_worktrees_under_their_project`.
+
 ## 0.1.67 (2026-12-15)
 
 - Sessions: an extension can supply the closing-line pattern (`DEFAULTS["closable_rx"]`), so a team gets its own

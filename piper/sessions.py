@@ -5129,7 +5129,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         idx.refresh(sources, external)
         if external:
             sources = sources + self._local_sources(registered)
-        selected = [s for s in sources if (not project or s["project"] == project) and (not agent or s["agent"] == agent)]
+        # A project filter takes in its worktrees (`project@412-slug`): Resume lists projects, not worktrees (2026-12-15).
+        selected = [s for s in sources if (not project or s["project"] == project or s["project"].partition("@")[0] == project)
+                    and (not agent or s["agent"] == agent)]
         rows, status = idx.search(selected, q)
         ref = issue_query(q)
         if ref:   # an issue URL or number: its conversations, though the URL's words appear in none of them
@@ -5178,7 +5180,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                                 rank.get(x["session"], False), x["activity"]), reverse=True)
         counts = {}
         for s in sources:
-            counts[s["project"]] = counts.get(s["project"], 0) + 1
+            base = s["project"].partition("@")[0]
+            counts[base] = counts.get(base, 0) + 1
         return {"items": out[offset:offset + 50], "total": len(out), "projects": [
             {"key": k, "count": counts[k]} for k in sorted(counts) if k], "index": status,
                 "targets": self._import_targets(registered) if external else []}

@@ -165,7 +165,7 @@ export function resumePicker(deps, initial = '') {
     const more = h('button', { class: 'link small hidden', onclick: () => { page += 50; void load(true); } }, 'Load more');
     const close = h('button', { class: 'icon', 'aria-label': 'Close conversation picker', title: 'Close · Esc', onclick: () => deps.closeModal() }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' }));
     const newConversation = h('button', { onclick: () => { if (!deps.mount)
-            deps.closeModal(); deps.newSession(project || rows.find((r) => r.session === selected)?.project || '', selectedHost); }, title: 'Start with an empty conversation context' }, 'New conversation…');
+            deps.closeModal(); deps.newSession(project || (rows.find((r) => r.session === selected)?.project ?? '').split('@')[0], selectedHost); }, title: 'Start with an empty conversation context' }, 'New conversation…');
     // Board R (phone): R1 search + Filters over a list of the whole height, R2 the detail under ‹ Conversations after a
     // tap with the actions in one bar, R3 the filters (host, project, agent, date, source) in a bottom sheet
     const back = h('button', { class: 'rp-ph-back', onclick: () => showDetail(false) }, h('i', { class: 'fi fi-chev-l', 'aria-hidden': 'true' }), 'Conversations');
@@ -323,7 +323,7 @@ export function resumePicker(deps, initial = '') {
             `Resume continues this context${selectedHost ? ' on ' + hostLabel() : ''}. Fork copies it to a separate conversation. Both use the same project checkout${selectedHost ? ' there' : ''}.`));
     }
     function metadata(row) {
-        return [selectedHost ? hostLabel() : '', row.project ? rawProjectKey(row.project) : 'Unregistered project', row.branch, row.agent === 'codex' ? 'Codex' : 'Claude',
+        return [selectedHost ? hostLabel() : '', row.project ? rawProjectKey(row.project).split('@')[0] : 'Unregistered project', row.branch, row.agent === 'codex' ? 'Codex' : 'Claude',
             row.created ? 'Created ' + sessionDate(row.created, Date.now() / 1000) : 'Creation date unknown'].filter(Boolean).join(' · ');
     }
     async function select(id) {

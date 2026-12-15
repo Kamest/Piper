@@ -1486,6 +1486,23 @@ class SessionsTest(unittest.TestCase):
             self.assertEqual(self.m.conversations(project=a.project)["items"][0]["branch"], "historical-branch")
         self.assertEqual(os.stat(idx.path).st_mode & 0o777, 0o600)
 
+    def test_history_project_filter_groups_worktrees_under_their_project(self):
+        """Resume: the project filter lists projects, not each worktree (`project@412-slug`) of one (2026-12-15)."""
+        import digest
+        from unittest import mock
+        a, _ = self._saved_conversation(project="grouped")
+        b, _ = self._saved_conversation(project="grouped")
+        b.project = "grouped@412-fix-export"
+        idx = digest.ConversationIndex(os.path.join(a.dir, "grouped-index.sqlite"))
+        with mock.patch.object(self.m, "sessions", {a.id: a, b.id: b}), mock.patch.object(self.m, "_conversation_index", idx):
+            self.m.conversations()
+            self.assertTrue(wait_for(lambda: not idx.status["busy"]))
+            out = self.m.conversations()
+            self.assertEqual([p for p in out["projects"] if p["key"].startswith("grouped")], [{"key": "grouped", "count": 2}])
+            self.assertEqual({r["session"] for r in self.m.conversations(project="grouped")["items"]}, {a.id, b.id})
+            # an exact worktree key (an older client) still narrows to that worktree
+            self.assertEqual([r["session"] for r in self.m.conversations(project=b.project)["items"]], [b.id])
+
     def test_history_finds_an_issue_by_url_or_number_not_only_by_its_words(self):
         """Resume: an issue URL or #number finds the conversations opened from that issue or recorded on its
         branch, though the URL's words (https, gitlab, issues) appear in none of them; another repository's
