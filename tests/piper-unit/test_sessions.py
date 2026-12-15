@@ -5628,6 +5628,97 @@ class SessionsTest(unittest.TestCase):
             "done": 1, "total": 2, "src": "PLANTED", "since": "x"})).progress,
             {"done": 1, "total": 2, "step": "", "src": "todo", "since": 0.0})
 
+    def test_closable_line_parser(self):
+        """P1 "lze zav\u0159\u00edt": only the closing line of the final report counts; a clean yes, or no with its reason."""
+        import digest
+        report = "Zad\u00e1n\u00ed: badge\n**Ov\u011b\u0159eno:** tests\nKontrola: 1 kolo, n\u00e1lezy 0 / opraveno 0\n"
+        self.assertEqual(digest.closable_line(report + "Lze zav\u0159\u00edt: ano"), (True, ""))
+        self.assertEqual(digest.closable_line(report + "Lze zav\u0159\u00edt: ano.\n\n"), (True, ""), "trailing blank lines")
+        self.assertEqual(digest.closable_line(report + "Lze zav\u0159\u00edt: ne \u2013 chyb\u00ed zelen\u00e9 CI a push"),
+                         (False, "chyb\u00ed zelen\u00e9 CI a push"))
+        self.assertEqual(digest.closable_line(report + "lze zav\u0159\u00edt: NE - \u010dek\u00e1 na review."), (False, "\u010dek\u00e1 na review"))
+        self.assertEqual(digest.closable_line(report + "Lze zav\u0159\u00edt: ne (b\u011b\u017e\u00ed stack)"), (False, "b\u011b\u017e\u00ed stack"))
+        self.assertEqual(digest.closable_line(report + "Lze zav\u0159\u00edt: ne"), (False, ""))
+        self.assertEqual(digest.closable_line("Hotovo.\nCan close: yes"), (True, ""), "the English marker")
+        self.assertEqual(digest.closable_line("Can close: no \u2014 CI is red"), (False, "CI is red"))
+        # missing line, or a marker that is not the conclusion
+        self.assertEqual(digest.closable_line(report), (None, ""))
+        self.assertEqual(digest.closable_line("Lze zav\u0159\u00edt: ano\nAle je\u0161t\u011b pust\u00edm testy, pak se ozvu."), (None, ""),
+                         "a marker in the middle of the text is not the conclusion")
+        self.assertEqual(digest.closable_line("The report ends with\n```\nLze zav\u0159\u00edt: <ano | ne \u2013 co chyb\u00ed>\n```"), (None, ""),
+                         "the template quoted from the instructions is no claim")
+        self.assertEqual(digest.closable_line("Lze zav\u0159\u00edt: ano, ale a\u017e po deployi"), (None, ""), "only a clean yes is yes")
+        self.assertEqual(digest.closable_line("Nelze zav\u0159\u00edt: ano"), (None, ""))
+        self.assertEqual(digest.closable_line(None), (None, ""))
+        # Codex writes Markdown: bold labels, list markers, backticks; decomposed diacritics (NFD)
+        self.assertEqual(digest.closable_line("- **Kontrola:** neprovedena\n- **Lze zav\u0159\u00edt:** ne \u2013 `main` nen\u00ed pushnut\u00fd"),
+                         (False, "main nen\u00ed pushnut\u00fd"))
+        self.assertEqual(digest.closable_line("`Lze zav\u0159\u00edt: ano`"), (True, ""))
+        self.assertEqual(digest.closable_line("Lze zavr\u030ci\u0301t: ano"), (True, ""))
+        # the reason is display text: bidi controls go, length is bounded
+        self.assertEqual(digest.closable_line("Lze zav\u0159\u00edt: ne \u2013 a\u202eb " + "slovo " * 80)[1][:4], "ab s")
+        self.assertEqual(len(digest.closable_line("Lze zav\u0159\u00edt: ne \u2013 " + "slovo " * 80)[1]), digest.CLOSABLE_REASON_MAX)
+
+    def test_closable_follows_the_last_answer_for_claude_and_codex(self):
+        """The badge state comes from the agent's newest answer in its own transcript; a new prompt clears it."""
+        s = self._live()
+        self.m.sessions.pop(s.id)
+        s.state, s.claude_session = "waiting", "closable-claude"
+        directory = os.path.join(s.cfg, "projects", "test")
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, s.claude_session + ".jsonl")
+        def rec(kind, content, ts, **extra):
+            with open(path, "a") as f:
+                f.write(json.dumps(dict({"type": kind, "sessionId": s.claude_session, "timestamp": ts,
+                                         "message": {"role": kind, "content": content}}, **extra)) + "\n")
+        self.m._closable(s)
+        self.assertEqual((s.closable, s.closable_reason), (None, ""), "no transcript yet")
+        rec("user", "Implementuj badge", "2026-12-15T10:00:00Z")
+        rec("assistant", [{"type": "text", "text": "Hotovo.\nKontrola: neprovedena\nLze zav\u0159\u00edt: ne \u2013 chyb\u00ed push"}], "2026-12-15T10:05:00Z")
+        rec("assistant", [{"type": "text", "text": "Lze zav\u0159\u00edt: ano"}], "2026-12-15T10:05:01Z", isSidechain=True)   # a subagent's
+        self.m._closable(s)
+        self.assertEqual((s.closable, s.closable_reason), (False, "chyb\u00ed push"))
+        self.assertEqual(sessions.Session(**common.read_json(os.path.join(s.dir, "meta.json"), {})).closable_reason, "chyb\u00ed push")
+        with mock.patch("digest.reverse_records", side_effect=AssertionError("re-read")), \
+                mock.patch("digest.transcript", side_effect=AssertionError("walked")):
+            self.m._closable(s)   # unchanged transcript: one stat, no read
+        rec("user", [{"type": "tool_result", "tool_use_id": "t", "content": "Lze zav\u0159\u00edt: ano"}], "2026-12-15T10:06:00Z")
+        self.m._closable(s)
+        self.assertEqual(s.closable, False, "a tool result is not a new turn and not the agent's answer")
+        rec("user", "pushni to", "2026-12-15T10:07:00Z")
+        self.m._closable(s)
+        self.assertEqual((s.closable, s.closable_reason), (None, ""), "new work clears it")
+        rec("assistant", [{"type": "text", "text": "Pushnuto.\n\n**Lze zav\u0159\u00edt:** ano"}], "2026-12-15T10:09:00Z")
+        self.m._closable(s)
+        self.assertEqual((s.closable, s.closable_reason), (True, ""))
+        listed = {k: v for k, v in s.to_json().items() if k in sessions.Session.LISTED}
+        self.assertEqual((listed["closable"], listed["closable_reason"]), (True, ""), "the GUI gets it in /api/state")
+        self.assertEqual(self.m._activity_facts(s).keys() & {"closable", "closable_reason"}, set(), "never in the audit journal")
+
+        # Codex: its rollout's response items
+        c = sessions.Session(project="live", path="/x", state="waiting", agent="codex", claude_mode="none",
+                             claude_session="0f1e2d3c-1111-2222-3333-777755556666")
+        rollout = os.path.join(c.claude_src, "sessions", "2026", "12", "15")
+        os.makedirs(rollout, exist_ok=True)
+        rpath = os.path.join(rollout, "rollout-2026-12-15T10-00-00-%s.jsonl" % c.claude_session)
+        def codex(role, text, ts):
+            with open(rpath, "a") as f:
+                f.write(json.dumps({"type": "response_item", "timestamp": ts, "payload": {
+                    "type": "message", "role": role, "content": [{"type": "output_text" if role == "assistant" else "input_text", "text": text}]}}) + "\n")
+        codex("user", "fix it", "2026-12-15T11:00:00Z")
+        codex("assistant", "Opraveno.\n\n- **Kontrola:** 1 kolo\n- **Lze zav\u0159\u00edt:** ne \u2013 CI je\u0161t\u011b b\u011b\u017e\u00ed", "2026-12-15T11:05:00Z")
+        with open(rpath, "a") as f:   # the turn's end marker after the message changes nothing
+            f.write(json.dumps({"type": "event_msg", "timestamp": "2026-12-15T11:05:01Z", "payload": {"type": "task_complete"}}) + "\n")
+        self.m._closable(c)
+        self.assertEqual((c.closable, c.closable_reason), (False, "CI je\u0161t\u011b b\u011b\u017e\u00ed"))
+        codex("user", "po\u010dkej na CI", "2026-12-15T11:06:00Z")
+        self.m._closable(c)
+        self.assertIsNone(c.closable)
+        # persisted values are validated like any sandbox-derived field
+        self.assertEqual(sessions.Session(closable="yes", closable_reason="x").closable, None)
+        self.assertEqual(sessions.Session(closable=True, closable_reason="ignored").closable_reason, "")
+        self.assertEqual(sessions.Session(closable=False, closable_reason="a\u202eb").closable_reason, "ab")
+
     def test_progress_line_pattern_is_validated_and_bounded(self):
         import digest, settings
         self.assertIsNone(digest.progress_rx_check(""))

@@ -377,7 +377,7 @@ function runningItem(s, q) {
         it.find = s.branch;
     return it;
 }
-/** W17: a session's chips in one order in every section - project · issue · L5 · subagents ·
+/** W17: a session's chips in one order in every section - project · issue · can close · L5 · subagents ·
  *  shells / monitors · terminal · text held (pure: queue-w17.test.mjs); `have` = the row's chips so far (an
  *  issue chip of a GitLab item is not repeated) */
 export function rowChips(s, card, have = [], title = sessionName(s), now = Date.now() / 1000) {
@@ -393,6 +393,13 @@ export function rowChips(s, card, have = [], title = sessionName(s), now = Date.
     const inTitle = ref && new RegExp(`(^|[^\\w#!])${ref}(?!\\w)`).test(title);
     if (issue && !inTitle && ![...have, ...out].some((c) => c.label.includes(ref)))
         out.push({ label: ref, cls: 'link', title: issue.title });
+    // the agent's own closing line of its last answer - a claim, not a check; hidden while a turn runs
+    if (typeof s.closable === 'boolean' && !['working', 'stopping'].includes(s.state)) {
+        const why = s.closable_reason ?? '';
+        out.push(s.closable ? { label: 'can close', cls: 'ok', title: 'The agent\'s last report says this session can be closed' }
+            : { label: why ? `unfinished: ${why.length > 32 ? cutText(why, 31) + '…' : why}` : 'unfinished', cls: 'warn',
+                title: 'The agent\'s last report says it is not ready to close' + (why ? ': ' + why : '') });
+    }
     const watched = s.watch?.length ?? 0;
     if (watched)
         out.push({ label: `L5 · ${watched}`, cls: 'warn', title: 'New sensitive paths in this session\'s mounted project or libraries; see the context panel' });

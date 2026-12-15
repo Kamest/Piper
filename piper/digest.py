@@ -181,6 +181,49 @@ def line_progress(text, pattern: str) -> dict | None:
     return found
 
 
+# The closing line of an agent's final report: "Lze zavrit: ano" / "Lze zavrit: ne - what is missing"
+# (Czech, with or without diacritics; or "Can close: yes|no - ..."). Display only; never closes or changes a session.
+CLOSABLE_RX = re.compile(r"(?:lze\s+zav[\u0159r][\u00edi]t|can\s+close)\s*:\s*(ano|yes|ne|no)(?![\w])\s*(.*)", re.I)
+CLOSABLE_REASON_MAX = 200
+
+
+def closable_line(text) -> tuple[bool | None, str]:
+    """(closable, reason) from the LAST non-empty line of one agent message; (None, "") when that line is
+    not the closing line. A marker earlier in the message (a quote, an example, a plan) does not count.
+    Only a clean "ano"/"yes" is True: a "yes, but ..." is no claim the human can rely on."""
+    if not isinstance(text, str):
+        return None, ""
+    lines = [x.strip() for x in unicodedata.normalize("NFC", text[-4000:]).splitlines()]
+    lines = [x for x in lines if x and not re.fullmatch(r"(?:`{3,}|~{3,})\w*|[-*_]{3,}", x)]
+    if not lines:
+        return None, ""
+    line = re.sub(r"^(?:[>#\-*•+]\s*)+", "", lines[-1].replace("**", "").replace("__", "").replace("`", ""))
+    m = CLOSABLE_RX.fullmatch(line.strip())
+    if not m:
+        return None, ""
+    rest = m[2].strip()
+    if m[1].lower() in ("ano", "yes"):
+        return (True, "") if re.fullmatch(r"[.!]?", rest) else (None, "")
+    reason = re.sub(r"^[–—\-:,;(]+\s*", "", rest).rstrip(" .")
+    if reason.endswith(")") and rest.startswith("("):
+        reason = reason[:-1].rstrip()
+    reason = scrub(" ".join(common.no_bidi(reason).split()))
+    return False, reason[:CLOSABLE_REASON_MAX]
+
+
+def last_turn_closable(records, sid: str, agent: str, limit: int = 400) -> tuple[bool | None, str]:
+    """The closing line of the newest readable message when the agent wrote it (records newest first).
+    A newer human message is a new turn: nothing until the agent answers again."""
+    for n, rec in enumerate(records):
+        if n >= limit:
+            break
+        row = readable_record(rec, sid, agent) if isinstance(rec, dict) else None
+        if not row or row.get("role") not in ("user", "assistant"):
+            continue
+        return closable_line(row["text"]) if row["role"] == "assistant" else (None, "")
+    return None, ""
+
+
 def message_text(rec: dict, agent: str) -> tuple[str, float] | None:
     """(text, time) of one assistant message of the main conversation, None for anything else."""
     row = readable_record(rec, rec.get("sessionId", "") if agent == "claude" else "", agent)

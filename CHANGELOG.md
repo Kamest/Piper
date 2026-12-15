@@ -6,6 +6,15 @@ running sessions survive it.
 
 ## Unreleased
 
+- Sessions: a session row shows whether the agent's last answer says the work can be closed. When the final line
+  of its newest answer is `Lze zavrit: ano` (Czech, diacritics optional) / `Can close: yes`, the row gets a green **can close** chip; with
+  `… ne – reason` / `… no – reason` an amber **unfinished: reason** chip (the full reason in its tooltip). No line,
+  a new prompt or a running turn: no chip. piperd reads it from the agent's own transcript (Claude and Codex),
+  newest first and only when that file changed, and keeps only the yes/no and the scrubbed reason (at most 200
+  characters), never the message; nothing is closed automatically. `handoff_result` returns a child session's
+  value as `closable_from_other_agent`. Covered by `test_closable_line_parser`,
+  `test_closable_follows_the_last_answer_for_claude_and_codex` and the `queue-w17` chip test.
+
 ## 0.1.65 (2026-12-12)
 
 - Databases: the K8S relay pod and the TLS setting of 0.1.64 are removed again; the code is that of 0.1.63.

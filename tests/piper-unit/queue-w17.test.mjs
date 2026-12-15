@@ -203,3 +203,20 @@ test('queue issue chips omit the exact reference repeated in the displayed title
   const confirm = buildQueue(input({ sessions: [s], actions: [act('c', 'confirm', 'confirm', { type: 'session', key: 's', session: 's' }, { title: 'Allow command' })] }));
   assert.deepEqual(confirm.needs[0].chips.map(c => c.label), ['#42'], 'a confirmation with a different title keeps the reference');
 });
+
+test('P1 closable chip: the agent\'s closing line - can close / unfinished with its reason, nothing without one', () => {
+  const at = (extra) => rowChips(sess('c', { state: 'waiting', ...extra }), undefined, [], 'c', NOW);
+  assert.deepEqual(at({}).map((c) => c.label), ['team-x/demo'], 'no line: no chip');
+  assert.deepEqual(at({ closable: null }).map((c) => c.label), ['team-x/demo']);
+  const yes = at({ closable: true, issue: { iid: 7, type: 'issue', title: 'T' }, watch: ['/a'], subagents: { a: 'x' } });
+  assert.deepEqual(yes.map((c) => c.label).slice(0, 3), ['team-x/demo', '#7', 'can close'], 'right after the issue: capChips keeps it');
+  assert.equal(yes[2].cls, 'ok');
+  const no = at({ closable: false, closable_reason: 'CI is still running on the pushed branch, then deploy' })[1];
+  assert.equal(no.cls, 'warn');
+  assert.equal(no.label, 'unfinished: CI is still running on the push…', 'the phone has no hover: a short reason is visible');
+  assert.equal(no.title, 'The agent\'s last report says it is not ready to close: CI is still running on the pushed branch, then deploy');
+  assert.equal(at({ closable: false })[1].label, 'unfinished');
+  assert.deepEqual(rowChips(sess('w', { closable: true }), undefined, [], 'w', NOW).map((c) => c.label), ['team-x/demo'],
+    'hidden while a turn runs');
+  assert.ok(rowChips(sess('e', { state: 'exited', closable: true }), undefined, [], 'e', NOW).some((c) => c.label === 'can close'));
+});

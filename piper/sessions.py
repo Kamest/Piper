@@ -620,6 +620,7 @@ class Session:
               "background_since",   # current agent process: old resumed tasks are no longer running
               "background_detail",   # display only: {task id: {label, since}} - the agent's description, never the command
               "progress",   # display only: {done, total, step, src, since} - the latest TodoWrite list or progress line
+              "closable", "closable_reason",   # display only: the agent's last closing line (digest.closable_line); None = none
               "unlock",   # {projects}: what the user unlocked for this session at runtime (GUI, warned)
               "approvals",   # card scopes explicitly allowed for this session, including environment class
               "gitlab_extra",   # GitLab projects outside s.gitlab allowed for this session
@@ -753,6 +754,9 @@ class Session:
                          "src": "line" if prog.get("src") == "line" else "todo",
                          "since": float(prog["since"]) if isinstance(prog.get("since"), (int, float))
                          and not isinstance(prog.get("since"), bool) and math.isfinite(prog["since"]) else 0.0} if valid else {}
+        self.closable = kw.get("closable") if isinstance(kw.get("closable"), bool) else None
+        reason = kw.get("closable_reason") if self.closable is False and isinstance(kw.get("closable_reason"), str) else ""
+        self.closable_reason = common.scrub(" ".join(common.no_bidi(reason).split()))[:digest.CLOSABLE_REASON_MAX]
         since = kw.get("background_since")
         self.background_since = float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) and math.isfinite(since) else 0.0
         self.unlock = {k: True for k in UNLOCKS if (kw.get("unlock") or {}).get(k) is True} \
@@ -953,6 +957,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         self._switching: set[str] = set()
         self._background_cache: dict = {}   # per-session transcript cursor and IDs, never commands/output
         self._codex_progress_cache: dict = {}   # session id -> (source, rollout path, stat + pattern key)
+        self._closable_cache: dict = {}   # session id -> (source, transcript path, stat key); never message text
         self._question_cache: dict = {}   # explicit Codex questions, bounded incremental rollout reader
         self._activity_cache: dict = {}   # own native lifecycle cursors; never transcript text
         self._title_cache: dict = {}   # native rename cursors (Claude transcript / Codex session index)
@@ -2467,6 +2472,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 s.background_since = time.time()
                 self._background_cache.pop(s.id, None)
                 self._codex_progress_cache.pop(s.id, None)
+                self._closable_cache.pop(s.id, None)
                 s.stop_ts = s.notif_ts = time.time()   # Mattermost keys of this process's prompts, not the old one's
                 canceled, s.cancel = s.cancel, False
             s.task_sent = bool(s.resume) and s.task_sent
@@ -7601,6 +7607,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     self._sync_title(s)
                     self._background(s)
                     self._codex_progress(s)
+                    self._closable(s)
                     self._permission_screen(s)
                     self._activity(s)
                     if s.revert_note and not s.turn_busy and self._istate_at_prompt(s):
@@ -7818,6 +7825,37 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.progress != found:
             s.progress = found
             s.save()
+            self.bump()
+
+    def _closable(self, s: Session) -> None:
+        """The closing line ("Lze zavrit: ano|ne - ...") of the agent's newest answer, read from its own
+        transcript newest first and only when that file changed. Display only: a new prompt clears it,
+        nothing is closed. Keeps a bool and the short reason, never the message."""
+        if s.state not in ("ready", "working", "waiting", "attention"):
+            return
+        src = self._transcript_src(s)
+        if not src or not src[1]:
+            return
+        hit = self._closable_cache.get(s.id)
+        rel = hit[1] if hit and hit[0] == src else (
+            digest.session_file(src[0], src[1], "codex") if s.agent == "codex" else digest.transcript(*src))
+        if not rel:
+            return
+        if rel.endswith(digest.ZST):
+            rel = digest.current_rel(src[0], rel)
+        try:
+            st = common.safe_stat(src[0], rel)
+            key = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if hit and hit[0] == src and hit[1] == rel and hit[2] == key:
+                return
+            found = digest.last_turn_closable(digest.reverse_records(src[0], rel, st.st_size), src[1], s.agent)
+        except OSError:
+            self._closable_cache.pop(s.id, None)
+            return
+        self._closable_cache[s.id] = (src, rel, key)
+        if (s.closable, s.closable_reason) != found:
+            s.closable, s.closable_reason = found
+            s.save_activity()
             self.bump()
 
     def _background(self, s: Session) -> None:
@@ -9264,6 +9302,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         "idle_at_prompt": k.idle and k.state in ("waiting", "attention"),
                         "reported": bool(h.get("reported")), "reported_at": h.get("at"),
                         "summary_from_other_agent": h.get("summary", ""),
+                        # the child's own closing line ("Lze zavrit"), a claim like its summary: not a Piper fact
+                        "closable_from_other_agent": k.closable, "closable_reason_from_other_agent": k.closable_reason,
                         "facts_from_piper": h.get("facts") or {}})
         return out
 

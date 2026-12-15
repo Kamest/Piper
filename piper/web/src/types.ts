@@ -111,6 +111,10 @@ export interface Session {
   /** display only: the latest of the agent's TodoWrite list (src todo) and a progress line matching
    *  Settings › Interface (src line, also Codex) - done of total, the step and when; {} = none */
   progress?: { done?: number; total?: number; step?: string; src?: 'todo' | 'line'; since?: number };
+  /** display only: the closing line of the agent's newest answer ("Lze zavrit: ano | ne - reason");
+   *  null/absent = it wrote none, or a new prompt started a turn. Never closes anything. */
+  closable?: boolean | null;
+  closable_reason?: string;
   /** what the user unlocked for this session at runtime (sessions.UNLOCKS); absent on an older piperd */
   unlock?: SessionUnlock;
   /** hole start options picked in the new-session dialog (sessions.START_OPTS); absent on an older piperd */
