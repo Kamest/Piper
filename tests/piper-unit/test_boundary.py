@@ -2,6 +2,7 @@
 extension, and a broken extension never stops it."""
 import os
 import ast
+import json
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,28 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(),
                          "['demo'] True True git.example.org [{'label': 'x', 'url': 'http://x/r'}] [] []")
+
+    def test_extension_supplies_the_closing_line_default(self):
+        """P1 closable: a team's extension (DEFAULTS closable_rx) sets the closing-line pattern everyone gets;
+        the user's own saved value wins, and without the extension the core's English line stays."""
+        d = tempfile.mkdtemp(dir=_env.ROOT)
+        rx = r"Done here\s*:\s*(?:(?P<yes>yes)|(?P<no>no)(?:\s*-\s*(?P<reason>.*))?)"
+        with open(os.path.join(d, "extension.py"), "w") as f:
+            f.write("DEFAULTS = {'closable_rx': %r}\n" % rx)
+        own = os.path.join(d, "policy.json")
+        with open(own, "w") as f:
+            json.dump({"closable_rx": "Mine: (?P<yes>y)|(?P<no>n)"}, f)
+        code = ("import os, digest, guard, settings\n"
+                "field = next(f for s in settings.REGISTRY for f in s.fields if f.key == 'closable_rx')\n"
+                "pol = guard.load_policy(os.path.join(%r, 'none.json'), tree=False)['closable_rx']\n"
+                "print(repr(pol), repr(field.default), digest.closable_line('x\\nDone here: no - tests', pol),\n"
+                "      repr(guard.load_policy(%r, tree=False)['closable_rx']))" % (d, own))
+        r = self._child([d], code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "%r %r (False, 'tests') %r" % (rx, rx, "Mine: (?P<yes>y)|(?P<no>n)"))
+        r = self._child([], code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "'' '' (None, '') %r" % "Mine: (?P<yes>y)|(?P<no>n)")
 
     def test_extension_reserves_its_env_names(self):
         d = tempfile.mkdtemp(dir=_env.ROOT)

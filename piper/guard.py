@@ -140,10 +140,11 @@ def default_candidates() -> list[str]:
 
 
 def load_policy(path: str, tree: bool | None = None) -> dict:
-    """DEFAULT_POLICY (with default_candidates()), the user's policy.json over it, then the security tree
+    """DEFAULT_POLICY (with default_candidates() and an extension's closable_rx), the user's policy.json over it, then the security tree
     (security.py; `tree` None = security.ENABLED)."""
     pol = copy.deepcopy(DEFAULT_POLICY)
     pol["candidates"] = default_candidates()
+    pol["closable_rx"] = extensions.default("closable_rx", DEFAULT_POLICY["closable_rx"])   # the team's closing line
     try:
         with open(path) as f:
             user = json.load(f)

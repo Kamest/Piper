@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- Sessions: an extension can supply the closing-line pattern (`DEFAULTS["closable_rx"]`), so a team gets its own
+  language's *Can close* line without each member setting it; the pattern a user saved still wins, without an
+  extension the English line stays. Covered by `test_boundary.test_extension_supplies_the_closing_line_default`.
+
 ## 0.1.66 (2026-12-15)
 
 - Sessions: a session row shows whether the agent's last answer says the work can be closed. When the final line
