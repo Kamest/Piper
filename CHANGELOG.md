@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.66 (2026-12-15)
+
 - Sessions: a session row shows whether the agent's last answer says the work can be closed. When the final line
   of its newest answer is `Can close: yes`, the row gets a green **can close** chip; with `Can close: no – reason`
   an amber **unfinished: reason** chip (the full reason in its tooltip). No line, a new prompt or a running turn:
