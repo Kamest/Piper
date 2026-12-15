@@ -137,8 +137,9 @@ test('W15 wiring: New ↔ Issue is one form, Resume is built once and mounted wi
   const c = read('convo.ts');
   assert.match(c, /mount\?\(root: HTMLElement\): void;/);
   assert.match(c, /deps\.mount \? \[\] : \[h\('div', \{ class: 'resume-head' \}/);
-  assert.match(c, /if \(!deps\.mount\) deps\.closeModal\(\); deps\.newSession\(project \|\| rows\.find\(\(r\) => r\.session === selected\)\?\.project \|\| '', selectedHost\)/,
-    'mounted: New conversation… only switches the kind, with the selected row\'s project');
+  assert.match(c, /if \(!deps\.mount\) deps\.closeModal\(\); deps\.newSession\(project \|\| \(rows\.find\(\(r\) => r\.session === selected\)\?\.project \?\? ''\)\.split\('@'\)\[0\]!, selectedHost\)/,
+    'mounted: New conversation… only switches the kind, with the selected row\'s project (not its worktree, 2026-12-15)');
+  assert.match(c, /row\.project \? rawProjectKey\(row\.project\)\.split\('@'\)\[0\] : 'Unregistered project'/, 'Resume names the project, not its worktree');
   assert.match(c, /if \(deps\.mount\) deps\.mount\(root\);/);
   assert.ok(!/h\('kbd', \{\}, 'Enter'\)/.test(c), '⏎ like the rest of the GUI');
   assert.match(c, /↑↓ select · ⏎ resume · Esc close/);
