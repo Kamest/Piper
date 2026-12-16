@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.70 (2026-12-16)
+
 - Database console (read-write): a transaction the server ended itself is no longer shown as open. MySQL commits
   implicitly around a DDL (`ALTER TABLE … ADD INDEX`, `CREATE`, `TRUNCATE`…, also one that fails, including on a
   metadata-lock timeout), `LOCK TABLES`, a typed `BEGIN` / `START TRANSACTION` or `COMMIT [AND CHAIN]`; a typed
