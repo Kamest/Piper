@@ -109,6 +109,7 @@ DEFAULT_POLICY = {
     "term_click_opens_files": True,  # GUI: ⌘/Ctrl+click on path:line in the terminal opens Piper's Files view
     "restore_view": True,            # GUI: a reload comes back to the last session and view
     "files_copy_on_select": True,    # GUI: a mouse selection in Files goes to the clipboard on release
+    "files_copy_on_select_editor": True,  # GUI: ...also in an editable file (off: a selection there is a paste target)
     "files_keymap": "intellij",      # GUI: keys in the Files editor and tree - intellij (IDEA's macOS keymap) / classic
     "core_auto_update": True,        # a release-following Piper checkout installs a new release when quiet
     "theme": "dark",                 # GUI: auto (the OS) / dark / light / indigo (N1)

@@ -949,7 +949,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "files_keymap": "classic" if (getattr(MANAGER, "policy", None) or {}).get("files_keymap") == "classic" else "intellij",
                                 **{k: (getattr(MANAGER, "policy", None) or {}).get(k) is not False
                                    for k in ("unlocks_required", "attestation", "gitlab_notifications",
-                                             "files_copy_on_select")},
+                                             "files_copy_on_select", "files_copy_on_select_editor")},
                                 "l5_watch": (getattr(MANAGER, "policy", None) or {}).get("l5_action") != "off"},
                   "projects": [{**{k: p[k] for k in ("key", "title", "path", "gitlab", "exists", "source")},
                                 "issues": list(p.get("issues") or []),

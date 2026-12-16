@@ -6,6 +6,12 @@ running sessions survive it.
 
 ## Unreleased
 
+- Files: a new setting Settings → Interface → Files → *Also in an editable file* (`files_copy_on_select_editor`,
+  on by default, so nothing changes) lets the editor keep the clipboard when you select text with the mouse, so
+  ⌘V pastes over the selection instead of pasting it back. The Markdown preview, a diff and a read-only file
+  still copy on select. Covered by `clipkeys.test.mjs` (`selectionEditable`),
+  `test_state_exposes_files_copy_on_select_editor_on_by_default` and `gui.py --clipboard-only` (`files_clipboard`).
+
 ## 0.1.68 (2026-12-15)
 
 - Resume conversation: the project filter lists projects, not each of their worktrees. Choosing a project shows the

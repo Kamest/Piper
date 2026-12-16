@@ -129,6 +129,19 @@ export interface SelectionCopyHost {
   write(text: string): void;
 }
 
+/** Whether a selection anchored at `node` lies in text the user can edit: an editor that is not read-only
+ *  (CodeMirror keeps contenteditable on a read-only view and marks it aria-readonly), a text field. A
+ *  selection there may be what the next paste replaces. */
+export function selectionEditable(node: { parentElement?: unknown; closest?: unknown } | null): boolean {
+  type El = { closest(sel: string): El | null; getAttribute(name: string): string | null };
+  const el = (node && typeof node.closest === 'function' ? node : node?.parentElement) as El | null | undefined;
+  const host = el?.closest('[contenteditable], input, textarea');
+  if (!host) return false;
+  if (host.getAttribute('aria-readonly') === 'true' || host.getAttribute('readonly') !== null) return false;
+  const ce = host.getAttribute('contenteditable');
+  return ce === null || ce === '' || ce === 'true' || ce === 'plaintext-only';
+}
+
 /** Copy-on-select like the agent TUIs: a primary-button drag (or double / triple click) that starts in
  *  `root` and ends with a non-blank selection writes it to the clipboard on the release - synchronously,
  *  inside the gesture, so Safari allows the write. Keyboard selection never copies. */

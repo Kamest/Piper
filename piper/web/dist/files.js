@@ -13,7 +13,7 @@ import { api, ApiError, call, downloadFile, fsGrep, fsIndex, fsUpload, projectDi
 import { clashes, collectDropped, dropDir, moveItem, moveRefused, movedTo, TAB_DRAG, tabDropIndex, TREE_DRAG } from './filedrop.js';
 import { rangeSel, selLabel, toggleSel, topLevel } from './treesel.js';
 import { imagePreview, openImageView } from './imageview.js';
-import { appMod, copyOnSelect, isMac, kbd } from './clipkeys.js';
+import { appMod, copyOnSelect, isMac, kbd, selectionEditable } from './clipkeys.js';
 import { altOwned, FILE_KEYS, keyName } from './shortcuts.js';
 import { ago, clear, fi, h, sideSplitter } from './dom.js';
 import { langOf } from './highlight.js';
@@ -48,8 +48,8 @@ export function diffMetadata(patch, left) {
         lines.push('HEAD: no final newline');
     return lines;
 }
-/** GUI flags main.ts copies from /api/state (policies files_copy_on_select, files_keymap) */
-export const FILES_FLAGS = { copyOnSelect: true, keymap: 'intellij' };
+/** GUI flags main.ts copies from /api/state (policies files_copy_on_select, files_copy_on_select_editor, files_keymap) */
+export const FILES_FLAGS = { copyOnSelect: true, copyInEditable: true, keymap: 'intellij' };
 // ---------------------------------------------------------------- external roots (a folder outside every project)
 /** piperd's key of an external root: `external:<absolute folder path>` in place of a project key */
 export const EXTERNAL_PREFIX = 'external:';
@@ -446,11 +446,14 @@ export function createFiles(deps) {
     const cur = () => { const v = view(); return v.tabs.find((t) => t.path === v.active) ?? null; };
     // A mouse selection in the preview, the editor or a diff goes to the clipboard on release, as the agent
     // TUIs do in the terminal beside it (policy files_copy_on_select). The editor answers for itself: its
-    // DOM selection covers only the rendered lines of a long document.
+    // DOM selection covers only the rendered lines of a long document. With files_copy_on_select_editor off a
+    // selection in an editable file is a paste target: the clipboard keeps what ⌘V is meant to put there.
     copyOnSelect({ root: bodyEl, win: window, enabled: () => FILES_FLAGS.copyOnSelect,
         text: () => {
             const sel = window.getSelection();
             const at = sel?.anchorNode ?? null;
+            if (!FILES_FLAGS.copyInEditable && selectionEditable(at))
+                return '';
             const ed = cur()?.ed;
             if (ed && at && ed.dom.contains(at))
                 return ed.selection();

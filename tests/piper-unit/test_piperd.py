@@ -1283,6 +1283,19 @@ class PiperdHttpTest(unittest.TestCase):
         finally:
             m.policy = old
 
+    def test_state_exposes_files_copy_on_select_editor_on_by_default(self):
+        """An editable file copies a mouse selection too unless the user makes it a paste target"""
+        m = piperd.MANAGER
+        old = getattr(m, "policy", None)
+        try:
+            for policy, expected in (({}, True), ({"files_copy_on_select_editor": False}, False),
+                                     ({"files_copy_on_select_editor": True}, True)):
+                m.policy = policy
+                state = json.loads(get("/api/state", token=self.tok)[2])
+                self.assertIs(state["gui_flags"]["files_copy_on_select_editor"], expected)
+        finally:
+            m.policy = old
+
     def test_state_exposes_the_files_keymap_intellij_by_default(self):
         """Files phase 1c: IntelliJ's keys in the Files editor unless Settings → Interface picks Piper classic"""
         m = piperd.MANAGER

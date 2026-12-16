@@ -336,6 +336,8 @@ REGISTRY: list[Section] = [
               help="A click on path:line offers a menu; ⌘/Ctrl+click opens the Files tab, ⇧+click IntelliJ (off: ⌘+click too)."),
         Field("files_copy_on_select", "Copy on select in Files", "bool", default=True, apply="now",
               help="A mouse selection in a Markdown preview, the editor or a diff goes to the clipboard on release."),
+        Field("files_copy_on_select_editor", "Copy on select also in an editable file", "bool", default=True, apply="now",
+              help="Off: a selection in an editable file keeps the clipboard, so ⌘V replaces it; preview and diff still copy."),
         Field("files_keymap", "Keys in Files", "enum", default="intellij", apply="now",
               choices=[["intellij", "IntelliJ (macOS)"], ["classic", "Piper classic"]],
               help="Files editor and tree: IntelliJ's keys (⌘E recent files, ⌘B declaration…) or Piper's earlier ones."),

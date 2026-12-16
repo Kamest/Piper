@@ -132,3 +132,29 @@ test('copy-on-select: a primary-button selection is copied on release, inside th
   drag('off');
   assert.deepEqual(written, ['null items']);
 });
+
+test('copy-on-select: a selection in editable text is a paste target, a read-only view is not', async () => {
+  const { selectionEditable } = await import('../../piper/web/dist/clipkeys.js');
+  // an element chain: closest() walks up to the first match, as in the DOM
+  const el = (attrs, parent = null, tag = 'div') => {
+    const e = { tag, attrs, parentElement: parent, getAttribute: (n) => (n in attrs ? attrs[n] : null) };
+    e.closest = (sel) => {
+      for (let x = e; x; x = x.parentElement) {
+        if (sel.includes('[contenteditable]') && 'contenteditable' in x.attrs) return x;
+        if (['input', 'textarea'].includes(x.tag)) return x;
+      }
+      return null;
+    };
+    return e;
+  };
+  const text = (parent) => ({ parentElement: parent });   // a text node has no closest()
+  const editor = el({ contenteditable: 'true', 'aria-readonly': 'false' });
+  const readOnly = el({ contenteditable: 'true', 'aria-readonly': 'true' });   // CodeMirror read-only: the diff
+  assert.equal(selectionEditable(text(el({}, editor))), true);
+  assert.equal(selectionEditable(text(el({}, readOnly))), false);
+  assert.equal(selectionEditable(text(el({}, el({})))), false);                // the Markdown preview
+  assert.equal(selectionEditable(text(el({}, el({ contenteditable: 'false' })))), false);
+  assert.equal(selectionEditable(el({}, null, 'textarea')), true);
+  assert.equal(selectionEditable(el({ readonly: '' }, null, 'textarea')), false);
+  assert.equal(selectionEditable(null), false);
+});

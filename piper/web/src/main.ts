@@ -365,6 +365,7 @@ async function pollState(): Promise<void> {
       syncTheme();
       Object.assign(TERM_FLAGS, { hostLinks: !!state.gui_flags?.open_links_on_host, armEnter: !!state.gui_flags?.clipboard_arm_enter, dbSide: keyOn('⌘D'), clickFiles: !!state.gui_flags?.term_click_opens_files, nav: navOn() });
       FILES_FLAGS.copyOnSelect = state.gui_flags?.files_copy_on_select !== false;
+      FILES_FLAGS.copyInEditable = state.gui_flags?.files_copy_on_select_editor !== false;
       FILES_FLAGS.keymap = filesKeymapFor(state.gui_flags?.files_keymap === 'classic' ? 'classic' : 'intellij', MAC);
       TermView.setFontSizeAll(state.gui_flags?.term_font_size);
       applyFontSizes(state.gui_flags);

@@ -3235,9 +3235,9 @@ def files_clipboard():
         settle(0.1)
         return clipboard()
 
-    def set_policy(on: bool) -> None:
-        api("/api/settings", {"section": "interface", "values": {"files_copy_on_select": on}})
-        expect("files clipboard: policy %s" % on, api("/api/state")["gui_flags"]["files_copy_on_select"] is on,
+    def set_policy(on: bool, key: str = "files_copy_on_select") -> None:
+        api("/api/settings", {"section": "interface", "values": {key: on}})
+        expect("files clipboard: %s %s" % (key, on), api("/api/state")["gui_flags"][key] is on,
                "/api/state does not carry the saved setting")
         time.sleep(3.5)   # the GUI picks gui_flags up with its next state poll
 
@@ -3285,11 +3285,25 @@ def files_clipboard():
             print("files clipboard: no changed text file in the tree - the diff drag is not exercised", flush=True)
         open_file("README.md")
         settle()
+        # editable file off: the editor keeps the clipboard (a paste target), the preview still copies
+        set_policy(False, "files_copy_on_select_editor")
+        click(".file-md-mode button", "Edit")
+        settle()
+        ab("clipboard", "write", "paste me")
+        got = drag(".fbody .cm-content .cm-line")
+        expect("files clipboard: editable off", got == "paste me", "the editor copied with the editable file off: %r" % got)
+        click(".file-md-mode button", "Preview")
+        settle()
+        got = drag(".fbody .fmd :is(h1, h2, h3, p, li, pre)")
+        expect("files clipboard: editable off, preview", got not in ("", "paste me"),
+               "the preview stopped copying with only the editable file off: %r" % got)
+        set_policy(True, "files_copy_on_select_editor")
         set_policy(False)
         ab("clipboard", "write", "setting off")
         drag(".fbody .cm-content .cm-line, .fbody .fmd p")
         expect("files clipboard: setting off", clipboard() == "setting off", "Copy on select in Files off still copied")
     finally:
+        set_policy(True, "files_copy_on_select_editor")
         set_policy(True)
         grant.terminate()
         grant.communicate(timeout=10)
