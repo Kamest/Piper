@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.69 (2026-12-16)
+
 - Files: a new setting Settings → Interface → Files → *Also in an editable file* (`files_copy_on_select_editor`,
   on by default, so nothing changes) lets the editor keep the clipboard when you select text with the mouse, so
   ⌘V pastes over the selection instead of pasting it back. The Markdown preview, a diff and a read-only file
