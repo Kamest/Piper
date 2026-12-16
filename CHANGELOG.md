@@ -6,6 +6,31 @@ running sessions survive it.
 
 ## Unreleased
 
+- Database console (read-write): a transaction the server ended itself is no longer shown as open. MySQL commits
+  implicitly around a DDL (`ALTER TABLE … ADD INDEX`, `CREATE`, `TRUNCATE`…, also one that fails, including on a
+  metadata-lock timeout), `LOCK TABLES`, a typed `BEGIN` / `START TRANSACTION` or `COMMIT [AND CHAIN]`; a typed
+  `ROLLBACK` or a deadlock rolls it back. After such a statement and once per batch the worker asks the server
+  (MySQL `SERVER_STATUS_IN_TRANS` via `DO 0`, PostgreSQL's libpq transaction status; Oracle and SQL Server, which
+  cannot be asked - pytds begins a transaction before every query -, trust only a DDL (not `ALTER SESSION`) or a typed
+  COMMIT / ROLLBACK that ran, and a change after it in the same batch opens one again), clears or keeps the Commit / Rollback banner,
+  says how it ended (committed, rolled back, or ended - verify), counts only the rows still pending (the worker
+  keeps the count, also after a failed batch), reloads the table list after a DDL (also when the batch then failed)
+  and records the end in the query history (not for a batch that left a change pending after it). A transaction in
+  which only plain reads ran since it began - built-in functions included, a failed read too - is rolled back, one of
+  only plain `SET`s of a session setting or variable is committed (a PostgreSQL `SET` stays); neither leaves a
+  banner. A locking read, a stored-function call or a typed `BEGIN` keep it. PostgreSQL's console schema
+  (`search_path`, transaction-local) is set again after a typed COMMIT within a batch. The console's connection now outlives its
+  transaction, so `SET SESSION` (e.g. `lock_wait_timeout`) stays in force; a new connection (after 10 idle minutes)
+  is announced. Session locks (`LOCK TABLES`, `FLUSH … WITH READ LOCK / FOR EXPORT`, `LOCK INSTANCE FOR BACKUP`, `GET_LOCK()`,
+  PostgreSQL advisory locks) keep the banner until Commit / Rollback releases them; a Commit with nothing but locks
+  says so instead of "outcome unknown". The next page of a plain read runs on the console's connection. Only open transactions count
+  against the console limit; ended ones make room first. Checked against MySQL 8.0 by the live
+  `test_dbworker.LiveMySQL` (`…implicit_end_of_a_transaction`, `…ddl_timing_out_on_a_metadata_lock…`) and against
+  MySQL 8 and PostgreSQL 17 through piperd by `dbprod.py` section DB-TX-END; covered by `test_dbworker` and
+  `test_dbtools`. SQL Server and Oracle are covered by unit tests only.
+- Database view: opening a table no longer scrolls the table list - or the search results - back to the top; the
+  list keeps its place per connection, schema and search text. Covered by the headless `dbview_sql_browser` checks.
+
 ## 0.1.69 (2026-12-16)
 
 - Files: a new setting Settings → Interface → Files → *Also in an editable file* (`files_copy_on_select_editor`,

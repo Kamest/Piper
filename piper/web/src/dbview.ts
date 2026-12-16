@@ -203,6 +203,7 @@ export interface DbHistoryRow {
   id: string; ts: number; session: string | null; origin: 'gui' | 'mcp'; tool: string; connection: string; class: DbClass;
   sql: string | null; rowcount: number[] | null; rows: number | null; elapsed_ms: number | null; approved: string | null; error: string | null;
   params?: (unknown[] | null)[] | null;   // a grid write's values per statement (none where a masked column is named)
+  tx_ended?: DbTxEnd | 'read_only' | null;   // a console batch whose transaction the server ended (MySQL's implicit commit)
 }
 
 /** a history entry's SQL with the grid's values put in (runnable in the console), else as recorded */
@@ -215,10 +216,21 @@ export interface DbStmt { sql: string; params?: unknown[]; expect_rowcount?: 1 }
 export interface DbExecResult { committed: boolean; rowcount: number[]; lastrowid: unknown[]; audit_id: string; warnings: unknown[]; elapsed_ms: number }
 export interface DbSampleSet { columns: DbColumn[]; rows: unknown[][]; more?: boolean }
 export interface DbTxResult {
-  results: { rowcount: number; columns?: DbColumn[]; rows?: unknown[][]; truncated?: boolean; kind?: string }[]; tx_open: boolean; since: number; schema?: string | null;
+  results: { rowcount: number; columns?: DbColumn[]; rows?: unknown[][]; truncated?: boolean; kind?: string; tx_ended?: DbTxEnd; plain?: boolean }[]; tx_open: boolean; since: number; schema?: string | null;
   /** one UPDATE / DELETE: its rows before and (UPDATE) after, read inside the open transaction */
   sample?: { before: DbSampleSet; after: DbSampleSet | null };
+  /** plain reads ended the transaction they began, or the server ended it itself (MySQL: DDL, typed COMMIT / ROLLBACK) */
+  ended?: 'read_only' | DbTxEnd;
+  /** rows the open transaction changed (the worker counts: shared consoles, errors and implicit ends included) */
+  affected?: number;
+  /** session locks a statement took (LOCK TABLES, GET_LOCK()): tx_open stays true until Commit / Rollback releases them */
+  locks?: string[];
+  /** the console's connection is new: SET SESSION, variables and temporary tables from before are gone */
+  new_session?: boolean;
 }
+/** how the server ended a console transaction on its own (a result's tx_ended) */
+export type DbTxEnd = 'committed' | 'rolled_back' | 'ended';
+const TX_END_NOTE: Record<DbTxEnd, string> = { committed: 'committed (implicit commit)', rolled_back: 'rolled back by the server', ended: 'transaction ended by the server - verify the data' };
 
 const qs = (o: Record<string, string>) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '')).toString();
 
@@ -238,7 +250,7 @@ export const dbApi = {
     call<DbExecResult & { outcome?: 'rejected'; error?: string }>('POST', '/api/db/execute', b),
   tx: (b: { project: string; connection: string; op: 'exec' | 'commit' | 'rollback' | 'state'; statements?: DbStmt[]; schema?: string; session?: string; confirm?: string;
     /** the transaction's name (a console tab, a CSV import): two never share one */ tx: string; max_rows?: number; request_tag?: string; operation_id?: string; retry?: boolean }) =>
-    call<DbTxResult & { committed?: boolean; outcome?: 'rejected'; error?: string }>('POST', '/api/db/tx', b),
+    call<DbTxResult & { committed?: boolean; released?: boolean; outcome?: 'rejected'; error?: string }>('POST', '/api/db/tx', b),
   /** owner "" = the GUI's own statements; a session id = that session's running reads (L7) */
   cancel: (project: string, connection: string, owner = '', request_tag = '', session = '') =>
     call<{ cancelled: number }>('POST', '/api/db/cancel', { project, connection, ...(owner ? { owner } : {}), ...(request_tag ? { request_tag } : {}), ...(session ? { session } : {}) }),
@@ -944,10 +956,14 @@ interface ResultPane {
   changed?: Map<number, Map<number, unknown>>; deleted?: boolean;
   /** what ran, for the next page (unset: a write in the open transaction - never run twice) */
   sql?: string; explain?: boolean; tx?: boolean;
+  /** a read of the read-write console outside a transaction: its next page runs on the console's own connection (SET, @variables) */
+  session?: boolean;
 }
 interface ConsoleTab {
   kind: 'console'; id: string; conn: string; text: string; mode: 'ro' | 'rw'; results: ResultPane[]; active: number;
   running: boolean; tx: { open: boolean; since: number; affected: number } | null; caret: number; schema: string;
+  /** the read-write console has run on its connection before (a new one resets the session: say so) */
+  connected?: boolean;
 }
 type Tab = TableTab | ConsoleTab;
 
@@ -1049,6 +1065,9 @@ export function createDbView(deps: DbDeps) {
   const saving = new Set<string>();   // table tabs whose Submit is running
   const colIndex = new Map<string, { cols: Map<string, [string, string][]>; truncated: boolean } | 'loading' | 'error'>();   // conn|schema
   let findAt = 0;                                // the picked search result (↑ ↓)
+  /** where the table list was scrolled, per connection | schema (| search text): every draw() builds the tree anew */
+  const treeScroll = new Map<string, number>();
+  let findMoved = false;                         // typing / ↑ ↓ moved the pick: show it instead of the remembered place
   let treeRedraw: (() => void) | null = null;    // the tree of the open connection, without rebuilding the search input
   let treeOpen: (() => void) | null = null;      // Enter in the search
   let liveEdit: { tab: string; r: number; c: number; inp: HTMLInputElement } | null = null;   // the open cell editor, kept across repaints and polls
@@ -1406,7 +1425,14 @@ export function createDbView(deps: DbDeps) {
         } catch { /* expired (15 min) or dropped from the cache: the statement runs again below */ }
       }
       if (!data && r.sql !== undefined) {
-        if (r.tx) {   // the open transaction: the SELECT once more, the rows before the page skipped here
+        if (r.session && t.mode === 'rw') {   // the console's connection again: a plain read ends the transaction it begins
+          if (offset + page > 50000) throw new Error('page too deep for a result of the read-write console (piperd returns at most 50 000 rows) - narrow the query');
+          const { data: d } = await dbApi.tx({ project: pj(t.conn), connection: t.conn, op: 'exec', statements: [{ sql: r.sql }], schema: t.schema, session,
+            tx: txId(t), max_rows: offset + page, request_tag: viewTx + t.id });
+          if (d?.new_session) deps.toast('New database connection - earlier SET SESSION settings and variables no longer apply to this page.');
+          const x = d?.results[0];
+          data = x?.columns ? { result_id: '', columns: x.columns, rows: (x.rows ?? []).slice(offset), offset, row_count: 0, more: !!x.truncated } : null;
+        } else if (r.tx) {   // the open transaction: the SELECT once more, the rows before the page skipped here
           if (offset + page > 50000) throw new Error('page too deep for a result inside a transaction (piperd returns at most 50 000 rows) - narrow the query');
           const { data: st } = await dbApi.tx({ project: pj(t.conn), connection: t.conn, op: 'state', session, tx: txId(t) });
           if (!st?.tx_open) {   // the server ended it (idle worker reaped = rolled back): a page must not open a fresh, empty one
@@ -1591,8 +1617,11 @@ export function createDbView(deps: DbDeps) {
           }
           const { data } = await dbApi.tx({ project: pj(t.conn), connection: t.conn, op: 'exec', statements, schema: t.schema, session, confirm, tx: txId(t),
             max_rows: pageSize(), request_tag: viewTx + t.id });
-          for (const [index, r] of (data?.results ?? []).entries()) {
+          const results = data?.results ?? [];
+          const lastEnd = results.map((r) => !!r.tx_ended).lastIndexOf(true);   // the server ended the transaction after this statement
+          for (const [index, r] of results.entries()) {
             const statement = statements[index]!.sql;
+            const endedBy = results.slice(index).find((x) => x.tx_ended)?.tx_ended;   // the end this statement's change went with
             if (index) {
               t.results.push(pane);
               pane = { title: statement.replace(/\s+/g, ' ').slice(0, 40), res: null, rows: [], error: '', note: '', ms: 0 };
@@ -1600,9 +1629,9 @@ export function createDbView(deps: DbDeps) {
             if (r?.columns) {
               pane.res = { result_id: '', columns: r.columns, rows: r.rows ?? [], offset: 0, row_count: (r.rows ?? []).length, more: !!r.truncated };
               pane.rows = r.rows ?? [];
-              if (r.kind === 'select') { pane.sql = statement; pane.tx = true; }   // piperd's kind: a SELECT may run again for its next page, a write (CTE DML with RETURNING too) never
+              if (r.kind === 'select') { pane.sql = statement; pane.tx = !!data?.tx_open; pane.session = !data?.tx_open && !!r.plain; }   // piperd's kind: a SELECT may run again for its next page (inside the open transaction, else - a plain read only, never FOR UPDATE or a function that writes - on the console's connection), a write (CTE DML with RETURNING too) never
             } else {
-              pane.note = `${rowsText(Math.max(0, r?.rowcount ?? 0))} affected · not committed`;
+              pane.note = `${rowsText(Math.max(0, r?.rowcount ?? 0))} affected · ${endedBy ? TX_END_NOTE[endedBy] : 'not committed'}`;
               pane.affected = Math.max(0, r?.rowcount ?? 0);
               const smp = data?.sample;
               if (smp && smp.before.rows.length) {   // old -> new under the banner (S2)
@@ -1620,8 +1649,23 @@ export function createDbView(deps: DbDeps) {
               pane.title = m ? `${m[1]!.split(/\s+/)[0]!.toUpperCase()} ${m[2]!.replace(/[`"]/g, '')}` : sql.replace(/\s+/g, ' ').slice(0, 30);
             }
           }
-          const affected = (data?.results ?? []).reduce((sum, r) => sum + (r.kind === 'select' ? 0 : Math.max(0, r.rowcount ?? 0)), 0);
-          t.tx = data?.tx_open ? { open: true, since: data.since, affected: (t.tx?.affected ?? 0) + affected } : null;   // a SELECT's rows changed nothing
+          // only changes after the server's last end of the transaction are still uncommitted
+          const affected = results.slice(lastEnd + 1).reduce((sum, r) => sum + (r.kind === 'select' ? 0 : Math.max(0, r.rowcount ?? 0)), 0);
+          const end = lastEnd >= 0 ? results[lastEnd]!.tx_ended! : null;
+          if (end) {
+            const before = (t.tx?.affected ?? 0) + results.slice(0, lastEnd + 1).reduce((sum, r) => sum + (r.kind === 'select' ? 0 : Math.max(0, r.rowcount ?? 0)), 0);
+            if (t.tx || before) deps.toast(end === 'committed' ? 'The open transaction was committed (a DDL, LOCK TABLES, BEGIN or COMMIT commits implicitly) - what ran before it is saved.'
+              : end === 'rolled_back' ? 'The open transaction was rolled back - its changes are gone.'
+              : 'The database ended the open transaction itself - verify the data before running anything again.');
+          }
+          if (data?.new_session && t.connected) deps.toast('New database connection - earlier SET SESSION settings, variables and temporary tables no longer apply.');
+          if (data?.locks?.length && !t.tx?.open) deps.toast('The session holds locks (LOCK TABLES / GET_LOCK) - Commit or Rollback releases them.');
+          t.connected = true;
+          if (results.some((r) => r.tx_ended === 'committed')) {   // as after Commit: a DDL is in, the cached tables and columns are stale
+            for (const key of described.keys()) if (key.startsWith(t.conn + '|')) described.delete(key);
+            void loadObjects(t.conn, true);
+          }
+          t.tx = data?.tx_open ? { open: true, since: data.since, affected: data.affected ?? (end ? 0 : t.tx?.affected ?? 0) + affected } : null;   // a SELECT's rows changed nothing
           if (data?.tx_open && 'schema' in data) t.schema = data.schema ?? '';
           syncTx(t);
           if (t.tx) rememberTx({ project: pj(t.conn), connection: t.conn, tx: txId(t), session }); else forgetTx(txId(t));
@@ -1639,7 +1683,11 @@ export function createDbView(deps: DbDeps) {
         if (t.mode === 'rw' && !explain) {
           try {
             const { data } = await dbApi.tx({ project: pj(t.conn), connection: t.conn, op: 'state', session, tx: txId(t) });
-            t.tx = data?.tx_open ? t.tx ?? { open: true, since: data.since, affected: 0 } : null;
+            t.tx = data?.tx_open ? { open: true, since: data.since, affected: data.affected ?? t.tx?.affected ?? 0 } : null;
+            if (data?.ended === 'committed') {   // the failed batch still committed (a DDL ran): the tree is stale
+              for (const key of described.keys()) if (key.startsWith(t.conn + '|')) described.delete(key);
+              void loadObjects(t.conn, true);
+            }
             if (data?.tx_open && 'schema' in data) t.schema = data.schema ?? '';
             syncTx(t);
             if (t.tx) rememberTx({ project: pj(t.conn), connection: t.conn, tx: txId(t), session }); else forgetTx(txId(t));
@@ -1691,9 +1739,10 @@ export function createDbView(deps: DbDeps) {
           for (const key of described.keys()) if (key.startsWith(t.conn + '|')) described.delete(key);
           void loadObjects(t.conn, true);
         }
-        const lost = op === 'commit' && data?.committed === false;   // the transaction had ended (its connection went away)
-        t.results.push({ title: op === 'commit' ? (lost ? 'Outcome unknown' : 'Committed') : 'Rolled back', res: null, rows: [], error: lost ? 'The transaction is no longer open and its outcome could not be confirmed. Verify the target data in a read-only console before any new write; do not run the statements again.' : '',
-          note: op === 'commit' ? (lost ? 'Transaction outcome unknown' : 'Transaction committed') : 'Transaction rolled back - nothing changed', ms: 0 });
+        const released = op === 'commit' && data?.committed === false && !!data?.released;   // only session locks were held
+        const lost = op === 'commit' && data?.committed === false && !released;   // the transaction had ended (its connection went away)
+        t.results.push({ title: released ? 'Locks released' : op === 'commit' ? (lost ? 'Outcome unknown' : 'Committed') : 'Rolled back', res: null, rows: [], error: lost ? 'The transaction is no longer open and its outcome could not be confirmed. Verify the target data in a read-only console before any new write; do not run the statements again.' : '',
+          note: released ? 'No transaction was open - the session locks are released' : op === 'commit' ? (lost ? 'Transaction outcome unknown' : 'Transaction committed') : 'Transaction rolled back - nothing changed', ms: 0 });
         t.active = t.results.length - 1;
       } catch (e) {
         deps.toast('Transaction outcome unknown. Repeat the same action to retrieve its acknowledgement; verify target data before any new write. ' + errText(e));
@@ -1844,10 +1893,12 @@ export function createDbView(deps: DbDeps) {
     }
     const find = h('input', { type: 'search', class: 'db-search', placeholder: 'Find table or column…', value: treeFilter, 'aria-label': 'find a table or column' }) as HTMLInputElement;
     const tree = h('div', { class: 'db-tree', role: 'tree' });
+    // only a drawn list remembers its place ("loading…" or an error would overwrite it with 0)
+    tree.addEventListener('scroll', () => { if (tree.dataset.list) treeScroll.set(tree.dataset.list, tree.scrollTop); });
     treeRedraw = () => drawTree(tree, c);
-    find.addEventListener('input', () => { treeFilter = find.value; findAt = 0; drawTree(tree, c); });
+    find.addEventListener('input', () => { treeFilter = find.value; findAt = 0; findMoved = true; drawTree(tree, c); });
     find.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); findAt += e.key === 'ArrowDown' ? 1 : -1; drawTree(tree, c); }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); findAt += e.key === 'ArrowDown' ? 1 : -1; findMoved = true; drawTree(tree, c); }
       else if (e.key === 'Enter') { e.preventDefault(); if (treeFilter.trim()) treeOpen?.(); else (tree.querySelector('.db-ti') as HTMLButtonElement | null)?.click(); }
       else if (e.key === 'Escape') { find.value = ''; treeFilter = ''; findAt = 0; drawTree(tree, c); }
     });
@@ -1856,6 +1907,7 @@ export function createDbView(deps: DbDeps) {
   }
 
   function drawTree(tree: HTMLElement, c: DbConn): void {
+    delete tree.dataset.list;
     clear(tree);
     const sch = schemaOf.get(c.name) ?? '';
     const o = objects.get(c.name + '|') ?? objects.get(c.name + '|' + sch);
@@ -1896,6 +1948,9 @@ export function createDbView(deps: DbDeps) {
     }
     section('Routines', o.routines.length);
     for (const r of o.routines) tree.append(h('div', { class: 'db-ti ro', title: r.kind }, ic('fn'), h('span', { class: 'db-tn' }, showBidi(r.name))));
+    const list = c.name + '|' + sch;
+    tree.scrollTop = treeScroll.get(list) ?? 0;   // opening a table redraws the tree: it stays where it was
+    tree.dataset.list = list;
   }
 
   /** the name with the matched letters in bold */
@@ -1995,7 +2050,12 @@ export function createDbView(deps: DbDeps) {
     }
     if (!found.length) tree.append(h('p', { class: 'mut db-pad' }, ix === 'loading' ? 'no table matches - reading the columns…' : 'nothing matches · words in any order, initials (eoi), table.column'));
     treeOpen = () => openable[findAt]?.open?.();
-    tree.querySelector('.db-ti.act')?.scrollIntoView({ block: 'nearest' });
+    const list = c.name + '|' + sch + '|' + f;
+    const saved = treeScroll.get(list);
+    if (findMoved || saved === undefined) tree.querySelector('.db-ti.act')?.scrollIntoView({ block: 'nearest' });
+    else tree.scrollTop = saved;   // a click on a result redraws: the results stay where they were
+    findMoved = false;
+    tree.dataset.list = list;
   }
 
   function drawTabs(): void {
@@ -3472,7 +3532,7 @@ export function createDbView(deps: DbDeps) {
     if (r.approved === 'idempotent-replay') return 'same statements again - answered from the first run, nothing ran';
     const parts: string[] = [];
     const dml = /^\s*(update|insert|delete|replace|merge)\b/i.test(r.sql ?? '');
-    if (r.rowcount && dml) parts.push(`${rowsText(r.rowcount.reduce((a, b) => a + Math.max(0, b), 0))}${r.tool.startsWith('gui_tx_exec') ? ' · not committed' : ' changed'}`);
+    if (r.rowcount && dml) parts.push(`${rowsText(r.rowcount.reduce((a, b) => a + Math.max(0, b), 0))}${r.tool.startsWith('gui_tx_exec') ? ' · ' + (r.tx_ended && r.tx_ended !== 'read_only' ? TX_END_NOTE[r.tx_ended] : 'not committed') : ' changed'}`);
     else if (r.rowcount && r.rows === null) parts.push(rowsText(r.rowcount.reduce((a, b) => a + Math.max(0, b), 0)));
     else if (r.rows !== null && r.rows !== undefined) parts.push(`${r.rows} row${r.rows === 1 ? '' : 's'}`);
     if (r.elapsed_ms !== null && r.elapsed_ms !== undefined) parts.push(`${r.elapsed_ms} ms`);

@@ -449,20 +449,25 @@ def db_write_gui():
             tx(eng, "dev", "rollback", tx="schemas")
             st, after, b = q(eng, "dev", "SELECT note FROM customer WHERE id = 8", schema="shop_prod")
             check("mysql other schema untouched", st == 200 and after["rows"] == before["rows"], b[:300])
-            st, j, b = tx(eng, "dev", "exec", ["SELECT note FROM customer WHERE id = 8"], tx="schemas", schema="shop_prod")
+            st, j, b = tx(eng, "dev", "exec", ["UPDATE customer SET note = note WHERE id = 8"], tx="schemas", schema="shop_prod")
             check("mysql schema can change after rollback", st == 200 and j.get("tx_open"), b[:300])
             tx(eng, "dev", "rollback", tx="schemas")
         if eng == "postgres":
+            # a plain read ends the transaction it began (2026-12-16): nothing to commit, no banner
             st, result, b = tx(eng, "dev", "exec", ["SELECT pg_backend_pid()"], tx="aborted")
-            check("postgres console opens before server error", st == 200 and result.get("tx_open"), b[:300])
+            check("postgres plain read leaves no open console transaction", st == 200 and not result.get("tx_open")
+                  and result.get("ended") == "read_only", b[:300])
             pid = int(result["results"][0]["rows"][0][0])
+            st, result, b = tx(eng, "dev", "exec", ["UPDATE %s SET note = note WHERE id = 8" % t], tx="aborted")
+            check("postgres console opens before server error", st == 200 and result.get("tx_open"), b[:300])
             st, result, b = tx(eng, "dev", "exec", ["SELECT nonexistent_feedback_column FROM customer"], tx="aborted")
             check("postgres error aborts console transaction", st >= 400 and b"rolled back" in b, b[:300])
             st, result, b = tx(eng, "dev", "state", tx="aborted")
             check("postgres aborted console state is closed", st == 200 and not result.get("tx_open"), b[:300])
+            # the console's connection outlives its transaction (SET SESSION stays) - no longer released
             st, result, b = q(eng, "dev", "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = %d" % pid)
-            check("postgres aborted console releases server connection", st == 200 and result.get("rows") == [[0]], b[:300])
-            st, result, b = tx(eng, "dev", "exec", ["SELECT 1"], tx="aborted")
+            check("postgres aborted console keeps its session", st == 200 and result.get("rows") == [[1]], b[:300])
+            st, result, b = tx(eng, "dev", "exec", ["UPDATE %s SET note = note WHERE id = 8" % t], tx="aborted")
             check("postgres same slot restarts after abort", st == 200 and result.get("tx_open"), b[:300])
             tx(eng, "dev", "rollback", tx="aborted")
         st, j, b = tx(eng, "prod", "exec", ["UPDATE %s SET note = 'p' WHERE id = 7" % t], tx="p1")
@@ -476,6 +481,111 @@ def db_write_gui():
         check("%s prod commit with confirm" % eng, st == 200, b[:300])
         st, j, b = ex(eng, "dev", ["DROP TABLE nope_%s" % eng])
         check("%s failing DDL reported, nothing committed" % eng, st >= 400, b[:300])
+
+
+@R.section("DB-TX-END")
+def db_tx_end():
+    # 2026-12-16: index work at night - the console kept asking for Commit / Rollback after the server had ended
+    # the transaction itself. Each step runs through piperd's GUI API against the real server.
+    for eng in [e for e in ("mysql", "postgres") if e in ENGINES]:
+        t = tbl(eng)
+        idx = "ix_tx_end_%s" % eng
+        ex(eng, "dev", ["DROP INDEX %s ON %s" % (idx, t) if eng == "mysql" else "DROP INDEX IF EXISTS shop.%s" % idx])
+        st, j, b = tx(eng, "dev", "exec", ["SELECT COUNT(*) FROM %s" % t], tx="te")
+        check("%s plain read in read-write: no transaction to commit, pages on the console" % eng,
+              st == 200 and not j.get("tx_open") and j.get("ended") == "read_only" and j["results"][0].get("plain"), b[:300])
+        st, j, b = tx(eng, "dev", "exec", ["SELECT id FROM %s WHERE id = 9 FOR UPDATE" % t], tx="te")
+        check("%s locking read keeps the transaction" % eng, st == 200 and j.get("tx_open"), b[:300])
+        tx(eng, "dev", "rollback", tx="te")
+        st, j, b = tx(eng, "dev", "exec", ["UPDATE %s SET note = 'before-ddl' WHERE id = 9" % t], tx="te")
+        check("%s change opens the transaction (1 row pending)" % eng,
+              st == 200 and j.get("tx_open") and j.get("affected") == 1, b[:300])
+        st, j, b = tx(eng, "dev", "exec", ["CREATE INDEX %s ON %s (note(20))" % (idx, t) if eng == "mysql"
+                                          else "CREATE INDEX %s ON %s (note)" % (idx, t)], tx="te")
+        if eng == "mysql":   # MySQL commits around a DDL: the banner goes, the change is saved
+            check("mysql CREATE INDEX ends the transaction as committed", st == 200 and not j.get("tx_open")
+                  and j.get("ended") == "committed", b[:300])
+            st2, j2, _ = q(eng, "dev", "SELECT note FROM %s WHERE id = 9" % t)
+            check("mysql the UPDATE before the DDL is visible to another connection", j2["rows"][0][0] == "before-ddl", j2)
+            st, j, b = tx(eng, "dev", "state", tx="te")
+            check("mysql state after the DDL: closed", st == 200 and not j.get("tx_open"), b[:300])
+        else:                # PostgreSQL DDL is transactional: still open, Commit saves both
+            check("postgres CREATE INDEX stays in the transaction", st == 200 and j.get("tx_open"), b[:300])
+            st, j, b = tx(eng, "dev", "commit", tx="te")
+            check("postgres commit saves the change and the index", st == 200 and not j.get("tx_open"), b[:300])
+        # a typed COMMIT / ROLLBACK in the console
+        st, j, b = tx(eng, "dev", "exec", ["UPDATE %s SET note = 'typed' WHERE id = 9" % t, "COMMIT"], tx="te")
+        check("%s typed COMMIT closes the banner as committed" % eng, st == 200 and not j.get("tx_open")
+              and j.get("ended") == "committed", b[:300])
+        st, j, b = tx(eng, "dev", "exec", ["UPDATE %s SET note = 'undone' WHERE id = 9" % t, "ROLLBACK"], tx="te")
+        check("%s typed ROLLBACK closes the banner as rolled back" % eng, st == 200 and not j.get("tx_open")
+              and j.get("ended") == "rolled_back", b[:300])
+        st2, j2, _ = q(eng, "dev", "SELECT note FROM %s WHERE id = 9" % t)
+        check("%s typed COMMIT kept, typed ROLLBACK undid" % eng, j2["rows"][0][0] == "typed", j2)
+        st, j, _ = get("/api/db/history?project=" + KEY)
+        ended = [r.get("tx_ended") for r in (j or {}).get("queries", []) if r.get("connection") == "%s/dev/%s" % (KEY, eng)
+                 and r.get("tx_ended")]
+        check("%s history records how the transactions ended" % eng, "committed" in ended and "rolled_back" in ended,
+              ended[:6])
+        if eng == "mysql":
+            # the night scenario: a session setting, a pending change, an ALTER waiting on a metadata lock
+            st, j, b = tx(eng, "dev", "exec", ["SET SESSION lock_wait_timeout = 2"], tx="te")
+            check("mysql SET SESSION leaves no banner", st == 200 and not j.get("tx_open"), b[:300])
+            st, j, b = tx(eng, "dev", "exec", ["SELECT @@SESSION.lock_wait_timeout"], tx="te")
+            check("mysql the console keeps its session setting", st == 200 and j["results"][0]["rows"][0][0] == 2, b[:300])
+            st, j, b = tx(eng, "dev", "exec", ["SELECT id FROM %s WHERE id = 10 FOR UPDATE" % t], tx="holder")
+            check("mysql a second console holds the table", st == 200 and j.get("tx_open"), b[:300])
+            st, j, b = tx(eng, "dev", "exec", ["UPDATE %s SET note = 'pending' WHERE id = 9" % t], tx="te")
+            t0 = time.time()
+            st, j, b = tx(eng, "dev", "exec", ["ALTER TABLE %s ADD INDEX ix_tx_wait (phone)" % t], tx="te")
+            check("mysql ALTER timing out on the metadata lock reports the implicit commit (%.1fs)" % (time.time() - t0),
+                  st >= 400 and b"committed" in b and b"rolled back" not in b, b[:400])
+            st, j, b = tx(eng, "dev", "state", tx="te")
+            check("mysql state after the failed ALTER: closed, ended committed", st == 200 and not j.get("tx_open")
+                  and j.get("ended") == "committed", b[:300])
+            tx(eng, "dev", "rollback", tx="holder")
+            st2, j2, _ = q(eng, "dev", "SELECT note FROM %s WHERE id = 9" % t)
+            check("mysql the UPDATE before the failed ALTER is committed", j2["rows"][0][0] == "pending", j2)
+            # LOCK TABLES outlives the transaction: the banner stays until Rollback releases the lock
+            # a change after the implicit commit is pending again: banner, and history does not call it committed
+            st, j, b = tx(eng, "dev", "exec", ["UPDATE %s SET note = 'a' WHERE id = 9" % t, "CREATE INDEX ix_tx_mid ON %s (phone)" % t,
+                                              "UPDATE %s SET note = 'b' WHERE id = 9" % t], tx="te")
+            check("mysql UPDATE; DDL; UPDATE: still open with the last row pending", st == 200 and j.get("tx_open")
+                  and j.get("affected") == 1, b[:300])
+            st, h, _ = get("/api/db/history?project=" + KEY)
+            last = [r for r in (h or {}).get("queries", []) if "ix_tx_mid" in str(r.get("sql"))]
+            check("mysql history: that batch is not reported committed", last and not last[0].get("tx_ended"), last[:1])
+            tx(eng, "dev", "rollback", tx="te")
+            ex(eng, "dev", ["DROP INDEX ix_tx_mid ON %s" % t])
+            st, j, b = tx(eng, "dev", "exec", ["LOCK TABLES %s WRITE" % t], tx="te")
+            check("mysql LOCK TABLES keeps Commit / Rollback", st == 200 and j.get("tx_open") and j.get("locks"), b[:300])
+            st, j, b = tx(eng, "dev", "commit", tx="te")
+            # autocommit off: InnoDB holds the table lock in a transaction, Commit commits it (else "released")
+            check("mysql Commit of a table lock: committed or released, never 'outcome unknown'", st == 200
+                  and (j.get("committed") or j.get("released")) and not j.get("tx_open") and not j.get("locks"), b[:300])
+            st2, j2, b2 = q(eng, "dev", "SELECT COUNT(*) FROM %s" % t)
+            check("mysql after that Commit another connection reads the table", st2 == 200, b2[:300])
+            st, j, b = tx(eng, "dev", "exec", ["LOCK TABLES %s WRITE" % t], tx="te")
+            st, j, b = tx(eng, "dev", "rollback", tx="te")
+            check("mysql rollback releases the table lock", st == 200 and not j.get("tx_open"), b[:300])
+            st2, j2, b2 = q(eng, "dev", "SELECT COUNT(*) FROM %s" % t)
+            check("mysql another connection reads the table again", st2 == 200, b2[:300])
+        if eng == "postgres":
+            st, j, b = tx(eng, "dev", "exec", ["SET statement_timeout = '5s'"], tx="te")
+            check("postgres SET leaves no banner", st == 200 and not j.get("tx_open"), b[:300])
+            st, j, b = tx(eng, "dev", "exec", ["SHOW statement_timeout"], tx="te")
+            check("postgres the console keeps its session setting", st == 200 and j["results"][0]["rows"][0][0] == "5s",
+                  b[:300])
+            # search_path is transaction-local: after a typed COMMIT the console's schema must still apply
+            st, j, b = tx(eng, "dev", "exec", ["UPDATE customer SET note = 'sp-1' WHERE id = 9", "COMMIT",
+                                              "UPDATE customer SET note = 'sp-2' WHERE id = 9"], tx="te", schema="shop")
+            check("postgres the console schema applies after a typed COMMIT", st == 200 and j.get("tx_open")
+                  and j.get("affected") == 1, b[:300])
+            tx(eng, "dev", "rollback", tx="te")
+            st2, j2, _ = q(eng, "dev", "SELECT note FROM shop.customer WHERE id = 9")
+            check("postgres typed COMMIT kept, the rest rolled back", j2["rows"][0][0] == "sp-1", j2)
+        ex(eng, "dev", ["DROP INDEX %s ON %s" % (idx, t) if eng == "mysql" else "DROP INDEX IF EXISTS shop.%s" % idx])
+        tx(eng, "dev", "rollback", tx="te")
 
 
 @R.section("DB-MCP")

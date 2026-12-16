@@ -178,7 +178,7 @@ try:
     check(js('(()=>{const a=requests.filter(r=>r.name==="tx"&&r.args[0].op==="commit");return a[0].args[0].tx===a.at(-1).args[0].tx&&a[0].args[0].operation_id!==a.at(-1).args[0].operation_id})()'), 'reused console txId has a distinct new Commit operation id')
     screen('db-ack-commit-confirmed.png')
     # A genuinely absent worker is UNKNOWN, including the secondary result note.
-    run('SELECT 1'); wait('!!document.querySelector(".db-tx")')
+    run("UPDATE ack_item SET label=label WHERE 0=1"); wait('!!document.querySelector(".db-tx")')   # a plain SELECT opens none (2026-12-16)
     tx = js('requests.filter(r=>r.name==="tx"&&r.args[0].op==="exec").at(-1).args[0].tx')
     manager.db_gui_tx(key, connection, 'rollback', tx=tx)
     button('Commit'); wait('!document.querySelector(".db-tx")')

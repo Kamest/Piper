@@ -4,10 +4,12 @@ drivers' venv) - the live invariants against a throwaway MySQL 8:
 UPDATE / CREATE through the read connection fail with 1792, a preview leaves InnoDB data
 unchanged, KILL QUERY stops a long statement, a big result is cut, not drained."""
 import io
+import re
 import json
 import os
 import threading
 import time
+import types
 import unittest
 
 import _env  # noqa: F401
@@ -20,6 +22,15 @@ class FakeCursor:
 
     def execute(self, sql, params=None, prepare=None):
         self.db.log.append(sql)
+        if self.db.status is not None:   # SERVER_STATUS_IN_TRANS as MySQL reports it after each statement
+            if "DEADLOCK" in sql:   # InnoDB rolls the whole transaction back (a DDL: committed before it waited)
+                self.db.status = 0
+                raise RuntimeError(1213, "Deadlock found when trying to get lock; try restarting transaction")
+            if sql.startswith(("START TRANSACTION", "BEGIN", "UPDATE")) or re.search(r"AND CHAIN|ROLLBACK TO", sql) \
+                    or sql.startswith("SELECT") and " FROM " in sql:   # autocommit off: a change, a table read begins one
+                self.db.status = 1
+            elif sql.startswith(("ALTER", "COMMIT", "ROLLBACK", "LOCK")):   # implicit commit (before the DDL runs, even if it fails)
+                self.db.status = 0
         if "FAIL" in sql:
             raise RuntimeError("boom with secret-pw inside")
         if sql.startswith("SELECT @@session.transaction_read_only"):
@@ -54,9 +65,13 @@ class FakeConn:
 
     def rollback(self):
         self.db.log.append("ROLLBACK")
+        if self.db.status is not None:
+            self.db.status = 0
 
     def commit(self):
         self.db.log.append("COMMIT")
+        if self.db.status is not None:
+            self.db.status = 0
         if self.db.commit_fails:
             raise ConnectionError("lost connection")
 
@@ -66,6 +81,10 @@ class FakeConn:
 
     def thread_id(self):
         return 7
+
+    @property
+    def server_status(self):
+        return self.db.status
 
     def close(self):
         pass
@@ -99,6 +118,7 @@ class DB:
         self.log, self.connects, self.rows, self.cell, self.affected = [], [], 3, 5, 2
         self.escaped, self.commit_fails = False, False
         self.dead = []   # connections the server killed: ping raises
+        self.status = None   # pymysql's server_status; None = not reported (the old fakes)
 
 
 class FakeWorker(unittest.TestCase):
@@ -162,6 +182,240 @@ class FakeWorker(unittest.TestCase):
         self.w.handle({"op": "tx_rollback"})
         fresh = self.w.handle({"op": "tx_exec", "schema": "b", "statements": [{"sql": "UPDATE t SET a = 3"}]})
         self.assertTrue(fresh["ok"], fresh)
+
+    def tx(self, *stmts, **kw):
+        return self.w.handle({"op": "tx_exec", "statements": [dict(zip(("sql", "kind", "lead", "plain"), x)) for x in stmts], **kw})
+
+    def test_console_sees_mysql_end_the_transaction_with_a_ddl(self):
+        # 2026-12-16 prod: after ALTER TABLE ... ADD INDEX the banner kept asking for Commit / Rollback
+        self.db.status = 0
+        first = self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        self.assertTrue(first["result"]["tx_open"], first)
+        self.db.log.clear()
+        ddl = self.tx(("ALTER TABLE t ADD INDEX ix (a)", "ddl", "ALTER"))
+        self.assertTrue(ddl["ok"], ddl)
+        self.assertFalse(ddl["result"]["tx_open"])
+        self.assertEqual(ddl["result"]["ended"], "committed")
+        self.assertEqual(ddl["result"]["results"][0]["tx_ended"], "committed")
+        self.assertIn("DO 0", self.db.log, "the state is asked afresh, not read from the last reply")
+        self.assertFalse(self.w.handle({"op": "tx_state"})["result"]["tx_open"])
+        # the next statement begins a new transaction on the same connection (its session settings stay)
+        conn = self.w.conns["write"]
+        nxt = self.tx(("UPDATE t SET a = 2", "dml", "UPDATE"))
+        self.assertTrue(nxt["result"]["tx_open"])
+        self.assertIs(self.w.conns["write"], conn)
+        # a DDL then a change in one batch: the DDL committed what was open, the change is open again
+        both = self.tx(("ALTER TABLE t ADD INDEX iy (b)", "ddl", "ALTER"), ("UPDATE t SET a = 3", "dml", "UPDATE"))
+        self.assertTrue(both["result"]["tx_open"])
+        self.assertEqual(both["result"]["results"][0]["tx_ended"], "committed")
+        self.assertNotIn("tx_ended", both["result"]["results"][1])
+        self.assertTrue(self.w.tx_open)
+
+    def test_console_names_how_the_server_ended_the_transaction(self):
+        self.db.status = 0
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        rolled = self.tx(("ROLLBACK", "other", "ROLLBACK"))
+        self.assertEqual(rolled["result"]["ended"], "rolled_back", "a typed ROLLBACK is no commit")
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        self.assertEqual(self.tx(("COMMIT", "other", "COMMIT"))["result"]["ended"], "committed")
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        dead = self.tx(("UPDATE t SET a = 2 DEADLOCK", "dml", "UPDATE"))
+        self.assertFalse(dead["ok"])
+        self.assertIn("rolled back", dead["error"])
+        self.assertNotIn("committed", dead["error"])
+        self.assertFalse(self.w.tx_open)
+
+    def test_console_failed_ddl_reports_the_implicit_commit(self):
+        self.db.status = 0
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        r = self.tx(("ALTER TABLE t FAIL", "ddl", "ALTER"))
+        self.assertFalse(r["ok"])
+        self.assertIn("MySQL commits implicitly", r["error"])
+        self.assertFalse(self.w.tx_open)
+
+    def test_console_plain_reads_end_the_transaction_they_began(self):
+        self.db.status = 0
+        r = self.tx(("SELECT a FROM t", "select", "SELECT", True))
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(r["result"]["tx_open"])
+        self.assertEqual(r["result"]["ended"], "read_only")
+        self.assertEqual(self.db.log[-1], "ROLLBACK", "a read is rolled back, whatever function it called")
+        self.assertEqual(len(r["result"]["results"][0]["rows"]), 3)
+        self.assertTrue(r["result"]["new_session"], "the first batch connects")
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        inside = self.tx(("SELECT a FROM t", "select", "SELECT", True))
+        self.assertTrue(inside["result"]["tx_open"], "a read never ends a transaction it did not begin")
+        self.assertNotIn("new_session", inside["result"], "the same connection: its session stays")
+        self.assertEqual(inside["result"]["affected"], 2)
+        self.w.handle({"op": "tx_rollback"})
+        # a SET of a session setting changes nothing to commit either
+        self.assertFalse(self.tx(("SET SESSION lock_wait_timeout = 7", "other", "SET", True))["result"]["tx_open"])
+        # live dbprod 2026-12-16: a ROLLBACK undid a PostgreSQL SET (statement_timeout) - SET only: COMMIT
+        self.assertEqual(self.db.log[-1], "COMMIT", "a transactional SET (PostgreSQL) stays in force")
+        self.tx(("SET @x = 1", "other", "SET", True), ("SELECT a FROM t", "select", "SELECT", True))
+        self.assertEqual(self.db.log[-1], "ROLLBACK", "SET with a read: rolled back (the read may have called anything)")
+        # a read that is not plain (FOR UPDATE, a stored function) keeps it
+        self.assertTrue(self.tx(("SELECT a FROM t FOR UPDATE", "select", "SELECT", False))["result"]["tx_open"])
+        self.w.handle({"op": "tx_rollback"})
+        # review 2026-12-16: a FAILED plain read left the transaction it began open (a banner for nothing)
+        bad = self.tx(("SELECT FAIL FROM t", "select", "SELECT", True))
+        self.assertFalse(bad["ok"])
+        self.assertIn("nothing was changed", bad["error"])
+        self.assertFalse(self.w.tx_open)
+        self.assertFalse(self.w.handle({"op": "tx_state"})["result"]["tx_open"])
+        # review 2026-12-16: ALTER; SELECT - the read after the implicit commit began a new one (IN_TRANS): ended too
+        both = self.tx(("ALTER TABLE t ADD INDEX ix (a)", "ddl", "ALTER"), ("SELECT a FROM t", "select", "SELECT", True))
+        self.assertTrue(both["ok"], both)
+        self.assertFalse(both["result"]["tx_open"])
+        self.assertEqual(both["result"]["ended"], "committed")
+
+    def test_console_ddl_failing_on_a_lock_still_committed(self):
+        """Review 2026-12-16: ALTER waiting on a metadata lock fails with 1205 / 1213 AFTER MySQL committed
+        the open transaction - "rolled back" would invite running the committed UPDATE again."""
+        self.db.status = 0
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        r = self.tx(("ALTER TABLE t ADD INDEX ix (a) DEADLOCK", "ddl", "ALTER"))
+        self.assertFalse(r["ok"])
+        self.assertIn("committed", r["error"])
+        self.assertNotIn("rolled back", r["error"])
+        self.assertFalse(self.w.tx_open)
+        self.assertEqual(self.w.handle({"op": "tx_state"})["result"]["ended"], "committed")
+
+    def test_console_typed_begin_or_chain_commits_the_open_transaction(self):
+        """Review 2026-12-16: START TRANSACTION / BEGIN inside an open MySQL transaction commits it and
+        opens a new one - IN_TRANS stays 1, the banner must still say the earlier rows are saved."""
+        self.db.status = 0
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        for sql, lead in (("START TRANSACTION", "START"), ("BEGIN", "BEGIN"), ("COMMIT AND CHAIN", "COMMIT")):
+            self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+            r = self.tx((sql, "other", lead))
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["result"]["results"][0].get("tx_ended"), "committed", sql)
+            self.assertTrue(r["result"]["tx_open"], sql)
+            self.assertEqual(r["result"]["affected"], 0, "the rows before it are no longer pending")
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        chain = self.tx(("ROLLBACK AND CHAIN", "other", "ROLLBACK"))
+        self.assertEqual(chain["result"]["results"][0].get("tx_ended"), "rolled_back")
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        sp = self.tx(("ROLLBACK TO SAVEPOINT s1", "other", "ROLLBACK"))
+        self.assertNotIn("tx_ended", sp["result"]["results"][0], "a savepoint rollback stays inside")
+        self.assertTrue(sp["result"]["tx_open"])
+
+    def test_console_counts_only_the_rows_still_pending(self):
+        self.db.status = 0
+        r = self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"), ("ALTER TABLE t ADD INDEX ix (a)", "ddl", "ALTER"),
+                    ("UPDATE t SET a = 2", "dml", "UPDATE"))
+        self.assertEqual((r["result"]["tx_open"], r["result"]["affected"]), (True, 2))
+        # and after a failed batch the state tells it (the GUI asks after an error)
+        bad = self.tx(("UPDATE t SET a = 3", "dml", "UPDATE"), ("ALTER TABLE t FAIL", "ddl", "ALTER"))
+        self.assertFalse(bad["ok"])
+        st = self.w.handle({"op": "tx_state"})["result"]
+        self.assertEqual((st["tx_open"], st["affected"], st["ended"]), (False, 0, "committed"))
+
+    def test_console_session_locks_keep_commit_and_rollback_until_released(self):
+        """Review 2026-12-16: LOCK TABLES commits (the transaction ends) but its locks stay with the
+        kept connection - the banner stays until Commit / Rollback releases them."""
+        self.db.status = 0
+        r = self.tx(("LOCK TABLES t WRITE", "other", "LOCK"))
+        self.assertTrue(r["result"]["tx_open"], r)
+        self.assertEqual(r["result"]["locks"], ["tables"])
+        named = self.tx(("SELECT GET_LOCK('job', 5)", "select", "SELECT", True))
+        self.assertEqual(named["result"]["locks"], ["named", "tables"])
+        self.db.log.clear()
+        done = self.w.handle({"op": "tx_rollback"})["result"]
+        self.assertFalse(done["tx_open"])
+        self.assertIn("UNLOCK TABLES", self.db.log)
+        self.assertIn("DO RELEASE_ALL_LOCKS()", self.db.log)
+        self.assertNotIn("locks", done)
+        # review 2026-12-16 (2nd): locks Commit / Rollback did not release, and a lock-only Commit read as "outcome unknown"
+        for sql, lead, kind, held in (("SELECT pg_try_advisory_lock(1)", "SELECT", "select", "named"),
+                                      ("FLUSH TABLES t FOR EXPORT", "FLUSH", "other", "tables"),
+                                      ("LOCK INSTANCE FOR BACKUP", "LOCK", "other", "instance")):
+            got = self.tx((sql, kind, lead))["result"]
+            self.assertIn(held, got.get("locks", []), sql)
+            self.db.log.clear()
+            done = self.w.handle({"op": "tx_commit"})["result"]
+            self.assertNotIn("locks", done, sql)
+            if held == "instance":
+                self.assertIn("UNLOCK INSTANCE", self.db.log)
+        self.tx(("LOCK INSTANCE FOR BACKUP", "other", "LOCK"))
+        self.assertNotIn("instance", self.tx(("UNLOCK INSTANCE", "other", "UNLOCK"))["result"].get("locks", []))
+        self.w.handle({"op": "tx_rollback"})
+        self.db.status = 0
+        self.tx(("LOCK TABLES t WRITE", "other", "LOCK"))
+        only = self.w.handle({"op": "tx_commit"})["result"]
+        self.assertEqual((only["committed"], only.get("released")), (False, True))
+        self.w.drv.engine = "postgres"   # PostgreSQL's LOCK TABLE ends with its transaction: no session lock
+        try:
+            self.w._locks_follow({"sql": "LOCK TABLE t IN EXCLUSIVE MODE", "lead": "LOCK"})
+            self.assertEqual(self.w.locks_held, set())
+        finally:
+            self.w.drv.engine = "mysql"
+
+    def test_console_without_a_server_state_trusts_only_a_typed_end(self):
+        """Oracle / a driver without in_tx: a typed COMMIT / ROLLBACK ended it; a savepoint did not."""
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        self.assertEqual(self.tx(("COMMIT", "other", "COMMIT"))["result"].get("ended"), "committed")
+        self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"))
+        sp = self.tx(("ROLLBACK TO SAVEPOINT s", "other", "ROLLBACK"))
+        self.assertTrue(sp["result"]["tx_open"])
+        self.assertEqual(self.tx(("ROLLBACK", "other", "ROLLBACK"))["result"].get("ended"), "rolled_back")
+        ora = W.Oracle({}, mod=types.SimpleNamespace(defaults=types.SimpleNamespace()))
+        self.assertEqual(ora.ends_tx({"sql": "ALTER TABLE t ADD c INT", "kind": "ddl", "lead": "ALTER"}), "committed")
+        self.assertIsNone(ora.ends_tx({"sql": "UPDATE t SET a = 1", "kind": "dml", "lead": "UPDATE"}))
+        # review 2026-12-16 (2nd): ALTER SESSION commits nothing - "committed" then a rollback lost the UPDATE
+        self.assertIsNone(ora.ends_tx({"sql": "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY'", "kind": "ddl", "lead": "ALTER"}))
+        self.assertFalse(W.Oracle.probes or W.MSSQL.probes)
+        # pytds begins a transaction before every query: @@TRANCOUNT >= 1 always - SQL Server must not probe it
+        self.assertIs(W.MSSQL.in_tx, W.Driver.in_tx)
+        # review 2026-12-16 (2nd): a change after an end in the same batch - closed, then the next begin rolled it back
+        self.w.drv.probes = False
+        try:
+            r = self.tx(("UPDATE t SET a = 1", "dml", "UPDATE"), ("COMMIT", "other", "COMMIT"), ("UPDATE t SET a = 2", "dml", "UPDATE"))
+            self.assertTrue(r["result"]["tx_open"], r)
+            self.assertEqual(r["result"]["affected"], 2)
+            self.db.log.clear()
+            self.assertTrue(self.w.handle({"op": "tx_commit"})["result"]["committed"])
+            self.assertEqual(self.db.log, ["COMMIT"])
+            r = self.tx(("COMMIT", "other", "COMMIT"), ("SELECT a FROM t", "select", "SELECT", True))
+            self.assertFalse(r["result"]["tx_open"], "a read after the end opens nothing")
+        finally:
+            self.w.drv.probes = True
+
+    def test_tx_word_ignores_comments_and_mariadb_blocks(self):
+        self.assertEqual(W.tx_word({"lead": "ROLLBACK", "sql": "ROLLBACK -- back to the start"}), "ROLLBACK")
+        self.assertEqual(W.tx_word({"lead": "ROLLBACK", "sql": "ROLLBACK /* to */ TO SAVEPOINT s"}), "")
+        self.assertEqual(W.tx_word({"lead": "BEGIN", "sql": "BEGIN NOT ATOMIC SELECT 1; END"}), "")
+        self.assertEqual(W.tx_word({"lead": "COMMIT", "sql": "COMMIT /* and chain */"}), "COMMIT")
+
+    def test_postgres_search_path_follows_a_transaction_ended_mid_batch(self):
+        """Review 2026-12-16 (2nd): search_path is transaction-local - after COMMIT the next statement wrote
+        to the default schema while the console showed its own."""
+        self.db.status = 0
+        calls = []
+        orig = self.w.drv.begin_write
+        self.w.drv.engine = "postgres"
+        self.w.drv.begin_write = lambda conn, schema: (calls.append(schema), orig(conn, schema))
+        try:
+            r = self.w.handle({"op": "tx_exec", "schema": "tenant_b", "statements": [
+                {"sql": "UPDATE t SET a = 1", "kind": "dml", "lead": "UPDATE"},
+                {"sql": "COMMIT", "kind": "other", "lead": "COMMIT"},
+                {"sql": "UPDATE t SET a = 2", "kind": "dml", "lead": "UPDATE"}]})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(calls, ["tenant_b", "tenant_b"], "the schema is set again before the statement after COMMIT")
+        finally:
+            self.w.drv.engine = "mysql"
+            del self.w.drv.begin_write
+            self.w.handle({"op": "tx_rollback"})
+
+    def test_postgres_reads_libpq_transaction_status(self):
+        pg = W.Postgres({}, mod=object())
+        conn = types.SimpleNamespace(info=types.SimpleNamespace(transaction_status=0))
+        self.assertFalse(pg.in_tx(conn))   # IDLE: a typed COMMIT ended it
+        for status in (2, 3):              # INTRANS, INERROR
+            conn.info.transaction_status = status
+            self.assertTrue(pg.in_tx(conn))
+        self.assertIsNone(pg.in_tx(object()))
 
     def test_query_in_read_only_transaction(self):
         self.db.log.clear()
@@ -772,6 +1026,95 @@ class LiveMySQL(unittest.TestCase):
         k = self.raw.cursor()
         k.execute(sql)
         return k.fetchall()
+
+    def tx(self, *stmts, **kw):
+        return self.w.handle({"op": "tx_exec", "statements": [dict(zip(("sql", "kind", "lead", "plain"), x)) for x in stmts], **kw})
+
+    def test_console_follows_mysqls_implicit_end_of_a_transaction(self):
+        """2026-12-16 prod: after ALTER TABLE ... ADD INDEX the console kept asking for Commit / Rollback.
+        MySQL's SERVER_STATUS_IN_TRANS, asked with DO 0, tells a DDL's / typed COMMIT's / ROLLBACK's end."""
+        self.x("DROP TABLE IF EXISTS w_ddl")
+        self.x("CREATE TABLE w_ddl (id INT PRIMARY KEY, a INT) ENGINE=InnoDB")
+        self.x("INSERT INTO w_ddl VALUES (1, 0)")
+        self.assertFalse(self.tx(("SET SESSION lock_wait_timeout = 7", "other", "SET", True))["result"]["tx_open"],
+                         "a session setting leaves nothing to commit")
+        self.assertTrue(self.tx(("UPDATE w_ddl SET a = 1 WHERE id = 1", "dml", "UPDATE"))["result"]["tx_open"])
+        ddl = self.tx(("ALTER TABLE w_ddl ADD INDEX ix_a (a)", "ddl", "ALTER"))
+        self.assertTrue(ddl["ok"], ddl)
+        self.assertEqual((ddl["result"]["tx_open"], ddl["result"].get("ended")), (False, "committed"))
+        self.assertEqual(self.x("SELECT a FROM w_ddl"), ((1,),), "the UPDATE before the DDL is committed")
+        # the session outlives the transaction; a plain read begins and ends its own
+        read = self.tx(("SELECT @@session.lock_wait_timeout, connection_id()", "select", "SELECT", True))
+        self.assertEqual((read["result"]["tx_open"], read["result"].get("ended")), (False, "read_only"))
+        self.assertEqual(read["result"]["results"][0]["rows"][0][0], 7)
+        # a DDL then a change in one batch: the change stays open
+        both = self.tx(("ALTER TABLE w_ddl ADD INDEX ix_b (a, id)", "ddl", "ALTER"), ("UPDATE w_ddl SET a = 2 WHERE id = 1", "dml", "UPDATE"))
+        self.assertTrue(both["result"]["tx_open"], both)
+        self.assertNotIn("tx_ended", both["result"]["results"][1])
+        self.assertEqual(self.x("SELECT a FROM w_ddl"), ((1,),))
+        self.assertTrue(self.w.handle({"op": "tx_rollback"})["ok"])
+        self.assertEqual(self.x("SELECT a FROM w_ddl"), ((1,),))
+        # a failing DDL still commits what ran before it
+        self.tx(("UPDATE w_ddl SET a = 3 WHERE id = 1", "dml", "UPDATE"))
+        failed = self.tx(("ALTER TABLE w_ddl ADD INDEX ix_a (a)", "ddl", "ALTER"))
+        self.assertFalse(failed["ok"])
+        self.assertIn("MySQL commits implicitly", failed["error"])
+        self.assertFalse(self.w.tx_open)
+        self.assertEqual(self.x("SELECT a FROM w_ddl"), ((3,),))
+        # typed COMMIT / ROLLBACK
+        self.tx(("UPDATE w_ddl SET a = 4 WHERE id = 1", "dml", "UPDATE"))
+        self.assertEqual(self.tx(("ROLLBACK", "other", "ROLLBACK"))["result"].get("ended"), "rolled_back")
+        self.assertEqual(self.x("SELECT a FROM w_ddl"), ((3,),))
+        self.tx(("UPDATE w_ddl SET a = 5 WHERE id = 1", "dml", "UPDATE"))
+        self.assertEqual(self.tx(("COMMIT", "other", "COMMIT"))["result"].get("ended"), "committed")
+        self.assertEqual(self.x("SELECT a FROM w_ddl"), ((5,),))
+        # BEGIN inside an open transaction commits it (IN_TRANS stays 1)
+        self.tx(("UPDATE w_ddl SET a = 6 WHERE id = 1", "dml", "UPDATE"))
+        begin = self.tx(("BEGIN", "other", "BEGIN"))
+        self.assertEqual(begin["result"]["results"][0].get("tx_ended"), "committed", begin)
+        self.assertEqual(self.x("SELECT a FROM w_ddl"), ((6,),))
+        self.w.handle({"op": "tx_rollback"})
+        # ALTER; SELECT FROM: the read begins a new transaction after the implicit commit - ended as well
+        mixed = self.tx(("ALTER TABLE w_ddl ADD INDEX ix_c (id, a)", "ddl", "ALTER"), ("SELECT a FROM w_ddl", "select", "SELECT", True))
+        self.assertEqual((mixed["result"]["tx_open"], mixed["result"].get("ended")), (False, "committed"), mixed)
+        # a failing plain read ends the transaction it began
+        self.assertFalse(self.tx(("SELECT nope FROM w_ddl", "select", "SELECT", True))["ok"])
+        self.assertFalse(self.w.tx_open)
+        # LOCK TABLES: the transaction ends, the lock stays until Rollback releases it
+        lock = self.tx(("LOCK TABLES w_ddl WRITE", "other", "LOCK"))
+        self.assertEqual((lock["result"]["tx_open"], lock["result"]["locks"]), (True, ["tables"]), lock)
+        self.assertFalse(self.w.handle({"op": "tx_rollback"})["result"]["tx_open"])
+        self.x("SET SESSION lock_wait_timeout = 2")
+        self.assertEqual(self.x("SELECT COUNT(*) FROM w_ddl"), ((1,),), "the other connection is not blocked any more")
+        self.x("DROP TABLE w_ddl")
+
+    def test_console_ddl_timing_out_on_a_metadata_lock_reports_the_commit(self):
+        """Review 2026-12-16: an ALTER that waits for another session's metadata lock fails with 1205 -
+        after MySQL committed the open transaction; "rolled back" would invite running it twice."""
+        import pymysql
+        self.x("DROP TABLE IF EXISTS w_mdl")
+        self.x("CREATE TABLE w_mdl (id INT PRIMARY KEY, a INT) ENGINE=InnoDB")
+        self.x("INSERT INTO w_mdl VALUES (1, 0)")
+        s = self.spec
+        other = pymysql.connect(host=s["host"], port=s["port"], user=s["user"], password=s["password"], database=s["database"])
+        try:
+            k = other.cursor()
+            k.execute("BEGIN")
+            k.execute("SELECT * FROM w_mdl")   # holds the table's metadata lock until it ends
+            self.tx(("SET SESSION lock_wait_timeout = 1", "other", "SET", True))
+            self.assertTrue(self.tx(("UPDATE w_inno SET x = 5 WHERE id = 1", "dml", "UPDATE"))["result"]["tx_open"])
+            r = self.tx(("ALTER TABLE w_mdl ADD COLUMN b INT", "ddl", "ALTER"))
+            self.assertFalse(r["ok"])
+            self.assertIn("Lock wait timeout", r["error"])
+            self.assertIn("committed", r["error"])
+            self.assertNotIn("rolled back", r["error"])
+            self.assertFalse(self.w.handle({"op": "tx_state"})["result"]["tx_open"])
+            self.assertEqual(self.x("SELECT x FROM w_inno WHERE id = 1"), ((5,),), "the UPDATE before it is committed")
+        finally:
+            other.rollback()
+            other.close()
+            self.x("UPDATE w_inno SET x = 0 WHERE id = 1")
+            self.x("DROP TABLE w_mdl")
 
     def test_a_console_transaction_killed_between_statements_is_lost_never_reopened(self):
         """Review 2026-10-07: KILL between two ⌘↩ - the ping reconnected, a new transaction answered

@@ -78,6 +78,36 @@ def bit_value(v):
 
 
 # ------------------------------------------------------------------ drivers
+# why the server ended a console transaction on its own (op_tx_exec "ended" / a result's "tx_ended")
+TX_ENDED = {"committed": "committed", "rolled_back": "rolled back", "ended": "ended"}
+TX_ENDED_MSG = {
+    "committed": "the server committed the transaction itself (MySQL commits implicitly around DDL): what ran before is saved",
+    "rolled_back": "the transaction was rolled back",
+    "ended": "the server ended the transaction itself - verify the data before running anything again",
+    "read_only": "nothing was changed, no transaction is left open",
+}
+# session-level locks a console statement may take: they outlive the transaction (Commit / Rollback release them)
+LOCK_TABLES = re.compile(r"^\s*LOCK\s+TABLES?\b|\bwith\s+read\s+lock\b|^\s*FLUSH\b.*\bfor\s+export\b", re.I | re.S)
+LOCK_INSTANCE = re.compile(r"^\s*LOCK\s+INSTANCE\b", re.I)
+LOCK_NAMED = re.compile(r"\bget_lock\s*\(|\bpg_(try_)?advisory_lock(_shared)?\s*\(", re.I)
+SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+
+
+def tx_word(st: dict) -> str:
+    """COMMIT / ROLLBACK / CHAIN_COMMIT / CHAIN_ROLLBACK / BEGIN of a typed transaction statement, else "".
+    ROLLBACK TO SAVEPOINT stays inside the transaction."""
+    lead = str(st.get("lead") or "").upper()
+    sql = SQL_COMMENT.sub(" ", str(st.get("sql") or ""))   # ROLLBACK -- back to the start: not a ROLLBACK TO
+    if lead in ("COMMIT", "ROLLBACK"):
+        if lead == "ROLLBACK" and re.search(r"\bTO\b", sql, re.I):
+            return ""
+        chain = re.search(r"\bAND\s+CHAIN\b", sql, re.I) and not re.search(r"\bAND\s+NO\s+CHAIN\b", sql, re.I)
+        return ("CHAIN_" if chain else "") + lead
+    if lead in ("BEGIN", "START") and not re.match(r"\s*BEGIN\s+NOT\s+ATOMIC\b", sql, re.I):   # MariaDB's block
+        return "BEGIN"
+    return ""
+
+
 class Driver:
     """One engine: how to connect the read / write / control connections and run things."""
     engine = ""
@@ -108,8 +138,20 @@ class Driver:
         out of step)? Then the worker drops it - the next call connects again instead of failing forever."""
         return False
 
+    probes = False   # in_tx asks the server; without it ends_tx decides and a change after an end reopens
+
+    def in_tx(self, conn) -> bool | None:
+        """Is a transaction open on the server right now? None = the driver cannot tell (ends_tx decides)."""
+        return None
+
+    def ends_tx(self, st: dict) -> str | None:
+        """Without in_tx: did this statement, which ran without an error, end the transaction (TX_ENDED)?
+        Only what is certain: a wrong "ended" would let the next batch roll back what is still open."""
+        return {"COMMIT": "committed", "ROLLBACK": "rolled_back"}.get(tx_word(st))
+
 
 class MySQL(Driver):
+    probes = True
     engine = "mysql"
 
     def __init__(self, spec, mod=None):
@@ -219,6 +261,20 @@ class MySQL(Driver):
         cur.execute("START TRANSACTION")
         cur.close()
 
+    def in_tx(self, conn) -> bool | None:
+        """The server's SERVER_STATUS_IN_TRANS: a DDL (ALTER, CREATE INDEX, TRUNCATE, RENAME...) - even
+        one that then fails -, LOCK TABLES or a typed COMMIT ends MySQL's transaction implicitly, already
+        committed. `DO 0` asks afresh: an error reply carries no status and a result set's may predate
+        the statement; DO itself never begins a transaction (checked on MySQL 8.0)."""
+        try:
+            cur = conn.cursor()
+            cur.execute("DO 0")
+            cur.close()
+        except Exception:   # noqa: BLE001 - unknown: the worker's own bookkeeping stands
+            return None
+        status = getattr(conn, "server_status", None)
+        return None if not isinstance(status, int) else bool(status & 1)
+
     def warnings(self, cur) -> list:
         try:
             cur.execute("SHOW WARNINGS")
@@ -281,6 +337,7 @@ class MySQL(Driver):
 
 
 class Postgres(Driver):
+    probes = True
     engine = "postgres"
 
     def __init__(self, spec, mod=None):
@@ -350,6 +407,15 @@ class Postgres(Driver):
         conn.autocommit = False
         if schema:
             conn.execute("SELECT set_config('search_path', %s, true)", (schema,))
+
+    def in_tx(self, conn) -> bool | None:
+        """libpq's transaction status, no round trip: INTRANS (2) / INERROR (3) = open; a typed COMMIT
+        or ROLLBACK leaves it IDLE. psycopg begins the next one itself before the next statement."""
+        status = getattr(getattr(conn, "info", None), "transaction_status", None)
+        try:
+            return None if status is None else int(status) in (2, 3)
+        except (TypeError, ValueError):
+            return None
 
     def warnings(self, cur) -> list:
         return []
@@ -526,6 +592,13 @@ class Oracle(Driver):
             cur.execute("ALTER SESSION SET CURRENT_SCHEMA = " + quote(target, "oracle"))
             cur.close()
 
+    def ends_tx(self, st: dict) -> str | None:
+        """Oracle commits before and after every DDL that ran (a failed one is left open: unknown);
+        ALTER SESSION / ALTER SYSTEM are no DDL and commit nothing."""
+        if st.get("kind") == "ddl" and not re.match(r"\s*ALTER\s+(SESSION|SYSTEM)\b", str(st.get("sql") or ""), re.I):
+            return "committed"
+        return super().ends_tx(st)
+
     def warnings(self, cur) -> list:
         return []
 
@@ -671,6 +744,9 @@ class MSSQL(Driver):
             cur.execute("USE " + quote(target, "mssql"))
             cur.close()
 
+    # no in_tx: pytds (autocommit off) begins a transaction before every query - @@TRANCOUNT would be >= 1 always.
+    # Only a typed COMMIT / ROLLBACK that ran ends it (Driver.ends_tx); a change after it opens one again.
+
     def warnings(self, cur) -> list:
         return []
 
@@ -752,6 +828,9 @@ class Worker:
         self.tx_open = False          # the GUI console's held transaction (tx_* ops, its own worker)
         self.tx_since = 0.0
         self.tx_schema = None
+        self.tx_affected = 0          # rows the open transaction changed (what Commit would save)
+        self.tx_last_end = None       # how the server ended a transaction during the last exec (tx_state tells the GUI)
+        self.locks_held = set()       # "tables" / "named": session locks a console statement took
         self.transient_reads = False  # a held GUI transaction needs only its write connection at rest
         self._used = threading.local()   # per request thread: the connection it got from conn()
 
@@ -809,6 +888,8 @@ class Worker:
     def drop(self, mode: str) -> None:
         if mode == "write":
             self.tx_open = False
+            self.tx_affected = 0
+            self.locks_held = set()   # a closed connection releases them
         c = self.conns.pop(mode, None)
         if c is not None:
             try:
@@ -1278,6 +1359,12 @@ class Worker:
 
     # the GUI console in read-write mode: one transaction across requests until tx_commit / tx_rollback
     def op_tx_exec(self, req, rid):
+        """The console's batch in its held transaction. Each statement may say `plain` (a read the
+        read-only console would run too): a transaction that only plain reads ran in since it began in
+        this batch is rolled back at once - nothing to commit (also when the batch fails; one of SET
+        statements only is committed, so a PostgreSQL SET stays). After a
+        statement that may end it (DDL, LOCK, typed COMMIT / ROLLBACK / BEGIN) and once at the end the
+        worker asks the server (in_tx) whether it ended, and why (TX_ENDED)."""
         self._need()
         stmts = req.get("statements") or []
         with self.locks["write"]:
@@ -1289,18 +1376,26 @@ class Worker:
             if was_open and (c is not old or not self.tx_open):   # conn()'s health check replaced the connection
                 self.tx_open = False
                 raise WorkerError("the connection dropped - the server rolled the open transaction back", "tx_lost")
+            fresh = c is not old   # a new connection: no SET SESSION / variables / temporary tables from before
             if not self.tx_open:
-                c = self._begin_write(req.get("schema"), c)
-                self.tx_open, self.tx_since = True, time.time()
+                if not (self.drv.engine == "mysql" and "tables" in self.locks_held):
+                    c = self._begin_write(req.get("schema"), c)
+                # else START TRANSACTION would release LOCK TABLES: autocommit is off, the next statement begins one
+                self.tx_open, self.tx_since, self.tx_affected = True, time.time(), 0
                 self.tx_schema = req.get("schema") or None
             elif (req.get("schema") or None) != self.tx_schema:
                 raise WorkerError("the open transaction uses a different schema - commit or roll back before changing it", "tx_schema")
+            self.tx_last_end = None
             self.running[rid] = ("write", self.drv.thread_id(c))
             t = self._timer(rid, req.get("timeout_s") or 120)
             t0 = time.time()
             results = []
             sample = req.get("sample") if len(stmts) == 1 else None
             smp = None
+            ended = None   # why the server ended the transaction during this batch (the last time)
+            plain = not was_open   # only plain reads ran in the transaction since it began in this batch
+            sets = plain           # ... and of those only SET (no SELECT): COMMIT keeps a PostgreSQL SET
+            reschema = False       # PostgreSQL: the server ended it mid-batch - its local search_path went with it
             try:
                 if rid in self.cancelled:
                     raise WorkerError(self._stopped(rid), "cancelled")
@@ -1308,9 +1403,16 @@ class Worker:
                 for st in stmts:
                     if rid in self.cancelled:
                         raise WorkerError(self._stopped(rid), "cancelled")
+                    plain = plain and bool(st.get("plain"))
+                    sets = sets and plain and st.get("kind") == "other"
+                    if reschema:
+                        self.drv.begin_write(c, req.get("schema"))
+                        reschema = False
                     cur = self.drv.cursor(c, False)
                     self._statement(rid, cur, str(st["sql"]), st.get("params"))
                     r = {"rowcount": cur.rowcount, "lastrowid": getattr(cur, "lastrowid", None)}
+                    if st.get("plain"):
+                        r["plain"] = True   # the client pages it again on this connection (ends what it begins)
                     if cur.description is not None:
                         cols, rows, cut, more = self._fetch(cur, int(req.get("max_rows") or 1000), MAX_CELL_FULL)
                         r.update(columns=cols, rows=rows, truncated=more)
@@ -1323,11 +1425,26 @@ class Worker:
                     if st.get("expect_rowcount") is not None and r["rowcount"] != st["expect_rowcount"]:
                         raise WorkerError("row changed or was removed since it was loaded - reload the table and retry; "
                                           "rolled back, nothing changed", "conflict")
+                    if st.get("kind") == "dml" and isinstance(r["rowcount"], int) and r["rowcount"] > 0:
+                        self.tx_affected += r["rowcount"]
+                    if (not self.tx_open and not self.drv.probes and st.get("kind") != "select"
+                            and not self.drv.ends_tx(st)):   # no server to ask: a change after an end opens one again
+                        self.tx_open, self.tx_since = True, time.time()
+                    self._locks_follow(st)
+                    # a SELECT / DML never ends it (a deadlock fails: below); DDL, COMMIT, LOCK TABLES, BEGIN... may
+                    why = self._tx_follow(c, st) if st.get("kind") not in ("select", "dml") else None
+                    if why:
+                        r["tx_ended"] = ended = why
+                        plain = sets = not self.tx_open   # what follows runs in a transaction of its own (a typed BEGIN's is meant)
+                        reschema = self.drv.engine == "postgres" and bool(req.get("schema"))
                     results.append(r)
+                why = self._tx_follow(c, {}) if stmts else None   # and once at the end: what nothing above saw
+                if why and results:
+                    results[-1]["tx_ended"] = ended = why
             except Exception as e:   # noqa: BLE001
                 if isinstance(e, WorkerError) and e.code == "conflict":
                     self.drv.end(c)
-                    self.tx_open = False
+                    self.tx_open, self.tx_affected = False, 0
                     raise
                 if rid in self.cancelled and self.drv.engine == "mssql":   # drop() = the server rolls it back
                     self.drop("write")
@@ -1336,12 +1453,22 @@ class Worker:
                 if self._lost(e, "write"):   # drop() closes the transaction too
                     raise WorkerError("statement %d failed: the connection was lost (%s) - the server rolled the open "
                                       "transaction back" % (len(results) + 1, self.scrub(e)), "tx_lost") from None
+                why = None
                 if self.drv.engine == "postgres":   # an error aborts a PostgreSQL transaction
                     self.drv.end(c)
-                    self.tx_open = False
+                    self.tx_open, self.tx_affected, why = False, 0, "rolled_back"
+                elif len(results) < len(stmts):   # MySQL: a DDL commits implicitly even when it then fails
+                    why = self._tx_follow(c, stmts[len(results)], e)
+                why = why or ended
+                if self.tx_open and plain:   # a failed read in a transaction it began: nothing to keep open
+                    self.drv.end(c)
+                    self.tx_open, self.tx_affected = False, 0
+                    why = why or "read_only"
+                self.tx_last_end = why
                 msg = self._stopped(rid) if rid in self.cancelled else self.scrub(e)
-                raise WorkerError("statement %d failed: %s%s" % (len(results) + 1, msg, " - the transaction was rolled back"
-                                  if not self.tx_open else " - the transaction is still open"),
+                raise WorkerError("statement %d failed: %s%s" % (len(results) + 1, msg, " - the transaction is still open"
+                                  + (" (the server %s the one before it)" % TX_ENDED[why] if why in TX_ENDED else "")
+                                  if self.tx_open else " - " + TX_ENDED_MSG[why or "rolled_back"]),
                                   "cancelled" if rid in self.cancelled else "sql") from None
             finally:
                 t.cancel()
@@ -1350,16 +1477,99 @@ class Worker:
                     smp = {"before": before, "after": self._sample_after(c, sample, before)}
                 except Exception:   # noqa: BLE001 - the sample is a courtesy, the statement ran
                     smp = None
-            out = {"results": results, "tx_open": self.tx_open, "since": self.tx_since, "schema": self.tx_schema,
-                   "elapsed_ms": int((time.time() - t0) * 1000)}
+            if self.tx_open and plain:   # plain reads / SET only since it began: nothing changed
+                try:   # only SET: COMMIT (a ROLLBACK undoes a PostgreSQL SET); a read: ROLLBACK, whatever it called
+                    c.commit() if sets else self.drv.end(c)
+                except Exception:   # noqa: BLE001 - nothing to keep
+                    self.drv.end(c)
+                self.tx_open, self.tx_affected = False, 0
+                ended = ended or "read_only"
+            self.tx_last_end = ended
+            out = dict(self._tx_out(), results=results, elapsed_ms=int((time.time() - t0) * 1000))
+            if ended:
+                out["ended"] = ended
+            if fresh:
+                out["new_session"] = True
             if smp:
                 out["sample"] = smp
             return out
 
+    def _tx_out(self) -> dict:
+        """What the console shows: tx_open = Commit / Rollback has something to end (a transaction, or
+        session locks it took: LOCK TABLES, GET_LOCK())."""
+        out = {"tx_open": self.tx_open or bool(self.locks_held), "since": self.tx_since, "schema": self.tx_schema,
+               "affected": self.tx_affected}
+        if self.locks_held:
+            out["locks"] = sorted(self.locks_held)
+        return out
+
+    def _locks_follow(self, st: dict) -> None:
+        sql, lead = str(st.get("sql") or ""), str(st.get("lead") or "").upper()
+        if self.drv.engine == "mysql":   # PostgreSQL / Oracle LOCK TABLE ends with the transaction
+            if LOCK_INSTANCE.search(sql):
+                self.locks_held.add("instance")
+            elif LOCK_TABLES.search(sql):
+                self.locks_held.add("tables")
+            elif lead == "UNLOCK":
+                self.locks_held.discard("instance" if re.match(r"\s*UNLOCK\s+INSTANCE\b", sql, re.I) else "tables")
+        if LOCK_NAMED.search(sql):
+            self.locks_held.add("named")
+
+    def _release_locks(self) -> None:
+        """Commit / Rollback also end what the console's locks hold (the session itself stays)."""
+        c = self.conns.get("write")
+        if not self.locks_held or c is None:
+            self.locks_held = set()
+            return
+        stmts = {"mysql": ["UNLOCK TABLES", "DO RELEASE_ALL_LOCKS()"] + (["UNLOCK INSTANCE"] if "instance" in self.locks_held else []),
+                 "postgres": ["SELECT pg_advisory_unlock_all()"]}
+        try:
+            cur = c.cursor()
+            for sql in stmts.get(self.drv.engine, []):
+                cur.execute(sql)
+            cur.close()
+            if self.drv.engine == "postgres":
+                c.commit()
+        except Exception:   # noqa: BLE001 - cannot tell what is still held: close the session, that releases all
+            self.drop("write")
+        self.locks_held = set()
+
+    def _tx_follow(self, c, st: dict, exc=None) -> str | None:
+        """After one console statement: did the server end the transaction itself (MySQL: a DDL - even a
+        failed one -, LOCK TABLES, a typed COMMIT / ROLLBACK / BEGIN, a deadlock)? Returns why (TX_ENDED),
+        and notices a transaction the server began again (autocommit is off: the next change opens one)."""
+        state = self.drv.in_tx(c)
+        if state is None:   # the driver cannot ask: only what the statement itself certainly did
+            why = self.drv.ends_tx(st) if st and exc is None and self.tx_open else None
+            if why:
+                self.tx_open, self.tx_affected = False, 0
+            return why
+        if not self.tx_open:
+            if state:
+                self.tx_open, self.tx_since = True, time.time()
+            return None
+        word = tx_word(st) if st else ""
+        if state:   # still in one - or a new one: COMMIT AND CHAIN, MySQL's BEGIN inside a transaction
+            if exc is not None or not (word.startswith("CHAIN_") or word == "BEGIN" and self.drv.engine == "mysql"):
+                return None
+            self.tx_since, self.tx_affected = time.time(), 0
+            return "rolled_back" if word == "CHAIN_ROLLBACK" else "committed"
+        self.tx_open, self.tx_affected = False, 0
+        code = (getattr(exc, "args", ()) or (None,))[0] if exc is not None else None
+        if word.endswith("ROLLBACK"):
+            return "rolled_back"
+        if st.get("kind") == "ddl" or word or str(st.get("lead") or "").upper() == "LOCK":
+            return "committed"   # MySQL commits before a DDL even when the DDL then fails (lock wait 1205 / 1213 too)
+        if code in (1213, 1205) and st.get("kind") in ("select", "dml"):   # a deadlock (a lock wait with
+            return "rolled_back"                                             # innodb_rollback_on_timeout) rolled it back
+        return "ended"   # e.g. a CALL whose body committed: verify
+
     def op_tx_commit(self, req, rid):
         with self.locks["write"]:
             if not self.tx_open:
-                return {"tx_open": False, "committed": False}
+                held = bool(self.locks_held)
+                self._release_locks()
+                return dict(self._tx_out(), committed=False, **({"released": True} if held else {}))
             c = self.conns.get("write")
             try:
                 c.commit()
@@ -1367,18 +1577,23 @@ class Worker:
                 self.drop("write")
                 raise WorkerError("COMMIT was interrupted (%s) - the outcome is UNKNOWN, verify the data"
                                   % self.scrub(e), "outcome_unknown") from None
-            self.tx_open = False
-            return {"tx_open": False, "committed": True}
+            self.tx_open, self.tx_affected = False, 0
+            self._release_locks()
+            return dict(self._tx_out(), committed=True)
 
     def op_tx_rollback(self, req, rid):
         with self.locks["write"]:
             if self.tx_open and "write" in self.conns:
                 self.drv.end(self.conns["write"])
-            self.tx_open = False
-            return {"tx_open": False}
+            self.tx_open, self.tx_affected = False, 0
+            self._release_locks()
+            return self._tx_out()
 
     def op_tx_state(self, req, rid):
-        return {"tx_open": self.tx_open, "since": self.tx_since, "schema": self.tx_schema}
+        out = self._tx_out()
+        if self.tx_last_end:
+            out["ended"] = self.tx_last_end   # what the last exec's server did, also when that exec failed
+        return out
 
     def op_cancel(self, req, rid):
         n = 0

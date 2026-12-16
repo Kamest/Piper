@@ -3882,7 +3882,10 @@ class DbTools:
         """The console's read-write mode: statements in ONE open transaction until Commit / Rollback
         (an idle one is rolled back when its worker is reaped, 10 min). Prod: every change and the
         commit need confirm == "prod". `tx` names the transaction (a console tab, a CSV import): two
-        consoles with distinct names never share; a GUI Shared group deliberately reuses one name."""
+        consoles with distinct names never share; a GUI Shared group deliberately reuses one name.
+        A batch of plain reads that began the transaction ends it at once (nothing to commit), and a
+        transaction the server ended itself (MySQL's implicit commit of a DDL) is reported closed.
+        The console's connection outlives its transaction (SET SESSION stays) until it idles out."""
         if tx and not re.match(r"^[A-Za-z0-9_-]{1,32}$", str(tx)):
             raise DbError("invalid tx")
         k, root, _ = self._db_gui_ctx(key, session)
@@ -3927,16 +3930,29 @@ class DbTools:
                     w = next((wk for worker_key, wk in self._db_workers.items()
                               if worker_key[0] == c["name"] and worker_key[-1] == slot and wk.alive()), None)
                     if w is None:
-                        count = sum(wk.alive() for worker_key, wk in self._db_workers.items()
-                                    if str(worker_key[-1]).startswith("gui-tx"))
-                        if count >= GUI_TX_MAX:
+                        consoles = [(worker_key, wk) for worker_key, wk in self._db_workers.items()
+                                    if str(worker_key[-1]).startswith("gui-tx") and wk.alive()]
+                        if sum(bool(getattr(wk, "gui_tx_open", True)) for _, wk in consoles) >= GUI_TX_MAX:
                             raise DbError("%d console transactions are open - commit or roll back one first" % GUI_TX_MAX)
+                        # a console whose transaction ended keeps its connection only while there is room
+                        idle = sorted((wk.last, worker_key) for worker_key, wk in consoles
+                                      if not getattr(wk, "gui_tx_open", True) and not wk.busy)
+                        for _, worker_key in idle[:max(0, len(consoles) - GUI_TX_MAX + 1)]:
+                            self._db_workers.pop(worker_key).kill()
                         w = self._db_worker(c, "gui", None, slot=slot)
+                    w.gui_tx_open = True   # under the lock: no other console's room-making evicts it now; the reply corrects it
                 self._db_gui_check_cancelled()
                 sample = None
                 if len(stmts) == 1 and stmts[0]["kind"] == "dml" and not self._db_routine_calls(w, stmts, schema or None, eng):
                     sample = self._db_sample(w, c, stmts, schema or None)   # the console shows old -> new under the banner
-                res = self._db_gui_call(w, "tx_exec", int(cfg["gui_timeout_s"]) + 15, owner="gui", request_tag=request_tag, statements=[{"sql": st["sql"], "params": st.get("params"),
+                # plain reads (and plain SET) end the transaction they begin: built-in functions (connection_id(),
+                # COUNT()) are fine, a stored function may write - then the transaction stays for Commit / Rollback
+                routines = any(st["kind"] in ("select", "other") for st in stmts) \
+                    and bool(self._db_routine_calls(w, stmts, schema or None, eng))
+                res = self._db_gui_call(w, "tx_exec", int(cfg["gui_timeout_s"]) + 15, owner="gui", request_tag=request_tag,
+                             statements=[{"sql": st["sql"], "params": st.get("params"),
+                                          "kind": st["kind"], "lead": self._db_lead(st["sql"], eng),
+                                          "plain": not routines and self._db_plain(st, eng),
                              **({"expect_rowcount": st["expect_rowcount"]} if "expect_rowcount" in st else {})}
                                                                                     for st in stmts],
                              schema=schema or None, timeout_s=int(cfg["gui_timeout_s"]),
@@ -3945,6 +3961,13 @@ class DbTools:
                 for st, r in zip(stmts, res["results"]):   # the GUI pages only a SELECT again (never a CTE DML with RETURNING)
                     r["kind"] = st["kind"]
                 rec["rowcount"] = [r.get("rowcount") for r in res["results"]]
+                ends = [r.get("tx_ended") for r in res["results"] if r.get("tx_ended")]
+                if ends:
+                    rec["tx_ended"] = ends[-1] if not res.get("tx_open") else None   # how the batch's changes
+                    # ended; one still open after the end (UPDATE a; ALTER; UPDATE b) is "not committed"
+                if any(r.get("tx_ended") == "committed" for r in res["results"]):   # a DDL is in: the tree is stale
+                    self._db_meta_invalidate(c["name"])
+                self._db_tx_mark(w, res)
             elif op == "commit":
                 if c["cls"] == "prod" and confirm != "prod":
                     error = DbError("a production commit needs the explicit confirmation")
@@ -3953,30 +3976,56 @@ class DbTools:
                 res = w.call("tx_commit", 60)
                 if res.get("committed"):
                     self._db_meta_invalidate(c["name"])
-                self._db_tx_done(w, tx)
+                self._db_tx_mark(w, res)
             elif op == "rollback":
                 res = w.call("tx_rollback", 60)
-                self._db_tx_done(w, tx)
+                self._db_tx_mark(w, res)
             else:
                 res = w.call("tx_state", 10)
-                if not res.get("tx_open"):
-                    self._db_tx_done(w, tx)   # e.g. PostgreSQL rolled back after a statement error
+                self._db_tx_mark(w, res)   # e.g. PostgreSQL rolled back after a statement error
                 return res
         except (DbError, dbsql.SqlError) as e:
             rec["error"] = str(e)
+            if op == "exec" and w is not None and any(st["kind"] == "ddl" for st in locals().get("stmts") or []):
+                self._db_meta_invalidate(c["name"])   # a failed batch may still hold a DDL that ran (MySQL commits it)
             self._db_audit(dict(rec, elapsed_ms=int((time.time() - t0) * 1000)))
             raise
         if op != "state":
             res["audit_id"] = self._db_audit(dict(rec, elapsed_ms=int((time.time() - t0) * 1000)))
         return res
 
-    def _db_tx_done(self, w: WorkerProc, tx: str) -> None:
-        """A console / CSV transaction ended: its connection goes (the bound counts open transactions)."""
-        with self._db_lock:
-            for k, wk in list(self._db_workers.items()):
-                if wk is w:
-                    self._db_workers.pop(k, None)
-        w.kill()
+    @staticmethod
+    def _db_tx_mark(w: WorkerProc, res: dict) -> None:
+        """Whether a console / CSV worker holds an open transaction: GUI_TX_MAX bounds only those. A
+        worker whose transaction ended keeps its connection (SET SESSION ...) until it idles out."""
+        w.gui_tx_open = bool(res.get("tx_open"))
+
+    @staticmethod
+    def _db_lead(sql: str, eng: str) -> str:
+        """The statement's first keyword (COMMIT / ROLLBACK typed in the console end its transaction)."""
+        try:
+            st = dbsql.statements(dbsql.tokens(sql, eng))
+            return dbsql.first_keyword(st[0]) if st else ""
+        except dbsql.SqlError:
+            return ""
+
+    @staticmethod
+    def _db_plain(st: dict, eng: str) -> bool:
+        """Leaves nothing to commit: a read the read-only console would run too (no FOR UPDATE / SHARE,
+        no file functions), or a SET of a session setting / user variable with no expression to run
+        (not autocommit, the transaction's own settings or PostgreSQL's SET LOCAL - those belong to it)."""
+        sql = st["sql"]
+        if st["kind"] == "other":
+            return eng in ("mysql", "postgres") and "(" not in sql \
+                and bool(re.match(r"\s*SET\s", sql, re.I)) \
+                and not re.search(r"\b(autocommit|transaction|local|names|role|session\s+authorization|constraints)\b", sql, re.I)
+        if st["kind"] != "select":
+            return False
+        try:
+            dbsql.read_check(sql, eng, console=True)
+        except dbsql.SqlError:
+            return False
+        return True
 
     # what the human may stop of a session (L7): its reads - a write the human approved runs to its end
     # (killed mid-way its outcome is for the agent to find out; the card's preview said what it does)
@@ -4039,7 +4088,7 @@ class DbTools:
         # the SQL a session ran is shown as it RUNS: a bidi control / invisible character becomes [U+202E] (as on its card)
         return {"queries": [{k2: common.show_bidi(r.get(k2)) if k2 in ("sql", "params", "error") else r.get(k2)
                              for k2 in ("id", "ts", "session", "origin", "tool", "connection", "class", "sql",
-                                        "params", "rowcount", "rows", "elapsed_ms", "approved", "error")}
+                                        "params", "rowcount", "rows", "elapsed_ms", "approved", "error", "tx_ended")}
                             for r in self.db_audit_tail(session=session or None, project=key or None, limit=limit)]}
 
 

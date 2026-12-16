@@ -24,7 +24,7 @@ with contextlib.closing(sqlite3.connect(other)) as c:
 with contextlib.closing(sqlite3.connect(case.dbs['dev'])) as c:
     c.executescript('''CREATE TABLE scope_probe(id INTEGER PRIMARY KEY,label TEXT); INSERT INTO scope_probe VALUES(1,'main-before');
 CREATE TABLE child(a INTEGER,b INTEGER); INSERT INTO child VALUES(1,2);
-CREATE TABLE "Order Items"(id INTEGER); INSERT INTO "Order Items" VALUES(5);''')
+CREATE TABLE "Order Items"(id INTEGER); INSERT INTO "Order Items" VALUES(5);'''+''.join('CREATE TABLE zz_scroll_%02d(id INTEGER);'%i for i in range(80)))
 driver=Path(_env.ROOT)/'sql-driver.py'
 driver.write_text('''import sys,re
 sys.path.insert(0,__TESTS__)
@@ -88,6 +88,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_response(200)
         except Exception as e:self.send_response(409);result={'error':str(e)}
         self.send_header('content-type','application/json');self.end_headers();self.wfile.write(json.dumps(result).encode())
+http.server.ThreadingHTTPServer.request_queue_size=128   # a module graph loads in one burst: the default backlog (5) drops connections
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
 env=dict(os.environ,AGENT_BROWSER_PROFILE=str(Path(os.environ['TEST_SANDBOX_WORK'])/'db3-browser-profile'));SESSION='audit-db-sql-'+str(os.getpid())
 def ab(*args):
@@ -119,8 +120,26 @@ try:
     ab('open',f'http://127.0.0.1:{server.server_port}/');ab('set','viewport','1440','1000');wait('window.ready && !!document.querySelector(".db-cname2")');ab('click','.db-cname2')
     wait('document.body.innerText.includes("Synthetic metadata permission denied")');check(js('!![...document.querySelectorAll("button")].find(b=>b.textContent==="Try again")'),'schema error remains visible with existing retry despite unavailable driver banner');screen('db-sql-metadata-error.png')
     metadata_error=False;button('Try again');wait('document.querySelectorAll(".db-ti").length>3')
+    # 2026-12-16: opening a table rebuilt the tree and threw the list back to its top
+    js('document.querySelector(".db-tree").scrollTop=1200');wait('document.querySelector(".db-tree").scrollTop>1000')
+    scrolled=js('document.querySelector(".db-tree").scrollTop')
+    picked=js('(()=>{const t=document.querySelector(".db-tree").getBoundingClientRect();const v=[...document.querySelectorAll("button.db-ti")].filter(b=>{const r=b.getBoundingClientRect();return r.top>=t.top&&r.bottom<=t.bottom});const b=v[Math.floor(v.length/2)];b.setAttribute("data-pick","1");return b.textContent})()')
+    ab('click','button.db-ti[data-pick="1"]');wait('document.querySelector(".db-ti.on")?.textContent==='+json.dumps(picked))
+    wait('document.querySelector(".db-ti.on") && !!document.querySelector(".db-grid, .db-ddl, .db-tab")')
+    check(abs(js('document.querySelector(".db-tree").scrollTop')-scrolled)<2 and js('(()=>{const t=document.querySelector(".db-tree").getBoundingClientRect(),r=document.querySelector(".db-ti.on").getBoundingClientRect();return r.top>=t.top&&r.bottom<=t.bottom})()'),'opening a table keeps the table list where it was scrolled')
+    screen('db-tree-keeps-scroll.png')
+    # the same in the search results: a click on a result redraws them, they stay where they were
+    ab('fill','.db-search','zz_scroll');wait('document.querySelector(".db-tree .db-tg")?.textContent.startsWith("80 match")')
+    js('document.querySelector(".db-tree").scrollTop=900');wait('document.querySelector(".db-tree").scrollTop>800')
+    scrolled=js('document.querySelector(".db-tree").scrollTop')
+    picked=js('(()=>{const t=document.querySelector(".db-tree").getBoundingClientRect();const v=[...document.querySelectorAll("button.db-ti")].filter(b=>{const r=b.getBoundingClientRect();return r.top>=t.top&&r.bottom<=t.bottom});const b=v[Math.floor(v.length/2)];b.setAttribute("data-pick","2");return b.textContent})()')
+    ab('click','button.db-ti[data-pick="2"]');wait('document.querySelector(".db-ti.on")?.textContent==='+json.dumps(picked))
+    check(abs(js('document.querySelector(".db-tree").scrollTop')-scrolled)<2,'opening a search result keeps the results where they were scrolled')
+    ab('fill','.db-search','')
     ab('press','Control+Shift+l');wait('!!document.querySelector("textarea[aria-label=SQL]")');button('Read-write')
-    run('SELECT * FROM scope_probe;');wait('!!document.querySelector(".db-tx")')
+    run('SELECT * FROM scope_probe;');wait('document.body.innerText.includes("main-before")')
+    check(not js('!!document.querySelector(".db-tx")'),'a plain SELECT in read-write mode leaves no transaction to commit or roll back')
+    run("UPDATE scope_probe SET label=label WHERE id=1");wait('!!document.querySelector(".db-tx")')
     check(js('document.querySelector(".db-schsel").disabled'),'Own TX schema picker locked')
     check(js('document.querySelector(`button[aria-label="Refresh metadata"]`).disabled'),'metadata refresh is disabled during an open transaction')
     check('main' in js('document.querySelector(".db-tx-s").textContent'),'Own TX banner shows actual main scope');screen('db-sql-schema-locked.png')
@@ -130,7 +149,7 @@ try:
     check('other' in js('document.querySelector(".db-tx-s").textContent'),'next transaction banner uses newly selected other schema');button('Commit');wait('!document.querySelector(".db-tx")')
     check(source(case.dbs['dev'],'SELECT label FROM scope_probe')==[('main-after',)] and source(other,'SELECT label FROM scope_probe')==[('other-after',)],'new transaction after schema switch writes only other fixture database')
     ab('select','.db-schsel','main');run('SELECT 11 AS first_value; SELECT 22 AS second_value;',True)
-    wait('document.body.innerText.includes("second_value")');check(js('requests.filter(r=>r.name==="tx"&&r.args[0].op==="exec").at(-1).args[0].statements.length')==2,'selected two SQL statements sent as two entries');check(js('document.querySelectorAll(".db-rtab").length')>=2,'separate result tabs rendered for selected SQL');screen('db-sql-multi-result.png');button('Rollback');wait('!document.querySelector(".db-tx")')
+    wait('document.body.innerText.includes("second_value")');check(js('requests.filter(r=>r.name==="tx"&&r.args[0].op==="exec").at(-1).args[0].statements.length')==2,'selected two SQL statements sent as two entries');check(js('document.querySelectorAll(".db-rtab").length')>=2,'separate result tabs rendered for selected SQL');screen('db-sql-multi-result.png');check(not js('!!document.querySelector(".db-tx")'),'selected SELECTs leave no open transaction')
     button('Read-only');run('SELECT $tag$fresh;value$tag$ AS marker;');wait('document.body.innerText.includes("fresh;value")')
     check(js('requests.filter(r=>r.name==="query").at(-1).args[0].sql')=='SELECT $tag$fresh;value$tag$ AS marker','dollar-quoted caret request preserves the complete PostgreSQL statement')
     sql('SELECT * FROM Ord');ab('press','Control+Space');wait('!!document.querySelector(".db-aci")');ab('click','.db-aci')

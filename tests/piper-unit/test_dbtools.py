@@ -1346,28 +1346,92 @@ class DbManagerTest(DbBase):
                 self.m.db_gui_tx(self.key, self.key + "/local", "exec", [], tx="empty")
         self.assertFalse(self.m._db_workers)
 
-    def test_console_state_releases_a_worker_after_its_transaction_ended_on_the_server(self):
+    def test_console_state_marks_a_transaction_the_server_ended_and_keeps_the_session(self):
         conn = self.key + "/local"
-        self.m.db_gui_tx(self.key, conn, "exec", ["SELECT 1"], tx="aborted")
+        self.m.db_gui_tx(self.key, conn, "exec", ["UPDATE customer SET name=name WHERE id=1"], tx="aborted")
         worker = next(w for key, w in self.m._db_workers.items() if key[-1] == "gui-tx:aborted")
         # PostgreSQL errors roll back inside the worker, without a GUI Rollback request.
         worker.call("tx_rollback", 10)
         self.assertFalse(self.m.db_gui_tx(self.key, conn, "state", tx="aborted")["tx_open"])
-        self.assertFalse(any(w is worker for w in self.m._db_workers.values()))
-        self.assertFalse(worker.alive())
-        fresh = self.m.db_gui_tx(self.key, conn, "exec", ["SELECT 1"], tx="aborted")
+        # 2026-12-16: the console's connection outlives its transaction (SET SESSION lock_wait_timeout
+        # before an ALTER stayed in force only until the Commit) - it no longer counts as an open one
+        self.assertTrue(worker.alive())
+        self.assertFalse(worker.gui_tx_open)
+        fresh = self.m.db_gui_tx(self.key, conn, "exec", ["UPDATE customer SET name=name WHERE id=1"], tx="aborted")
         self.assertTrue(fresh["tx_open"])
+        self.assertIs(next(w for key, w in self.m._db_workers.items() if key[-1] == "gui-tx:aborted"), worker)
         self.m.db_gui_tx(self.key, conn, "rollback", tx="aborted")
 
     def test_console_limit_counts_connections_even_with_the_same_tab_name(self):
         from unittest import mock
-        self.m.db_gui_tx(self.key, self.key + "/local", "exec", ["SELECT 1"], tx="same")
+        self.m.db_gui_tx(self.key, self.key + "/local", "exec", ["UPDATE customer SET name=name WHERE id=1"], tx="same")
         with mock.patch.object(dbtools, "GUI_TX_MAX", 1):
             with self.assertRaisesRegex(dbtools.DbError, "transactions are open"):
                 self.m.db_gui_tx(self.key, self.key + "/test", "exec", ["SELECT 1"], tx="same")
             self.assertTrue(self.m.db_gui_tx(self.key, self.key + "/local", "state", tx="same")["tx_open"])
             self.m.db_gui_tx(self.key, self.key + "/local", "rollback", tx="same")
-        self.assertFalse(self.m._db_workers)
+            kept = next(w for key, w in self.m._db_workers.items() if key[-1] == "gui-tx:same")
+            # an ended console keeps its connection only while there is room: a new transaction evicts it
+            self.m.db_gui_tx(self.key, self.key + "/test", "exec", ["UPDATE customer SET name=name WHERE id=1"], tx="same")
+            self.assertFalse(kept.alive())
+            self.m.db_gui_tx(self.key, self.key + "/test", "rollback", tx="same")
+        self.assertFalse([w for w in self.m._db_workers.values() if w.gui_tx_open])
+
+    def test_console_plain_reads_end_the_transaction_they_began(self):
+        # 2026-12-16: a check SELECT after an ALTER left a banner asking for Commit / Rollback of nothing
+        conn = self.key + "/local"
+        read = self.m.db_gui_tx(self.key, conn, "exec", ["SELECT name FROM customer WHERE id=1"], tx="reads")
+        self.assertFalse(read["tx_open"])
+        self.assertEqual(read["ended"], "read_only")
+        self.assertEqual(read["results"][0]["rows"], [["Ann"]])
+        self.assertFalse(self.m.db_gui_tx(self.key, conn, "state", tx="reads")["tx_open"])
+        # a read inside an open transaction keeps it, and so does a locking read beginning one
+        self.m.db_gui_tx(self.key, conn, "exec", ["UPDATE customer SET name='R' WHERE id=1"], tx="reads")
+        inside = self.m.db_gui_tx(self.key, conn, "exec", ["SELECT name FROM customer WHERE id=1"], tx="reads")
+        self.assertTrue(inside["tx_open"])
+        self.assertNotIn("ended", inside)
+        self.m.db_gui_tx(self.key, conn, "rollback", tx="reads")
+        self.assertEqual(self.rows("dev", "SELECT name FROM customer WHERE id=1"), [("Ann",)])
+        plain = lambda sql, kind="select", eng="mysql": self.m._db_plain({"sql": sql, "kind": kind}, eng)   # noqa: E731
+        self.assertFalse(plain("SELECT * FROM customer FOR UPDATE"))
+        self.assertTrue(plain("SELECT * FROM customer"))
+        # a SET of a session setting / variable leaves nothing to commit; the transaction's own settings do not
+        self.assertTrue(plain("SET SESSION lock_wait_timeout = 7", "other"))
+        self.assertTrue(plain("SET @since = '2026-01-01'", "other"))
+        self.assertTrue(plain("SET statement_timeout = '5s'", "other", "postgres"))
+        for sql in ("SET autocommit = 1", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", "SET LOCAL statement_timeout = 1",
+                    "SET @x = (SELECT f())", "SET @x = f()"):
+            self.assertFalse(plain(sql, "other"), sql)
+        self.assertFalse(plain("SET x = 1", "other", "oracle"))
+        self.assertFalse(plain("UPDATE customer SET name = name", "dml"))
+        # the night's check SELECTs call built-in functions (connection_id(), group_concat()): still plain reads
+        built_in = self.m.db_gui_tx(self.key, conn, "exec", ["SELECT upper(name), count(*) FROM customer WHERE id=1"], tx="reads")
+        self.assertEqual(built_in.get("ended"), "read_only", built_in)
+        # a stored function may write: that transaction stays for Commit / Rollback
+        from unittest import mock
+        with mock.patch.object(self.m, "_db_routine_calls", return_value=["it calls stored function f"]):
+            stored = self.m.db_gui_tx(self.key, conn, "exec", ["SELECT upper(name) FROM customer WHERE id=1"], tx="reads")
+        self.assertTrue(stored["tx_open"])
+        self.m.db_gui_tx(self.key, conn, "rollback", tx="reads")
+
+    def test_console_history_and_tree_follow_a_transaction_the_server_ended(self):
+        """Review 2026-12-16: the history showed a committed batch as "not committed", and a failed batch
+        whose DDL ran left the table tree stale."""
+        conn = self.key + "/local"
+        self.m.db_gui_tx(self.key, conn, "exec", ["UPDATE customer SET name='H' WHERE id=1"], tx="hist")
+        done = self.m.db_gui_tx(self.key, conn, "exec", ["COMMIT"], tx="hist")   # a typed COMMIT (no server state: certain)
+        self.assertEqual((done["tx_open"], done.get("ended")), (False, "committed"), done)
+        last = self.m.db_gui_history(self.key)["queries"][0]
+        self.assertEqual((last["tool"], last["tx_ended"]), ("gui_tx_exec", "committed"))
+        self.assertEqual(self.rows("dev", "SELECT name FROM customer WHERE id=1"), [("H",)])
+        self.m.db_gui_tx(self.key, conn, "exec", ["UPDATE customer SET name='Ann' WHERE id=1"], tx="hist")
+        self.m.db_gui_tx(self.key, conn, "commit", tx="hist")
+        from unittest import mock
+        with mock.patch.object(self.m, "_db_meta_invalidate") as inval:
+            with self.assertRaises(dbtools.DbError):
+                self.m.db_gui_tx(self.key, conn, "exec", ["CREATE TABLE customer (id INT)"], tx="hist")
+        inval.assert_called()
+        self.m.db_gui_tx(self.key, conn, "rollback", tx="hist")
 
     def test_private_connections_remain_in_gui_but_are_inaccessible_to_agents(self):
         name = self.key + "/test"
@@ -1495,8 +1559,8 @@ class DbManagerTest(DbBase):
         self.assertEqual(self.rows("dev", "SELECT name FROM customer WHERE id=1")[0][0], "A1")
         with self.assertRaises(ValueError):
             self.m.db_gui_tx(self.key, self.key + "/local", "state", tx="../x")
-        # a finished named transaction frees its connection (the bound counts open ones, N5)
-        self.assertFalse(any(str(k[-1]) == "gui-tx:pageA-c1" for k in self.m._db_workers))
+        # a finished named transaction no longer counts against the bound (N5); its session stays
+        self.assertFalse([w for k, w in self.m._db_workers.items() if str(k[-1]) == "gui-tx:pageA-c1" and w.gui_tx_open])
         # saving only an alias leaves an open transaction alone (N2)
         self.m.db_gui_tx(self.key, self.key + "/test", "exec", ["UPDATE customer SET name='T1' WHERE id=1"], tx="pageA-c3")
         d = [c for c in self.m._db_store()["connections"] if c["name"] == self.key + "/test"][0]
@@ -1889,7 +1953,7 @@ class DbManagerTest(DbBase):
 
     def test_console_schema_change_refused_until_transaction_ends(self):
         conn = self.key + "/local"
-        self.m.db_gui_tx(self.key, conn, "exec", ["SELECT 1"], schema="main", tx="schema")
+        self.m.db_gui_tx(self.key, conn, "exec", ["UPDATE customer SET name=name WHERE id=1"], schema="main", tx="schema")
         with self.assertRaisesRegex(ValueError, "different schema"):
             self.m.db_gui_tx(self.key, conn, "exec", ["UPDATE customer SET name='wrong' WHERE id=1"], schema="other", tx="schema")
         state = self.m.db_gui_tx(self.key, conn, "state", tx="schema")
