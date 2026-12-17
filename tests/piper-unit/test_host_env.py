@@ -25,7 +25,7 @@ import remotes
 import sessions
 
 NEEDS_PTY = unittest.skipUnless(_env.pty_available(), "needs a pseudo-terminal")
-SECRET = "sentinel-value-7f3a91"
+PLANTED = "sentinel-value-7f3a91"
 PEER = """
 import base64, io, json, sys
 directory, log, identity, capable = sys.argv[1:]
@@ -50,7 +50,7 @@ remotepeer.main()
 sys.stdout.flush()
 while sys.stdin.readline(): pass   # what was sent although the peer had refused
 """
-HANDED = {"values": {"AGENT_PAT": SECRET, "LIBS": "/opt/handed-libs"}, "environment": {"GH_TOKEN": "$AGENT_PAT"}}
+HANDED = {"values": {"AGENT_PAT": PLANTED, "LIBS": "/opt/handed-libs"}, "environment": {"GH_TOKEN": "$AGENT_PAT"}}
 SERVER = {"id": "build", "label": "Build", "host": "build.example.com", "project_path": "/srv/projects", "mode": "service"}
 
 
@@ -78,7 +78,7 @@ class OfferTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.path = os.path.join(self.dir, "secrets")
         with open(self.path, "w") as f:
-            f.write("export AGENT_PAT=%s\nexport LIBS=/opt/libs\nexport PROJECT_ONLY=x\n" % SECRET)
+            f.write("export AGENT_PAT=%s\nexport LIBS=/opt/libs\nexport PROJECT_ONLY=x\n" % PLANTED)
 
     def test_references_travel_and_literals_stay(self):
         personal = {"environment": {"GH_TOKEN": "$AGENT_PAT", "LIB_DIR": "${LIBS}", "LITERAL": "literal-secret",
@@ -89,7 +89,7 @@ class OfferTest(unittest.TestCase):
         self.assertEqual(offered["environment"], {"GH_TOKEN": "$AGENT_PAT", "LIB_DIR": "${LIBS}", "OPTS": "$" + opts, "LIBS": "$" + libs})
         # text around a reference is a value too: the server keeps Hole settings on disk. Its name is its own, so
         # neither a variable called as the entry (LIBS) nor the server's file of that name replaces it
-        self.assertEqual(offered["values"], {"AGENT_PAT": SECRET, "LIBS": "/opt/libs", opts: "-Dtoken=" + SECRET,
+        self.assertEqual(offered["values"], {"AGENT_PAT": PLANTED, "LIBS": "/opt/libs", opts: "-Dtoken=" + PLANTED,
                                              libs: "/opt/libs/extra"})
         self.assertEqual(hostenv._accept(json.loads(json.dumps(offered))), offered)
 
@@ -102,7 +102,7 @@ class OfferTest(unittest.TestCase):
     def test_an_unreadable_file_refuses_the_start_and_names_no_value(self):
         with self.assertRaisesRegex(ValueError, "missing.*Nothing was started") as e:
             hostenv.offer([self.path, self.dir + "/absent"], {}, set())
-        self.assertNotIn(SECRET, str(e.exception))
+        self.assertNotIn(PLANTED, str(e.exception))
         self.assertIsNone(hostenv.offer([], {"environment": {"A": "$B"}}, set()))
         with open(self.path, "w") as f:
             f.write("".join("export V%d=%s\n" % (i, "x" * 1000) for i in range(240)))
@@ -197,7 +197,7 @@ class TransportTest(unittest.TestCase):
                 with self.subTest(refused), ssh, self.assertRaisesRegex(remotes.Rejected, refused):
                     start()
                 self.assertEqual(len(got()), 1)
-                self.assertNotIn(SECRET, json.dumps(got()))
+                self.assertNotIn(PLANTED, json.dumps(got()))
 
     def test_an_unreachable_server_before_the_hand_over_is_a_refusal_not_an_unknown_outcome(self):
         self.entry(env_files=True)
@@ -298,14 +298,14 @@ class HandOverTest(unittest.TestCase):
     def assertNowhere(self, *texts):
         """The value is in no file of this computer's Piper state and in none of these texts."""
         for text in texts:
-            self.assertNotIn(SECRET, text)
+            self.assertNotIn(PLANTED, text)
         for base in (common.PIPER_HOME, _env.HOME):
             for directory, _, files in os.walk(base):
                 for name in files:
                     path = os.path.join(directory, name)
                     if os.path.isfile(path) and not os.path.islink(path):
                         with open(path, "rb") as f:
-                            self.assertNotIn(SECRET.encode(), f.read(), path)
+                            self.assertNotIn(PLANTED.encode(), f.read(), path)
 
     @NEEDS_PTY
     def test_the_sandbox_gets_the_values_and_nothing_writes_them(self):
@@ -314,8 +314,8 @@ class HandOverTest(unittest.TestCase):
         with handed():
             s = self.m.create("handed-start")
         self.assertTrue(wait_for(lambda: s.state == "ready"), (s.state, s.detail))
-        self.assertEqual(spawned[s.id]["env"]["AGENT_PAT"], SECRET)
-        self.assertNotIn(SECRET, json.dumps(spawned[s.id]["argv"]))
+        self.assertEqual(spawned[s.id]["env"]["AGENT_PAT"], PLANTED)
+        self.assertNotIn(PLANTED, json.dumps(spawned[s.id]["argv"]))
         self.assertEqual(common.read_json(s.hole_settings, {})["environment"]["GH_TOKEN"], "$AGENT_PAT")
         self.assertIsNone(s.handed)   # the start is over
         self.assertEqual(s.handed_env, ["AGENT_PAT", "LIBS"])
@@ -337,7 +337,7 @@ class HandOverTest(unittest.TestCase):
                     json.dump([{"Mounts": [{"Source": root, "Destination": root, "RW": True},
                                            {"Type": "tmpfs", "Destination": root + "/.claude/worktrees", "RW": False},
                                            {"Source": s.cfg, "Destination": common.REAL_HOME + "/.claude", "RW": True}],
-                                "Config": {"Env": ["PATH=/usr/bin", "HOME=" + common.REAL_HOME, env + "=" + SECRET]}}], f)
+                                "Config": {"Env": ["PATH=/usr/bin", "HOME=" + common.REAL_HOME, env + "=" + PLANTED]}}], f)
                 self.m.approve(s.id)
                 self.assertTrue(wait_for(lambda: s.state == state, 20), (s.state, s.detail))
                 self.assertEqual((s.attest["ok"], s.attest.get("skipped")), (state == "ready", None))
@@ -390,7 +390,7 @@ class HandOverTest(unittest.TestCase):
                 a = self.m.create("handed-a")
             b = self.m.create("plain-b")
             self.assertTrue(wait_for(lambda: a.state == b.state == "error"), (a.detail, b.detail))
-        self.assertEqual(seen["handed-a"], ("/opt/handed-libs/x", "/p/" + SECRET, "$AGENT_PAT", SECRET))
+        self.assertEqual(seen["handed-a"], ("/opt/handed-libs/x", "/p/" + PLANTED, "$AGENT_PAT", PLANTED))
         self.assertEqual(seen["plain-b"], ("$LIBS/x", "/p/$AGENT_PAT", None, None))
         self.assertEqual(common.HOST_ENV, {})
 
@@ -402,7 +402,7 @@ class HandOverTest(unittest.TestCase):
         s = sessions.Session(project="q", path="/x/q")
         s.handed = {"values": dict(HANDED["values"]), "environment": {"GH_TOKEN": "$AGENT_PAT", "NPM_TOKEN": "$AGENT_PAT", "GITLAB_TOKEN": "$AGENT_PAT"}}
         env = self.m._env(s)
-        self.assertEqual((env["LIBS"], env["AGENT_PAT"]), ("/srv/libs", SECRET))
+        self.assertEqual((env["LIBS"], env["AGENT_PAT"]), ("/srv/libs", PLANTED))
         mapped = self.m._base_settings(s)[0]["environment"]
         self.assertEqual(mapped["GH_TOKEN"], "$AGENT_PAT")
         self.assertFalse({"NPM_TOKEN", "GITLAB_TOKEN"} & set(mapped))   # a secret name this server does not allow
@@ -470,8 +470,8 @@ class HandOverTest(unittest.TestCase):
 
     def test_a_refused_set_starts_nothing_and_repeats_no_value(self):
         self.project("handed-refused")
-        for bad in ({"values": {"A B": SECRET}, "environment": {}}, {"values": {"A": SECRET + "\0"}, "environment": {}},
-                    {"values": {"A": [SECRET]}, "environment": {}}, {"values": {"A": "x"}, "environment": {"B": SECRET}}, SECRET, None):
+        for bad in ({"values": {"A B": PLANTED}, "environment": {}}, {"values": {"A": PLANTED + "\0"}, "environment": {}},
+                    {"values": {"A": [PLANTED]}, "environment": {}}, {"values": {"A": "x"}, "environment": {"B": PLANTED}}, PLANTED, None):
             with self.subTest(bad=type(bad).__name__), mock.patch.object(self.m, "create") as create:
                 status, reply = self.request("/api/sessions", {"project": "handed-refused", "host_env": bad})
                 self.assertEqual(status, 400)
@@ -504,7 +504,7 @@ class HandOverTest(unittest.TestCase):
             started.append(("production check", self.m._prod_create("task")))
         for what, s in started:
             with self.subTest(what=what):
-                self.assertEqual((s.handed or {}).get("values", {}).get("AGENT_PAT"), SECRET)
+                self.assertEqual((s.handed or {}).get("values", {}).get("AGENT_PAT"), PLANTED)
 
     def test_a_delegation_start_binds_and_its_record_has_no_value(self):
         seen = []
@@ -552,17 +552,17 @@ class HandOverTest(unittest.TestCase):
     def test_the_switch_decides_and_the_audit_names_only(self):
         path = os.path.join(_env.ROOT, "client-env")
         with open(path, "w") as f:
-            f.write("export AGENT_PAT=%s\n" % SECRET)
+            f.write("export AGENT_PAT=%s\n" % PLANTED)
         self.addCleanup(os.unlink, path)
         self.policy(env_files=[path])
         open(common.AUDIT_FILE, "w").close()
         self.assertIsNone(self.m.host_env_offer(SERVER))
         self.assertIsNone(self.m.host_env_offer(dict(SERVER, mode="ssh", env_files=True)))
-        self.assertEqual(self.m.host_env_offer(dict(SERVER, env_files=True))["values"], {"AGENT_PAT": SECRET})
+        self.assertEqual(self.m.host_env_offer(dict(SERVER, env_files=True))["values"], {"AGENT_PAT": PLANTED})
         with open(common.AUDIT_FILE) as f:
             text = f.read()
         self.assertIn("AGENT_PAT", text)
-        self.assertNotIn(SECRET, text)
+        self.assertNotIn(PLANTED, text)
 
 
 if __name__ == "__main__":
