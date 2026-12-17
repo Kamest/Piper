@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.71 (2026-12-17)
+
 - Settings → Sessions → Global agent → Runtime now applies to every start of the Global agent. The GUI's start
   (⌘0 with the Feed off, the palette's "Start the Global agent") sent the project sessions' default runtime along,
   so the agent ran in Hole although Direct was saved; a start queued for a quiet window did the same. The daemon now
