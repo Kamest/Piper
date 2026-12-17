@@ -6,6 +6,12 @@ running sessions survive it.
 
 ## Unreleased
 
+- Settings → Sessions → Global agent → Runtime now applies to every start of the Global agent. The GUI's start
+  (⌘0 with the Feed off, the palette's "Start the Global agent") sent the project sessions' default runtime along,
+  so the agent ran in Hole although Direct was saved; a start queued for a quiet window did the same. The daemon now
+  takes the runtime from Settings only, also when a request names Direct while Hole is set. An ended agent that is
+  resumed keeps its runtime. Verified by `test_directruntime.py` (the GUI's request and queued starts, both ways).
+
 ## 0.1.70 (2026-12-16)
 
 - Database console (read-write): a transaction the server ended itself is no longer shown as open. MySQL commits

@@ -1464,9 +1464,12 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             meta = incoming[0]
             issue = issue or (meta.get("issue") if isinstance(meta.get("issue"), dict) else None)
             title = title or str(meta.get("title") or "")[:200]
-        if runtime is None:
-            runtime = self.policy.get("advisor_runtime", "hole") if project_key == "advisor" else \
-                "direct" if project_key == WORKSPACE else os.environ.get("PIPER_DEFAULT_RUNTIME", "hole")
+        # the Global agent's runtime comes from Settings (Direct is confirmed there), never from the request:
+        # the GUI sends the project sessions' default along
+        if project_key == "advisor":
+            runtime = self.policy.get("advisor_runtime", "hole")
+        elif runtime is None:
+            runtime = "direct" if project_key == WORKSPACE else os.environ.get("PIPER_DEFAULT_RUNTIME", "hole")
         runtime = directruntime.validate(runtime)
         if project_key == WORKSPACE:
             if runtime != "direct":

@@ -633,6 +633,8 @@ class QuietWindows:
         if not all(isinstance(v, str) for v in (project, task, title)) or not project or len(project) > 512 or len(task) > 20000 or len(title) > 200:
             raise ValueError("Invalid queued session")
         opts, agent, runtime = body.get("opts") or {}, body.get("agent", "claude"), body.get("runtime", "hole")
+        if project == "advisor":   # create() takes the Global agent's runtime from Settings: the queue shows that one
+            runtime = self.policy.get("advisor_runtime", "hole")
         if "images" in body:
             self.validate_initial_images(body["images"])
         if not isinstance(opts, dict) or any(k not in ("docker", "unrestricted", "idea") or not isinstance(v, bool) for k, v in opts.items()):
