@@ -381,6 +381,50 @@ class DirectRuntimeTest(unittest.TestCase):
             self.assertEqual(second.runtime, "direct")
             third.state = "exited"
 
+    def test_global_agent_start_request_cannot_override_the_runtime_setting(self):
+        """The GUI's start names the project sessions' default runtime for the Global agent too; only
+        Settings decides it - also the other way, where a request would skip the confirmed change to Direct."""
+        import piperd
+        from test_piperd import post
+        m = _env.manager(self, background=False)
+        self.addCleanup(m.sessions.clear)
+        with mock.patch.object(piperd, "MANAGER", m), mock.patch.object(m, "_start"):
+            for setting, requested in (("direct", "hole"), ("hole", "direct"), ("direct", "direct"), ("hole", "hole")):
+                with self.subTest(setting=setting, requested=requested):
+                    m.sessions.clear()
+                    m.policy["advisor_runtime"] = setting
+                    # the body api.create sends for start('advisor', '', '')
+                    code, _, raw = post("/api/sessions", {"project": "advisor", "task": "", "title": "",
+                                                          "runtime": requested}, common.own_token("gui"))
+                    self.assertEqual(code, 202, raw)
+                    s = m.sessions[json.loads(raw)["id"]]
+                    self.assertEqual((json.loads(raw)["runtime"], s.runtime), (setting, setting))
+
+    def test_global_agent_queued_for_a_quiet_window_starts_with_the_runtime_setting(self):
+        m = _env.manager(self, background=False)
+        self.addCleanup(m.sessions.clear)
+        for n, (setting, requested) in enumerate((("direct", {"runtime": "hole"}), ("direct", {}), ("hole", {"runtime": "direct"}))):
+            with self.subTest(setting=setting, requested=requested), mock.patch.object(m, "_start"):
+                m.sessions.clear()
+                m.quiet.doc["starts"].clear()
+                m.policy["advisor_runtime"] = setting
+                queued = m.quiet_queue_start({"project": "advisor", "request_key": "agent-%d" % n, **requested})
+                self.assertEqual(queued["starts"][0]["runtime"], setting, "the queue shows the runtime it will start with")
+                m._quiet_dispatch_starts()
+                s = m.sessions[m.quiet.snapshot()["last_start"]["session"]]
+                self.assertEqual((s.kind, s.runtime), ("advisor", setting))
+
+    def test_global_agent_queued_start_follows_a_setting_changed_while_it_waited(self):
+        m = _env.manager(self, background=False)
+        self.addCleanup(m.sessions.clear)
+        m.policy["advisor_runtime"] = "direct"
+        m.quiet_queue_start({"project": "advisor", "request_key": "agent", "runtime": "hole"})
+        m.policy["advisor_runtime"] = "hole"
+        with mock.patch.object(m, "_start"):
+            m._quiet_dispatch_starts()
+        s = m.sessions[m.quiet.snapshot()["last_start"]["session"]]
+        self.assertEqual(s.runtime, "hole")
+
     def test_global_agent_direct_start_uses_advisor_tools_without_hole(self):
         m = _env.manager(self, background=False)
         self.addCleanup(m.sessions.clear)
