@@ -204,7 +204,7 @@ test('distribution workflows verify macOS signatures and gate signing and submis
   const signatures = steps.filter(s => s.uses?.startsWith('signpath/'));
   assert.equal(signatures.length, 2);
   for (const step of signatures) {
-    assert.equal(step.uses, 'signpath/github-action-submit-signing-request@v3.0');
+    assert.equal(step.uses, 'signpath/github-action-submit-signing-request@v3.2');
     assert.equal(step.if, "env.SIGNPATH_ENABLED == 'true'");
     assert.match(step.with['github-artifact-id'], /outputs.artifact-id/);
     assert.ok(step.with['output-artifact-directory']);
