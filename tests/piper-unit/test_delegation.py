@@ -93,7 +93,9 @@ class DelegationTest(unittest.TestCase):
         def approve(_kind, _session, summary, payload, **_):
             self.transport.assert_not_called()
             self.assertTrue(payload["_force_approval"])
-            for value in ("server-alias", "codex (hole)", self.base, "Delete old.txt", "brief.md", "benchmark.dat"):
+            self.assertIn("1 variables", json.dumps(payload["evidence"]))   # secrets leave with it: the card says so
+            self.assertNotIn("handed-value", summary + json.dumps(payload))
+            for value in ("server-alias", "Environment files of this computer: 1 variables", "codex (hole)", self.base, "Delete old.txt", "brief.md", "benchmark.dat"):
                 self.assertIn(value, summary)
             (self.src / "code.txt").write_text("changed during approval\n")
             return True

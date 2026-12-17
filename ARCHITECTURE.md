@@ -27,8 +27,9 @@ commit, prepares a linked worktree, and keeps the start and terminal delivery re
 the sandbox. The parent's normal tools read its own delegation results over the same SSH path.
 
 Environment files for a server session (`piper/hostenv.py`, opt-in per server) belong to the request that
-starts it. The user's computer reads them and adds them to that request; the SSH peer, after its identity and
-the service's `host_env` capability were checked by a read, puts them into the same loopback call. The
+starts it. The user's computer reads them and announces them; the SSH peer verifies its identity and the
+service's `host_env` capability, only then receives them on the same connection and puts them into the one
+loopback call. The
 receiving controller takes them off the body, validates them again and binds them to the session on the
 request's thread, before the start thread runs. They live on the session object for that start only and are
 never a persisted field. A start with such values expands `$NAME` through a per-thread environment, so

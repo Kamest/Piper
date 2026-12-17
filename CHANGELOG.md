@@ -16,13 +16,15 @@ running sessions survive it.
   start went on without the variables. Settings › Servers › a server with the Piper service has a new switch, off by
   default: every variable of these files (they are read again at each start) and the references of this computer's Hole
   settings `environment` (`"GH_TOKEN": "$AGENT_PAT"`; without one a sandbox would not see the value) go to the server with
-  the request that starts the session, over SSH stdin, after its identity and its service were verified. The server's
+  the request that starts the session, over SSH stdin, and only after its identity and its service were verified on the same connection. The server's
   Piper keeps them in memory, on that session, until its start is over: not in a file, log, audit entry or reply, which
   hold names only. A variable that a library or include path uses shows up there as a path, as on this computer.
   Create, Retry, Approve, Continue, Resume, Fork, Import, Switch agent, the inbox, the production check, a review's new
-  session, the Global agent, Move to server and delegation carry them. A start that does not pass through this computer
-  (on the server itself, the Quiet window queue, an automation) gets none; when the session had them before, its bar and
-  its row say so. Direct sessions and SSH-only servers never get them. Literal values in Hole settings stay here.
+  session, the Global agent, Move to server and delegation (its approval card names the number of variables) carry them.
+  A session an agent on the server proposes, one from the Quiet window queue or an automation, and a start that does not
+  pass through this computer get none; when the session had them before, its bar and its row say so. Direct sessions and
+  SSH-only servers never get them. An entry of the Hole settings without such a reference stays here; text around a
+  reference travels with the composed value.
   The server's own environment files win on the same name, and its isolation rules apply as before. Two starts at once
   never see each other's values. An unreadable file, or a service without this version (use Update service), refuses the
   start and says why. Checked with two separate daemons and the real SSH peer (stand-ins for ssh, Hole and Docker),

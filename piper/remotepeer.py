@@ -1880,8 +1880,16 @@ def with_host_env(req, info, body):
     if not req.get('expected_identity'):
         raise NotExecuted('Environment files need a verified server identity. Nothing was started.')
     if not ((info or {}).get('capabilities') or {}).get('host_env'):
-        raise NotExecuted('This server service cannot take environment files yet. Use Update service in Settings > Servers. Nothing was started.')
+        raise NotExecuted('This server service cannot take environment files yet. Use Update service in Settings > Servers, '
+                          'or switch them off for this server. Nothing was started.')
     return dict(body, host_env=req['host_env'])
+
+
+def take_host_env(req):
+    """Second step of remotes._hand_over: this server and its service are verified, now the values may come."""
+    with_host_env(req, require_service_root(req.get('project_path')), {})
+    print(json.dumps({'ready': True}), flush=True)
+    return json.loads(sys.stdin.readline())
 
 
 def http(req):
@@ -2209,8 +2217,10 @@ def main():
         terminal()
         return
     try:
-        req = json.load(sys.stdin)
+        req = json.loads(sys.stdin.readline())
         identity = peer_identity(req.get('expected_identity'))
+        if req.get('host_env') is not None:   # only announced; the values follow
+            req['host_env'] = take_host_env(req)
         op = req.get('op')
         setup_ops = {'setup_status': setup_status, 'install_python': install_python, 'install_hole': install_hole,
                      'install_agent': install_agent, 'enable_linger': enable_linger, 'setup_git_key': setup_git_key,

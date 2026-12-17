@@ -16,6 +16,7 @@ import socket
 import subprocess
 import tarfile
 import threading
+import time
 import zlib
 from urllib.parse import urlsplit
 
@@ -144,16 +145,63 @@ def peer_bootstrap() -> str:
         return bootstrap
 
 
-def request(entry: dict, payload: dict, timeout=35) -> dict:
+def _hand_over(argv: list[str], payload: dict, host_env: dict, timeout: float) -> subprocess.CompletedProcess:
+    """One SSH connection in two steps: the peer verifies its identity and its service on this very connection
+    and says so, only then this computer's environment for the start (hostenv.py) goes to it. Until that moment
+    nothing can have started, so every failure is a refusal."""
+    failed = "SSH unavailable or the server could not be checked. Check the host key, SSH alias and login. Nothing was started."
+    deadline = time.monotonic() + timeout   # one for both steps
+    verified = False
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            stuck = threading.Timer(timeout, p.kill)   # ends a blocked write, a half line and a full stderr alike
+            stuck.daemon = True
+            stuck.start()
+            try:
+                p.stdin.write(json.dumps(dict(payload, host_env=True)).encode() + b"\n")
+                p.stdin.flush()
+                reply = json.loads(p.stdout.readline())
+            except (OSError, ValueError) as e:
+                p.kill()
+                raise Rejected(failed) from e
+            finally:
+                stuck.cancel()
+            if not isinstance(reply, dict) or reply.get("ready") is not True:
+                p.stdin.close()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                error = str(isinstance(reply, dict) and reply.get("error") or failed)
+                raise Rejected(error if "Nothing was started" in error else error + " Nothing was started.")
+            verified = True
+            try:
+                out, err = p.communicate(json.dumps(host_env).encode() + b"\n", max(1.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                p.kill()
+                raise
+    except OSError as e:   # no ssh, or its pipe closed under the first step
+        if verified:
+            raise
+        raise Rejected(failed) from e
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+def request(entry: dict, payload: dict, timeout=35, host_env: dict | None = None) -> dict:
+    if host_env is not None and entry.get("env_files") is not True:
+        raise Rejected("Environment files were just switched off for this server. Nothing was started.")
     # Establish identity by a read before the first write; the peer verifies it BEFORE dispatch.
     if not entry.get("identity") and payload.get("op") != "probe" and not (payload.get("op") == "http" and payload.get("method") == "GET"):
         reply = request(entry, {"op": "probe"}, timeout)
         entry = dict(entry, identity=reply["_peer_identity"])
     payload = dict(payload, project_path=entry["project_path"], mode=entry["mode"], expected_identity=entry.get("identity"))
     try:
-        p = subprocess.run(ssh(entry, ["python3", "-c", peer_bootstrap()]),
-                           input=json.dumps(payload).encode(), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=timeout)
+        argv = ssh(entry, ["python3", "-c", peer_bootstrap()])
+        if host_env is not None:
+            p = _hand_over(argv, payload, host_env, timeout)
+        else:
+            p = subprocess.run(argv, input=json.dumps(payload).encode(), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Unavailable("SSH unavailable; the server session may still be running. The request was not retried.") from e
     if p.returncode:
@@ -305,25 +353,6 @@ def extension_bundle() -> tuple[bytes, str, list[str]]:
     return raw, hashlib.sha256(raw).hexdigest(), names
 
 
-def _hand_over(entry: dict, payload: dict, host_env: dict | None) -> tuple[dict, dict]:
-    """(entry, payload) with this computer's environment for the start (hostenv.py). SSH delivers a request
-    whole, before the peer can check anything, so a read verifies the server and its service first."""
-    if host_env is None:
-        return entry, payload
-    try:
-        reply = request(entry, {"op": "http", "method": "GET", "path": "/api/ping", "timeout": 10, "body": "",
-                                "ctype": "application/json"})
-        capabilities = json.loads(base64.b64decode(reply["body"])).get("capabilities") or {}
-    except Unavailable as e:
-        raise Rejected("%s Nothing was started." % e) from e
-    except (KeyError, ValueError, AttributeError) as e:
-        raise Rejected("The server's service could not be checked. Nothing was started.") from e
-    if not capabilities.get("host_env"):
-        raise Rejected("This server's service cannot take environment files from this computer yet. Use Update service in "
-                       "Settings > Servers, or switch them off for this server. Nothing was started.")
-    return dict(entry, identity=reply["_peer_identity"]), dict(payload, host_env=host_env)
-
-
 def transfer(eid: str, body: dict, host_env: dict | None = None) -> dict:
     """"Move to server" (transfer.py): the peer unpacks {handoff.md, transfer.json} (archive + sha, as install)
     and starts the continuing session through the service -> {session}. Sent once: a lost answer is unknown."""
@@ -333,15 +362,15 @@ def transfer(eid: str, body: dict, host_env: dict | None = None) -> dict:
     if not entry.get("identity"):   # never a write to an unverified peer: a read pins its identity first
         probe(eid)
         entry = get(eid)
-    return request(*_hand_over(entry, dict(body, op="transfer"), host_env), timeout=90)
+    return request(entry, dict(body, op="transfer"), timeout=90, host_env=host_env)
 
 
 def delegation(entry: dict, body: dict, host_env: dict | None = None) -> dict:
     if entry["mode"] != "service" or not entry.get("identity"):
         raise Rejected("delegation requires a verified Piper server service")
     # Keep the original entry and verified SSH identity pinned throughout this call.
-    return request(*_hand_over(entry, {"op": "delegation", "delegation": body}, host_env),
-                   timeout=95 if body["action"] == "start" else 35)
+    return request(entry, {"op": "delegation", "delegation": body},
+                   timeout=95 if body["action"] == "start" else 35, host_env=host_env)
 
 
 def proxy(eid: str, method: str, path: str, raw: bytes = b"", ctype="application/json", host_env: dict | None = None) -> dict:
@@ -352,7 +381,7 @@ def proxy(eid: str, method: str, path: str, raw: bytes = b"", ctype="application
     timeout = common.gui_proxy_timeout(method, path)
     payload = {"op": "http", "method": method, "path": path, "timeout": timeout,
                "body": base64.b64encode(raw).decode(), "ctype": ctype}
-    return request(*_hand_over(get(eid), payload, host_env), timeout=timeout + 7)
+    return request(get(eid), payload, timeout=timeout + 7, host_env=host_env)
 
 
 def terminal(eid: str, sid: str, callback) -> PtyClient:

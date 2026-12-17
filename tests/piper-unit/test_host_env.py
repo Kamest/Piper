@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -25,6 +26,30 @@ import sessions
 
 NEEDS_PTY = unittest.skipUnless(_env.pty_available(), "needs a pseudo-terminal")
 SECRET = "sentinel-value-7f3a91"
+PEER = """
+import base64, io, json, sys
+directory, log, identity, capable = sys.argv[1:]
+sys.path.insert(0, directory)
+sys.argv = ["piper-peer"]
+import remotepeer
+real = sys.stdin
+class Stdin:
+    def readline(self):
+        line = real.readline()
+        with open(log, "a") as f: f.write(line)
+        return line
+def verify(expected=None):
+    if expected not in (None, identity): raise ValueError("SSH target identity changed.")
+    return identity
+def service(*a):
+    return {"capabilities": {"host_env": True, "delegation": True, "transfer": True} if capable else {}}
+sys.stdin = Stdin()
+remotepeer.peer_identity, remotepeer.require_service_root = verify, service
+remotepeer._proxy_http = lambda req: {"status": 200, "ctype": "application/json", "body": req["body"]}
+remotepeer.main()
+sys.stdout.flush()
+while sys.stdin.readline(): pass   # what was sent although the peer had refused
+"""
 HANDED = {"values": {"AGENT_PAT": SECRET, "LIBS": "/opt/handed-libs"}, "environment": {"GH_TOKEN": "$AGENT_PAT"}}
 SERVER = {"id": "build", "label": "Build", "host": "build.example.com", "project_path": "/srv/projects", "mode": "service"}
 
@@ -57,11 +82,21 @@ class OfferTest(unittest.TestCase):
 
     def test_references_travel_and_literals_stay(self):
         personal = {"environment": {"GH_TOKEN": "$AGENT_PAT", "LIB_DIR": "${LIBS}", "LITERAL": "literal-secret",
-                                    "MIXED": "literal $NOT_LOADED", "OPTS": "-Dtoken=$AGENT_PAT", "RESERVED": "$PROJECT_ONLY"}}
+                                    "MIXED": "literal $NOT_LOADED", "OPTS": "-Dtoken=$AGENT_PAT", "LIBS": "$LIBS/extra", "RESERVED": "$PROJECT_ONLY"}}
         offered = hostenv.offer([self.path], personal, {"PROJECT_ONLY"})
-        self.assertEqual(offered["environment"], {"GH_TOKEN": "$AGENT_PAT", "LIB_DIR": "${LIBS}", "OPTS": "$OPTS"})
-        # text around a reference is a value too: the server keeps Hole settings on disk
-        self.assertEqual(offered["values"], {"AGENT_PAT": SECRET, "LIBS": "/opt/libs", "OPTS": "-Dtoken=" + SECRET})
+        opts, libs = (offered["environment"][k][1:] for k in ("OPTS", "LIBS"))
+        self.assertRegex(opts + libs, r"^(HANDED_[0-9A-F]{16}){2}$")
+        self.assertEqual(offered["environment"], {"GH_TOKEN": "$AGENT_PAT", "LIB_DIR": "${LIBS}", "OPTS": "$" + opts, "LIBS": "$" + libs})
+        # text around a reference is a value too: the server keeps Hole settings on disk. Its name is its own, so
+        # neither a variable called as the entry (LIBS) nor the server's file of that name replaces it
+        self.assertEqual(offered["values"], {"AGENT_PAT": SECRET, "LIBS": "/opt/libs", opts: "-Dtoken=" + SECRET,
+                                             libs: "/opt/libs/extra"})
+        self.assertEqual(hostenv._accept(json.loads(json.dumps(offered))), offered)
+
+    def test_the_longest_destination_name_still_starts(self):
+        name = "N" * 200
+        offered = hostenv.offer([self.path], {"environment": {name: "x-$AGENT_PAT"}}, set())
+        self.assertIn(name, hostenv._accept(json.loads(json.dumps(offered)))["environment"])
         self.assertNotIn("literal", json.dumps(offered))
 
     def test_an_unreadable_file_refuses_the_start_and_names_no_value(self):
@@ -74,19 +109,29 @@ class OfferTest(unittest.TestCase):
         with mock.patch.object(hostenv, "MAX_BYTES", 100 << 10), self.assertRaisesRegex(ValueError, "too large"):
             hostenv.offer([self.path], {}, set())
 
+    def test_a_known_direct_session_starts_again_without_them(self):
+        self.addCleanup(hostenv._direct.clear)
+        hostenv.saw_state("build", {"sessions": [{"id": "d1", "runtime": "direct"}, {"id": "h1", "runtime": "hole"}]})
+        for path in ("/api/sessions/%s/retry", "/api/conversations/%s/resume", "/api/conversations/%s/fork", "/api/sessions/%s/switch-agent"):
+            self.assertFalse(hostenv.starts_sandbox("build", "POST", path % "d1", b""), path)
+            self.assertTrue(hostenv.starts_sandbox("build", "POST", path % "h1", b""), path)
+            self.assertTrue(hostenv.starts_sandbox("other", "POST", path % "d1", b""), path)
+        self.assertTrue(hostenv.starts_sandbox("build", "POST", "/api/sessions/d1/retry", b'{"runtime": "hole"}'))
+        self.assertTrue(hostenv.starts_sandbox("build", "POST", "/api/sessions/d1/review/dispatch", b'{"target": "new"}'))
+
     def test_only_requests_that_start_a_sandbox_carry_values(self):
         for path in ("/api/sessions", "/api/sessions/ab12/retry", "/api/sessions/ab12/approve", "/api/sessions/ab12/fix-excludes",
                      "/api/sessions/ab12/allow-uncovered", "/api/sessions/ab12/switch-agent", "/api/conversations/ab12/resume",
                      "/api/conversations/ab12/fork", "/api/conversations/ab12/continue", "/api/conversations/ab12/import",
                      "/api/inbox/start", "/api/feed/chat/start", "/api/prod/run", "/api/prod/investigate"):
             with self.subTest(path=path):
-                self.assertTrue(hostenv.starts_session("POST", path, b""))
-                self.assertFalse(hostenv.starts_session("GET", path, b""))
-                self.assertFalse(hostenv.starts_session("POST", path, b'{"runtime": "direct"}'))
+                self.assertTrue(hostenv.starts_sandbox("build", "POST", path, b""))
+                self.assertFalse(hostenv.starts_sandbox("build", "GET", path, b""))
+                self.assertFalse(hostenv.starts_sandbox("build", "POST", path, b'{"runtime": "direct"}'))
         for path in ("/api/sessions/ab12/send", "/api/sessions/ab12/stop", "/api/quiet", "/api/pending/x", "/api/settings/sandbox"):
-            self.assertFalse(hostenv.starts_session("POST", path, b"{}"), path)
-        self.assertTrue(hostenv.starts_session("POST", "/api/sessions/ab12/review/dispatch", b'{"target": "new"}'))
-        self.assertFalse(hostenv.starts_session("POST", "/api/sessions/ab12/review/dispatch", b'{"target": "current"}'))
+            self.assertFalse(hostenv.starts_sandbox("build", "POST", path, b"{}"), path)
+        self.assertTrue(hostenv.starts_sandbox("build", "POST", "/api/sessions/ab12/review/dispatch", b'{"target": "new"}'))
+        self.assertFalse(hostenv.starts_sandbox("build", "POST", "/api/sessions/ab12/review/dispatch", b'{"target": "current"}'))
 
 
 class TransportTest(unittest.TestCase):
@@ -96,18 +141,17 @@ class TransportTest(unittest.TestCase):
     def entry(self, **kw):
         return remotes.save(dict(SERVER, **kw))
 
-    def ssh(self, capable=True):
-        sent = []
+    def ssh(self, capable=True, identity="a" * 32):
+        """The real peer in its own process behind real pipes; only its service is a stand-in. `got` lists every
+        line that reached it, whether it read that line or not."""
+        log = os.path.join(_env.ROOT, "peer-%d.log" % len(os.listdir(_env.ROOT)))
+        self.addCleanup(lambda: os.path.exists(log) and os.unlink(log))
 
-        def run(argv, input, **kw):
-            payload = json.loads(input)
-            sent.append(payload)
-            body = {"capabilities": {"host_env": True} if capable else {}} if payload.get("path") == "/api/ping" else {"id": "ab12"}
-            reply = {"_peer_identity": "a" * 32, "status": 200, "ctype": "application/json", "session": "ab12",
-                     "body": base64.b64encode(json.dumps(body).encode()).decode()}
-            self.assertNotIn(SECRET, " ".join(argv))
-            return mock.Mock(returncode=0, stdout=json.dumps(reply).encode())
-        return sent, mock.patch.object(remotes.subprocess, "run", side_effect=run)
+        def got():
+            with open(log) as f:
+                return [json.loads(x) for x in f]
+        peer = [sys.executable, "-c", PEER, common.PIPER_DIR, log, identity, "1" if capable else ""]
+        return got, mock.patch.object(remotes, "ssh", return_value=peer)
 
     def test_the_switch_is_kept_per_server_and_only_for_the_service(self):
         self.assertNotIn("env_files", self.entry())
@@ -118,28 +162,73 @@ class TransportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "service"):
             remotes.save(dict(SERVER, id="plain", mode="ssh", env_files=True))
 
-    def test_the_server_is_verified_before_any_value_leaves(self):
+    def test_a_server_switched_off_meanwhile_gets_nothing(self):
         self.entry()
-        sent, ssh = self.ssh()
-        with ssh:
-            remotes.proxy("build", "POST", "/api/sessions", b'{"project":"shop"}', host_env=HANDED)
-        self.assertEqual([p.get("path") for p in sent], ["/api/ping", "/api/sessions"])
-        self.assertNotIn(SECRET, json.dumps(sent[0]))
-        self.assertEqual((sent[1]["host_env"], sent[1]["expected_identity"]), (HANDED, "a" * 32))
-        for call in (lambda: remotes.proxy("build", "POST", "/api/sessions", b"{}", host_env=HANDED),
-                     lambda: remotes.transfer("build", {"id": "c" * 16}, host_env=HANDED),
-                     lambda: remotes.delegation(remotes.get("build"), {"action": "start"}, host_env=HANDED)):
-            sent, ssh = self.ssh(capable=False)
-            with ssh, self.assertRaisesRegex(remotes.Rejected, "Update service"):
-                call()
-            self.assertNotIn(SECRET, json.dumps(sent))
+        _got, ssh = self.ssh()
+        with ssh as connect, self.assertRaisesRegex(remotes.Rejected, "switched off"):
+            remotes.proxy("build", "POST", "/api/sessions", b"{}", host_env=HANDED)
+        connect.assert_not_called()
+
+    def starts(self):
+        return (lambda: remotes.proxy("build", "POST", "/api/sessions", b"{}", host_env=HANDED),
+                lambda: remotes.transfer("build", {"id": "c" * 16}, host_env=HANDED),
+                lambda: remotes.delegation(remotes.get("build"), {"action": "start"}, host_env=HANDED))
+
+    def test_the_server_is_verified_on_the_connection_that_gets_the_values(self):
+        self.entry(env_files=True)
+        with self.ssh()[1]:
+            remotes.probe("build")   # pins the identity
+        got, ssh = self.ssh()
+        with ssh as connect:
+            reply = remotes.proxy("build", "POST", "/api/sessions", b'{"project":"shop"}', host_env=HANDED)
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual(json.loads(base64.b64decode(reply["body"])), {"project": "shop", "host_env": HANDED})
+        announced, values = got()
+        self.assertEqual((announced["path"], announced["expected_identity"], announced["host_env"]), ("/api/sessions", "a" * 32, True))
+        self.assertEqual(values, HANDED)
+
+    def test_another_server_or_an_older_service_never_receives_a_value(self):
+        self.entry(env_files=True)
+        with self.ssh()[1]:
+            remotes.probe("build")
+        for refused, kw in (("identity changed.*Nothing was started", {"identity": "b" * 32}), ("Update service", {"capable": False})):
+            for start in self.starts():
+                got, ssh = self.ssh(**kw)
+                with self.subTest(refused), ssh, self.assertRaisesRegex(remotes.Rejected, refused):
+                    start()
+                self.assertEqual(len(got()), 1)
+                self.assertNotIn(SECRET, json.dumps(got()))
 
     def test_an_unreachable_server_before_the_hand_over_is_a_refusal_not_an_unknown_outcome(self):
-        self.entry()
-        with mock.patch.object(remotes.subprocess, "run", side_effect=OSError("down")) as run:
-            with self.assertRaisesRegex(remotes.Rejected, "Nothing was started"):
-                remotes.proxy("build", "POST", "/api/sessions", b"{}", host_env=HANDED)
-        self.assertEqual(run.call_count, 1)
+        self.entry(env_files=True)
+        with self.ssh()[1]:
+            remotes.probe("build")
+        for argv in (["/nonexistent/ssh"], ["false"], ["echo", "banner"], ["echo", "[]"]):
+            with self.subTest(argv), mock.patch.object(remotes, "ssh", return_value=argv):
+                with self.assertRaisesRegex(remotes.Rejected, "Nothing was started"):
+                    remotes.proxy("build", "POST", "/api/sessions", b"{}", host_env=HANDED)
+
+    def test_a_stuck_connection_ends_in_time_as_a_refusal(self):
+        self.entry(env_files=True)
+        with self.ssh()[1]:
+            remotes.probe("build")
+        entry, big = remotes.get("build"), {"op": "delegation", "delegation": {"archive": "x" * 400_000}}
+        for what, code in (("reads nothing", "import time; time.sleep(60)"),
+                           ("half a line", "import sys,time; sys.stdin.readline(); print('{', end='', flush=True); time.sleep(60)"),
+                           ("floods stderr", "import sys,time; sys.stdin.readline(); sys.stderr.write('x' * 400000); time.sleep(60)")):
+            began = time.monotonic()
+            with self.subTest(what), mock.patch.object(remotes, "ssh", return_value=[sys.executable, "-c", code]):
+                with self.assertRaisesRegex(remotes.Rejected, "Nothing was started"):
+                    remotes.request(entry, big, timeout=1.5, host_env=HANDED)
+                self.assertLess(time.monotonic() - began, 15)
+
+    def test_a_connection_lost_after_the_hand_over_is_an_unknown_outcome(self):
+        self.entry(env_files=True)
+        with self.ssh()[1]:
+            remotes.probe("build")
+        lost = [sys.executable, "-c", "import sys; sys.stdin.readline(); print('{\"ready\": true}', flush=True); sys.stdin.readline(); sys.exit(255)"]
+        with mock.patch.object(remotes, "ssh", return_value=lost), self.assertRaises(remotes.Unavailable):
+            remotes.proxy("build", "POST", "/api/sessions", b"{}", host_env=HANDED)
 
     def peer(self, capable=True):
         info = {"capabilities": dict({"delegation": True, "transfer": True}, **({"host_env": True} if capable else {}))}
@@ -180,6 +269,7 @@ class HandOverTest(unittest.TestCase):
         self.addCleanup(_env.clear_sessions, self.m)
         self.addCleanup(hostenv.release)
         self.addCleanup(setattr, common, "HOST_ENV", {})
+        self.addCleanup(common.use_start_env, None)
         self.policy(attestation=False, settings_review=False, env_files=[])
 
     def policy(self, **values):
@@ -232,6 +322,29 @@ class HandOverTest(unittest.TestCase):
         info = self.m.settings_tool(s, "piper_session", {})
         self.assertIn(["AGENT_PAT", "LIBS"], [f["loaded"] for f in info["env_files"]])
         self.assertNowhere(json.dumps(s.to_json()), json.dumps(info), json.dumps(common.HOST_ENV))
+
+    @NEEDS_PTY
+    def test_the_started_sandbox_is_verified_with_the_values_and_a_failed_check_repeats_none(self):
+        self.policy(attestation=True, settings_review=True)
+        fake = os.path.join(_env.ROOT, "docker-handed")
+        os.makedirs(fake, exist_ok=True)
+        for name, env, state in (("handed-verified", "GH_TOKEN", "ready"), ("handed-leaky", "NPM_TOKEN", "error")):
+            root = os.path.realpath(self.project(name))
+            with self.subTest(env=env), mock.patch.dict(os.environ, {"FAKE_DOCKER_DIR": fake}), handed():
+                s = self.m.create(name)
+                self.assertTrue(wait_for(lambda: s.state == "blocked"), (s.state, s.detail))   # the new settings file
+                with open(os.path.join(fake, "hole-sandbox-%s-00000000-abc123-agent-1.json" % name), "w") as f:
+                    json.dump([{"Mounts": [{"Source": root, "Destination": root, "RW": True},
+                                           {"Type": "tmpfs", "Destination": root + "/.claude/worktrees", "RW": False},
+                                           {"Source": s.cfg, "Destination": common.REAL_HOME + "/.claude", "RW": True}],
+                                "Config": {"Env": ["PATH=/usr/bin", "HOME=" + common.REAL_HOME, env + "=" + SECRET]}}], f)
+                self.m.approve(s.id)
+                self.assertTrue(wait_for(lambda: s.state == state, 20), (s.state, s.detail))
+                self.assertEqual((s.attest["ok"], s.attest.get("skipped")), (state == "ready", None))
+                if state == "error":
+                    self.assertIn(env, s.detail)
+                self.assertIsNone(s.handed)
+                self.assertNowhere(json.dumps(s.to_json()))
 
     @NEEDS_PTY
     def test_a_blocked_and_a_failed_start_write_nothing_and_the_next_attempt_gets_its_own(self):
@@ -406,7 +519,25 @@ class HandOverTest(unittest.TestCase):
         self.assertEqual(seen, [({"action": "start", "id": "b" * 32}, HANDED)])
 
     # ---------------------------------------------------------------- the computer that asks
+    def test_a_direct_session_is_known_after_a_restart_of_this_piper_too(self):
+        self.addCleanup(hostenv._direct.clear)
+        hostenv._direct.clear()
+        state = {"sessions": [{"id": "d1", "runtime": "direct"}, {"id": "h1", "runtime": "hole"}]}
+        calls = []
+
+        def proxy(eid, method, path, raw=b"", ctype="", **kw):
+            calls.append((method, path, sorted(kw)))
+            return {"status": 200, "ctype": "application/json", "body": base64.b64encode(json.dumps(state).encode()).decode()}
+        with mock.patch.object(remotes, "get", return_value=dict(SERVER, env_files=True)), \
+                mock.patch.object(self.m, "host_env_offer", return_value=HANDED), mock.patch.object(remotes, "proxy", side_effect=proxy):
+            for path in ("/api/sessions/d1/retry", "/api/sessions/h1/retry"):
+                self.assertEqual(self.request(path, {}, {"X-Piper-Environment": "build"})[0], 200)
+        self.assertEqual(calls, [("GET", "/api/state", []), ("POST", "/api/sessions/d1/retry", []),
+                                 ("POST", "/api/sessions/h1/retry", ["host_env"])])
+
     def test_the_proxy_adds_the_values_to_a_start_only(self):
+        self.addCleanup(hostenv._direct.clear)
+        hostenv.saw_state("build", {})
         reply = {"status": 200, "ctype": "application/json", "body": base64.b64encode(b"{}").decode()}
         calls = []
         with mock.patch.object(remotes, "get", return_value=dict(SERVER, env_files=True)), \
