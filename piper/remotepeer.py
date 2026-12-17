@@ -1872,11 +1872,26 @@ def _install(req):
         raise
 
 
+def with_host_env(req, info, body):
+    """The start request with the environment its computer handed over (hostenv.py): one loopback request,
+    nothing stored here. An older service would ignore it and start without."""
+    if req.get('host_env') is None:
+        return body
+    if not req.get('expected_identity'):
+        raise NotExecuted('Environment files need a verified server identity. Nothing was started.')
+    if not ((info or {}).get('capabilities') or {}).get('host_env'):
+        raise NotExecuted('This server service cannot take environment files yet. Use Update service in Settings > Servers. Nothing was started.')
+    return dict(body, host_env=req['host_env'])
+
+
 def http(req):
     if req['mode'] == 'ssh':
         return ssh_http(req)
     with service_lock():
-        require_service_root(req.get('project_path'))
+        info = require_service_root(req.get('project_path'))
+        if req.get('host_env') is not None:
+            body = with_host_env(req, info, json.loads(base64.b64decode(req['body']) or b'{}'))
+            req = dict(req, body=base64.b64encode(json.dumps(body).encode()).decode())
         return _proxy_http(req)
 
 
@@ -1946,7 +1961,7 @@ def delegation(req):
             raise NotExecuted(str(exc)) from None
         if not (info.get('capabilities') or {}).get('delegation'):
             raise NotExecuted('Update the Piper server service to enable delegation.')
-        status, reply = _service_call('POST', '/api/delegation', body,
+        status, reply = _service_call('POST', '/api/delegation', with_host_env(req, info, body),
                                       timeout=85 if body.get('action') == 'start' else 25)
     if status == 200 and isinstance(reply, dict):
         return reply
@@ -1991,7 +2006,7 @@ def _transfer(req):
         raise NotExecuted('transfer.json does not match the transfer id')
     body = {'project': req.get('project') or meta.get('project'), 'agent': req.get('agent') or meta.get('agent') or 'claude',
             'title': str(req.get('title') or meta.get('title') or '')[:200], 'transfer': tid}
-    status, reply = _service_call('POST', '/api/sessions', body)
+    status, reply = _service_call('POST', '/api/sessions', with_host_env(req, info, body))
     if status not in (200, 202) or not isinstance(reply, dict) or not reply.get('id'):
         # the service refused before creating anything (unknown project, agent missing, limit)
         raise NotExecuted('The server did not start the session: %s' % str((reply or {}).get('error') or status)[:300])

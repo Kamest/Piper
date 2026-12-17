@@ -1696,8 +1696,10 @@ class SessionsTest(unittest.TestCase):
                         self.m.import_conversation(row["session"], other.project)
                     with self.assertRaises(ValueError):
                         self.m.import_conversation(row["session"], "unknown-project", True)
+                    handed = _env.handed(self)
                     result = self.m.import_conversation(row["session"], saved.project)
                     child = self.m.sessions[result["session"]]
+                    self.assertEqual(child.handed, handed)
                     self.assertTrue(child.fork_pending)
                     self.assertEqual(child.resume, native)
                     self.assertNotEqual(child.id, row["session"])
@@ -1972,6 +1974,19 @@ class SessionsTest(unittest.TestCase):
             with self.assertRaises((ValueError, OSError)):
                 self.m.resume_conversation(s.id, True)
             self.assertEqual(start.call_count, 1)
+
+    def test_resume_fork_and_continue_bind_the_environment_their_request_handed_over(self):
+        from unittest import mock
+        s, _ = self._saved_conversation(project="handed-history")
+        handed = _env.handed(self)
+        with mock.patch.object(self.m, "sessions", {s.id: s}), mock.patch.object(self.m, "_start"):
+            for start in (self.m.resume_conversation, lambda sid: self.m.continue_session(sid, "next"),
+                          lambda sid: self.m.resume_conversation(sid, True)):
+                s.state, s.handed = "exited", None
+                child = self.m.sessions[start(s.id)["session"]]
+                self.assertEqual(child.handed, handed)
+            self.assertIsNot(child, s)   # a fork: its own session, not the one in the URL
+            self.assertIsNone(s.handed)
 
     def test_continue_session_resumes_compacts_then_types_the_task(self):
         """W8: an ended issue session goes on - resumed exactly, /compact typed first, the new task only

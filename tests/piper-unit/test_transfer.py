@@ -41,7 +41,7 @@ class TransferTest(unittest.TestCase):
         self.env = remotes.save(dict(id="srv", label="Server", host="srv-alias", project_path="/srv/projects", mode="service"))
         self.addCleanup(remotes.remove, "srv")
         self.sent = []
-        self.remote = mock.Mock(side_effect=lambda eid, body: self.sent.append(body) or {"session": "srv00001"})
+        self.remote = mock.Mock(side_effect=lambda eid, body, host_env=None: self.sent.append(body) or {"session": "srv00001"})
         for target, attr, value in ((remotes, "transfer", self.remote), (self.m, "_transfer_spawn", mock.Mock()),
                                     (self.m, "ask", mock.Mock(return_value=True)),
                                     (self.m, "auto_type_ok", mock.Mock(return_value=True)),
@@ -91,6 +91,9 @@ class TransferTest(unittest.TestCase):
     # ------------------------------------------------------------------ the whole move
     def test_wait_mode_waits_for_the_turn_then_moves_the_work(self):
         s, root, bare = self.session("mv-wait")
+        offer = mock.patch.object(self.m, "host_env_offer", return_value={"values": {"A": "handed-value"}, "environment": {}})
+        offer.start()
+        self.addCleanup(offer.stop)
         t = self.m.move(s.id, "srv", "wait")
         self.assertEqual((t["phase"], t["status"], t["mode"]), ("requested", "running", "wait"))
         self.m._transfer_spawn.assert_called_once()
@@ -124,6 +127,8 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(self.m.ask.call_args.args[0], "git_push")
         # the archive: Piper's document and the facts, branch and commit of the pushed work
         body = self.sent[0]
+        self.assertEqual(self.remote.call_args.args[2]["values"], {"A": "handed-value"})   # beside the archive, never in it
+        self.assertNotIn("handed-value", json.dumps([body, s.transfer, s.to_json()]))
         raw = base64.b64decode(body["archive"])
         self.assertEqual(body["sha"], __import__("hashlib").sha256(raw).hexdigest())
         with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
@@ -289,7 +294,7 @@ class TransferTest(unittest.TestCase):
         self.m.move(s.id, "srv")
         self.run_until(s, lambda: s.transfer["status"] != "running")
         self.assertEqual((s.transfer["phase"], s.transfer["status"]), ("pushed", "halted"))
-        self.remote.side_effect = lambda eid, body: {"session": "srv00002"}
+        self.remote.side_effect = lambda eid, body, host_env=None: {"session": "srv00002"}
         self.m.move(s.id, "srv")
         self.run_until(s, lambda: s.transfer["status"] != "running")
         self.assertEqual(s.moved["session"], "srv00002")

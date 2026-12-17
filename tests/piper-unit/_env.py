@@ -167,6 +167,14 @@ def register(key: str, path: str, **extra):
     common.write_json(common.PROJECTS_FILE, data)
 
 
+def handed(tc) -> dict:
+    """This test runs as a request that handed over the user's environment files (hostenv.py)."""
+    import hostenv
+    hostenv.receive({"values": {"AGENT_PAT": "handed-value"}, "environment": {"GH_TOKEN": "$AGENT_PAT"}})
+    tc.addCleanup(hostenv.release)
+    return hostenv.current()
+
+
 def set_modules(tc, **mods):
     """switch feature modules for one test (D10: a module is the feature's on/off), restored afterwards"""
     import features

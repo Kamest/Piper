@@ -512,7 +512,10 @@ class InboxTest(unittest.TestCase):
         prev = self.m.inbox_item("grp/app#issue#7")
         self.assertEqual(prev["title"], "Rotate password=hunter2")
         self.assertEqual([n["body"] for n in prev["notes"]], ["a comment token=abc"])
-        s = self.m.sessions[self.m.inbox_start("grp/app#issue#7", "work")["id"]]
+        handed = _env.handed(self)
+        with mock.patch.object(self.m, "_start"):
+            s = self.m.sessions[self.m.inbox_start("grp/app#issue#7", "work")["id"]]
+        self.assertEqual(s.handed, handed)
         for text in (s.title, s.issue["title"], s.task):
             self.assertNotIn("hunter2", text)
         self.assertIn("password=[scrubbed]", s.task)

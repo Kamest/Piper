@@ -88,6 +88,12 @@ class AgentSwitchTest(unittest.TestCase):
         return common.safe_read(child.dir, agentswitch.FILE, 4 << 20).decode()
 
     # ------------------------------------------------------------------ Manager.switch_agent
+    def test_the_new_session_gets_the_environment_its_request_handed_over(self):
+        s, _ = self.codex_session("sw-handed", [say("user", "Connect the gallery")])
+        handed = _env.handed(self)
+        child, _ = self.switch(s)
+        self.assertEqual((child.handed, s.handed), (handed, None))
+
     def test_codex_session_continues_with_claude_and_a_handoff_document(self):
         issue = {"gl": "g/p", "iid": 135, "title": "Storage", "key": "g/p#issue#135", "type": "issue"}
         s, _ = self.codex_session("sw-codex", [

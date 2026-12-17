@@ -63,7 +63,7 @@ class DelegationTest(unittest.TestCase):
         self.transport = self.patched(remotes, "delegation", side_effect=self.deliver)
         self.last_start = None
 
-    def deliver(self, entry, request):
+    def deliver(self, entry, request, host_env=None):
         self.assertEqual(entry["identity"], "a" * 32)
         if request["action"] == "start":
             self.last_start = request
@@ -98,11 +98,14 @@ class DelegationTest(unittest.TestCase):
             (self.src / "code.txt").write_text("changed during approval\n")
             return True
         self.card.side_effect = approve
+        offer = self.patched(self.local, "host_env_offer", return_value={"values": {"A": "handed-value"}, "environment": {}})
         started = self.start(base=None, files=["brief.md"], new_files=["benchmark.dat"], output="out")
         tid = started["id"]
         child = self.remote.get(started["session"])
         wt = Path(child.path)
         self.assertEqual((started["agent"], started["runtime"], started["base"]), ("codex", "hole", self.base))
+        self.assertEqual(self.transport.call_args.args[2], offer.return_value)   # beside the request, never in its record
+        self.assertNotIn("handed-value", json.dumps([self.last_start, started]))
         self.assertTrue(started["worktree"].startswith("delegation-"))
         self.assertEqual(git(wt, "rev-parse", "HEAD"), self.base)
         self.assertEqual((wt / "committed.txt").read_text(), "private commit\n")
@@ -126,7 +129,7 @@ class DelegationTest(unittest.TestCase):
         self.card.assert_called_once()
 
     def test_text_analysis_controls_and_connection_loss(self):
-        def lost_reply(entry, request):
+        def lost_reply(entry, request, host_env=None):
             self.deliver(entry, request)
             raise remotes.Unavailable("lost reply")
         self.transport.side_effect = lost_reply

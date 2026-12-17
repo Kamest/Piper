@@ -190,6 +190,12 @@ export function createServerSettings(deps) {
             el.append(h('div', { class: 'st-field server-field' }, h('div', {}, h('label', {}, 'Runs there'), h('div', { class: 'mut small' }, target.mode === 'ssh' ? 'Direct sessions over SSH.' : 'Hole sandbox or direct, chosen per session.')), h('div', { class: 'server-locked' }, fi('lock'), h('span', {}, markBidi(target.mode === 'ssh' ? 'SSH only' : rootMismatch() ? `Piper service · runs in ${probe?.service_project_root ?? 'unknown'}` : 'Piper service')))));
         else
             el.append(choices);
+        if (original && target.mode === 'service') {
+            const files = h('input', { type: 'checkbox', id: 'server-env-files', role: 'switch', disabled: busy });
+            files.checked = !!target.env_files;
+            files.addEventListener('change', () => { target.env_files = files.checked || undefined; mark(); }); // undefined: as a server that never had it
+            el.append(h('div', { class: 'st-field server-field' }, h('div', {}, h('label', { for: files.id }, 'Environment files of this computer'), h('div', { class: 'mut small' }, 'A Hole session you start there from this computer gets every variable from Settings › Sandbox › Environment files and the variables your Hole settings map from them, read again at each start. Piper on the server keeps them in memory for that start, not in a file. A session started without this computer (on the server itself, from the Quiet window queue or by an automation) does not get them.')), h('label', { class: 'switch' }, files, h('span', { class: 'track', 'aria-hidden': 'true' }))));
+        }
         el.append(h('p', { class: 'server-fixed mut small' }, original ? 'To use another host, folder or SSH only, add another server. This one keeps its sessions.' : 'Host, folder and this choice are fixed once the server is added. To change them later, add another server.'));
         if (probe && target.mode === 'ssh')
             el.append(h('h3', { class: 'server-group' }, 'On the server'), h('div', { class: 'server-capabilities small' }, ...['claude', 'codex', 'tmux'].map(key => h('span', { 'data-agent-capability': key, class: probe[key] ? '' : 'mut' }, fi(probe[key] ? 'check' : 'minus'), key === 'claude' ? 'Claude' : key === 'codex' ? 'Codex' : key))));

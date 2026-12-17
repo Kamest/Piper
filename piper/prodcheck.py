@@ -558,6 +558,7 @@ class ProdCheck:
         os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
         s = sessions.Session(kind="prodcheck", project="prodcheck", path=WORK_DIR, title=TITLE, task=task,
                              origin="prod", profile="advisor", gitlab=[])
+        self._hand_over(s)
         with self.lock:
             self.sessions[s.id] = s
         s.save()

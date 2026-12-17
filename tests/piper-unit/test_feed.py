@@ -569,6 +569,14 @@ class FeedManagerTest(unittest.TestCase):
         self.assertEqual(feed.chat_turn_ids(task), r["sent"])
         self.assertEqual(self.m.feed_summary()["chat_queued"], 0)
 
+    def test_chat_start_binds_the_environment_its_request_handed_over(self):
+        self.enable()
+        handed = _env.handed(self)
+        with mock.patch.object(self.m, "_start"), mock.patch.dict(self.m.policy, {"advisor_runtime": "hole"}):
+            s = self.m.sessions[self.m.chat_start()["session"]]
+        self.addCleanup(self.m.sessions.pop, s.id, None)
+        self.assertEqual(s.handed, handed)
+
     def test_http_routes(self):
         import piperd
         from test_piperd import get, post
