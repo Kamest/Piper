@@ -2391,6 +2391,19 @@ class Handler(BaseHTTPRequestHandler):
             self._err(409, str(e))
 
     # ------------------------------------------------------------ WebSocket terminal
+    def _host_env_for(self, eid: str, raw: bytes) -> dict | None:
+        """This computer's environment files if this request starts a Hole session on that server (hostenv.py)."""
+        if not hostenv.starts_sandbox(eid, self.command, self.path, raw):
+            return None
+        entry = remotes.get(eid)
+        if entry.get("env_files") and hostenv.asks_runtime(eid, self.path):
+            seen = remotes.proxy(eid, "GET", "/api/state")
+            if seen["status"] == 200:
+                hostenv.saw_state(eid, json.loads(base64.b64decode(seen["body"])))
+                if not hostenv.starts_sandbox(eid, self.command, self.path, raw):
+                    return None
+        return MANAGER.host_env_offer(entry)
+
     def _environment_proxy(self, raw: bytes = b"") -> bool:
         eid = self.headers.get("X-Piper-Environment")
         if not eid or urlsplit(self.path).path.startswith("/api/environments"):
@@ -2420,7 +2433,7 @@ class Handler(BaseHTTPRequestHandler):
                     MANAGER.decide(pid, body.get("approve") is True, False, False, **({"secret": body["secret"]} if "secret" in body else {}))
                     self._json(200, {"ok": True})
                 return True
-            handed = MANAGER.host_env_offer(remotes.get(eid)) if hostenv.starts_session(self.command, self.path, raw) else None
+            handed = self._host_env_for(eid, raw)
             r = remotes.proxy(eid, self.command, self.path, raw, self.headers.get("Content-Type", "application/json"),
                               **({"host_env": handed} if handed else {}))
             if r["status"] == 401:
@@ -2430,6 +2443,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/state" and r["status"] == 200:
                 providers.ensure_tunnel(eid)
                 state = json.loads(data)
+                hostenv.saw_state(eid, state)
                 entry = remotes.get(eid)
                 state["environment"] = {k: entry[k] for k in ("id", "label", "host", "mode")}
                 providers.decorate_state(MANAGER, eid, state)

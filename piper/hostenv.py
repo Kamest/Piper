@@ -11,6 +11,7 @@ A sandbox sees only what a Hole settings file maps, so the references of the use
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -24,15 +25,28 @@ REF = projects._ENV_REF   # $NAME and ${NAME}, as in the files themselves
 STARTS = re.compile(r"/api/(?:sessions|sessions/[^/]+/(?:retry|approve|fix-excludes|allow-uncovered|switch-agent)"
                     r"|sessions/[^/]+/review/dispatch|conversations/[^/]+/(?:resume|fork|continue|import)"
                     r"|inbox/start|feed/chat/start|prod/(?:run|investigate))")
+KEEPS_RUNTIME = re.compile(r"/api/(?:sessions|conversations)/([^/]+)/(?:retry|approve|fix-excludes|allow-uncovered|switch-agent"
+                           r"|resume|fork|continue)")
 _request = threading.local()
+_direct: dict[str, set[str]] = {}   # server -> its Direct sessions, as of the last state the GUI read
 
 
 def _names(template: str) -> set[str]:
     return {a or b for a, b in REF.findall(template)}
 
 
-def starts_session(method: str, path: str, raw: bytes) -> bool:
-    """Does this API request start a sandbox at once? A queued start (Quiet window) and one an agent or an
+def saw_state(server: str, state: dict) -> None:
+    _direct[server] = {s["id"] for s in state.get("sessions") or [] if s.get("runtime") == "direct"}
+
+
+def asks_runtime(server: str, path: str) -> bool:
+    """A start that keeps its session's runtime, on a server whose state this Piper has not seen yet (it was
+    restarted while the GUI stayed open)."""
+    return server not in _direct and KEEPS_RUNTIME.fullmatch(path) is not None
+
+
+def starts_sandbox(server: str, method: str, path: str, raw: bytes) -> bool:
+    """Does this API request start a Hole session at once? A queued start (Quiet window) and one an agent or an
     automation makes on the server run without the user's computer."""
     path = urlsplit(path).path.rstrip("/")
     if method != "POST" or not STARTS.fullmatch(path):
@@ -42,6 +56,9 @@ def starts_session(method: str, path: str, raw: bytes) -> bool:
     except ValueError:
         return False   # the service refuses it
     if not isinstance(body, dict) or body.get("runtime") == "direct":
+        return False
+    same = KEEPS_RUNTIME.fullmatch(path)
+    if same and same[1] in _direct.get(server, ()) and body.get("runtime") != "hole":
         return False
     return not path.endswith("/review/dispatch") or body.get("target") == "new"
 
@@ -67,10 +84,12 @@ def offer(paths: list, personal: dict, reserved: set) -> dict | None:
             continue
         if REF.fullmatch(template):
             environment[name] = template
-        elif name not in values and not projects.host_env_reserved(name) and "$" not in REF.sub("", template):
-            # text around a reference may be a secret too: it travels as a value, not as a setting
-            composed[name] = REF.sub(lambda m: values[m[1] or m[2]], template)
-            environment[name] = "$" + name
+        elif "$" not in REF.sub("", template):
+            # text around a reference may be a secret too: it travels as a value, not as a setting, under a name
+            # no file sets - here or on the server, whose own files win on the same name - and of a fixed length
+            own = "HANDED_" + hashlib.sha256(name.encode()).hexdigest()[:16].upper()
+            composed[own] = REF.sub(lambda m: values[m[1] or m[2]], template)
+            environment[name] = "$" + own
     offered = {"values": {**values, **composed}, "environment": environment}
     if len(json.dumps(offered)) > MAX_BYTES:
         raise ValueError("The environment files are too large to hand to a server (over %d KB). Nothing was started."

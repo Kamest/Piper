@@ -394,17 +394,21 @@ class Delegations:
         request = dict(action="start", id=tid, project=project, branch=branch, base=base, tree=base_tree, head=head,
                        repository=_repository(self._trusted_origin(source.path)), runtime=runtime, agent=agent,
                        title=title, task=task, deletes=deletes, output=output, sha256=_digest(raw))
+        offered = self.host_env_offer(entry) if runtime == "hole" else None   # as approved, like the files
+        variables = len(offered["values"]) if offered else 0
         summary = (f"Delegate on {entry['label']} ({entry['host']})\nProject: {project}\nBranch: {branch}\n"
                    f"Worktree: {worktree}\nBase commit: {base}\nSource HEAD: {head}\n"
                    f"Agent: {agent} ({runtime})\nOutput: {output or 'summary only'}\n\n"
                    "Task:\n" + task + "\n\nWorktree changes:\n" +
                    ("\n".join(["Write " + p for p in sorted(files)] + ["Delete " + p for p in sorted(deletes)]) or "(none)") +
-                   "\n\nAttachments:\n" + ("\n".join(sorted(attachments)) or "(none)"))
+                   "\n\nAttachments:\n" + ("\n".join(sorted(attachments)) or "(none)") +
+                   (f"\n\nEnvironment files of this computer: {variables} variables" if variables else ""))
         card = {"project": project, "environment": server, "_force_approval": True,
                 "_approval_reason": {"label": "Approve this remote delegation once", "rule": None},
                 "evidence": evidence.box("What Piper sends", rows=[
                     {"text": f"{project} · {branch} · {agent} ({runtime})"},
                     {"text": f"{len(files)} writes · {len(deletes)} deletions · {len(attachments)} attachments"},
+                    *([{"text": f"{variables} variables from this computer's environment files"}] if variables else []),
                 ])}
         if not self.ask(TOOL, parent, summary, card, timeout=780):
             raise ValueError("the user declined the remote delegation")
@@ -414,7 +418,6 @@ class Delegations:
         current = remotes.get(server)
         if current.get("identity") != entry.get("identity") or current["mode"] != "service":
             raise ValueError("the approved server identity changed")
-        offered = self.host_env_offer(current) if runtime == "hole" else None
         root = self._delegation_dir("outgoing", parent.id, create=True)
         record = dict(id=tid, environment=server, peer=entry["identity"], project=project,
                       agent=agent, runtime=runtime, worktree=worktree, base=base, status="requested")
