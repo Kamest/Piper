@@ -269,6 +269,7 @@ import extapi  # noqa: E402
 import features  # noqa: E402
 import gitlab  # noqa: E402
 import gitops  # noqa: E402
+import hostenv  # noqa: E402
 import hostterm  # noqa: E402
 import limits  # noqa: E402
 import notes  # noqa: E402
@@ -876,7 +877,8 @@ class Handler(BaseHTTPRequestHandler):
                       "service_instance": codebuild.INSTANCE,
                       "pid": os.getpid(), "capabilities": {"quiet": getattr(MANAGER, "quiet", None) is not None,
                                                                      "transfer": hasattr(MANAGER, "move"),
-                                                                     "delegation": hasattr(MANAGER, "delegation_request")},
+                                                                     "delegation": hasattr(MANAGER, "delegation_request"),
+                                                                     "host_env": hasattr(MANAGER, "host_env_offer")},
                       "project_root": os.path.realpath(os.environ["PROJECT_PATH"]) if os.environ.get("PROJECT_PATH") else None}
             if not health["capabilities"]["quiet"]:
                 cls = type(MANAGER)
@@ -1288,7 +1290,10 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = _no_method
 
     def do_POST(self):
-        self._guarded(self._post)
+        try:
+            self._guarded(self._post)
+        finally:
+            hostenv.release()   # the thread serves this connection's next request too
 
     def _post(self):
         try:
@@ -1369,6 +1374,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             self._err(400, "invalid JSON: %s" % e)
             return
+        if "host_env" in body:   # off the body before any route sees it: create / _reserve take it from hostenv
+            if not self._gui_scope("handing over an environment needs the GUI token"):
+                return
+            try:
+                hostenv.receive(body.pop("host_env"))
+            except ValueError as e:
+                self._err(400, str(e))
+                return
         if parts[:2] == ["api", "mobile"]:
             self._mobile_api(parts, body)
             return
@@ -2026,7 +2039,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._err(403, "delegation requires this server's loopback peer")
             return
-        if length > delegation.MAX_JSON:
+        if length > delegation.MAX_JSON + hostenv.MAX_BYTES:
             self.close_connection = True
             self._err(413, "delegation body too large")
             return
@@ -2034,6 +2047,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise ValueError("delegation body must be an object")
+            if "host_env" in body:   # before the request is fingerprinted into its record
+                hostenv.receive(body.pop("host_env"))
             self._json(200, MANAGER.delegation_request(body))
         except (ValueError, KeyError, gitops.GitError) as e:
             self._err(400, common.scrub(str(e))[:500])
@@ -2405,7 +2420,9 @@ class Handler(BaseHTTPRequestHandler):
                     MANAGER.decide(pid, body.get("approve") is True, False, False, **({"secret": body["secret"]} if "secret" in body else {}))
                     self._json(200, {"ok": True})
                 return True
-            r = remotes.proxy(eid, self.command, self.path, raw, self.headers.get("Content-Type", "application/json"))
+            handed = MANAGER.host_env_offer(remotes.get(eid)) if hostenv.starts_session(self.command, self.path, raw) else None
+            r = remotes.proxy(eid, self.command, self.path, raw, self.headers.get("Content-Type", "application/json"),
+                              **({"host_env": handed} if handed else {}))
             if r["status"] == 401:
                 self._err(502, "Server API credentials were refused; repair the server service. Your local Piper login is unchanged.")
                 return True

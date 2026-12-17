@@ -32,6 +32,8 @@ test('an explicit question stays in Your turn while working and beside a separat
   assert.equal(row.glyph, 'run');
   assert.equal(q.running.length, 0);
   assert.ok(row.chips.some(c => c.label === 'History not saved'));
+  const warned = buildQueue(input({ sessions: [sess('s2', { state: 'working', handed_warning: 'This start had none.' })] }));
+  assert.ok(warned.running[0].chips.some(c => c.label === 'No environment files' && c.title === 'This start had none.'));
   assert.deepEqual(row.action.actions.map(a => a.op), ['open']);
   assert.equal(canDismiss(row), false);
   const remote = scopeAction('buildbox', question), remoteId = scoped('buildbox', 'session', s.id);

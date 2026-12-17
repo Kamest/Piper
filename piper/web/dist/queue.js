@@ -396,6 +396,8 @@ export function rowChips(s, card, have = [], title = sessionName(s), now = Date.
         out.push({ label: 'History not saved', cls: 'warn', title: s.storage_error });
     if (s.log_error)
         out.push({ label: 'Terminal log unavailable', cls: 'warn', title: s.log_error });
+    if (s.handed_warning)
+        out.push({ label: 'No environment files', cls: 'warn', title: s.handed_warning });
     out.push(s.kind === 'advisor' ? { label: 'all projects', title: 'the Global agent sees every project', proj: true }
         : s.kind === 'workspace' ? { label: 'all projects', title: 'All projects: every project folder on its host', proj: true } : { label: s.project, proj: true });
     const issue = card?.issue ?? s.issue ?? null;

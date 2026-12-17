@@ -627,7 +627,7 @@ def _dest(p: str, container_home: str | None, project_dir: str) -> str:
 
 
 def _dest_raw(p: str, container_home: str | None, project_dir: str) -> str:
-    env = dict(os.environ) | common.HOST_ENV
+    env = dict(os.environ) | common.host_env()
     if container_home:
         env["HOME"] = container_home
     p = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: env.get(m.group(1) or m.group(2), m.group(0)), p or "")

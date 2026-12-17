@@ -39,17 +39,32 @@ LEGACY_HOME = os.path.join(REAL_HOME, ".hole-orch")
 # Settings › Sandbox › Environment files as of the last session start: hole gets them in its environment and
 # expands $NAME in library/include paths with them, so piperd's own checks of those paths must see the same.
 HOST_ENV: dict[str, str] = {}
+_START_ENV = threading.local()
+
+
+def use_start_env(values: dict[str, str] | None) -> None:
+    """This thread starts (or verifies) a session with an environment of its own (hostenv.py): host_env() is
+    these values here, while other starts and the GUI keep HOST_ENV. None ends it."""
+    _START_ENV.values = values
+
+
+def host_env() -> dict[str, str]:
+    own = getattr(_START_ENV, "values", None)
+    return HOST_ENV if own is None else own
+
+
 _VAR_RX = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)
 
 
 def expandvars(path: str) -> str:
-    """os.path.expandvars over piperd's environment plus HOST_ENV (which wins, as in the hole process)."""
-    if "$" not in path or not HOST_ENV:
+    """os.path.expandvars over piperd's environment plus host_env() (which wins, as in the hole process)."""
+    known = host_env()
+    if "$" not in path or not known:
         return os.path.expandvars(path)
 
     def sub(m):
         name = m.group(1).strip("{}")
-        value = HOST_ENV.get(name, os.environ.get(name))
+        value = known.get(name, os.environ.get(name))
         return m.group(0) if value is None else value
     return _VAR_RX.sub(sub, path)
 

@@ -1268,6 +1268,7 @@ class Workbench97Test(unittest.TestCase):
         body = {"text": text, "target": "new", "edit": True,
                 "items": [{"path": "code.txt", "sha": hashlib.sha256(b"reviewed\n").hexdigest()}]}
         session.opts = {"docker": True, "idea": True}
+        handed = _env.handed(self)
         # Exercise real Manager.create, stubbing only the process-launch boundary.
         with mock.patch.dict(self.m.sessions, {session.id: session}, clear=True), mock.patch.object(self.m, "_start"):
             for agent in ("claude", "codex"):
@@ -1279,6 +1280,7 @@ class Workbench97Test(unittest.TestCase):
                     self.assertEqual((child.agent, child.parent, child.opts), (agent, session.id, session.opts))
                     self.assertEqual((child.project, child.path, child.task), (session.project, root, text))
                     self.assertEqual(child.title, "Review: " + session.title)
+                    self.assertEqual((child.handed, session.handed), (handed, None))
 
     def test_review_dispatch_current_preserves_prompt_while_working_and_refuses_stale(self):
         root, session = self._review_fixture()

@@ -217,3 +217,41 @@ test('service root mismatch remains visible and connecting never changes the ser
   assert.ok(settings.el.querySelector('.server-setup'));
   assert.equal(settings.el.querySelector('.server-install'), null);
 });
+
+test('the switch for environment files is off until saved, per service server', async () => {
+  let host = { id: 'build', label: 'Build', host: 'build.example.com', project_path: '/srv/projects', mode: 'service' };
+  const posts = [];
+  globalThis.fetch = async (path, init) => {
+    if (path.endsWith('/setup')) return new Response(JSON.stringify({ environment: 'build', status: 'done', updated: 1, projects: [], steps: [] }));
+    if (path === '/api/environments' && init.method === 'POST') {
+      const { existing, ...saved } = JSON.parse(init.body);
+      posts.push(saved); host = saved;
+      return new Response(JSON.stringify(saved));
+    }
+    return new Response(JSON.stringify({ environments: [host], providers: [] }));
+  };
+  const settings = createServerSettings({ changed() {}, toast() {}, modal() {}, closeModal() {} });
+  settings.show(); await tick();
+  settings.el.querySelector('.server-row').dispatchEvent(new Event('click'));
+  const toggle = on => {
+    const input = settings.el.querySelector('.switch').children[0];
+    assert.equal(!!input.checked, !on);
+    input.checked = on; input.dispatchEvent(new Event('change'));
+  };
+  toggle(true); assert.equal(settings.dirty(), true);
+  toggle(false); assert.equal(settings.dirty(), false, 'back to the saved state: nothing to save');
+  toggle(true);
+  settings.el.querySelector('.st-save').dispatchEvent(new Event('click')); await tick(); await tick();
+  assert.equal(posts[0].env_files, true);
+  toggle(false);
+  settings.el.querySelector('.st-save').dispatchEvent(new Event('click')); await tick(); await tick();
+  assert.ok(!posts[1].env_files);
+});
+
+test('an SSH-only server has no switch for environment files', async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({ environments: [{ id: 'plain', label: 'Plain', host: 'plain.example.com', project_path: '/srv', mode: 'ssh' }], providers: [] }));
+  const settings = createServerSettings({ changed() {}, toast() {}, modal() {}, closeModal() {} });
+  settings.show(); await tick();
+  settings.el.querySelector('.server-row').dispatchEvent(new Event('click'));
+  assert.equal(settings.el.querySelector('.switch'), null);
+});

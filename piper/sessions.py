@@ -58,6 +58,7 @@ import gitlab
 import gitops
 import guard
 import holehome
+import hostenv
 import hostterm
 import hostrun
 import projectbuild
@@ -646,13 +647,15 @@ class Session:
               "transfer",   # "Move to server": the phase record (transfer.py; <session>/transfer.json is the truth)
               "moved",   # {environment, session, at}: the work continues on a server - locked for start/send
               "transferred_from",   # server side: {id, source, branch, commit, title, manual_stop} of a moved session
+              "handed_env",   # server side: names of the environment this start got from the user's computer (hostenv.py)
+              "handed_warning",   # ... or that this start got none, unlike the one before it
               "delegated_from",    # server side: SSH delegation id, approved base and output directory
               "storage_error", "log_error", "questions",
               "agent_wt")   # the linked worktree under .claude/worktrees the agent last edited in (Files follows it)   # independent of activity; never authorizes input
     LISTED = tuple(f for f in FIELDS if f not in ("turns", "turn_failures", "reverts", "revert_note", "settings", "texts", "handoff", "handoff_notify", "idle",
                                                   "notif_ts", "stop_ts", "activity_ts", "layout", "hole_home", "hole_legacy", "native_title", "auto_title",
                                                   "submit_at", "clear_at", "pending_input",
-                                                  "agent_wt", "delegated_from",
+                                                  "agent_wt", "delegated_from", "handed_env",
                                                   # mount bookkeeping (attestation, L5 watch): no client reads it, and
                                                   # it was ~3/4 of /api/state over a few hundred ended sessions
                                                   "coverage", "excludes", "mount_roots"))   # /api/state (turns: GET .../turns)
@@ -696,6 +699,9 @@ class Session:
         later = kw.get("later")
         self.later = float(later) if isinstance(later, (int, float)) and not isinstance(later, bool) and later > 0 else 0.0
         self.notice = kw.get("notice", "")
+        self.handed: dict | None = None   # hostenv.py: the values themselves, during a start only - never a FIELD
+        self.handed_env = [x for x in kw.get("handed_env") or [] if isinstance(x, str)]
+        self.handed_warning = str(kw.get("handed_warning") or "")[:200]
         self.storage_error = str(kw.get("storage_error") or "")[:200]
         self.log_error = str(kw.get("log_error") or "")[:200]
         self.storage_retry = 0.0
@@ -1427,6 +1433,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 if state != s.state:
                     s.since = time.time()
                 s.state = state
+                if state not in self.STARTING:
+                    s.handed = None
                 if state not in ACTIVE:   # "until the session ends": its Notes grant ends with it
                     notes.drop_access(self, s)
             if phase is not None:
@@ -1606,6 +1614,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     "task": task, "names": ["%d.%s" % (i, ext) for i, (ext, _) in enumerate(initial_images, 1)]
                 }).encode(), mode=0o600)
             self.sessions[s.id] = s
+        self._hand_over(s)
         s.switched_from = _switched[0] if _switched is not None else s.switched_from
         if incoming is not None:
             s.transferred_from = {k: incoming[0].get(k) for k in ("id", "source", "branch", "commit", "title", "manual_stop")}
@@ -1923,6 +1932,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     def _base_settings(self, s: Session | None = None) -> tuple[dict, list[str]]:
         personal = read_json(PERSONAL_SETTINGS, {})
+        if s is not None and s.handed:   # before the rules below: they hold for a handed reference too
+            personal = dict(personal, environment={**s.handed["environment"], **(personal.get("environment") or {})})
         rules = dict(self.policy.get("holehome") or {},
                      hook_wrap_dir=os.path.join(common.PIPER_HOME, "hooks"),
                      container_home=s.hole_home if s else common.REAL_HOME,
@@ -2504,6 +2515,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         except Exception as e:  # noqa: BLE001 - surface every failure in the GUI
             self._set(s, "error", "", "%s: %s" % (type(e).__name__, e))
         finally:
+            common.use_start_env(None)
             self._spawn_done(s, wait=False)   # every other exit (a cancel, a failed spawn, an exception)
 
     SPAWN_SETTLE = 15.0   # s to wait for hole's first line (it loads settings.json before printing anything)
@@ -2647,13 +2659,40 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 continue
         return selected
 
+    def _hand_over(self, s: Session) -> None:
+        """Bind what the current request carried (hostenv.py) to the start it makes, before its thread runs.
+        Every attempt gets its own or nothing; a Direct session runs outside a sandbox and gets nothing."""
+        s.handed = hostenv.current() if s.runtime != "direct" else None
+        had, s.handed_env, s.handed_warning = bool(s.handed_env), [], ""
+        if s.handed:
+            s.handed_env = sorted(s.handed["values"])
+            audit({"event": "host-env", "session": s.id, "names": s.handed_env, "mapped": sorted(s.handed["environment"])})
+        elif had:
+            s.handed_warning = ("Your computer handed them to its previous start, not to this one. Start it again from "
+                                "that computer with the server's switch on.")
+
+    def host_env_offer(self, entry: dict) -> dict | None:
+        """This computer's environment files for a start on that server, None while its switch is off."""
+        if entry.get("env_files") is not True or entry.get("mode") != "service":
+            return None
+        offered = hostenv.offer(self.policy.get("env_files") or [], read_json(PERSONAL_SETTINGS, {}), self._sandbox_env_selected())
+        if offered:
+            audit({"event": "host-env-offered", "environment": entry["id"], "names": sorted(offered["values"]),
+                   "mapped": sorted(offered["environment"])})
+        return offered
+
     def _env_files(self, s: Session | None = None, quiet: bool = False) -> dict:
         """The values of Settings › Sandbox › Environment files at this start, also kept in common.HOST_ENV:
         hole expands $NAME in library/include paths with them, piperd's checks of those paths must too.
+        What the user's computer handed to this session (hostenv.py) fills in the names these files lack.
         A missing file or a skipped line goes to piperd.log and Audit by name, never by value."""
         values, report = projects.host_env_files(self.policy.get("env_files") or [])
-        selected = self._sandbox_env_selected() if values else set()
+        handed = s.handed if s else None
+        selected = self._sandbox_env_selected() if values or handed else set()
         common.HOST_ENV = {k: v for k, v in values.items() if k not in selected}   # = what _env gives hole
+        if handed:
+            values = {**handed["values"], **values}
+            common.use_start_env({k: v for k, v in values.items() if k not in selected})
         if quiet:
             return values
         for f in report["files"]:
@@ -2974,6 +3013,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 self._attest_done(s, {"ok": True, "failures": [], "checks": 0, "skipped": True})
                 return
             self._fail(s, ["attestation crashed: %s: %s" % (type(e).__name__, e)])
+        finally:
+            common.use_start_env(None)
 
     def _attest_inner(self, s: Session, redo_preflight: bool) -> None:
         if self.policy.get("attestation") is False:
@@ -2983,7 +3024,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return
         if redo_preflight or not s.coverage:
             # after a piperd restart: L3 again, so L4 has the candidate list it needs
-            if not common.HOST_ENV:
+            if s.handed_env and not s.handed:
+                self._fail(s, ["Piper restarted during this start and no longer has the environment files handed over "
+                               "from your computer - start the session again"])
+                return
+            if s.handed or not common.HOST_ENV:
                 self._env_files(s, quiet=True)
             base, _ = self._base_settings(s)
             pf = self._preflight(s, base)
@@ -3200,6 +3245,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     AGENT_LOG_MAX = 256 << 10
     AGENT_LOG_TIMEOUT = 120.0
     START_STATES = ("spawning", "trust", "starting", "attesting")
+    STARTING = ("preflight", "preparing") + START_STATES
 
     def _capture_agent_log(self, s: Session) -> None:
         """Follow the agent container's output from `Starting claude agent` until attestation
@@ -3304,7 +3350,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 why = next((ln.strip() for ln in reversed(s.text.splitlines()) if ln.strip()), "") \
                     if crashed and s.state in self.START_STATES else ""
                 why = common.scrub(common.no_bidi(why[:200]))   # terminal text: a token on the command line stays there
-                s.state, s.since = "exited", time.time()
+                s.state, s.since, s.handed = "exited", time.time(), None
                 s.detail = "%s ended unexpectedly (code %s)%s" % (s.agent.capitalize(), s.rc, ": " + why if why else "") \
                     if crashed else ""
         self._session_down(s)
@@ -6878,6 +6924,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         for key, value in before.items():
                             setattr(s, key, value)
                         raise
+                self._hand_over(s)
 
     def approve(self, sid: str) -> None:
         """Approve the current settings files of a blocked session and retry its start."""
@@ -9150,7 +9197,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     "runtime": s.runtime, "native_permissions": s.runtime == "direct",
                     "sandbox_env": projects.sandbox_env_config(project)[1] if project else [],
                     # names only: what the user's environment files give a session started now
-                    "env_files": projects.host_env_files(self.policy.get("env_files") or [])[1]["files"],
+                    "env_files": projects.host_env_files(self.policy.get("env_files") or [])[1]["files"] + (
+                        [{"path": "(handed over by the user's computer at this start)", "loaded": list(s.handed_env),
+                          "skipped": [], "error": ""}] if s.handed_env else []),
                     "claude_dir": s.claude_mode, "codex_dir": "host" if s.host_codex else "session",
                     "git_mode": self.policy.get("git_mode"),
                     "network": {k: s.network.get(k) for k in ("unrestricted", "allow", "gateway")},

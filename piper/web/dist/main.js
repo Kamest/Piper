@@ -3419,6 +3419,7 @@ function statePanel(s) {
         [s.storage_error, 'History not saved', ' · retrying'],
         [s.snapshot_error, 'Snapshot unavailable', ''],
         [s.log_error, 'Terminal log unavailable', ' · retrying'],
+        [s.handed_warning, 'No environment files', ''],
     ].filter(([text]) => text);
     if (!warnings.length && !move)
         return status;

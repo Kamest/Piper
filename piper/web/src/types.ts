@@ -81,6 +81,8 @@ export interface Session {
   storage_error?: string;
   snapshot_error?: string;
   log_error?: string;
+  /** a server session whose previous start had the environment files of the user's computer and this one has not */
+  handed_warning?: string;
   questions?: { id: string; text: string; ts: number }[];
   /** 'host': the sandbox mounts the host's real ~/.claude (policy claude_dir=host, K2 accepted) */
   claude_mode: 'session' | 'host' | 'none';   // none: a Codex session (own ~/.codex, no ~/.claude)

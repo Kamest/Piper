@@ -561,6 +561,11 @@ class ProdCheckTest(unittest.TestCase):
         with mock.patch.object(self.m, "create", return_value=sessions.Session(id="abcd1234")) as create:
             r = self.m.prod_investigate(key)
         self.assertEqual(r, {"id": "abcd1234"})
+        handed = _env.handed(self)
+        with mock.patch.object(self.m, "_start"):
+            s = self.m.sessions[self.m.prod_investigate(key)["id"]]
+        self.addCleanup(self.m.sessions.pop, s.id, None)
+        self.assertEqual(s.handed, handed)
         project, task, title = create.call_args[0]
         self.assertEqual((project, create.call_args[1]["origin"]), ("shop", "prod"))
         self.assertIn("Feed fails to load", task)

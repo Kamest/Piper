@@ -422,7 +422,8 @@ class Transfers:
         try:
             r = remotes.transfer(t["environment"], {"id": t["id"], "archive": base64.b64encode(raw).decode(),
                                                     "sha": sha, "project": t["project"], "agent": s.agent,
-                                                    "title": s.title})
+                                                    "title": s.title},
+                                 self.host_env_offer(remotes.get(t["environment"])))
         except remotes.Rejected as e:   # refused before anything was created: an explicit move retries
             return self._transfer_halt(s, "pushed", str(e))
         except ValueError as e:   # remotes.transfer refuses before sending (environment gone, not a service)

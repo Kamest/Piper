@@ -66,7 +66,12 @@ def save(body: dict) -> dict:
     label = body.get("label", eid)
     if not isinstance(label, str) or not label.strip() or len(label) > 100 or any(ord(c) < 32 for c in label):
         raise ValueError("invalid environment label")
+    env_files = body.get("env_files", False)   # hand this computer's environment files to its starts (hostenv.py)
+    if not isinstance(env_files, bool) or env_files and mode != "service":
+        raise ValueError("environment files can only be switched on for a server with the Piper service")
     entry = dict(id=eid, host=host, label=common.no_bidi(label), project_path=path, mode=mode)
+    if env_files:
+        entry["env_files"] = True
     with LOCK:
         doc = common.read_json(FILE, {})
         if body.get("existing") is True and not any(row["id"] == eid for row in doc.get("environments", [])):
@@ -300,7 +305,26 @@ def extension_bundle() -> tuple[bytes, str, list[str]]:
     return raw, hashlib.sha256(raw).hexdigest(), names
 
 
-def transfer(eid: str, body: dict) -> dict:
+def _hand_over(entry: dict, payload: dict, host_env: dict | None) -> tuple[dict, dict]:
+    """(entry, payload) with this computer's environment for the start (hostenv.py). SSH delivers a request
+    whole, before the peer can check anything, so a read verifies the server and its service first."""
+    if host_env is None:
+        return entry, payload
+    try:
+        reply = request(entry, {"op": "http", "method": "GET", "path": "/api/ping", "timeout": 10, "body": "",
+                                "ctype": "application/json"})
+        capabilities = json.loads(base64.b64decode(reply["body"])).get("capabilities") or {}
+    except Unavailable as e:
+        raise Rejected("%s Nothing was started." % e) from e
+    except (KeyError, ValueError, AttributeError) as e:
+        raise Rejected("The server's service could not be checked. Nothing was started.") from e
+    if not capabilities.get("host_env"):
+        raise Rejected("This server's service cannot take environment files from this computer yet. Use Update service in "
+                       "Settings > Servers, or switch them off for this server. Nothing was started.")
+    return dict(entry, identity=reply["_peer_identity"]), dict(payload, host_env=host_env)
+
+
+def transfer(eid: str, body: dict, host_env: dict | None = None) -> dict:
     """"Move to server" (transfer.py): the peer unpacks {handoff.md, transfer.json} (archive + sha, as install)
     and starts the continuing session through the service -> {session}. Sent once: a lost answer is unknown."""
     entry = get(eid)
@@ -309,24 +333,26 @@ def transfer(eid: str, body: dict) -> dict:
     if not entry.get("identity"):   # never a write to an unverified peer: a read pins its identity first
         probe(eid)
         entry = get(eid)
-    return request(entry, dict(body, op="transfer"), timeout=90)
+    return request(*_hand_over(entry, dict(body, op="transfer"), host_env), timeout=90)
 
 
-def delegation(entry: dict, body: dict) -> dict:
+def delegation(entry: dict, body: dict, host_env: dict | None = None) -> dict:
     if entry["mode"] != "service" or not entry.get("identity"):
         raise Rejected("delegation requires a verified Piper server service")
     # Keep the original entry and verified SSH identity pinned throughout this call.
-    return request(entry, {"op": "delegation", "delegation": body}, timeout=95 if body["action"] == "start" else 35)
+    return request(*_hand_over(entry, {"op": "delegation", "delegation": body}, host_env),
+                   timeout=95 if body["action"] == "start" else 35)
 
 
-def proxy(eid: str, method: str, path: str, raw: bytes = b"", ctype="application/json") -> dict:
+def proxy(eid: str, method: str, path: str, raw: bytes = b"", ctype="application/json", host_env: dict | None = None) -> dict:
     if method not in ("GET", "POST") or not path.startswith("/api/") or urlsplit(path).netloc:
         raise ValueError("only Piper API requests can be forwarded")
     if path.startswith("/api/environments"):
         raise ValueError("nested environment forwarding is disabled")
     timeout = common.gui_proxy_timeout(method, path)
-    return request(get(eid), {"op": "http", "method": method, "path": path, "timeout": timeout,
-                             "body": base64.b64encode(raw).decode(), "ctype": ctype}, timeout=timeout + 7)
+    payload = {"op": "http", "method": method, "path": path, "timeout": timeout,
+               "body": base64.b64encode(raw).decode(), "ctype": ctype}
+    return request(*_hand_over(get(eid), payload, host_env), timeout=timeout + 7)
 
 
 def terminal(eid: str, sid: str, callback) -> PtyClient:

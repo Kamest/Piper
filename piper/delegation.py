@@ -414,12 +414,13 @@ class Delegations:
         current = remotes.get(server)
         if current.get("identity") != entry.get("identity") or current["mode"] != "service":
             raise ValueError("the approved server identity changed")
+        offered = self.host_env_offer(current) if runtime == "hole" else None
         root = self._delegation_dir("outgoing", parent.id, create=True)
         record = dict(id=tid, environment=server, peer=entry["identity"], project=project,
                       agent=agent, runtime=runtime, worktree=worktree, base=base, status="requested")
         self._delegation_save(root, tid + ".json", record)
         try:
-            reply = remotes.delegation(current, dict(request, archive=base64.b64encode(raw).decode()))
+            reply = remotes.delegation(current, dict(request, archive=base64.b64encode(raw).decode()), offered)
         except remotes.Rejected as e:
             reply = {"status": "refused", "error": str(e)}
         except remotes.Unavailable:
