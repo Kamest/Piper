@@ -6,14 +6,23 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.73 (2026-12-21)
+
+- Hidden properties, follow-up to 0.1.72: overriding a key that exists in a hidden file is forbidden as a way around
+  hidden files or approval, so a new local stack's generated properties stay allowed as before. A new key in a
+  project's versioned non-secret file now needs `properties_keys` to show it is absent from the hidden files it would
+  override; without that check (no Piper tools) the agent reports instead. Verified by `test_sessioncfg.py` /
+  `test_codexcfg.py` and a headless Claude run against a stub `properties_keys` / `properties_set`: a hidden key is
+  changed only through `properties_set` (a declined write is reported, no override file), a new absent key goes to the
+  project's versioned file, and without the tools nothing is written.
+
 ## 0.1.72 (2026-12-21)
 
 - Session instructions (Claude and Codex) on hidden properties now name the behaviour instead of one project's directory:
   an agent must not introduce a visible replacement or later-loaded propertyfile, change the loading order or remap an
-  environment to get around hidden files or approval, nor override that way a key that exists in a hidden file. A
+  environment to get around hidden files or approval, and never overrides a key that exists in a hidden file. A
   versioned file for non-secret settings that the project itself already introduced and loads may receive new
-  non-secret keys through a normal commit and review, once `properties_keys` shows the key is absent from the hidden
-  files it would override. Verified by `test_sessioncfg.py` and `test_codexcfg.py`
+  non-secret keys through a normal commit and review. Verified by `test_sessioncfg.py` and `test_codexcfg.py`
   (generated private/host Claude and Codex instructions).
 - With the GitHub module on, a number in the terminal or the conversation opens where the repository lives. `#N`,
   `issue N` and `owner/repo#N` always went to GitLab, so a session of a GitHub repository opened a GitLab address or
