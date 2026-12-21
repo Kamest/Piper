@@ -73,6 +73,8 @@ export interface Session {
   issue_projects?: string[];
   /** W23: GitHub repositories at the start while the github module was on (absent on an older piperd) */
   github?: string[];
+  /** the repository of its checkout's trusted origin, as Project.repo */
+  repo?: string | null;
   profile: string | null;
   hidden: boolean;
   /** 9.157: when the user set it aside for later (0 / absent = not); absent on an older piperd */
@@ -312,6 +314,10 @@ export interface Project {
   gitlab: string[];
   /** GitLab projects that keep this project's issues (projects.json "issues"; absent on an older piperd) */
   issues?: string[];
+  /** its GitHub repositories in projects.json (absent on an older piperd) */
+  github?: string[];
+  /** the repository of its trusted origin: a GitLab path or `gh:owner/repo`; null = unknown or elsewhere (absent on an older piperd) */
+  repo?: string | null;
   /** null/absent: trusted origins have not been resolved yet. */
   issue_tracker?: boolean | null;
   exists: boolean;
@@ -384,6 +390,8 @@ export interface State {
   /** the host starts All projects sessions (sessions.WORKSPACE): one Direct session over every project folder */
   workspace_session?: boolean;
   gitlab_host?: string;
+  /** GitHub and GitHub Enterprise hosts of the settings; absent on an older piperd */
+  github_hosts?: string[];
   sessions: Session[];
   pending: Pending[];
   /** F17: cards gone unanswered in the last seconds; absent on an older piperd */

@@ -12,6 +12,16 @@ running sessions survive it.
   versioned file for non-secret settings that the project itself already introduced and loads may receive new
   non-secret keys through a normal commit and review. Verified by `test_sessioncfg.py` and `test_codexcfg.py`
   (generated private/host Claude and Codex instructions).
+- With the GitHub module on, a number in the terminal or the conversation opens where the repository lives. `#N`,
+  `issue N` and `owner/repo#N` always went to GitLab, so a session of a GitHub repository opened a GitLab address or
+  said "No GitLab project is configured". The session's repositories decide (its trusted origin, or projects.json): on
+  GitHub `#N` opens the issue or pull request, also on a GitHub Enterprise host and for a repository the output named by
+  a GitHub URL. A session that has both forges offers a choice, `!N` stays GitLab's there. Sessions created before the
+  module was on are covered: `/api/state` names the repository of each checkout's recorded origin (`repo`). For a
+  session on a server that server's module decides. With the module off nothing changes. Verified by
+  `references.test.mjs`, `test_sessions.py`
+  (`test_recorded_repo_names_the_repository_of_the_trusted_origin_without_git_or_lock`), `test_piperd.py`
+  (`test_state_names_the_repositories_of_a_project_for_the_links`) and clicks in headless Chromium over a stand-in API.
 
 ## 0.1.71 (2026-12-17)
 

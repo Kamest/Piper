@@ -69,7 +69,7 @@ import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, 
 import { NavHistory, type Place } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
-import { fileMatches, fileUrlReference, gitlabUrl, mentionedProjects, piperTarget, piperUrl, projectFileTargets, referenceProjects, relativeFile, type Mention, type Reference, type TerminalLinkTarget } from './references.js';
+import { fileMatches, fileUrlReference, markdownText, mentionedProjects, onGithub, piperTarget, piperUrl, projectFileTargets, referenceProjects, referenceUrl, relativeFile, sessionScope, type Mention, type Reference, type TerminalLinkTarget } from './references.js';
 import type { InitialImage, Agent, BoardCard, GitBranches, HostTerm, Issue, IssueRow, Module, Pending, Project, Session, SessionIssue, SessionStartResult, SessionUnlock, StartOpts, State } from './types.js';
 
 const POLL_MS = 1500;
@@ -1948,7 +1948,7 @@ function referenceSession(id: string): void {
 
 /** All destinations keep the emitting session's project, even when another grid cell is active. */
 function linkTask(task: Promise<void>): void { void task.catch(e => toast(e instanceof Error ? e.message : String(e))); }
-function linkChoices(title: string, choices: { label: string; run(): void }[]): void {
+function linkChoices(title: string, choices: { label: string; hint?: string; run(): void }[]): void {
   openMenu({ x: Math.max(8, Math.min(window.innerWidth - 320, 360)), y: 120 }, choices, { label: title, search: true, placeholder: title });
 }
 
@@ -1977,7 +1977,8 @@ function chooseTerminalLink(shorter: TerminalLinkTarget, joined: TerminalLinkTar
   }))]);
 }
 
-async function openReference(v: Session, ref: Reference, full = false): Promise<void> {
+/** `said`: the text the reference stands in, when it is not the terminal's (a turn of the conversation) */
+async function openReference(v: Session, ref: Reference, full = false, said = ''): Promise<void> {
   if (sshOnly(v.id)) return toast('SSH-only: use the terminal for server paths and tools.');
   if (ref.kind === 'session') {
     const matches = state.sessions.filter(s => refHost(s.id) === refHost(v.id) && (reference(s.id, 'session').raw === ref.id || reference(s.id, 'session').raw.startsWith(ref.id)));
@@ -1987,15 +1988,26 @@ async function openReference(v: Session, ref: Reference, full = false): Promise<
     return;
   }
   if (ref.kind === 'gitlab') {
+    // the module and the servers of the session's own computer; off = every number is GitLab's, as without the module
+    const own = hostState(v.id) ?? localState, github = moduleOn(own, 'github');
+    const server = (github && own.gitlab_host || state.gitlab_host) ?? '';
+    const row = github ? session(v.id) ?? v : v;   // an open terminal holds the row it was opened with
+    // its project's mapping, unless that key names another checkout by now (a worktree: another repository)
+    const rows = state.projects.filter(p => p.exists && refHost(p.key) === refHost(row.id) && (row.kind !== 'project'
+      || p.key === baseProjectRef(row.project) && (p.key === row.project ? p.path === row.path : !!p.repo && p.repo === row.repo)));
+    const scope = sessionScope(row, rows, github ? own.github_hosts ?? [] : null);
     let mentioned: Mention[] = [];
-    if (!ref.project && state.gitlab_host) {
-      try { mentioned = mentionedProjects(`${v.task ?? ''}\n${terms.get(v.id)?.text() ?? ''}`, state.gitlab_host); } catch { /* no buffer */ }
+    if (github || !ref.project) {
+      try { mentioned = mentionedProjects([v.task ?? '', terms.get(v.id)?.text() ?? '', github ? markdownText(said) : ''].join('\n'), server, scope); } catch { /* no buffer */ }
     }
-    const projects = referenceProjects(ref, v, mentioned);
-    if (!projects.length || !state.gitlab_host) { toast('No GitLab project is configured for this session'); return; }
-    const go = (project: string) => openUrl(gitlabUrl(state.gitlab_host!, project, ref.resource, ref.id), toast, sessionUrl);
-    if (projects.length === 1) go(projects[0]!);
-    else linkChoices('Choose GitLab project', projects.map(project => ({ label: project, run: () => go(project) })));
+    const projects = referenceProjects(ref, scope, mentioned).filter(p => onGithub(p) ? github : server);
+    const go = (project: string) => openUrl(referenceUrl(server, project, ref.resource, ref.id), toast, sessionUrl);
+    if (projects.length === 1) { go(projects[0]!); return; }
+    if (!projects.length) { toast(`No GitLab project ${github ? 'or GitHub repository ' : ''}is configured for this session`); return; }
+    const choice = (project: string) => ({ label: project.replace(/^gh:/, ''), run: () => go(project) });
+    if (!projects.some(onGithub)) linkChoices('Choose GitLab project', projects.map(choice));
+    else if (projects.every(onGithub)) linkChoices('Choose GitHub repository', projects.map(choice));
+    else linkChoices('Choose project', projects.map(project => ({ ...choice(project), hint: onGithub(project) ? 'GitHub' : 'GitLab' })));
     return;
   }
   if (v.kind !== 'project') {
@@ -3770,7 +3782,7 @@ const httpPanel = createHttpPanel({
 });
 const convo = createConvo({
   toast, modal, closeModal,
-  onReference: (id, ref) => { const s = session(id); if (s) linkTask(openReference(s, ref)); },
+  onReference: (id, ref, said) => { const s = session(id); if (s) linkTask(openReference(s, ref, false, said)); },
   openFile: (id, path, line) => {
     const s = session(id);
     if (!s) return;

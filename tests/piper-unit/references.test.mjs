@@ -1,7 +1,7 @@
 import './_sandbox.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { references, terminalReferences, referenceProjects, mentionedProjects, piperUrl, piperTarget, relativeFile, fileMatches, gitlabUrl, fileUrlReference } from '../../piper/web/dist/references.js';
+import { references, terminalReferences, referenceProjects, mentionedProjects, piperUrl, piperTarget, relativeFile, fileMatches, gitlabUrl, referenceUrl, sessionScope, markdownText, fileUrlReference } from '../../piper/web/dist/references.js';
 
 import { projectFileTargets } from '../../piper/web/dist/references.js';
 
@@ -148,6 +148,138 @@ test('a bare #N opens the project the same output already named with that number
   const both = mentionedProjects(text + '\nalso https://gitlab.example.com/acme/portal/-/issues/2456', 'gitlab.example.com');
   assert.deepEqual(referenceProjects(issue, session, both), ['acme/ui-kit','acme/portal'], 'two named projects: a choice');
   assert.deepEqual(mentionedProjects('https://elsewhere.example.org/acme/ui-kit/-/issues/2456', 'gitlab.example.com'), [], 'another host');
+});
+
+// what a click on every number in `text` opens; `output` = the rest of the session's terminal
+const opens = (session, text, output = text) => references(text).filter(x => x.ref.kind === 'gitlab').map(({ref}) =>
+  referenceProjects(ref, session, mentionedProjects(output, 'gitlab.example.com', session))
+    .map(p => referenceUrl('gitlab.example.com', p, ref.resource, ref.id)));
+const hub = (repo, path) => `https://github.com/${repo}/${path}`;
+const lab = (project, path) => `https://gitlab.example.com/${project}/-/${path}`;
+
+test('a session of a GitHub repository opens its numbers on GitHub', () => {
+  const session = {gitlab:[],github:['Acme/Shop'],issue:null};
+  assert.deepEqual(opens(session, 'PR #20, issue 22, !9 and pipeline 1234567'), [
+    [hub('Acme/Shop','issues/20')], [hub('Acme/Shop','issues/22')], [hub('Acme/Shop','pull/9')], [hub('Acme/Shop','actions/runs/1234567')]]);
+  assert.deepEqual(opens(session, 'acme/shop#20 other/lib#3 github.com/acme/kit#4'),
+    [[hub('Acme/Shop','issues/20')], [hub('other/lib','issues/3')], [hub('acme/kit','issues/4')]], 'an explicit repository');
+  assert.deepEqual(opens(session, 'acme/group/app#4'), [[lab('acme/group/app','issues/4')]], 'GitHub has no nested groups');
+  // the linked issue: a pull request and an issue share one sequence of numbers
+  for (const type of ['issue','mr']) assert.deepEqual(opens({...session,issue:{gl:'gh:acme/kit',iid:22,type}}, '#22 #23'),
+    [[hub('acme/kit','issues/22')], [hub('Acme/Shop','issues/23')]]);
+});
+
+test('a bare number opens the GitHub repository the output already named with it', () => {
+  const session = {gitlab:[],github:['Acme/Shop'],issue:null};
+  assert.deepEqual(opens(session, '#31', 'See https://github.com/acme/kit/issues/31.'), [[hub('acme/kit','issues/31')]]);
+  assert.deepEqual(opens(session, '#31', 'Merged https://github.com/acme/kit/pull/31/files'), [[hub('acme/kit','issues/31')]]);
+  assert.deepEqual(opens(session, '#31', 'Failed: https://github.com/acme/kit/actions/runs/31'), [[hub('Acme/Shop','issues/31')]], 'a run is no issue');
+  assert.deepEqual(opens(session, '#20', 'https://github.com/acme/shop/pull/20 is ACME/shop#20'), [[hub('acme/shop','issues/20')]], 'one repository, any case');
+  assert.deepEqual(opens(session, '#31', 'https://github.example.org/acme/kit/issues/31'), [[hub('Acme/Shop','issues/31')]], 'another host');
+  // a URL also tells the forge of a short reference
+  const both = {gitlab:['acme/app'],github:['acme/shop'],issue:null};
+  assert.deepEqual(opens(both, 'acme/kit#5', 'https://github.com/acme/kit/pull/1 then acme/kit#5'), [[hub('acme/kit','issues/5')]]);
+  assert.deepEqual(opens(both, 'acme/kit#5', 'https://gitlab.example.com/acme/kit/-/issues/1 then acme/kit#5'), [[lab('acme/kit','issues/5')]]);
+});
+
+test('a session with GitLab and GitHub repositories offers both, unless the number tells', () => {
+  const session = {gitlab:['acme/app'],github:['acme/shop'],issue:null};
+  assert.deepEqual(opens(session, '#5'), [[lab('acme/app','issues/5'), hub('acme/shop','issues/5')]]);
+  assert.deepEqual(opens(session, '!5'), [[lab('acme/app','merge_requests/5')]], '!N is GitLab notation');
+  // ... also with that number named or linked on GitHub, and for a repository on either forge
+  assert.deepEqual(opens(session, '!5', 'https://github.com/acme/shop/issues/5'), [[lab('acme/app','merge_requests/5')]]);
+  assert.deepEqual(opens({...session,issue:{gl:'gh:acme/shop',iid:5,type:'issue'}}, '!5 #5'), [[lab('acme/app','merge_requests/5')], [hub('acme/shop','issues/5')]]);
+  assert.deepEqual(opens(session, 'acme/kit!5'), [[lab('acme/kit','merge_requests/5')]]);
+  assert.deepEqual(opens(session, 'acme/shop!5'), [[hub('acme/shop','pull/5')]], 'a repository known to be on GitHub wins over the notation');
+  assert.deepEqual(opens({...session,github:['acme/app']}, 'acme/app!5 acme/app#5'), [[lab('acme/app','merge_requests/5')], [lab('acme/app','issues/5'), hub('acme/app','issues/5')]], 'a mirror');
+  assert.deepEqual(opens(session, 'acme/app#5 acme/shop#5'), [[lab('acme/app','issues/5')], [hub('acme/shop','issues/5')]]);
+  assert.deepEqual(opens(session, 'acme/kit#5'), [[lab('acme/kit','issues/5'), hub('acme/kit','issues/5')]]);
+  // the code on GitHub, the issues in a GitLab project
+  const tracker = {gitlab:['acme/tracker'],issue_projects:['acme/tracker'],github:['acme/shop'],issue:null};
+  assert.deepEqual(opens(tracker, '#5 !6 pipeline 7'),
+    [[lab('acme/tracker','issues/5'), hub('acme/shop','issues/5')], [hub('acme/shop','pull/6')], [hub('acme/shop','actions/runs/7')]]);
+  const gitlabOnly = {gitlab:['acme/app'],github:[],issue:null};
+  assert.deepEqual(opens(gitlabOnly, '#5 !6 other/lib#7'), [[lab('acme/app','issues/5')], [lab('acme/app','merge_requests/6')], [lab('other/lib','issues/7')]]);
+});
+
+test('GitHub Enterprise repositories keep their host', () => {
+  const session = {gitlab:[],github:['github.example.org/acme/shop'],issue:null};
+  const ghe = path => 'https://github.example.org/' + path;
+  assert.deepEqual(opens(session, '#5 acme/shop#6 acme/kit#7 github.example.org/acme/kit#8'),
+    [[ghe('acme/shop/issues/5')], [ghe('acme/shop/issues/6')], [ghe('acme/kit/issues/7')], [ghe('acme/kit/issues/8')]]);
+  assert.deepEqual(opens(session, '#9', 'https://github.example.org/acme/kit/pull/9'), [[ghe('acme/kit/issues/9')]]);
+  assert.deepEqual(opens({...session,github:['github.example.org/acme/shop','ghe.example.net/acme/app']}, 'acme/kit#7'),
+    [[ghe('acme/kit/issues/7'), 'https://ghe.example.net/acme/kit/issues/7']], 'two hosts: a choice, never github.com');
+});
+
+test('with the GitHub module off every number is GitLab\'s, as before', () => {
+  const session = {gitlab:['acme/app'],github:undefined,issue:null};
+  assert.deepEqual(opens(session, '#31 acme/shop#7', 'https://github.com/acme/kit/issues/31'), [[lab('acme/app','issues/31')], [lab('acme/shop','issues/7')]]);
+  assert.deepEqual(opens({...session,issue:{gl:'gh:acme/shop',iid:22,type:'issue'}}, '#22'), [[lab('acme/app','issues/22')]]);
+  assert.deepEqual(opens({gitlab:[],github:undefined,issue:null}, '#20'), [[]], 'nothing to open: the GUI says so');
+});
+
+test('a GitLab URL cannot smuggle in a GitHub repository or its host', () => {
+  const output = 'https://gitlab.example.com/gh%3Agithub.example.org/acme/kit/-/issues/41 and https://gitlab.example.com/gh%3Aacme/kit/-/issues/41';
+  for (const github of [undefined, [], ['acme/shop']]) assert.deepEqual(mentionedProjects(output, 'gitlab.example.com', {github}), []);
+  assert.deepEqual(opens({gitlab:['acme/app'],github:undefined,issue:null}, '#41', output), [[lab('acme/app','issues/41')]]);
+});
+
+test('the choice keeps the order of the text', () => {
+  const session = {gitlab:['acme/app'],github:undefined,issue:null};
+  assert.deepEqual(opens(session, '#5', 'acme/lib#5, then https://gitlab.example.com/acme/kit/-/issues/5'), [[lab('acme/lib','issues/5'), lab('acme/kit','issues/5')]]);
+});
+
+test('the trusted origins complete what the session recorded', () => {
+  const project = (gitlab, repo, more = {}) => ({gitlab,repo,...more});
+  const session = {kind:'project',gitlab:[],github:[],issue:null,repo:'gh:Acme/Shop'}, on = ['github.com'];
+  const own = [project([], 'gh:Acme/Shop')];
+  // created while the module was off: no recorded repository
+  assert.deepEqual(opens(sessionScope(session, own, on), '#20'), [[hub('Acme/Shop','issues/20')]]);
+  assert.deepEqual(opens(sessionScope(session, [], on), '#20'), [[hub('Acme/Shop','issues/20')]], 'its project is another repository by now');
+  assert.deepEqual(opens(sessionScope(session, [project([], 'gh:Acme/Shop', {github:['acme/upstream']})], on), '#20'), [[hub('acme/upstream','issues/20')]], 'projects.json wins');
+  assert.deepEqual(opens(sessionScope({...session,github:['acme/start']}, own, on), '#20'), [[hub('acme/start','issues/20')]], 'the recorded one stays');
+  assert.deepEqual(opens(sessionScope({...session,github:undefined,repo:undefined}, [project([])], on), '#20'), [[]], 'an older piperd names no origin');
+  assert.deepEqual(opens(sessionScope({...session,gitlab:['acme/app'],repo:'acme/app'}, [project([], 'acme/app')], on), '#20'), [[lab('acme/app','issues/20')]], 'a GitLab checkout');
+  // the module off: exactly the session's GitLab projects
+  assert.deepEqual(opens(sessionScope({...session,gitlab:['acme/app'],github:['acme/shop']}, own, null), '#20 acme/shop#7'),
+    [[lab('acme/app','issues/20')], [lab('acme/shop','issues/7')]]);
+});
+
+test('the Global agent and All projects know the repositories of every project', () => {
+  const all = [{gitlab:[],repo:'acme/app'}, {gitlab:[],repo:'gh:acme/shop',issues:['acme/tracker']}, {gitlab:['acme/lib'],repo:'acme/fork'}];
+  for (const kind of ['advisor','workspace']) {
+    const session = {kind,gitlab:['acme/lib'],github:['acme/shop'],issue:null}, scope = sessionScope(session, all, ['github.com']);
+    // a discovered GitLab project must not vanish next to GitHub; a tracker keeps issues only
+    assert.deepEqual(opens(scope, '#5'), [[lab('acme/lib','issues/5'), lab('acme/app','issues/5'), lab('acme/tracker','issues/5'), hub('acme/shop','issues/5')]]);
+    assert.deepEqual(opens(scope, '!5 acme/tracker#6'), [[lab('acme/lib','merge_requests/5'), lab('acme/app','merge_requests/5')], [lab('acme/tracker','issues/6')]]);
+    assert.deepEqual(opens(sessionScope({...session,gitlab:[]}, [all[1], all[1]], ['github.com']), '#5'), [[lab('acme/tracker','issues/5'), hub('acme/shop','issues/5')]], 'a shared tracker once');
+    assert.deepEqual(opens(sessionScope({...session,gitlab:[]}, all.slice(1,2), ['github.com']), '!5 pipeline 6'), [[hub('acme/shop','pull/5')], [hub('acme/shop','actions/runs/6')]]);
+    assert.deepEqual(sessionScope({...session,github:[]}, all.slice(0,1), ['github.com']).gitlab, ['acme/lib'], 'no GitHub repository: as before');
+  }
+});
+
+test('a link in Markdown names its repository whatever stands around it', () => {
+  const session = {gitlab:[],github:['acme/shop'],issue:null}, url = 'https://github.com/acme/kit/pull/42';
+  for (const md of [`See **[PR](${url})** for`, `| [PR](${url})|`, `_[PR](<${url}>)_,`, `__[PR](${url})__`, `([PR](${url})).`, `plain ${url} and`])
+    assert.deepEqual(opens(session, '#42', markdownText(md + ' #42')), [[hub('acme/kit','issues/42')]], md);
+  assert.equal(markdownText('[a](docs/a.md) and [b](#x)'), '[a](docs/a.md) and [b](#x)');
+});
+
+test('a URL on a configured GitHub host is recognized without a repository there', () => {
+  const session = {kind:'project',gitlab:[],github:['acme/shop'],issue:null}, output = 'https://github.example.org/acme/kit/pull/31';
+  assert.deepEqual(opens(sessionScope(session, [], ['github.com','github.example.org']), '#31 github.example.org/acme/kit#7 acme/lib#8', output),
+    [['https://github.example.org/acme/kit/issues/31'], ['https://github.example.org/acme/kit/issues/7'], [hub('acme/lib','issues/8')]]);
+  assert.deepEqual(opens(sessionScope(session, [], ['github.com']), '#31', output), [[hub('acme/shop','issues/31')]], 'not configured');
+  assert.deepEqual(opens(sessionScope(session, [], ['GitHub.example.org:443']), '#31', output), [['https://github.example.org/acme/kit/issues/31']], 'spelled with the default port');
+});
+
+test('a GitHub address is built only from a repository and a number', () => {
+  assert.equal(referenceUrl('gitlab.example.com','gh:acme/shop','issues','5'), hub('acme/shop','issues/5'));
+  assert.equal(referenceUrl('','gh:acme/shop','issues','5'), hub('acme/shop','issues/5'), 'no GitLab server is needed');
+  assert.equal(referenceUrl('gitlab.example.com','acme/app','issues','5'), gitlabUrl('gitlab.example.com','acme/app','issues','5'));
+  for (const [project, id] of [['gh:acme','5'],['gh:acme/..','5'],['gh:../shop','5'],['gh:a@b/acme/shop','5'],['gh:x/acme/shop/more','5'],['gh:acme/shop','5/../..']])
+    assert.throws(() => referenceUrl('gitlab.example.com', project, 'issues', id), /Invalid GitHub reference/, project);
 });
 
 const refs = text => references(text).map(x => x.ref);

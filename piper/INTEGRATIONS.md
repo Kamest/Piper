@@ -35,7 +35,8 @@ Enterprise hosts go to Settings → GitHub (`github_hosts`). Sessions read with 
 your own PRs with GitLab's (the view is then called **Inbox**, or **GitHub** with GitLab off), and the Git
 panel shows Actions runs and **Create PR…** for a GitHub project. Start work's **From an issue** picks from
 the GitHub repository of a project without GitLab, and a prompt naming a GitHub issue or PR links the session
-to it.
+to it. A click on `#N` or `owner/repo#N` in the terminal or the conversation opens it on GitHub; a session with
+GitLab and GitHub repositories asks which one.
 
 ## Notifications through Mattermost
 

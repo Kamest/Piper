@@ -1258,6 +1258,19 @@ class PiperdHttpTest(unittest.TestCase):
                 self.assertIs(state["projects"][0]["issue_tracker"], availability)
                 tracker.assert_called_once_with(project)
 
+    def test_state_names_the_repositories_of_a_project_for_the_links(self):
+        from unittest import mock
+        rows = {"mapped": {"key": "mapped", "title": "mapped", "path": "/fixture/mapped", "gitlab": [], "github": ["acme/shop"],
+                           "exists": True, "source": "projects.json"},
+                "found": {"key": "found", "title": "found", "path": "/fixture/found", "gitlab": [], "exists": True, "source": "discovered"}}
+        with mock.patch.object(piperd.projects, "load", return_value=rows), \
+                mock.patch.object(piperd.MANAGER, "github_hosts", return_value=["github.com"], create=True), \
+                mock.patch.object(piperd.MANAGER, "recorded_repo", side_effect=lambda path: "gh:acme/" + path.split("/")[-1], create=True):
+            state = json.loads(get("/api/state", token=self.tok)[2])
+        self.assertEqual(state["github_hosts"], ["github.com"])
+        self.assertEqual([(p["github"], p["repo"]) for p in state["projects"]],
+                         [(["acme/shop"], "gh:acme/mapped"), ([], "gh:acme/found")])
+
     def test_state_exposes_gitlab_notifications_independently(self):
         m = piperd.MANAGER
         old = getattr(m, "policy", None)

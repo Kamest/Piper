@@ -15,7 +15,8 @@ import { references, type Reference } from './references.js';
 import type { Conversation, ConvHit, HistoryItem, HistoryPreview, ImportTarget, ToolCall } from './types.js';
 
 export interface ConvoDeps {
-  onReference?(session: string, ref: Reference): void;
+  /** said: the text of the turn it stands in */
+  onReference?(session: string, ref: Reference, said: string): void;
   toast(text: string): void;
   modal(title: string, ...content: (Node | null)[]): void;
   closeModal(): void;
@@ -798,7 +799,7 @@ export function createConvo(deps: ConvoDeps) {
         return;
       }
       // F05: markdown rendered, each tool call a grey one-line row (a tool-only turn has no label of its own)
-      const parts = segments(t.text, t.tools).map((x, k) => ('md' in x ? h('div', { class: 'tmd' }, markdown(x.md, opener, deps.onReference ? ref => deps.onReference!(id, ref) : undefined)) : toolRow(x.tool, `${i}:${k}`)));
+      const parts = segments(t.text, t.tools).map((x, k) => ('md' in x ? h('div', { class: 'tmd' }, markdown(x.md, opener, deps.onReference ? ref => deps.onReference!(id, ref, t.text) : undefined)) : toolRow(x.tool, `${i}:${k}`)));
       const only = !!toolOnly(t.text) && i !== target;
       content.append(h('div', { class: `turn ${t.role}${only ? ' tonly' : ''}${i === target ? ' target' : ''}`, 'data-turn': String(i) },
         only ? null : who(t, c.agent), ...parts));
