@@ -6,6 +6,9 @@ running sessions survive it.
 
 ## Unreleased
 
+- Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
+  image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
+  fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.
 - Desktop: Electron 45.0.0 → 45.8.2 (the 45.x patch line with the Chromium security fixes since October). The
   desktop lockfile no longer resolves the versions GitHub reported: the shipped updater's semver moves to 7.8.6
   (GHSA-rfgr-cjwv-66j6, through an override, as electron-updater 6.8.11 still asks for `~7.7.3`), and the build-only
