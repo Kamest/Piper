@@ -6,6 +6,13 @@ running sessions survive it.
 
 ## Unreleased
 
+- Session instructions (Claude and Codex) on hidden properties now name the behaviour instead of one project's directory:
+  an agent must not introduce a visible replacement or later-loaded propertyfile, change the loading order or remap an
+  environment to get around hidden files or approval, and never overrides a key that exists in a hidden file. A
+  versioned file for non-secret settings that the project itself already introduced and loads may receive new
+  non-secret keys through a normal commit and review. Verified by `test_sessioncfg.py` and `test_codexcfg.py`
+  (generated private/host Claude and Codex instructions).
+
 ## 0.1.71 (2026-12-17)
 
 - Settings → Sessions → Global agent → Runtime now applies to every start of the Global agent. The GUI's start

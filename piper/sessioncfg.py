@@ -148,9 +148,11 @@ CLAUDE_MD_BLOCK = """
   without values, including in hidden Java .properties files. Use `properties_set` for
   authorized additions/replacements in the ORIGINAL existing file, with fresh approval for each write.
   It preserves unrelated entries and never returns old values. Hidden does not mean missing.
-  Do not create a visible replacement (e.g. `safe-properties`), add a later-loaded propertyfile,
-  change the loading order or remap an environment to work around hidden files or approval.
-  This applies to non-secret settings too. If a write is denied or fails, report the blocker;
+  Do not introduce a visible replacement or a new later-loaded propertyfile, change the loading
+  order or remap an environment to work around hidden files or approval, and never override a key
+  that exists in a hidden file. This applies to non-secret settings too. A versioned file for
+  non-secret settings that the project itself already introduced and loads may receive NEW
+  non-secret keys through a normal commit and review. If a write is denied or fails, report the blocker;
   do not switch to a replacement file, shell/Git workaround or broader configuration change.
 
 ### Where you run
