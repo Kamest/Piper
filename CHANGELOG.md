@@ -6,6 +6,15 @@ running sessions survive it.
 
 ## Unreleased
 
+- Desktop: Electron 45.0.0 → 45.8.2 (the 45.x patch line with the Chromium security fixes since October). The
+  desktop lockfile no longer resolves the versions GitHub reported: the shipped updater's semver moves to 7.8.6
+  (GHSA-rfgr-cjwv-66j6, through an override, as electron-updater 6.8.11 still asks for `~7.7.3`), and the build-only
+  minimatch to 11.0.20 and tar to 8.1.12 (the node-tar symlink-escape and PAX advisories; electron-builder 26.18.0
+  still asks for tar 7). glob 7 stays, only electron-builder's own dependencies use it. Dependabot now also proposes
+  npm updates for `desktop/`. Verified by `desktop-dependencies.test.mjs` (floors per lockfile entry, the real
+  electron-updater loading the patched semver), the desktop unit suite, `npm audit` and a macOS arm64 `npm run pack`
+  whose toolset archives electron-builder extracted with tar 8.
+
 ## 0.1.72 (2026-12-21)
 
 - Session instructions (Claude and Codex) on hidden properties now name the behaviour instead of one project's directory:
