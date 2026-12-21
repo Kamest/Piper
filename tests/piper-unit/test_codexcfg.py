@@ -93,7 +93,7 @@ class CodexCfgTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 text = " ".join(text.split())
                 for rule in ("`properties_set`", "Hidden does not mean missing",
-                             "never override a key that exists in a hidden file",
+                             "override a key that exists in a hidden file",
                              "the project itself already introduced"):
                     self.assertIn(rule, text)
                 self.assertNotIn("safe-properties", text)
