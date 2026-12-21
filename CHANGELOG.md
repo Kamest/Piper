@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.72 (2026-12-21)
+
 - Session instructions (Claude and Codex) on hidden properties now name the behaviour instead of one project's directory:
   an agent must not introduce a visible replacement or later-loaded propertyfile, change the loading order or remap an
   environment to get around hidden files or approval, and never overrides a key that exists in a hidden file. A
