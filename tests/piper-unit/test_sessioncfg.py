@@ -79,15 +79,15 @@ class SessionCfgTest(unittest.TestCase):
         self.assertIn("Settings > Security", _read(os.path.join(self.cfg, "CLAUDE.md")))
 
     def test_configuration_guidance_preserves_existing_properties(self):
-        """safe-properties report: both Claude modes must distinguish bootstrap from a hidden-file workaround."""
+        """Hidden properties: both Claude modes must distinguish bootstrap from a hidden-file workaround."""
         sessioncfg.build(self.cfg, "/home/u", "session")
         sessioncfg.build_box(self.cfg, "/home/u/.claude", "/home/u/.piper", "session")
         for name in ("CLAUDE.md", "piper/system-prompt.md"):
             with self.subTest(output=name):
                 md = " ".join(_read(os.path.join(self.cfg, name)).split())
                 for rule in ("`properties_keys`", "`properties_set`", "fresh approval for each write",
-                             "Hidden does not mean missing", "never override a key that exists in a hidden file",
-                             "the project itself already introduced", "change the loading order",
+                             "Hidden does not mean missing", "override a key that exists in a hidden file",
+                             "the project itself already introduced", "shows the key is absent", "change the loading order",
                              "If a write is denied or fails"):
                     self.assertIn(rule, md)
                 # the rule names the behaviour, not one project's directory

@@ -18,6 +18,16 @@ running sessions survive it.
   electron-updater loading the patched semver), the desktop unit suite, `npm audit` and a macOS arm64 `npm run pack`
   whose toolset archives electron-builder extracted with tar 8.
 
+## 0.1.73 (2026-12-21)
+
+- Hidden properties, follow-up to 0.1.72: overriding a key that exists in a hidden file is forbidden as a way around
+  hidden files or approval, so a new local stack's generated properties stay allowed as before. A new key in a
+  project's versioned non-secret file now needs `properties_keys` to show it is absent from the hidden files it would
+  override; without that check (no Piper tools) the agent reports instead. Verified by `test_sessioncfg.py` /
+  `test_codexcfg.py` and a headless Claude run against a stub `properties_keys` / `properties_set`: a hidden key is
+  changed only through `properties_set` (a declined write is reported, no override file), a new absent key goes to the
+  project's versioned file, and without the tools nothing is written.
+
 ## 0.1.72 (2026-12-21)
 
 - Session instructions (Claude and Codex) on hidden properties now name the behaviour instead of one project's directory:

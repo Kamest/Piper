@@ -149,10 +149,11 @@ CLAUDE_MD_BLOCK = """
   authorized additions/replacements in the ORIGINAL existing file, with fresh approval for each write.
   It preserves unrelated entries and never returns old values. Hidden does not mean missing.
   Do not introduce a visible replacement or a new later-loaded propertyfile, change the loading
-  order or remap an environment to work around hidden files or approval, and never override a key
-  that exists in a hidden file. This applies to non-secret settings too. A versioned file for
-  non-secret settings that the project itself already introduced and loads may receive NEW
-  non-secret keys through a normal commit and review. If a write is denied or fails, report the blocker;
+  order or remap an environment to work around hidden files or approval, and do not that way
+  override a key that exists in a hidden file. This applies to non-secret settings too. A versioned
+  file for non-secret settings that the project itself already introduced and loads may receive NEW
+  non-secret keys through a normal commit and review, once `properties_keys` shows the key is absent
+  from the hidden files it would override; without that check, report instead. If a write is denied or fails, report the blocker;
   do not switch to a replacement file, shell/Git workaround or broader configuration change.
 
 ### Where you run
