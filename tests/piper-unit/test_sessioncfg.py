@@ -86,9 +86,12 @@ class SessionCfgTest(unittest.TestCase):
             with self.subTest(output=name):
                 md = " ".join(_read(os.path.join(self.cfg, name)).split())
                 for rule in ("`properties_keys`", "`properties_set`", "fresh approval for each write",
-                             "Hidden does not mean missing", "`safe-properties`", "change the loading order",
+                             "Hidden does not mean missing", "never override a key that exists in a hidden file",
+                             "the project itself already introduced", "change the loading order",
                              "If a write is denied or fails"):
                     self.assertIn(rule, md)
+                # the rule names the behaviour, not one project's directory
+                self.assertNotIn("safe-properties", md)
 
     def test_host_box_without_guard_has_no_git_approval_hook(self):
         sessioncfg.build_box(self.cfg, "/home/u/.claude", "/home/u/.piper", "session", guard_git=False)

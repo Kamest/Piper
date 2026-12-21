@@ -92,8 +92,11 @@ class CodexCfgTest(unittest.TestCase):
         for mode, text in (("private", private), ("host", host)):
             with self.subTest(mode=mode):
                 text = " ".join(text.split())
-                for rule in ("`properties_set`", "Hidden does not mean missing", "`safe-properties`"):
+                for rule in ("`properties_set`", "Hidden does not mean missing",
+                             "never override a key that exists in a hidden file",
+                             "the project itself already introduced"):
                     self.assertIn(rule, text)
+                self.assertNotIn("safe-properties", text)
 
     def test_rebuild_carries_rollouts_and_login_only(self):
         self.build()
