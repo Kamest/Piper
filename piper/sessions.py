@@ -1312,6 +1312,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                      tty=s.tty,   # attached in a native terminal, which sizes the PTY
                      **({"fsedit": f} if (f := self.fsedit_state(s)) else {}),   # files the agent edited
                      **({"agent_worktree": w} if (w := self.agent_worktree_state(s)) else {}),   # where it edits now
+                     repo=self.recorded_repo(os.path.realpath(s.path)) if s.kind == "project" and s.path else None,   # the GUI's issue / PR links
                      alive=s.state in ACTIVE,   # `piper attach` picks from these
                      at_prompt=self._istate_at_prompt(s)) for row, s in rows]   # piperd may type into it (follow-up, issue status)   # file reads: outside the lock
 
@@ -4073,7 +4074,21 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     def origin_gh(self, path: str) -> str | None:
         """W23: `owner/repo` (github.com) or `host/owner/repo` (GHE) of a checkout's trusted origin."""
-        url = self._trusted_origin(path)
+        return self._github_entry(self._trusted_origin(path))
+
+    def recorded_repo(self, path: str) -> str | None:
+        """The repository of a checkout's RECORDED origin for GET /api/state (the GUI's issue / PR links): a GitLab path or
+        `gh:owner/repo`; None = not recorded yet, or on another host. Never runs git, never reads the live config, and
+        reads without _roots_lock: repo_top holds it while git runs, a poll must not wait for that."""
+        rec = (self._roots or {}).get(path)
+        url = rec.get("origin") if isinstance(rec, dict) else None
+        if not url:
+            return None
+        gl = projects.gitlab_match(url, self.gitlab_host())
+        gh = None if gl else self._github_entry(url)
+        return inbox.GH_PREFIX + gh if gh else gl
+
+    def _github_entry(self, url: str | None) -> str | None:
         if not url:
             return None
         for host in self.github_hosts():

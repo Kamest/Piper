@@ -2990,6 +2990,35 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual([r["github"] for r in self.m.list() if r["id"] == s.id], [["Kamest/App"]])
         self.assertEqual(sessions.Session(**s.to_json()).github, ["Kamest/App"])   # meta.json round trip
 
+    def test_recorded_repo_names_the_repository_of_the_trusted_origin_without_git_or_lock(self):
+        """The GUI's issue / PR links: GET /api/state only reads the trusted record"""
+        from unittest import mock
+        m = _env.manager(self)
+        cases = {"git@github.com:Acme/Shop.git": "gh:Acme/Shop", "https://gitlab.example.com/acme/group/app.git": "acme/group/app",
+                 "https://github.example.org/acme/kit": "gh:github.example.org/acme/kit",
+                 "https://elsewhere.example.net/acme/app.git": None, "": None}
+        path = os.path.realpath(_env.make_project("recorded-repo", {"src/a": "a"}))
+        s = sessions.Session(project="recorded-repo", path=path, state="exited")
+        m.sessions[s.id] = s
+        with mock.patch.object(m, "gitlab_host", return_value="gitlab.example.com"), \
+                mock.patch.object(m, "github_hosts", return_value=["github.com", "github.example.org"]), \
+                mock.patch.object(m, "_trusted_origin") as live:
+            for url, want in cases.items():
+                m._roots = {path: {"top": path, "origin": url}}
+                self.assertEqual(m.recorded_repo(path), want, url)
+                self.assertEqual([r["repo"] for r in m.list()], [want], url)
+            for roots in ({}, {path: {"top": path}}, {path: ""}, None):
+                m._roots = roots
+                self.assertIsNone(m.recorded_repo(path), roots)
+            m._roots = {path: {"top": path, "origin": "git@github.com:Acme/Shop.git"}}
+            seen = []
+            with m._roots_lock:   # held while another request's git discovers a repository: this read does not wait
+                t = threading.Thread(target=lambda: seen.append(m.recorded_repo(path)), daemon=True)
+                t.start()
+                t.join(5)
+                self.assertEqual(seen, ["gh:Acme/Shop"])
+            live.assert_not_called()
+
     def test_set_aside_for_later_is_kept_by_piperd_and_cleared_by_a_start_or_remove(self):
         """The mark is shared and persistent, including after exit; Retry / Continue and Remove clear it."""
         from unittest import mock

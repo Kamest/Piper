@@ -939,6 +939,7 @@ class Handler(BaseHTTPRequestHandler):
                   "features": features.summary(), "security_notice": None if tty else _security_notice(), "stack_up": features.on("stack") and MANAGER._stack_up(), "limits": limits.summary() if limits.active() else None,
                   "codex_limits": codexlimits.summary() if codexlimits.active() else None,
                   "gitlab_host": "" if tty else MANAGER.gitlab_host(),
+                  "github_hosts": [] if tty else getattr(MANAGER, "github_hosts", list)(),
                   "terminal_app": "" if tty else ttyattach.terminal_name(),   # D4: "Attach in <app>"
                   "gui_flags": {**{k: bool((getattr(MANAGER, "policy", None) or {}).get(k)) for k in
                                    ("open_links_on_host", "clipboard_arm_enter", "restore_view",
@@ -954,7 +955,8 @@ class Handler(BaseHTTPRequestHandler):
                                              "files_copy_on_select", "files_copy_on_select_editor")},
                                 "l5_watch": (getattr(MANAGER, "policy", None) or {}).get("l5_action") != "off"},
                   "projects": [{**{k: p[k] for k in ("key", "title", "path", "gitlab", "exists", "source")},
-                                "issues": list(p.get("issues") or []),
+                                "issues": list(p.get("issues") or []), "github": list(p.get("github") or []),
+                                "repo": getattr(MANAGER, "recorded_repo", lambda path: None)(p["path"]),
                                 "issue_tracker": getattr(MANAGER, "issue_tracker", lambda p: None)(p)}
                                for p in available_projects.values()]}
             raw = json.dumps(st, ensure_ascii=False, sort_keys=True).encode()

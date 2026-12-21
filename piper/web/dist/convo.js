@@ -905,7 +905,7 @@ export function createConvo(deps) {
                 return;
             }
             // F05: markdown rendered, each tool call a grey one-line row (a tool-only turn has no label of its own)
-            const parts = segments(t.text, t.tools).map((x, k) => ('md' in x ? h('div', { class: 'tmd' }, markdown(x.md, opener, deps.onReference ? ref => deps.onReference(id, ref) : undefined)) : toolRow(x.tool, `${i}:${k}`)));
+            const parts = segments(t.text, t.tools).map((x, k) => ('md' in x ? h('div', { class: 'tmd' }, markdown(x.md, opener, deps.onReference ? ref => deps.onReference(id, ref, t.text) : undefined)) : toolRow(x.tool, `${i}:${k}`)));
             const only = !!toolOnly(t.text) && i !== target;
             content.append(h('div', { class: `turn ${t.role}${only ? ' tonly' : ''}${i === target ? ' target' : ''}`, 'data-turn': String(i) }, only ? null : who(t, c.agent), ...parts));
         });
