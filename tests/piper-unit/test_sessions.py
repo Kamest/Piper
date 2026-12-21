@@ -4719,12 +4719,15 @@ class SessionsTest(unittest.TestCase):
         x.pid = 4343
         self.m.sessions[x.id] = x
         self.addCleanup(lambda: setattr(x, "state", "exited"))
-        subprocess.run(["git", "-C", repo, "config", "core.fsmonitor", "touch %s" % os.path.join(_env.ROOT, "pwned")], check=True)
-        subprocess.run(["git", "-C", repo, "config", "branch.feat.remote", "origin"], check=True)   # runs nothing: kept
-        with open(os.path.join(g, "hooks", "post-checkout"), "w") as f:
-            f.write("#!/bin/sh\ntouch %s\n" % os.path.join(_env.ROOT, "pwned"))
-        with open(os.path.join(g, "commondir"), "w") as f:
-            f.write("/elsewhere\n")
+        # planted in one go: the 1 s guard loop under a loaded run otherwise reverts the config key alone first,
+        # and the later pass's detail names only the hook and commondir
+        with self.m._guard_lock:
+            subprocess.run(["git", "-C", repo, "config", "core.fsmonitor", "touch %s" % os.path.join(_env.ROOT, "pwned")], check=True)
+            subprocess.run(["git", "-C", repo, "config", "branch.feat.remote", "origin"], check=True)   # runs nothing: kept
+            with open(os.path.join(g, "hooks", "post-checkout"), "w") as f:
+                f.write("#!/bin/sh\ntouch %s\n" % os.path.join(_env.ROOT, "pwned"))
+            with open(os.path.join(g, "commondir"), "w") as f:
+                f.write("/elsewhere\n")
         self.assertTrue(self.m.repo_top(repo))   # host git runs again - after the cleanup
         cfg = subprocess.run(["git", "config", "--file", os.path.join(g, "config"), "--list"],
                              capture_output=True, text=True, cwd=repo, check=True).stdout
