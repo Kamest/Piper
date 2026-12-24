@@ -31,7 +31,9 @@ CI_EVERY = 20.0
 CI_NO_PIPELINE_S = 180  # no pipeline for the pushed branch after this long: unverified, said on G7
 CI_MAX_S = 3600
 IDLE_STALL_S = 300      # an agent step whose session sits at its prompt this long without report_result
-HANDOFF_DIR = ".piper-line"   # in the line's worktree, kept out of git (info/exclude): brief, findings, verify
+HANDOFF_DIR = ".piper-line"
+CHIPS_OK = {"OK", "BRANCH", "COMMIT", "PUSH", "NEW BRANCH", "TITLE", "DRAFT", "ROUND"}
+CHIPS_BAD = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NEEDS YOU"}   # in the line's worktree, kept out of git (info/exclude): brief, findings, verify
 MAX_FILE = 64 << 10
 MAX_SUMMARY = 8000
 WRITER_STEPS = ("implement", "fix", "verify")   # one writer session per line
@@ -278,7 +280,11 @@ class LineRunner:
             except (ValueError, KeyError, gitops.GitError, OSError) as e:
                 self._line_stall(rid, node, "%s" % e)
                 return
-            step = dict(base, node=node, kind="agent", session=sid, how=how)
+            try:
+                agent = getattr(self.get(sid), "agent", "") or ""
+            except KeyError:
+                agent = ""
+            step = dict(base, node=node, kind="agent", session=sid, how=how, agent=agent)
         else:
             step = {"node": node, "kind": "fixed" if node != "ci" else "poll", "started": time.time(), "session": None,
                     "mode": mode}
@@ -527,7 +533,7 @@ class LineRunner:
             if run.get("status") != "active" or step.get("node") != node:
                 return False
             run["steps"].append({"node": node, "kind": step.get("kind"), "started": step["started"], "ended": now,
-                                 "session": step.get("session"), "how": step.get("how"),
+                                 "session": step.get("session"), "how": step.get("how"), "agent": step.get("agent") or "",
                                  "result": {k: v for k, v in result.items() if k != "summary"} | {"summary": (result.get("summary") or "")[:2000]}})
             del run["steps"][:-200]
             run.pop("pending_note", None)
@@ -782,7 +788,7 @@ class LineRunner:
                 dirty = [f["path"] for f in st["files"] if not f["path"].startswith(HANDOFF_DIR + "/")]
                 if dirty:
                     rows.append({"text": "%d uncommitted file(s): %s" % (len(dirty), ", ".join(dirty[:5])), "chips": ["NOT COMMITTED"]})
-                boxes.append(evidence.box("Changes", rows=rows, diffstat=scrub(stat)[-4000:]))
+                boxes.append(evidence.box("Changes", rows=rows, log=scrub(stat)[-4000:], log_title="Changed files"))
             except (gitops.GitError, OSError) as e:
                 boxes.append(evidence.unavailable("git: %s" % str(e)[:200], "Changes"))
         if g == "G3":
@@ -796,8 +802,7 @@ class LineRunner:
                     rows.append({"text": "Reported by the agent, not verified by the host", "chips": ["UNVERIFIED"]})
             if ctx.get("error"):
                 rows.append({"text": ctx["error"], "chips": ["ERROR"]})
-            boxes.append(evidence.box("Build and tests", rows=rows, log=ctx.get("tail") or "",
-                                      state="ready" if ctx.get("host_verified") else "unverified"))
+            boxes.append(evidence.box("Build and tests", rows=rows, log=scrub(ctx.get("tail") or "")[-6000:], log_title="Log tail"))
         if g == "G4":
             found = ctx.get("list") or []
             rows = [{"text": f["text"], "chips": [f["severity"].upper()]} for f in found[:50]] or [{"text": "No findings", "chips": ["OK"]}]
@@ -805,7 +810,7 @@ class LineRunner:
                 rows.append({"text": "%d fix rounds are used up: the line does not fix again by itself" % lines.FIX_ROUNDS, "chips": ["NEEDS YOU"]})
             if ctx.get("error"):
                 rows.append({"text": ctx["error"], "chips": ["ERROR"]})
-            boxes.append(evidence.box("Review findings", rows=rows, state="unverified",
+            boxes.append(evidence.box("Review findings", rows=rows,
                                       notes=["Written by the reviewing agent; the host only counted them"]))
         if g == "G5" and top:
             try:
@@ -849,6 +854,10 @@ class LineRunner:
                     boxes += [evidence.clean(b) for b in extra or [] if isinstance(b, dict)]
                 except Exception as e:  # noqa: BLE001 - an extension's evidence never hides the core's
                     boxes.append(evidence.unavailable("extension evidence: %s" % type(e).__name__, "Extension"))
+        for b in boxes:   # the chip's colour is the host's reading of it, not a word list in the client
+            for r in b.get("rows") or []:
+                if r.get("chips") and "chip_tone" not in r:
+                    r["chip_tone"] = "ok" if set(r["chips"]) <= CHIPS_OK else "bad" if set(r["chips"]) & CHIPS_BAD else "warn"
         last = next((s for s in reversed(run["steps"]) if s.get("kind") == "agent"), None)
         return {"boxes": boxes, "text": text, "collected": time.time(), "push": pin,
                 "summary": ((last or {}).get("result") or {}).get("summary", "") if g in ("G1", "G2", "G4", lines.GATE_SCOPE) else ""}
@@ -996,7 +1005,9 @@ class LineRunner:
             return None
         for r in reversed(lines.load_runs()):
             if sid in (r.get("sessions") or {}).get("all", []) and r.get("status") != "stopped":
-                return {"id": r["id"], "status": r["status"], "at": r["at"], "strip": lines.strip(r)}
+                label = (lines.NODES.get(r["at"]) or ("", lines.EXTRA_GATES.get(r["at"], r["at"])))[1]
+                return {"id": r["id"], "status": r["status"], "at": r["at"], "label": label, "title": r["title"],
+                        "strip": lines.strip(r)}
         return None
 
 

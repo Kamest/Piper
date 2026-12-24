@@ -1,5 +1,5 @@
 /** Halo navigation: browser-local pins, independent of module availability and session pins. */
-export const NAV_TOOLS = ['inbox', 'prod', 'db', 'http', 'host', 'usage', 'time', 'audit', 'stacks', 'notes', 'keys'];
+export const NAV_TOOLS = ['inbox', 'prod', 'db', 'http', 'host', 'usage', 'time', 'audit', 'stacks', 'notes', 'lines', 'keys'];
 export const TOOL_PINS_KEY = 'piper.navigation.pins';
 const DEFAULT_PINS = ['inbox', 'db', 'host', 'stacks', 'notes'];
 /** pinnable since the stored `{pins}` object: a bare array was saved before they could be unpinned, so they stay */

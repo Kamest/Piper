@@ -572,6 +572,8 @@ export function createFeed(deps) {
             deps.openInbox(s.key);
         else if (s.type === 'prod')
             deps.openProd();
+        else if (s.type === 'line')
+            deps.openLine?.(s.key);
     }
     /** F21: "Started by the agent" - its sessions with their state and a link (the toast alone used to vanish) */
     function drawStarted() {
@@ -722,6 +724,8 @@ export function createFeed(deps) {
             deps.openInbox(String(op.args.key));
         else if (op.op === 'prod')
             deps.openProd();
+        else if (op.op === 'line')
+            deps.openLine?.(String(op.args.line));
         else if (op.op === 'url' && /^https?:\/\//.test(String(op.args.url)))
             window.open(String(op.args.url), '_blank', 'noopener');
     }

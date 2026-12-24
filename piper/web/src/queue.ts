@@ -143,7 +143,7 @@ export function restoreToast(done: string[], failed: { path: string; error: stri
  *  item; without it only GitLab can (marked read in the inbox) and piperd's failed allowed start */
 export function canDismiss(it: QItem, feedOn: boolean): boolean {
   const a = it.action;
-  return !!a && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) && (feedOn || a.source === 'gitlab' || allowedFailed(a));
+  return !!a && a.source !== 'line' && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) && (feedOn || a.source === 'gitlab' || allowedFailed(a));
 }
 const IDLE = ['ready', 'waiting', 'attention'];
 /** piperd sends KILL this long after the first TERM (sessions._stop_nudge) */
@@ -458,6 +458,7 @@ export function rowChips(s: Session, card: BoardCard | undefined, have: QChip[] 
   const ref = issue ? `${issue.type === 'mr' ? '!' : '#'}${issue.iid}` : '';
   const inTitle = ref && new RegExp(`(^|[^\\w#!])${ref}(?!\\w)`).test(title);
   if (issue && !inTitle && ![...have, ...out].some((c) => c.label.includes(ref))) out.push({ label: ref, cls: 'link', title: issue.title });
+  if (card?.line) out.push({ label: `Line · ${card.line.label}`, cls: 'link', title: `works for the line “${card.line.title}”` });
   const closable = closableChip(s);
   if (closable) out.push(closable);
   const watched = s.watch?.length ?? 0;

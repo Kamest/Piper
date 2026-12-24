@@ -347,6 +347,75 @@ def strip(run: dict) -> list[dict]:
     return out
 
 
+def rail(run: dict) -> list[dict]:
+    """The line as it really went, top to bottom, then what is left of the straight path:
+    [{node, kind: agent|fixed|gate, label, state: done|bad|skipped|now|todo, ...}].
+    A finished step carries secs, agent, how and its result's short facts; a gate its decision and the time
+    it waited; the rows of a fix round carry loop (fix | ci) and round, so the view can box them."""
+    rows: list[tuple[float, int, dict]] = []
+    for s in run.get("steps") or []:
+        node = s.get("node")
+        if node not in NODES:
+            continue
+        res = s.get("result") or {}
+        row = {"node": node, "kind": NODES[node][0], "label": NODES[node][1], "state": "done" if res.get("ok", True) else "bad",
+               "secs": round(max(0.0, (s.get("ended") or 0) - (s.get("started") or 0))), "agent": s.get("agent") or "",
+               "how": s.get("how") or "", "session": s.get("session")}
+        for k in ("exit", "status", "findings", "skipped", "host_verified"):
+            if res.get(k) is not None:
+                row[k] = res[k]
+        rows.append((s.get("started") or 0, 0, row))
+    for g in run.get("gates") or []:
+        node = g.get("gate")
+        label = GATES.get(node) or EXTRA_GATES.get(node)
+        if not label:
+            continue
+        row = {"node": node, "kind": "gate", "label": label, "id": g.get("id")}
+        if g.get("skipped"):
+            row.update(state="skipped", why=str(g["skipped"]))
+        elif g.get("decided"):
+            row.update(state="bad" if g.get("decision") == "stop" else "done", decision=g.get("decision") or "",
+                       secs=round(max(0.0, g["decided"] - g.get("opened", g["decided"]))))
+        else:
+            row.update(state="now", since=g.get("opened"))
+        rows.append((g.get("opened") or 0, 1, row))
+    out = [r for _, _, r in sorted(rows, key=lambda x: (x[0], x[1]))]
+    step = run.get("step") or {}
+    at = run.get("at")
+    if run.get("status") in ("active", "queued", "stalled", "paused") and at in NODES and NODES[at][0] != "end":
+        out.append({"node": at, "kind": NODES[at][0], "label": NODES[at][1], "since": step.get("started"),
+                    "state": "bad" if run.get("status") == "stalled" else "now", "agent": step.get("agent") or "",
+                    "waits": run.get("status") if run.get("status") != "active" else ""})
+    # the fix rounds: fix, then the build and its gate, boxed with their number
+    loops, kind, n, prev = {"fix": 0, "ci": 0}, "", 0, ""
+    for r in out:
+        if r["node"] == "fix":
+            kind = "ci" if prev == "G6" else "fix"
+            loops[kind] += 1
+            n = loops[kind]
+        elif r["node"] not in ("verify", "G3"):
+            kind = ""
+        if kind:
+            r["loop"], r["round"] = kind, n
+        if r["kind"] == "gate" or r["node"] == "fix":
+            prev = r["node"]
+    todo = lambda nodes: [{"node": x, "kind": NODES[x][0], "label": NODES[x][1], "state": "todo"} for x in nodes]   # noqa: E731
+    if run.get("status") == "shadow":
+        return todo(PATH)
+    if run.get("status") in ("done", "stopped"):
+        return out
+    after = lambda x: list(PATH[PATH.index(x):])   # noqa: E731
+    if at == "fix":
+        out += todo(["verify", "G3"] + after("G5" if run.get("loop") == "ci" else "review"))
+    elif at == "G6":
+        out += todo(after("mr_draft"))
+    elif run.get("loop") == "ci" and at in ("verify", "G3"):
+        out += todo((["G3"] if at == "verify" else []) + after("G5"))
+    elif at in PATH:
+        out += todo(after(at)[1:])
+    return out
+
+
 def plan(settings: dict) -> list[dict]:
     """The straight path as the project's settings would run it: [{node, kind, label, gate: shown|skipped|mandatory}]."""
     out = []
@@ -438,6 +507,7 @@ def public(run: dict) -> dict:
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
                                    "wait", "stalled", "mr", "mr_draft", "paused_from")}
     out["strip"] = strip(run)
+    out["rail"] = rail(run)
     out["current"] = run.get("step")
     src = run.get("source") or {}
     out["source"] = {k: src.get(k) for k in ("kind", "issue") if src.get(k) is not None}

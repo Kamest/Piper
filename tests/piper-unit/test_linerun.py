@@ -457,6 +457,149 @@ class LineRunTest(RunBase):
         self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "GM"))
 
 
+class LineViewTest(RunBase):
+    """What the GUI reads: the rail of a line with a fix round, the gate's evidence, the line on its session's card."""
+
+    def play(self, rid, until):
+        """The straight path with one finding at the first review and a failing build after the fix."""
+        reviewed = False
+        for _ in range(40):
+            r = self.settle(rid)
+            if r["status"] == "gate":
+                if r["gate"]["gate"] == until[0] and len(r["gates"]) >= until[1]:
+                    return r
+                self.decide(rid)
+                continue
+            node = r["at"]
+            if node == "intake":
+                self.agent(rid, handoff={"brief.md": "# Summary\nAdds the export.\n"})
+            elif node in ("implement", "fix"):
+                self.agent(rid, files={"export-%d.txt" % len(r["steps"]): "x\n"}, commit="Add the export (%s)" % node)
+            elif node == "verify":
+                bad = any(x["node"] == "fix" for x in r["steps"])
+                self.agent(rid, handoff={"verify.txt": "exit: 1\n+ 212 passed\n- 1 failed\n" if bad else "exit: 0\n212 passed\n"})
+            elif node == "review":
+                self.agent(rid, handoff={"findings.md": "No findings.\n" if reviewed else "- [high] The quote is not doubled\n"})
+                reviewed = True
+        self.fail("%s never opened: %s at %s" % (until, r["status"], r["at"]))
+
+    def test_the_rail_tells_the_line_as_it_went_with_the_fix_round_boxed(self):
+        self.enroll(project={"level": "L2", "disabled_gates": ["G2"]})
+        rid = self.start()
+        r = self.play(rid, ("G3", 5))                              # the second G3: after the fix, the build failed
+        rail = [(x["node"], x["state"], x.get("loop", ""), x.get("round", 0)) for x in r["rail"]]
+        self.assertEqual(rail[:11], [
+            ("intake", "done", "", 0), ("G1", "done", "", 0), ("implement", "done", "", 0), ("G2", "skipped", "", 0),
+            ("verify", "done", "", 0), ("G3", "done", "", 0), ("review", "done", "", 0), ("G4", "done", "", 0),
+            ("fix", "done", "fix", 1), ("verify", "bad", "fix", 1), ("G3", "now", "fix", 1)])
+        self.assertEqual([x[:2] for x in rail[11:]], [(n, "todo") for n in ("review", "G4", "G5", "push", "ci", "mr_draft", "G7", "mr")])
+        row = {x["node"]: x for x in r["rail"][:9]}
+        self.assertEqual((row["intake"]["agent"], row["intake"]["kind"], row["G2"]["why"] != "", row["G1"]["decision"]),
+                         ("claude", "agent", True, "continue"))
+        self.assertEqual((row["review"]["findings"], r["rail"][9]["exit"], r["rail"][9]["host_verified"]), (1, 1, False))
+        self.assertEqual(r["rail"][10]["id"], r["gate"]["id"])     # the open gate's card hangs on this row
+
+        box = next(b for b in r["gate"]["evidence"]["boxes"] if b["title"] == "Build and tests")
+        self.assertEqual(box["state"], "ready")                    # a state the shared evidence box knows
+        self.assertEqual([(x["chips"], x["chip_tone"]) for x in box["rows"]], [(["FAILED"], "bad"), (["UNVERIFIED"], "warn")])
+        self.assertEqual((box["log_title"], box["log"]), ("Log tail", "+ 212 passed\n- 1 failed"))
+        self.assertNotIn("diffstat", box)
+
+        writer = lines.load_run(rid)["sessions"]["writer"]
+        card = next(c for c in self.m.board() if c["id"] == writer)
+        self.assertEqual({k: card["line"][k] for k in ("id", "status", "at", "label", "title")},
+                         {"id": rid, "status": "gate", "at": "G3", "label": lines.GATES["G3"], "title": "Add an export"})
+        other = sessions.Session(project=KEY, path=self.root, state="waiting", title="by hand")
+        self.m.sessions[other.id] = other
+        self.assertNotIn("line", next(c for c in self.m.board() if c["id"] == other.id))
+
+        _env.set_modules(self, lines=False)                        # off: no card names a line, no queue row
+        self.assertTrue(all("line" not in c for c in self.m.board()))
+        self.assertEqual([a for a in self.m.queue_summary()["actions"] if a["source"] == "line"], [])
+
+    def test_a_shadow_line_and_a_finished_one_have_a_whole_rail(self):
+        self.enroll(shadow=True)
+        rid = self.start()
+        r = self.line(rid)
+        self.assertEqual([(x["node"], x["state"]) for x in r["rail"]], [(n, "todo") for n in lines.PATH])
+        self.assertEqual(self.started, [])
+        self.enroll()
+        rid = self.start()
+        r = self.to_gate(rid, "G7")
+        self.decide(rid, values={"title": "Add an export", "target": "main", "description": "x"})
+        r = self.settle(rid)
+        self.assertEqual(r["status"], "done")
+        self.assertTrue(all(x["state"] in ("done", "skipped") for x in r["rail"]), r["rail"])
+        self.assertEqual([x["node"] for x in r["rail"]][-3:], ["mr_draft", "G7", "mr"])
+
+    def test_the_worker_thread_starts_only_for_a_manager_with_services_and_an_open_line(self):
+        self.enroll()
+        started = []
+        with mock.patch.object(self.m, "_start_service", side_effect=lambda target, name, args=(): started.append(name) or None):
+            self.m._lines_wake()
+            self.assertEqual(started, [])                          # no line yet: nothing to watch
+            self.start()
+            self.assertEqual(started, ["piper-lines"])
+            _env.set_modules(self, lines=False)
+            self.m._lines_wake()
+            self.m.lines_summary()
+            self.assertEqual(started, ["piper-lines"])             # off: no second start
+        self.assertNotIn("piper-lines", thread_names())            # this Manager runs no services
+
+
+class LineExtensionTest(RunBase):
+    """The four hooks an extension has: a step's text, the build, the merge request's target, more evidence."""
+
+    def hooks(self, **given):
+        import extensions
+        real = extensions.items
+        p = mock.patch.object(extensions, "items", side_effect=lambda attr: given[attr] if attr in given else real(attr))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_an_extension_gives_a_steps_text_runs_the_build_names_the_target_and_adds_evidence(self):
+        seen = []
+
+        def verify(manager, run):
+            seen.append(("verify", run["id"], os.path.isdir(run["top"])))
+            return {"ok": True, "exit": 0, "tail": "built", "what": "the team build"}
+
+        def evidence_of(manager, run, gate):
+            seen.append(("evidence", gate))
+            return [{"title": "Team check", "rows": [{"text": "ticket linked", "chips": ["OK"]}], "state": "ready"}]
+
+        self.hooks(LINE_TEMPLATES=[{"intake": "TEAM INTAKE: write the brief the team way."}], LINE_VERIFY=[verify],
+                   LINE_MR_TARGET=[lambda manager, run: "release"], LINE_EVIDENCE=[evidence_of])
+        self.enroll()
+        rid = self.start()
+        r = self.settle(rid)
+        self.assertIn("TEAM INTAKE", self.started[0].task)
+        self.assertIn("Do not push", self.started[0].task)         # the scope is the core's, whatever the text
+        r = self.to_gate(rid, "G3")
+        self.assertIn(("verify", rid, True), seen)
+        box = next(b for b in r["gate"]["evidence"]["boxes"] if b["title"] == "Build and tests")
+        self.assertEqual((r["gate"]["ctx"]["host_verified"], box["rows"][0]["chips"]), (True, ["OK"]))
+        self.assertIn("the team build", box["rows"][0]["text"])
+        self.assertEqual([b["title"] for b in r["gate"]["evidence"]["boxes"]][-1], "Team check")
+        self.assertFalse(any("make test" in t[1] for t in self.typed))   # the agent was not asked to build
+        r = self.to_gate(rid, "G7")
+        self.assertEqual(r["mr_draft"]["target"], "release")
+        self.assertIn(("evidence", "G7"), seen)
+
+    def test_a_broken_evidence_hook_is_said_on_the_card_and_hides_nothing(self):
+        def boom(manager, run, gate):
+            raise RuntimeError("secret-looking detail")
+
+        self.hooks(LINE_EVIDENCE=[boom])
+        self.enroll()
+        rid = self.start()
+        r = self.to_gate(rid, "G1")
+        ev = r["gate"]["evidence"]
+        self.assertIn("Adds the export.", ev["text"])
+        self.assertEqual([(b["title"], b["rows"][0]["text"]) for b in ev["boxes"]], [("Extension", "Could not check: extension evidence: RuntimeError")])
+        self.assertNotIn("secret-looking", json.dumps(ev))
+
+
 class LineLimitTest(RunBase):
     def at_gate_with_full_slots(self):
         self.enroll()

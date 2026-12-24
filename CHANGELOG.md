@@ -17,6 +17,18 @@ running sessions survive it.
   see or propose any Lines setting (`settings.AGENT_DENY`). Verified by `test_lines.py` (state, board, feed, queue,
   threads and files compared with the module off and with it on without a project; mandatory gates; round limits of
   the automaton; untrusted issue text) and `test_features.py` (off for a new home, an existing one and every preset).
+- Lines: the engine and the view (still off by default). A line of an enrolled project now runs: each agent step is
+  an ordinary session in the line's own worktree, its result is read from handoff files and the repository, and
+  every gate shows what the host found (commits, changed files, the build's log, review findings). The push and
+  the merge request happen only behind G5 and G7; a build the agent ran is marked as reported by the agent, not
+  verified by the host. A line waiting at a gate for 10 minutes stops its writer session and resumes it on the
+  decision; a session a line holds at a gate does not count against a manual start. Extensions can give a step's
+  text, run the build, name the merge request's target and add evidence (`LINE_TEMPLATES`, `LINE_VERIFY`,
+  `LINE_MR_TARGET`, `LINE_EVIDENCE`). The Lines view lists the lines by what they wait for and shows one line as a
+  rail of steps with the open gate's card and the timeline; a gate is a row in Needs you that opens the line, and a
+  line's session carries a "Line" chip and the line's steps in its header. Verified by `test_linerun.py` (the whole
+  path with a fake agent over a real repository, fix rounds, restarts, limits, the hooks, the module switched off
+  mid-run) and `lines.test.mjs`; not yet exercised in a browser or with a real agent.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

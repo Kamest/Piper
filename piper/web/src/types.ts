@@ -404,6 +404,8 @@ export interface State {
   inbox?: InboxSummary;
   /** morning production check summary; absent on an older piperd */
   prod?: ProdSummary;
+  /** Lines (module `lines`): null / absent while the module is off or no project is enrolled */
+  lines?: LinesSummary | null;
   /** Feed; `{on: false}` while the feature is off, absent on an older piperd */
   feed?: FeedSummary;
   /** the Overview queue's open actions (feed.derive_actions), also with the Feed off; absent on an older piperd */
@@ -901,6 +903,8 @@ export interface ConvHit {
 
 export interface BoardCard {
   id: string;
+  /** the line this session works for (module `lines`); absent for every other session */
+  line?: { id: string; status: string; at: string; label: string; title: string; strip?: LineStripStep[] } | null;
   /** Claude's last answer that is more than a tool call */
   last: string;
   /** the last prompt the human typed */
@@ -1455,3 +1459,94 @@ export interface GrepHit { path: string; line: number; text: string; hidden?: bo
 /** GET /api/git/status?project= (K2): a project's git state without a session; `root` = the repository
  *  root when the project is a subdirectory (paths are repository-relative then) */
 export interface ProjectGitStatus { root?: string; branch: string; files: GitFile[] }
+
+// ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
+export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean }
+
+/** a node of the line's straight path, for the strip in its session's header */
+export interface LineStripStep { node: string; kind: string; label: string; state: 'done' | 'skipped' | 'failed' | 'now' | 'todo'; extra?: boolean }
+
+export type LineStatus = 'shadow' | 'active' | 'gate' | 'queued' | 'stalled' | 'paused' | 'stopped' | 'done';
+
+/** one row of a line's rail: what happened, top to bottom, then what is left of the path */
+export interface LineRailRow {
+  node: string;
+  kind: 'agent' | 'fixed' | 'gate' | 'end';
+  label: string;
+  state: 'done' | 'bad' | 'skipped' | 'now' | 'todo';
+  secs?: number;
+  agent?: string;
+  how?: string;
+  session?: string | null;
+  exit?: number;
+  status?: string;
+  findings?: number;
+  skipped?: string;
+  host_verified?: boolean;
+  /** a gate: its id, why it was passed without asking, what you decided */
+  id?: string;
+  why?: string;
+  decision?: string;
+  since?: number | null;
+  /** the running row of a line that does not run: queued | stalled | paused */
+  waits?: string;
+  loop?: 'fix' | 'ci';
+  round?: number;
+}
+
+export interface LineGate {
+  id: string;
+  gate: string;
+  ctx: Record<string, unknown>;
+  opened: number;
+  /** null: the host is still reading the facts - Continue waits for them */
+  evidence?: { boxes: import('./evidence.js').Evidence[]; text: string; summary: string; collected: number } | null;
+}
+
+export interface LineRun {
+  id: string;
+  project: string;
+  title: string;
+  status: LineStatus;
+  at: string;
+  created: number;
+  updated: number;
+  rounds: { fix: number; ci: number };
+  loop: string;
+  timeline: { ts: number; kind: string; text: string; gate?: string }[];
+  sessions: { writer?: string; all?: string[] };
+  branch: string;
+  worktree: string;
+  wait?: string;
+  stalled?: string;
+  mr?: { iid?: number; web_url?: string; title?: string } | null;
+  mr_draft?: { title?: string; target?: string; source?: string; description?: string } | null;
+  source: { kind?: string; issue?: { gl: string; iid: number; type: string; web_url: string } };
+  step: { node: string; kind: string; label: string };
+  gate: LineGate | null;
+  waiting: string;
+  rail: LineRailRow[];
+}
+
+export interface LineProject {
+  key: string;
+  level: string;
+  shadow: boolean;
+  disabled_gates: string[];
+  hold: boolean;
+  agent: string;
+  review_agent: string;
+  runtime: string;
+  verify: string;
+  shadow_effective: boolean;
+}
+
+export interface LinesList {
+  lines: LineRun[];
+  projects: LineProject[];
+  shadow: boolean;
+  gates: Record<string, string>;
+  mandatory: string[];
+  skippable: string[];
+  levels: string[];
+}

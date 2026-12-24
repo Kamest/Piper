@@ -2,7 +2,7 @@
 import { h } from './dom.js';
 const value = (v) => v === null ? 'NULL' : String(v ?? '');
 const chips = (row) => (row.chips ?? []).map(c => h('span', {
-    class: 'pe-chip ' + (['PRODUCTION', 'PROD', 'PROTECTED'].includes(c) ? 'bad' : c === 'NOT PROTECTED' ? 'ok' : 'warn'),
+    class: 'pe-chip ' + (row.chip_tone ? row.chip_tone : ['PRODUCTION', 'PROD', 'PROTECTED'].includes(c) ? 'bad' : c === 'NOT PROTECTED' ? 'ok' : 'warn'),
 }, c));
 const chipFirst = (row) => (row.chips ?? []).some(c => ['TEST', 'DEV', 'PROD', 'PRODUCTION', 'UNKNOWN HOST'].includes(c));
 /** Missing facts still occupy the box, including cards from an older daemon. */
@@ -29,6 +29,10 @@ export function evidenceBox(input) {
         const block = e.inline_diff ? diff : h('details', { class: 'pe-diffstat' }, h('summary', {}, stat ? h('span', { class: 'mut' }, `${stat.files} files `) : null, stat ? h('span', { class: 'ok mono' }, `+${stat.added} `) : null, stat ? h('span', { class: 'bad mono' }, `−${stat.removed} · `) : null, h('span', { class: 'pe-link' }, 'View diff')), diff);
         // Push: commits, diffstat, then checks. Other diffs stay below the facts.
         box.insertBefore(block, e.diffstat && !e.inline_diff ? firstCheck : null);
+    }
+    if (e.log) {
+        const n = e.log.split('\n').filter(Boolean).length;
+        box.append(h('details', { class: 'pe-diffstat pe-log' }, h('summary', {}, h('span', { class: 'mut' }, `${e.log_title || 'Output'} · ${n} ${n === 1 ? 'line' : 'lines'} · `), h('span', { class: 'pe-link' }, 'View')), h('pre', { class: 'pe-diff' }, e.log)));
     }
     box.append(...(e.notes ?? []).map(n => h('div', { class: 'pe-note' }, n)));
     return box;
