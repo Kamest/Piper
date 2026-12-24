@@ -81,6 +81,14 @@ file readers) is refused until the session called that tool. The shell sees only
 sourced once from piperd's home prints the per-run OSC 133 markers that give the output's start and the exit code;
 the output is read from ptyhost's memory, returned as a scrubbed tail unless the human keeps it, and never stored.
 
+Lines (module `lines`, `lines.py`, off by default and in no preset) take one task from an issue to a merge request
+as a state machine of `agent`, `fixed` and gate steps. The automaton is pure; the Manager mixin persists one file per
+line under `$PIPER_HOME/lines/runs/`, audits what happens to it and copies its timeline into the Feed while that runs.
+Configuration lives in `$PIPER_HOME/lines/config.json`, outside every project and sandbox, written only through the
+full GUI token: the module switch and every Lines setting are in `settings.AGENT_DENY`, and per-project levels and
+gates have their own route rather than a settings field. Gates G1, G5 and G7 are not configurable. With the module
+off, or on without an enrolled project, no thread, file or `/api/state` field of Lines exists; off, its routes are 404.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the

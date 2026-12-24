@@ -1,0 +1,528 @@
+"""Lines: one task from an issue to a merge request as fixed steps with human gates.
+
+Module `lines` (features.py): off by default and in no preset. Off = nothing: no thread, no file,
+no field of /api/state, no route. On with no enrolled project = still nothing; a project joins by
+being listed in Settings > Lines.
+
+A line (run) is a state machine over one task - an issue or a free text. Its steps are `agent`
+(a session), `fixed` (piperd does it, no agent) and gates (a human decides). The graph of the
+default line:
+
+  intake > G1 > implement > G2 > verify > G3 > review > G4 > [fix > verify > G3 > review ...]
+         > G5 > push > ci > G6 (red: fix > verify > G3 > G5 > push > ci, at most CI_ROUNDS)
+         > mr_draft > G7 > mr > done
+
+Gates G1 (the brief), G5 (push) and G7 (the merge request) are mandatory: no level, no project
+setting and no agent can switch them off. A gate that reports trouble (a failed or unverified
+build, exhausted rounds, a step that exceeded its scope, a manual change) is never skipped either.
+Levels per project: L0 shadow (only says what it would do), L1 every gate (the default after
+enrolling), L2 without G2, a green host-verified G3 and a G4 with no findings, L3 also without G6
+in the first CI round.
+
+State: $PIPER_HOME/lines/config.json (Settings > Lines and the per-project table, written only by
+the human through the GUI token; every field is in settings.AGENT_DENY) and one file per line in
+$PIPER_HOME/lines/runs/ (atomic writes): steps, times, results, session ids, round counters, who
+decided what. Never conversation text or secrets. The automaton below is pure (dict in, dict out):
+the Manager mixin `Lines` persists it, audits every transition and - from F1 - runs the steps.
+"""
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import threading
+import time
+
+import common
+import features
+from common import audit, scrub
+
+MODULE = "lines"
+DIR = os.path.join(common.PIPER_HOME, "lines")
+CONFIG_FILE = os.path.join(DIR, "config.json")
+RUNS_DIR = os.path.join(DIR, "runs")
+STORE = "json:lines/config"   # settings.py: $PIPER_HOME/lines/config.json, created by the first save
+
+LEVELS = ("L0", "L1", "L2", "L3")
+DEFAULT_LEVEL = "L1"
+MANDATORY_GATES = ("G1", "G5", "G7")       # never switched off, by anything
+SKIPPABLE_GATES = ("G2", "G3", "G4", "G6")
+GATES = {
+    "G1": "Approve the brief",
+    "G2": "Implementation done",
+    "G3": "Build and tests",
+    "G4": "Review findings",
+    "G5": "Push the branch",
+    "G6": "Pipeline failed",
+    "G7": "Create the merge request",
+}
+# gates the automaton raises by itself; never skippable
+GATE_SCOPE = "GX"    # a step did more than its scope
+GATE_MANUAL = "GM"   # the human typed into the line's session
+EXTRA_GATES = {GATE_SCOPE: "A step exceeded its scope", GATE_MANUAL: "The state changed by hand"}
+FIX_ROUNDS = 2
+CI_ROUNDS = 2
+DECISIONS = ("continue", "return", "takeover", "stop")
+
+# node id -> (kind, label). kind: agent | fixed | gate | end
+NODES: dict[str, tuple[str, str]] = {
+    "intake": ("agent", "Intake and analysis"),
+    "G1": ("gate", GATES["G1"]),
+    "implement": ("agent", "Implementation"),
+    "G2": ("gate", GATES["G2"]),
+    "verify": ("fixed", "Build and tests"),
+    "G3": ("gate", GATES["G3"]),
+    "review": ("agent", "Review by another agent"),
+    "G4": ("gate", GATES["G4"]),
+    "fix": ("agent", "Fix the findings"),
+    "G5": ("gate", GATES["G5"]),
+    "push": ("fixed", "Push"),
+    "ci": ("fixed", "Watch the pipeline"),
+    "G6": ("gate", GATES["G6"]),
+    "mr_draft": ("fixed", "Draft the merge request"),
+    "G7": ("gate", GATES["G7"]),
+    "mr": ("fixed", "Create the merge request"),
+    "done": ("end", "Done"),
+}
+# the straight path, for the plan and the progress strip
+PATH = ("intake", "G1", "implement", "G2", "verify", "G3", "review", "G4", "G5", "push", "ci", "mr_draft", "G7", "mr")
+# line statuses. active: a step runs; gate: waits for the human; queued: waits for a slot / budget;
+# stalled: a step ended without a result (crash, limit, closed) - continue is offered, nothing restarts by itself;
+# paused: taken over by hand or the module went off; shadow: a plan only
+STATUSES = ("shadow", "active", "gate", "queued", "stalled", "paused", "stopped", "done")
+OPEN = ("active", "gate", "queued", "stalled", "paused")
+MAX_TEXT = 20000
+MAX_TIMELINE = 400
+ID_RX = re.compile(r"^l[0-9a-f]{10}$")
+PROJECT_RX = re.compile(r"^[^\x00-\x1f/\\][^\x00-\x1f]{0,200}$")
+
+DEFAULTS = {"projects": [], "project": {}, "shadow": False, "events": False, "conductor": False,
+            "scheduler": False, "gate_stop_min": 10}
+PROJECT_DEFAULTS = {"level": DEFAULT_LEVEL, "shadow": False, "disabled_gates": [], "hold": False,
+                    "agent": "", "review_agent": "", "runtime": "", "verify": ""}
+
+
+class LineError(ValueError):
+    pass
+
+
+# ------------------------------------------------------------------ configuration (read-only here)
+def config() -> dict:
+    """Settings > Lines with defaults. Reading never creates the file; a broken one reads as defaults (off)."""
+    try:
+        raw = common.read_json(CONFIG_FILE, {})
+    except (OSError, ValueError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(DEFAULTS)
+    for k in ("shadow", "events", "conductor", "scheduler"):
+        if isinstance(raw.get(k), bool):
+            out[k] = raw[k]
+    n = raw.get("gate_stop_min")
+    if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 1440:
+        out["gate_stop_min"] = n
+    keys = raw.get("projects")
+    out["projects"] = [k for k in keys if isinstance(k, str) and PROJECT_RX.match(k)] if isinstance(keys, list) else []
+    per = raw.get("project")
+    out["project"] = {k: normalise_project(v) for k, v in per.items() if k in out["projects"]} if isinstance(per, dict) else {}
+    return out
+
+
+def normalise_project(raw) -> dict:
+    """One project's line settings; anything invalid falls back to the stricter default."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(PROJECT_DEFAULTS)
+    if raw.get("level") in LEVELS:
+        out["level"] = raw["level"]
+    for k in ("shadow", "hold"):
+        if isinstance(raw.get(k), bool):
+            out[k] = raw[k]
+    gates = raw.get("disabled_gates")
+    if isinstance(gates, list):   # a mandatory gate in the file is ignored, never honoured
+        out["disabled_gates"] = sorted({g for g in gates if g in SKIPPABLE_GATES})
+    for k in ("agent", "review_agent"):
+        if raw.get(k) in ("claude", "codex"):
+            out[k] = raw[k]
+    if raw.get("runtime") in ("hole", "direct"):
+        out["runtime"] = raw["runtime"]
+    v = raw.get("verify")
+    if isinstance(v, str) and len(v) <= 500 and v.isprintable():
+        out["verify"] = v.strip()
+    return out
+
+
+def check_project(raw: dict) -> dict:
+    """The GUI's change of one project's settings, validated: unlike normalise_project it refuses."""
+    if not isinstance(raw, dict) or set(raw) - set(PROJECT_DEFAULTS):
+        raise LineError("unknown line setting")
+    gates = raw.get("disabled_gates", [])
+    if not isinstance(gates, list) or any(not isinstance(g, str) for g in gates):
+        raise LineError("disabled_gates must be a list of gate ids")
+    locked = [g for g in gates if g not in SKIPPABLE_GATES]
+    if locked:
+        raise LineError("gate %s cannot be switched off (only %s can)" % (", ".join(sorted(set(locked))), ", ".join(SKIPPABLE_GATES)))
+    if "level" in raw and raw["level"] not in LEVELS:
+        raise LineError("level must be one of %s" % ", ".join(LEVELS))
+    for k in ("shadow", "hold"):
+        if k in raw and not isinstance(raw[k], bool):
+            raise LineError("%s must be true or false" % k)
+    for k in ("agent", "review_agent"):
+        if raw.get(k, "") not in ("", "claude", "codex"):
+            raise LineError("%s must be claude or codex" % k)
+    if raw.get("runtime", "") not in ("", "hole", "direct"):
+        raise LineError("runtime must be hole or direct")
+    v = raw.get("verify", "")
+    if not isinstance(v, str) or len(v) > 500 or not v.isprintable():
+        raise LineError("the verify command must be one printable line of at most 500 characters")
+    return normalise_project(dict(PROJECT_DEFAULTS, **raw))
+
+
+def check_setting_projects(keys) -> str | None:
+    """Settings > Lines > Projects: every entry names a known project (settings.Field.check)."""
+    import projects   # noqa: PLC0415 - projects is not needed by the pure part
+    known = projects.load(os.environ.get("PROJECT_PATH", ""))
+    bad = [k for k in keys or [] if k not in known]
+    return "unknown project: %s" % ", ".join(bad[:5]) if bad else None
+
+
+def enrolled() -> list[str]:
+    return config()["projects"] if features.on(MODULE) else []
+
+
+def active() -> bool:
+    """The module is on AND a project is enrolled: only then anything of Lines exists."""
+    return bool(enrolled())
+
+
+def project_settings(cfg: dict, project: str) -> dict:
+    return dict(PROJECT_DEFAULTS, **cfg["project"].get(project, {}))
+
+
+def is_shadow(cfg: dict, project: str) -> bool:
+    p = project_settings(cfg, project)
+    return bool(cfg["shadow"] or p["shadow"] or p["level"] == "L0")
+
+
+# ------------------------------------------------------------------ the automaton (pure)
+def new_run(project: str, title: str, source: dict, *, shadow: bool, now: float) -> dict:
+    return {"v": 1, "id": "l" + secrets.token_hex(5), "project": project, "title": title, "source": source,
+            "status": "shadow" if shadow else "queued", "at": "intake", "created": now, "updated": now,
+            "rounds": {"fix": 0, "ci": 0}, "loop": "", "steps": [], "gates": [], "timeline": [],
+            "sessions": {}, "branch": "", "worktree": "", "returns": 0}
+
+
+def note(run: dict, kind: str, text: str, now: float, **extra) -> None:
+    """One timeline entry (the line's own record; the Feed gets a copy when it is on)."""
+    run["timeline"].append(dict({"ts": now, "kind": kind, "text": scrub(text)[:2000]}, **extra))
+    del run["timeline"][:-MAX_TIMELINE]
+    run["updated"] = now
+
+
+def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
+    """Why this gate is passed without the human ("" = it is shown). ctx: the facts of the step before it -
+    {ok, host_verified, findings, round, trouble}. Mandatory and extra gates and any trouble are never skipped."""
+    if gate not in SKIPPABLE_GATES or ctx.get("trouble"):
+        return ""
+    level = settings.get("level", DEFAULT_LEVEL)
+    disabled = gate in (settings.get("disabled_gates") or [])
+    if gate == "G2":
+        return "level %s" % level if level in ("L2", "L3") else "switched off for the project" if disabled else ""
+    if gate == "G3":   # only a green build the host saw itself
+        if not (ctx.get("ok") and ctx.get("host_verified")):
+            return ""
+        return "level %s, the build passed" % level if level in ("L2", "L3") else "switched off for the project" if disabled else ""
+    if gate == "G4":
+        if ctx.get("findings"):
+            return ""
+        return "level %s, no findings" % level if level in ("L2", "L3") else "switched off for the project" if disabled else ""
+    if gate == "G6":   # the first red pipeline only
+        if ctx.get("round", 0) > 0:
+            return ""
+        return "level %s, first pipeline failure" % level if level == "L3" else "switched off for the project" if disabled else ""
+    return ""
+
+
+def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
+    """The node after a finished step and the context of the gate it may open.
+    result: {ok, host_verified?, findings?, status?, scope?: [what the step did beyond its scope], manual?}"""
+    if result.get("scope"):
+        return GATE_SCOPE, {"trouble": True, "from": node, "scope": list(result["scope"])[:20]}
+    if result.get("manual"):
+        return GATE_MANUAL, {"trouble": True, "from": node}
+    ok = bool(result.get("ok"))
+    if node == "intake":
+        return "G1", {"ok": ok, "trouble": not ok}
+    if node == "implement":
+        return "G2", {"ok": ok, "trouble": not ok}
+    if node == "verify":
+        hv = bool(result.get("host_verified"))
+        return "G3", {"ok": ok, "host_verified": hv, "trouble": not ok or not hv}
+    if node == "review":
+        n = int(result.get("findings") or 0)
+        exhausted = n > 0 and run["rounds"]["fix"] >= FIX_ROUNDS
+        return "G4", {"ok": ok, "findings": n, "exhausted": exhausted, "trouble": not ok or exhausted}
+    if node == "fix":
+        return "verify", {}
+    if node == "push":
+        return ("ci", {}) if ok else ("G5", {"ok": False, "trouble": True, "failed": True})
+    if node == "ci":
+        status = result.get("status") or ""
+        if status == "success":
+            return "mr_draft", {}
+        if status in ("failed", "canceled"):
+            exhausted = run["rounds"]["ci"] >= CI_ROUNDS
+            return "G6", {"ok": False, "round": run["rounds"]["ci"], "exhausted": exhausted, "trouble": exhausted}
+        return "mr_draft", {"unverified": "pipeline"}   # no pipeline for the branch: said on G7, not hidden
+    if node == "mr_draft":
+        return "G7", {"ok": ok, "trouble": not ok}
+    if node == "mr":
+        return ("done", {}) if ok else ("G7", {"ok": False, "trouble": True, "failed": True})
+    raise LineError("no step %r" % node)
+
+
+def after_gate(run: dict, gate: str, decision: str, ctx: dict) -> str:
+    """The node a decision at a gate leads to. `continue` only; return / takeover / stop are the caller's."""
+    if decision != "continue":
+        raise LineError("only continue moves the line on")
+    if gate == "G1":
+        return "implement"
+    if gate == "G2":
+        return "verify"
+    if gate == "G3":
+        return "G5" if run.get("loop") == "ci" else "review"
+    if gate == "G4":
+        if ctx.get("findings") and not ctx.get("exhausted"):
+            return "fix"
+        return "G5"
+    if gate == "G5":
+        return "push"
+    if gate == "G6":
+        return "mr_draft" if ctx.get("exhausted") else "fix"
+    if gate == "G7":
+        return "mr"
+    if gate in EXTRA_GATES:   # the human saw what happened: on from where the step would have gone
+        nxt, _ = after_step(run, ctx.get("from") or "implement", {"ok": True, "host_verified": False,
+                                                                  "findings": ctx.get("findings", 0)})
+        return nxt
+    raise LineError("no gate %r" % gate)
+
+
+def return_target(gate: str, ctx: dict) -> str:
+    """Where "Return with a note" sends the work: the agent step that produced what the gate shows."""
+    if gate == "G1":
+        return "intake"
+    if gate in EXTRA_GATES:
+        return ctx.get("from") if NODES.get(ctx.get("from") or "", ("",))[0] == "agent" else "implement"
+    return "implement" if gate == "G2" else "fix"
+
+
+def plan(settings: dict) -> list[dict]:
+    """The straight path as the project's settings would run it: [{node, kind, label, gate: shown|skipped|mandatory}]."""
+    out = []
+    for node in PATH:
+        kind, label = NODES[node]
+        row = {"node": node, "kind": kind, "label": label}
+        if kind == "gate":
+            best = {"ok": True, "host_verified": True, "findings": 0, "round": 0}   # the case where nothing goes wrong
+            row["gate"] = "mandatory" if node in MANDATORY_GATES else "skipped" if gate_skipped(node, settings, best) else "shown"
+        out.append(row)
+    return out
+
+
+def plan_text(settings: dict) -> str:
+    rows = []
+    for r in plan(settings):
+        if r["kind"] == "gate":
+            rows.append("  %s %s - %s" % (r["node"], r["label"], {"mandatory": "always asks", "shown": "asks",
+                                                                 "skipped": "passed at this level when nothing is wrong"}[r["gate"]]))
+        else:
+            rows.append("%s (%s)" % (r["label"], r["kind"]))
+    return "\n".join(rows)
+
+
+# ------------------------------------------------------------------ storage
+def run_file(rid: str) -> str:
+    if not ID_RX.match(rid or ""):
+        raise KeyError("no such line")
+    return os.path.join(RUNS_DIR, rid + ".json")
+
+
+def save_run(run: dict) -> None:
+    os.makedirs(RUNS_DIR, mode=0o700, exist_ok=True)
+    os.chmod(DIR, 0o700)
+    common.write_json(run_file(run["id"]), run)
+
+
+def load_run(rid: str) -> dict:
+    try:
+        run = common.read_json(run_file(rid), None)
+    except (OSError, ValueError):
+        run = None
+    if not isinstance(run, dict) or run.get("id") != rid:
+        raise KeyError("no such line")
+    return run
+
+
+def load_runs() -> list[dict]:
+    try:
+        names = sorted(os.listdir(RUNS_DIR))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if n.endswith(".json") and ID_RX.match(n[:-5]):
+            try:
+                out.append(load_run(n[:-5]))
+            except KeyError:
+                continue
+    return sorted(out, key=lambda r: r.get("created") or 0)
+
+
+def public(run: dict) -> dict:
+    """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
+    out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
+                                   "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns")}
+    src = run.get("source") or {}
+    out["source"] = {k: src.get(k) for k in ("kind", "issue") if src.get(k) is not None}
+    kind, label = NODES.get(run.get("at") or "", ("", ""))
+    out["step"] = {"node": run.get("at"), "kind": kind, "label": label}
+    gate = next((g for g in reversed(run.get("gates") or []) if not g.get("decided")), None)
+    out["waiting"] = "you" if run.get("status") in ("gate", "stalled", "paused") else \
+        "a free slot" if run.get("status") == "queued" else "the agent" if kind == "agent" and run.get("status") == "active" else ""
+    out["gate"] = gate
+    return out
+
+
+class Lines:
+    """Manager mixin (sessions.Manager)."""
+
+    _lines_lock = threading.RLock()
+
+    # ------------------------------------------------------------ reading
+    def lines_summary(self) -> dict | None:
+        """/api/state `lines`: None while nothing of Lines exists (module off, or no enrolled project)."""
+        if not active():
+            return None
+        with self._lines_lock:
+            runs = load_runs()
+        cfg = config()
+        return {"projects": cfg["projects"], "open": sum(1 for r in runs if r.get("status") in OPEN),
+                "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled")),
+                "shadow": cfg["shadow"]}
+
+    def lines_list(self, project: str = "") -> dict:
+        """GET /api/lines: every line (of one project), newest first, with the enrolled projects' settings."""
+        cfg = config()
+        with self._lines_lock:
+            runs = [public(r) for r in load_runs() if not project or r.get("project") == project]
+        return {"lines": runs[::-1],
+                "projects": [dict(project_settings(cfg, k), key=k, shadow_effective=is_shadow(cfg, k),
+                                  plan=plan(project_settings(cfg, k))) for k in cfg["projects"]],
+                "shadow": cfg["shadow"], "gates": dict(GATES, **EXTRA_GATES), "mandatory": list(MANDATORY_GATES),
+                "skippable": list(SKIPPABLE_GATES), "levels": list(LEVELS)}
+
+    def line_get(self, rid: str) -> dict:
+        with self._lines_lock:
+            return public(load_run(rid))
+
+    # ------------------------------------------------------------ per-project settings (the GUI token only)
+    def line_project_set(self, project: str, values: dict) -> dict:
+        """POST /api/lines/project: one enrolled project's level, gates and agents. The human's only - this is
+        never a settings field a session can propose, and the file is outside every project and sandbox."""
+        if project not in enrolled():
+            raise LineError("project %s is not enrolled in Lines (Settings > Lines)" % project)
+        new = check_project(values)
+        import quietwindow   # noqa: PLC0415 - the lock every config writer shares
+        with quietwindow.CONFIG_LOCK, self._lines_lock:
+            try:
+                raw = common.read_json(CONFIG_FILE, {})
+            except (OSError, ValueError):
+                raw = {}
+            raw = raw if isinstance(raw, dict) else {}
+            per = raw.get("project") if isinstance(raw.get("project"), dict) else {}
+            old = normalise_project(per.get(project))
+            per[project] = new
+            raw["project"] = per
+            os.makedirs(DIR, mode=0o700, exist_ok=True)
+            common.write_json(CONFIG_FILE, raw)
+        changed = sorted(k for k in new if new[k] != old[k])
+        audit({"event": "line-project-change", "project": project, "changed": changed,
+               "level": new["level"], "disabled_gates": new["disabled_gates"]})
+        self.bump()
+        return dict(new, key=project)
+
+    def lines_settings_changed(self) -> None:
+        """Settings > Lines was saved: a project taken off the list loses its level and gates, so enrolling it
+        again starts at the default (L1, every gate) and not at what it once had."""
+        import quietwindow   # noqa: PLC0415
+        with quietwindow.CONFIG_LOCK, self._lines_lock:
+            try:
+                raw = common.read_json(CONFIG_FILE, None)
+            except (OSError, ValueError):
+                return
+            if not isinstance(raw, dict) or not isinstance(raw.get("project"), dict):
+                return
+            keep = raw.get("projects") if isinstance(raw.get("projects"), list) else []
+            gone = sorted(k for k in raw["project"] if k not in keep)
+            if not gone:
+                return
+            for k in gone:
+                del raw["project"][k]
+            common.write_json(CONFIG_FILE, raw)
+        for k in gone:
+            audit({"event": "line-project-change", "project": k, "changed": ["removed"], "level": DEFAULT_LEVEL,
+                   "disabled_gates": []})
+        self.bump()
+        self._lines_wake()
+
+    # ------------------------------------------------------------ starting a line
+    def line_start(self, project: str, text: str = "", issue: dict | None = None, title: str = "") -> dict:
+        """POST /api/lines: a new line for a task of an enrolled project. In shadow it only records its plan."""
+        if not features.on(MODULE):
+            raise LineError("Lines are switched off (Settings > Features)")
+        cfg = config()
+        if project not in cfg["projects"]:
+            raise LineError("project %s is not enrolled in Lines (Settings > Lines)" % project)
+        text = text if isinstance(text, str) else ""
+        if len(text) > MAX_TEXT:
+            raise LineError("the task is longer than %d characters" % MAX_TEXT)
+        source: dict
+        if issue is not None:
+            if not isinstance(issue, dict) or not isinstance(issue.get("iid"), int) or isinstance(issue.get("iid"), bool):
+                raise LineError("issue must be {gl, type, iid}")
+            source = {"kind": "issue", "issue": {"gl": str(issue.get("gl") or "")[:300], "iid": issue["iid"],
+                                                 "type": "mr" if issue.get("type") == "mr" else "issue",
+                                                 "web_url": str(issue.get("web_url") or "")[:500]}}
+            title = title or str(issue.get("title") or "") or "#%d" % issue["iid"]
+        elif text.strip():
+            source = {"kind": "text", "text": text.strip()}
+            title = title or text.strip().splitlines()[0]
+        else:
+            raise LineError("give a task: a text or an issue")
+        title = " ".join(common.no_bidi(scrub(str(title))).split())[:200]
+        now = time.time()
+        shadow = is_shadow(cfg, project)
+        settings = project_settings(cfg, project)
+        run = new_run(project, title, source, shadow=shadow, now=now)
+        if shadow:
+            note(run, "shadow", "Shadow: this line would run these steps and start nothing now.\n" + plan_text(settings), now)
+        else:
+            note(run, "created", "Line created at level %s" % settings["level"], now)
+        with self._lines_lock:
+            save_run(run)
+        audit({"event": "line-create", "line": run["id"], "project": project, "source": source["kind"],
+               "shadow": shadow, "level": settings["level"]})
+        self._line_feed(run, "Line%s: %s" % (" (shadow)" if shadow else "", title), run["timeline"][-1]["text"])
+        self.bump()
+        self._lines_wake()
+        return public(run)
+
+    def _line_feed(self, run: dict, title: str, body: str) -> None:
+        """A copy into the Feed while the Feed is on (module `agent`); the line's own timeline is the record."""
+        feed_note = getattr(self, "feed_note", None)
+        if feed_note is not None:
+            feed_note("line:%s:%d" % (run["id"], len(run["timeline"])), title, body,
+                      {"type": "line", "key": run["id"], "label": run["project"], "project": run["project"]})
+
+    def _lines_wake(self) -> None:
+        """Start the line worker once something of Lines exists (never while the module is off). F1 fills it."""

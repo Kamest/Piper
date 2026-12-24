@@ -6,6 +6,17 @@ running sessions survive it.
 
 ## Unreleased
 
+- Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
+  takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
+  the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and
+  switched-off gates (`POST /api/lines/project`), the line's state machine and its record in
+  `$PIPER_HOME/lines/`, and the shadow mode: a line of a shadow project only records the steps and gates it would
+  run, in its own timeline and in the Feed while that is on, and starts nothing. Off, or on with no project listed,
+  nothing exists: no thread, no file, no `/api/state` field (off, the routes are 404). The gates for the brief, the push and
+  the merge request cannot be switched off by a level, a project setting or a hand-edited file, and no session can
+  see or propose any Lines setting (`settings.AGENT_DENY`). Verified by `test_lines.py` (state, board, feed, queue,
+  threads and files compared with the module off and with it on without a project; mandatory gates; round limits of
+  the automaton; untrusted issue text) and `test_features.py` (off for a new home, an existing one and every preset).
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

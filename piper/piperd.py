@@ -272,6 +272,7 @@ import gitops  # noqa: E402
 import hostenv  # noqa: E402
 import hostterm  # noqa: E402
 import limits  # noqa: E402
+import lines  # noqa: E402
 import notes  # noqa: E402
 import codexlimits  # noqa: E402
 import projectfs  # noqa: E402
@@ -334,6 +335,8 @@ def _settings_changed(stores: set) -> None:
         MANAGER.reload_policy()
     if "json:db/config" in stores and hasattr(MANAGER, "_db_invalidate_agent_results"):
         MANAGER._db_invalidate_agent_results()
+    if lines.STORE in stores and hasattr(MANAGER, "lines_settings_changed"):
+        MANAGER.lines_settings_changed()
 
 
 _DOCTOR: dict = {}
@@ -764,6 +767,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self._environment_proxy():
             return
+        if parts[:2] == ["api", "lines"]:
+            self._lines_api(parts, parse_qs(url.query))
+            return
         if parts == ["api", "projects", "directories"]:
             if not self._gui_scope():
                 return
@@ -959,6 +965,10 @@ class Handler(BaseHTTPRequestHandler):
                                 "repo": getattr(MANAGER, "recorded_repo", lambda path: None)(p["path"]),
                                 "issue_tracker": getattr(MANAGER, "issue_tracker", lambda p: None)(p)}
                                for p in available_projects.values()]}
+            # Lines: the field exists only with the module on and a project enrolled (off = nothing at all)
+            line_state = None if tty else getattr(MANAGER, "lines_summary", lambda: None)()
+            if line_state is not None:
+                st["lines"] = line_state
             raw = json.dumps(st, ensure_ascii=False, sort_keys=True).encode()
             etag = '"%s"' % hashlib.sha1(raw).hexdigest()[:16]
             if self.headers.get("If-None-Match") == etag:
@@ -1113,6 +1123,31 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError) as e:
             self._err(409, str(e))
         return True
+
+    def _lines_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
+        """/api/lines* (lines.py): the full GUI token, the module on (off: 404 like any unknown route)."""
+        if not self._gui_scope("lines need the GUI token"):
+            return
+        if not features.on(lines.MODULE):
+            self._err(404, "not found")
+            return
+        try:
+            if body is None and len(parts) == 2:
+                self._json(200, MANAGER.lines_list(((q or {}).get("project") or [""])[0]))
+            elif body is None and len(parts) == 3:
+                self._json(200, MANAGER.line_get(parts[2]))
+            elif body is not None and len(parts) == 2:
+                self._json(200, MANAGER.line_start(str(body.get("project") or ""), body.get("text") or "",
+                                                   body.get("issue"), str(body.get("title") or "")))
+            elif body is not None and parts[2:] == ["project"]:
+                values = body.get("values")
+                self._json(200, MANAGER.line_project_set(str(body.get("project") or ""), values if isinstance(values, dict) else {}))
+            else:
+                self._err(404, "not found")
+        except KeyError:
+            self._err(404, "no such line")
+        except ValueError as e:
+            self._err(409, str(e))
 
     def _notes_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
         """/api/notes* (notes.py): the full GUI token, the module on (off: 404 like any unknown route)."""
@@ -1434,6 +1469,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(502, 'The server answer was lost. Reconcile setup state before another write.')
             except remotes.Unavailable as e:
                 self._err(502, str(e))
+            return
+        if parts[:2] == ["api", "lines"]:
+            self._lines_api(parts, body=body)
             return
         if parts[:2] == ["api", "settings"]:
             self._settings_post(parts, body)
