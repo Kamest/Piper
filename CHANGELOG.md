@@ -71,6 +71,17 @@ running sessions survive it.
   `test_linesched.py` (each rule, the off state reading nothing, a manual start passing while a line waits) and the
   `LINES` section of `tests/piper-e2e/run.py` (the queue over real sessions); the plan-limit rule is exercised with
   the limit numbers faked in the unit tests only.
+- Lines: what an independent review of the branch found, each with a regression test (`test_linerun.py`
+  `LineReviewedTest`, `test_linesched.py`, `test_lineconductor.py`). A push the agent makes by itself after the
+  line's own push now opens the scope gate (the line remembers the commit it pushed). Continue at the scope or
+  manual gate, and a take-over, keep what the step found: the findings reach G4 and the fix round runs. A findings
+  file that is neither findings nor `No findings.` is trouble on G4 and is never skipped as "no findings";
+  `[critical]` is read. Shadow mode switched on, or a project taken off the list, holds a line that already runs.
+  Keys typed straight into the terminal of a step's session open the manual gate, not only text sent from the
+  Composer. A Quiet window makes a step typed into the live writer wait instead of stalling the line. Scheduler:
+  the two free slots count every live session (as the inbox automation does), and a step that became ready later
+  no longer passes a line that waits for a place. Conductor: events older than the moment it was switched on stay
+  with the inbox automation instead of being marked handled.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

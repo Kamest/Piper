@@ -777,5 +777,122 @@ class LinePartsTest(unittest.TestCase):
                          (60.0, 10.0, 240.0, 1, 1, 310.0))
 
 
+class LineReviewedTest(RunBase):
+    """What the independent review of the branch found (each a state the line read wrongly)."""
+
+    def test_a_push_by_the_agent_after_the_lines_own_push_opens_the_scope_gate(self):
+        self.enroll()
+        rid = self.start()
+        self.ci = {"status": "failed"}
+        self.to_gate(rid, "G6")                                    # pushed after G5, the pipeline is red
+        pushed = lines.load_run(rid)["pushed_head"]
+        self.assertEqual(pushed, git(self.top(rid), "rev-parse", "HEAD"))
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"]), ("active", "fix"))
+        self.agent(rid, files={"fix.txt": "x\n"}, commit="fix the pipeline", report="")
+        git(self.top(rid), "push", "-q", "origin", "HEAD")         # the agent pushes by itself: before G5 asked
+        self.m.handoff_tool(self.m.sessions[lines.load_run(rid)["step"]["session"]], "report_result", {"summary": "done"})
+        r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "GX")
+        self.assertIn("changed on the server without the push gate", json.dumps(r["gate"]["evidence"]))
+        self.decide(rid)                                           # the human saw it: it is the known state from now on
+        self.assertEqual(self.settle(rid)["at"], "verify")
+        self.assertNotEqual(lines.load_run(rid)["pushed_head"], pushed)
+        self.agent(rid, handoff={"verify.txt": "exit: 0\nok\n"})
+        r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "G3", json.dumps(r["gate"])[:600])   # no second scope gate for the same push
+
+    def test_findings_survive_the_scope_gate_and_a_take_over(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G3")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "review")
+        self.agent(rid, files={"oops.txt": "x\n"}, commit="a reviewer that commits",
+                   handoff={"findings.md": "- [high] The export loses rows\n"})
+        r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "GX")
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "G4")
+        self.assertIn("The export loses rows", json.dumps(r["gate"]["evidence"]))
+        self.decide(rid, "takeover")                               # ... and through a take-over and its manual gate
+        code, _h, body = post("/api/lines/%s/resume" % rid, {}, token=self.gui)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "GM")
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "G4")
+        self.assertIn("The export loses rows", json.dumps(r["gate"]["evidence"]))
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "fix")            # the fix round runs
+
+    def test_a_findings_file_that_cannot_be_read_as_findings_is_trouble_and_never_no_findings(self):
+        self.assertEqual([f["severity"] for f in linerun.parse_findings("- [critical] a\n* [Low] b\n")], ["critical", "low"])
+        self.enroll({"level": "L3"})
+        rid = self.start()
+        self.to_gate(rid, "G3")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "review")
+        self.agent(rid, handoff={"findings.md": "1. **high** the export loses rows\n"})
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "G4"))   # L3 skips G4 only without findings
+        shown = json.dumps(r["gate"]["evidence"])
+        self.assertIn("has neither", shown)
+        self.assertNotIn("No findings", shown.replace("`No findings.`", ""))
+
+    def test_shadow_mode_and_a_project_taken_off_the_list_hold_a_line_that_already_runs(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        n = len(self.started)
+        self.enroll(shadow=True)                                   # Settings > Lines > shadow for every project
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"], len(self.started)), ("queued", "implement", n))
+        self.assertIn("shadow mode", r["wait"])
+        common.write_json(lines.CONFIG_FILE, {"projects": ["someone/else"], "project": {}})
+        run = lines.load_run(rid)
+        run["tried"] = 0
+        lines.save_run(run)
+        self.m.lines_tick()
+        run = lines.load_run(rid)
+        self.assertEqual((run["status"], len(self.started)), ("queued", n))
+        self.assertIn("not enrolled", run["wait"])
+        self.enroll()
+        run["tried"] = 0
+        lines.save_run(run)
+        self.assertEqual(self.settle(rid)["status"], "active")     # back on the list: it goes on
+
+    def test_keys_typed_into_the_terminal_of_the_step_open_the_manual_gate(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "implement")
+        with mock.patch.object(self.m, "_last_key", return_value={"key_at": time.time() + 5, "enter_at": 0.0}):
+            self.agent(rid, files={"b.txt": "x\n"}, commit="work")
+            r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "GM")
+
+    def test_a_quiet_window_makes_a_step_typed_into_the_live_writer_wait_instead_of_stalling(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+
+        def quiet(_s, _text, **_kw):
+            raise ValueError("Quiet window until 08:00")
+        self.p_type_text.side_effect = quiet
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["wait"]), ("queued", "Quiet window until 08:00"))
+        self.p_type_text.side_effect = self.fake_type
+        run = lines.load_run(rid)
+        run["tried"] = 0
+        lines.save_run(run)
+        self.assertEqual(self.settle(rid)["status"], "active")
+
+
 if __name__ == "__main__":
     unittest.main()

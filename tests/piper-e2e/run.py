@@ -3454,7 +3454,7 @@ def lines_scheduler_e2e(pj) -> None:
     b_id = post("/api/lines", {"project": pj, "text": "Queue B"})[1]["id"]
     rb = line_wait(b_id, lambda x: x.get("status") == "queued" and x.get("wait"), 30)
     check("the second line waits and says why", rb.get("status") == "queued"
-          and rb.get("wait") == "1 agent step of other lines run - the most at once (Settings > Lines)", (rb.get("status"), rb.get("wait")))
+          and rb.get("wait") == "at most 1 agent step of lines run at once (Settings > Lines) - it waits for its turn", (rb.get("status"), rb.get("wait")))
     time.sleep(4)
     rb = line(b_id)
     check("while it waits it starts no session and notes the reason once", len(state()["sessions"]) == s0

@@ -76,7 +76,7 @@ class LineSchedTest(RunBase):
         b = self.start("B")
         r = self.settle(b)
         self.assertEqual((r["status"], r["at"], len(self.started)), ("queued", "intake", 1))
-        self.assertEqual(r["wait"], "1 agent step of other lines run - the most at once (Settings > Lines)")
+        self.assertEqual(r["wait"], "at most 1 agent step of lines run at once (Settings > Lines) - it waits for its turn")
         time.sleep(0.02)
         c = self.start("C")
         self.assertEqual(self.settle(c)["status"], "queued")
@@ -98,13 +98,28 @@ class LineSchedTest(RunBase):
         self.assertNotIn("waits_since", lines.load_run(b))
         self.assertEqual(lines.load_run(b)["wait"], "")
 
+    def test_a_step_that_became_ready_later_does_not_pass_a_line_that_waits_for_a_place(self):
+        self.enroll(scheduler=True, scheduler_max=1)
+        a = self.start("A")
+        self.settle(a)
+        b = self.start("B")
+        self.assertEqual(self.settle(b)["status"], "queued")       # B waits for the one place (and retries later)
+        self.agent(a, handoff={"brief.md": "# Summary\nA\n"})
+        self.assertEqual(self.settle(a)["gate"]["gate"], "G1")
+        self.decide(a)                                             # A's next step is ready at once, B's retry is not due
+        r = self.settle(a)
+        self.assertEqual((r["status"], r["at"]), ("queued", "implement"))
+        self.assertIn("it waits for its turn", r["wait"])
+        self.assertEqual(self.again(b)["status"], "active")        # B takes the place it waited for
+        self.assertEqual(self.again(a)["status"], "queued")
+
     def test_a_step_that_needs_its_own_session_waits_for_two_free_slots_and_a_typed_one_does_not(self):
         self.enroll(scheduler=True)
         rid = self.start()
         self.to_gate(rid, "G2")                                      # the writer's session lives and waits
         writer = self.started[1]
         mine = self.foreign(2)
-        with mock.patch.object(self.m, "max_sessions", return_value=4):
+        with mock.patch.object(self.m, "max_sessions", return_value=4):   # 2 of mine + the writer: 1 slot is free
             self.decide(rid)
             r = self.settle(rid)
             self.assertEqual((r["status"], r["at"], self.typed[-1][0]), ("active", "verify", writer.id))   # typed: no slot needed
@@ -112,17 +127,14 @@ class LineSchedTest(RunBase):
             self.assertEqual(self.settle(rid)["gate"]["gate"], "G3")
             n = len(self.started)
             self.decide(rid)
-            r = self.settle(rid)                                     # the review needs a fresh session: 4 - 2 foreign - 0 own... = 2
-            self.assertEqual((r["status"], r["at"], len(self.started)), ("active", "review", n + 1))
-        rid2 = self.start("Second")
-        self.foreign(1)
-        with mock.patch.object(self.m, "max_sessions", return_value=6):   # 6 - (3 foreign + writer + reviewer) = 1 free
-            r = self.settle(rid2)
-            self.assertEqual((r["status"], r["wait"]), ("queued", "fewer than 2 free session slots (Settings > Sessions)"))
-            self.m._check_limit()                                    # the human's start still passes: one slot is free
+            r = self.settle(rid)                                     # the review needs a session of its own
+            self.assertEqual((r["status"], r["at"], len(self.started)), ("queued", "review", n))
+            self.assertEqual(r["wait"], "fewer than 2 free session slots (Settings > Sessions)")
+            self.m._check_limit()                                    # the free slot is the human's: their start passes
             mine[0].state = "exited"
-            r = self.again(rid2)
-            self.assertEqual((r["status"], r["at"]), ("active", "intake"))
+            r = self.again(rid)
+            self.assertEqual((r["status"], r["at"], len(self.started)), ("active", "review", n + 1))
+            self.m._check_limit()                                    # and one slot is still left for the human
 
     def test_a_plan_limit_over_the_threshold_holds_the_step_until_its_reset_and_names_the_time(self):
         self.enroll(scheduler=True)

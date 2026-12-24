@@ -121,6 +121,8 @@ class LineConductor:
         for k, n in note_events:
             notes.setdefault(k, []).append(n)
         now = time.time()
+        since0 = load()["since"]
+        heard = int(now if since0 is None else since0)   # older events were never the conductor's: the automation keeps them
         found: dict[str, tuple] = {}   # key -> (item, project, shadow, [(event id, why, created)])
         with self._ib_lock:
             changed = False
@@ -142,9 +144,10 @@ class LineConductor:
                     continue
                 found[key] = (it, project, shadow, evs)
                 if not shadow:   # the conductor answers for this issue: the automation finds its events handled
-                    new = handled | {e for e, _w, _c in evs}
-                    if new != handled or st.get("pending_notes"):
-                        st["handled"], st["pending_notes"], changed = sorted(new), [], True
+                    new = handled | {e for e, _w, c in evs if c >= heard}
+                    left = [n for n in st.get("pending_notes") or [] if inbox._ts(n.get("created_at")) < heard]
+                    if new != handled or left != list(st.get("pending_notes") or []):
+                        st["handled"], st["pending_notes"], changed = sorted(new), left, True
             if changed:
                 self._ib_save()
         made = []

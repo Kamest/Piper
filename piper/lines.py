@@ -233,7 +233,7 @@ def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
             return ""
         return "level %s, the build passed" % level if level in ("L2", "L3") else "switched off for the project" if disabled else ""
     if gate == "G4":
-        if ctx.get("findings"):
+        if ctx.get("findings") or ctx.get("trouble"):   # trouble: the findings file could not be read as findings
             return ""
         return "level %s, no findings" % level if level in ("L2", "L3") else "switched off for the project" if disabled else ""
     if gate == "G6":   # the first red pipeline only
@@ -323,6 +323,9 @@ def _after_gate(run: dict, gate: str, ctx: dict) -> str:
     if gate == "G7":
         return "mr"
     if gate in EXTRA_GATES:   # the human saw what happened: on from where the step would have gone
+        then = ctx.get("then") or {}
+        if then.get("node") in NODES or then.get("node") in GATES:
+            return then["node"]
         nxt, _ = after_step(run, ctx.get("from") or "implement", {"ok": True, "host_verified": False,
                                                                   "findings": ctx.get("findings", 0)})
         return nxt

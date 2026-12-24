@@ -3,10 +3,11 @@
 It only ever makes a line's step WAIT, and the line says why (its `wait`, shown in the Lines view and once in its
 timeline). Nothing here is asked when the human starts a session, and nothing is stopped or started by it:
 
-  queue    at most `scheduler_max` (2) agent steps of lines run at once; the line that waits longest goes first
+  queue    at most `scheduler_max` (2) agent steps of lines run at once; the line that waits longest goes first,
+           and a step that became ready later does not pass a line that already waits for a place
   slots    a step that needs a session of its own (a fresh or a resumed one) starts only while 2 slots under
-           Settings > Sessions > "Concurrent sessions at most" are free besides this line's own sessions - a step
-           typed into the line's live session needs none
+           Settings > Sessions > "Concurrent sessions at most" are free (every live session counts, as for the
+           inbox automation), so one stays for the human - a step typed into the line's live session needs none
   budget   no agent step starts while the plan limit of the step's agent (limits.py for Claude, codexlimits.py for
            Codex) is at or over `scheduler_budget` (70 %) in a window that has not reset yet: the line waits for
            the reset and names its time. A limit that is not known - the usage module off, no login, an error, no
@@ -26,6 +27,7 @@ import lines
 
 WINDOWS = (("session", "session"), ("week", "weekly"))
 NAMES = {"claude": "Claude", "codex": "Codex"}
+QUEUE = "it waits for its turn"   # the end of the queue's reason: how a line that waits for a place is told apart
 
 
 def limit_summary(agent: str) -> dict | None:
@@ -77,10 +79,18 @@ class LineScheduler:
         if quiet is not None and (why := quiet.blocked()):
             return str(why)
         cap = cfg["scheduler_max"]
-        busy = sum(1 for r in lines.load_runs() if r.get("id") != run["id"] and r.get("status") == "active"
-                   and (r.get("step") or {}).get("kind") == "agent")
-        if busy >= cap:
-            return "%d agent step%s of other lines run - the most at once (Settings > Lines)" % (cap, "" if cap == 1 else "s")
+        mine = (run.get("waits_since") or time.time(), run["id"])
+        busy = ahead = 0
+        for r in lines.load_runs():
+            if r.get("id") == run["id"]:
+                continue
+            if r.get("status") == "active" and (r.get("step") or {}).get("kind") == "agent":
+                busy += 1
+            elif r.get("status") == "queued" and str(r.get("wait") or "").endswith(QUEUE) \
+                    and (r.get("waits_since") or 0, r.get("id")) < mine:
+                ahead += 1   # it waits for a place longer: a step that only now became ready does not pass it
+        if busy + ahead >= cap:
+            return "at most %d agent step%s of lines run at once (Settings > Lines) - %s" % (cap, "" if cap == 1 else "s", QUEUE)
         writer, reviewer, _other = self._line_agents(settings)
         agent = reviewer if node == "review" else writer
         window, reset = budget_hold(limit_summary(agent), cfg["scheduler_budget"], time.time())
@@ -91,8 +101,7 @@ class LineScheduler:
         if not lines.config()["scheduler"]:
             return ""
         import sessions   # noqa: PLC0415 - sessions imports this module
-        own = set(run["sessions"].get("all") or []) | {run["sessions"].get("writer")}
-        used = sum(1 for s in list(self.sessions.values()) if s.state in sessions.ACTIVE and s.id not in own)
+        used = sum(1 for s in list(self.sessions.values()) if s.state in sessions.ACTIVE)   # as the inbox automation counts
         if self.max_sessions() - used < 2:
             return "fewer than 2 free session slots (Settings > Sessions)"
         return ""

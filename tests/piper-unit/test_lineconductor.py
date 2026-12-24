@@ -103,6 +103,19 @@ class LineConductorTest(unittest.TestCase):
         self.assertFalse(os.path.exists(lineconductor.FILE))
         self.assertEqual((self.proposals(), self.rows(), lines.load_runs()), ([], [], []))
 
+    def test_what_is_older_than_the_conductor_listens_stays_with_the_inbox_automation(self):
+        self.enroll(conductor=True)
+        self.rule()
+        self.gl.todo("grp/app", "issue", 7, "mentioned")
+        self.poll()                                            # the baseline
+        st = lineconductor.load()
+        st["since"] += 100                                     # the next event is older than what the conductor hears
+        lineconductor.save(st)
+        self.gl.todo("grp/app", "issue", 8, "mentioned")
+        self.poll()
+        self.assertEqual(self.proposals(), [])
+        self.assertEqual(self.auto(), ["grp/app#issue#8"])     # not swallowed: "analyze only", as without the conductor
+
     def test_news_in_an_issue_of_an_enrolled_project_become_one_proposal_and_no_second_analysis(self):
         self.enroll(conductor=True)
         self.rule()
