@@ -55,6 +55,8 @@ ap.add_argument("--port", type=int, default=17961)
 ap.add_argument("--work", default="", help="work dir (kept); default: a temp dir, removed at the end")
 ap.add_argument("--keep", action="store_true", help="keep the temp work dir (logs)")
 ap.add_argument("--security-tree", action="store_true", help="exercise the effective Security tree instead of legacy policy")
+ap.add_argument("--lines", action="store_true", help="Lines on (the module is off in every preset): demo/plain enrolled with a line waiting at gate G3 "
+                "after a fix round, one at G1 and one whose agent works; demo/http enrolled in shadow with a planned line")
 ap.add_argument("--welcome", action="store_true", help="F25: a new install (features.json onboarded=false): the welcome with its stepper; Docker is down until <work>/fake-docker/info.txt exists (the re-check then clears the blocker)")
 OPT = ap.parse_args()
 if OPT.port == 17895:
@@ -632,6 +634,32 @@ def seed_audit(sids: dict) -> None:
             f.write(json.dumps(r, sort_keys=True) + "\n")
 
 
+def seed_lines() -> dict:
+    """--lines: three lines of demo/plain played by run.py's scripted agent (the fake CLI only echoes) and a shadow one."""
+    R.lines_setup("demo/plain", "demo/http")
+    out = {}
+    for name, text, until in (("g3", "Export of orders to CSV\nwith a header row", "G3"),
+                              ("g1", "Paginate the customer list", "G1"),
+                              ("working", "Retry the payment webhook", "G2")):
+        code, j, body = R.post("/api/lines", {"project": "demo/plain", "text": text})
+        if code != 200:
+            raise RuntimeError("line %s: %s %s" % (name, code, body[:300]))
+        out[name] = j["id"]
+        if name == "g3":   # a finding first, so the rail shows a boxed fix round before the gate
+            R.line_play(j["id"], "G4", findings_once=True)
+            R.line_decide(j["id"])
+            R.line_play(j["id"], "G3")
+        elif name == "working":
+            R.line_play(j["id"], "G1")
+            R.line_decide(j["id"])
+            R.line_wait(j["id"], lambda x: x.get("status") == "active" and (x.get("current") or {}).get("session"), 60)
+        else:
+            R.line_play(j["id"], until)
+    code, j, body = R.post("/api/lines", {"project": "demo/http", "text": "Rotate the API token of the ping check"})
+    out["shadow"] = (j or {}).get("id")
+    return out
+
+
 def _on_signal(signum, frame):  # noqa: ARG001
     STOP.set()
 
@@ -657,6 +685,8 @@ def main() -> int:
         R.mint()
         R.start_piperd()
         sids = seed_sessions()
+        if OPT.lines:
+            sids = dict(sids, lines=seed_lines())
         url = "http://127.0.0.1:%d/#token=%s" % (OPT.port, R.TOK["gui"])
         with open(os.path.join(R.WORK, "serve.json"), "w") as f:
             json.dump({"url": url, "port": OPT.port, "gui_token": R.TOK["gui"], "tty_token": R.TOK["tty"],

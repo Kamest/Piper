@@ -29,6 +29,16 @@ running sessions survive it.
   line's session carries a "Line" chip and the line's steps in its header. Verified by `test_linerun.py` (the whole
   path with a fake agent over a real repository, fix rounds, restarts, limits, the hooks, the module switched off
   mid-run) and `lines.test.mjs`; not yet exercised in a browser or with a real agent.
+- Lines: the first run through a real piperd found four defects. A writer whose sandbox was still shutting down at
+  the gate's decision was replaced by a second, fresh writer instead of being waited for; a step whose session
+  start waited for the human (preflight findings of the new worktree) stalled the line; the "Start a line" button
+  of the inbox passed the issue as the browser saw it, so the line's sessions were never bound to the issue (the
+  host now reads the inbox item and refuses a project that is not mapped to the issue's forge project); and below
+  900 px the list of lines overlapped the open line. `tests/piper-e2e/run.py` has a `LINES` section (a real piperd,
+  sessions and worktrees, the echo-only CLI played by the test, a fake forge: shadow, the whole path with one fix
+  round to a draft merge request, a line from an inbox issue, the module off before and after) and `serve.py
+  --lines` seeds lines for the browser. Verified by that section (35 checks), `test_linerun.py` and headless
+  screenshots of the Lines view at 1440 and 390 px against the chosen mock; not yet exercised with a real agent.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

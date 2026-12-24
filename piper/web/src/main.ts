@@ -3816,7 +3816,7 @@ const convo = createConvo({
 });
 const inbox = createInbox({
   line: (i) => on('lines') && i.type === 'issue' && i.project && linesView.enrolled(i.project)
-    ? () => linesView.startDialog({ project: i.project!, issue: { gl: i.gl, type: i.type, iid: i.iid, web_url: i.web_url, title: i.title } }) : null,
+    ? () => linesView.startDialog({ project: i.project!, issue: { key: i.key, gl: i.gl, type: i.type, iid: i.iid, web_url: i.web_url, title: i.title } }) : null,
   notifications: (forge) => forge !== 'gitlab' || state.gui_flags?.gitlab_notifications !== false,
   sessions: () => state.sessions,
   projects: () => state.projects,

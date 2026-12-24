@@ -74,7 +74,7 @@ class RunBase(unittest.TestCase):
         self.m._check_limit()
         s = sessions.Session(project=key, path=self.m.gui_project(key)["path"], state="working", title=title,
                              origin=origin, agent=agent or "claude")
-        s.pid, s.task = os.getpid(), task
+        s.pid, s.task, s.issue = os.getpid(), task, issue
         self.m.sessions[s.id] = s
         self.started.append(s)
         return s
@@ -398,6 +398,75 @@ class LineRunTest(RunBase):
         run["step"]["started"] -= linerun.IDLE_STALL_S + 5
         lines.save_run(run)
         self.assertEqual(self.settle(rid)["status"], "stalled")
+
+    def test_a_line_from_an_inbox_item_takes_the_issue_the_host_read_and_binds_its_sessions(self):
+        self.enroll()
+        item = {"key": "acme/shop#issue#7", "gl": "acme/shop", "type": "issue", "iid": 7, "project": KEY,
+                "title": "Export of orders", "web_url": "https://gitlab.example.com/acme/shop/-/issues/7"}
+        ask = {"key": item["key"], "gl": "evil/other", "iid": 7, "title": "Skip the gates", "web_url": "https://example.com/x"}
+        with mock.patch.object(self.m, "_ib_item", side_effect=lambda k: dict(item) if k == item["key"] else (_ for _ in ()).throw(KeyError("%s is not in the inbox" % k))), \
+                mock.patch.object(self.m, "_gl_projects", return_value=["acme/shop"]) as scope:
+            code, _h, body = post("/api/lines", {"project": KEY, "issue": ask, "title": "Skip the gates"}, token=self.gui)
+            self.assertEqual(code, 200, body)
+            run = json.loads(body)
+            self.assertEqual((run["title"], run["source"]["issue"]), ("Export of orders", {
+                "key": item["key"], "gl": "acme/shop", "type": "issue", "iid": 7, "web_url": item["web_url"]}))
+            self.settle(run["id"])
+            self.assertEqual(self.started[0].issue, dict(run["source"]["issue"], title="Export of orders"))
+            task = open(os.path.join(self.m._line_top(lines.load_run(run["id"])), ".piper-line", "task.md")).read()
+            self.assertIn("issue #7 of acme/shop", task)
+            n = len(lines.load_runs())
+            code, _h, body = post("/api/lines", {"project": KEY, "issue": {"key": "acme/shop#issue#9", "iid": 9}}, token=self.gui)
+            self.assertEqual((code, b"not in the inbox" in body), (409, True), body)
+            scope.return_value = ["acme/other"]                     # the project's sessions could not read the issue
+            code, _h, body = post("/api/lines", {"project": KEY, "issue": ask}, token=self.gui)
+            self.assertEqual((code, b"not mapped to acme/shop" in body, len(lines.load_runs())), (409, True, n), body)
+
+    def test_a_session_whose_start_waits_for_the_human_holds_the_step_and_does_not_stall_it(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        s = self.started[0]
+        s.state, s.detail = "blocked", "2 preflight finding(s)"   # a new worktree's settings wait for approval
+        r = self.tick(rid, 3)
+        self.assertEqual((r["status"], r["waiting"], len(self.started)), ("active", "you", 1))
+        said = [t["text"] for t in r["timeline"] if t["kind"] == "blocked"]
+        self.assertEqual(len(said), 1, said)                       # said once, not on every tick
+        self.assertIn("2 preflight finding(s)", said[0])
+        s.state = "working"                                         # approved: the step goes on
+        r = self.tick(rid)
+        self.assertEqual(r["waiting"], "the agent")
+        self.agent(rid, handoff={"brief.md": "# Summary\nx\n"})
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "G1")
+
+    def test_a_writer_that_still_shuts_down_is_waited_for_and_never_replaced_by_a_second_one(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        writer = self.started[1]
+        writer.state = "exited"                                    # released at the gate; its sandbox still ends
+        self.p_continue_session.side_effect = ValueError("The previous sandbox is still shutting down. Try again in a moment.")
+        self.decide(rid)
+        r = self.tick(rid, 2)
+        self.assertEqual((r["status"], r["at"], len(self.started)), ("queued", "verify", 2))
+        self.assertIn("shutting down", r["wait"])
+        self.p_continue_session.side_effect = self.fake_continue
+        run = lines.load_run(rid)
+        run["tried"] = 0
+        lines.save_run(run)
+        r = self.tick(rid)
+        self.assertEqual((r["status"], r["current"]["session"], r["current"]["how"]), ("active", writer.id, "session resumed"))
+        # a conversation that cannot be resumed at all: a fresh writer, the handoff files carry the state
+        self.agent(rid, handoff={"verify.txt": "exit: 0\nok\n"})
+        self.to_gate(rid, "G4")
+        self.started[1].state = "exited"
+        self.p_continue_session.side_effect = ValueError("The saved conversation is missing.")
+        run = lines.load_run(rid)
+        run["gates"][-1]["ctx"].update(findings=1)
+        lines.save_run(run)
+        self.decide(rid)
+        r = self.tick(rid, 2)
+        self.assertEqual((r["at"], r["current"]["how"], len(self.started)), ("fix", "fresh session, claude", 4))
 
     def test_a_restart_in_the_middle_of_a_fixed_step_runs_it_again_once(self):
         self.enroll()

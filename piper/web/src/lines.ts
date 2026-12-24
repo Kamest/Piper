@@ -149,7 +149,7 @@ export function lineStrip(strip: LineStripStep[]): HTMLElement {
   }));
 }
 
-export interface LineStart { project?: string; issue?: { gl: string; type: string; iid: number; web_url: string; title: string } }
+export interface LineStart { project?: string; issue?: { key?: string; gl: string; type: string; iid: number; web_url: string; title: string } }
 
 export interface LinesDeps {
   /** the module is on; false = no request leaves this view */

@@ -5787,7 +5787,7 @@ button.ln-name { justify-self: start; }
 .ln-gate .ln-text > pre, .ln-more > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .audit.ln-tl .atime { min-width: 5ch; }
 @media (max-width: 900px) {
-  .ln-view { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .ln-view { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; overflow-y: auto; }   /* one scrolling column: the list, then the line */
   .ln-list { border-right: 0; border-bottom: 1px solid var(--line); }
   .ln-list .q-wrap { height: auto; }
   .ln-detail { padding: var(--s3); overflow-y: visible; }

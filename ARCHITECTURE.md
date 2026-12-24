@@ -89,6 +89,15 @@ full GUI token: the module switch and every Lines setting are in `settings.AGENT
 gates have their own route rather than a settings field. Gates G1, G5 and G7 are not configurable. With the module
 off, or on without an enrolled project, no thread, file or `/api/state` field of Lines exists; off, its routes are 404.
 
+The runner (`linerun.py`, a second Manager mixin) is the only writer of a line's record. Its thread `piper-lines`
+exists only while a line is queued, active or at a gate. An agent step is an ordinary session (`origin` `line`) in
+the line's own worktree `<project>@line-<id>`; what the step produced is read from the handoff directory
+`.piper-line/` and from the repository, never taken from the agent's word, and what a step did outside its scope
+(a push, a forge write, a prompt typed by hand) is read from the audit log and opens a gate. Fixed steps call the
+same host code a human's click does: the push is bound to what G5 showed, the merge request is created after G7.
+A line started from an inbox item takes the issue as the host read it and binds its sessions to it. Extensions
+reach a line only through `LINE_TEMPLATES`, `LINE_VERIFY`, `LINE_MR_TARGET` and `LINE_EVIDENCE`.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the

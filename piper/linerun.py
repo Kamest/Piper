@@ -398,7 +398,7 @@ class LineRunner:
                         self.continue_session(s.id, prompt)
                         return s.id, "session resumed"
                     except ValueError as e:
-                        if _is_limit(e):
+                        if _is_limit(e) or _is_soon(e):
                             raise _Wait(str(e)) from None
                         # the conversation cannot be resumed: a fresh session, the handoff files carry the state
             agent = reviewer if node == "review" else writer
@@ -486,6 +486,20 @@ class LineRunner:
             return
         s = self.sessions.get(step.get("session") or "")
         if step.get("result") is None:
+            held = s is not None and s.state == "blocked"   # its start waits for the human (preflight findings)
+            if held != bool(step.get("blocked")):
+                def mark(r):
+                    cur = r.get("step") or {}
+                    if r.get("status") != "active" or cur.get("session") != step.get("session"):
+                        return False
+                    cur["blocked"] = held
+                    if held:
+                        lines.note(r, "blocked", "The session of %s waits for you before it starts: %s" % (
+                            lines.NODES[node][1], scrub(getattr(s, "detail", "") or "look at the session")[:200]), time.time(),
+                            node=node, session=s.id)
+                self._line_update(rid, mark)
+            if held:
+                return
             if s is None or s.state not in _active():
                 self._line_stall(rid, node, "the session %s" % ("is gone" if s is None else "ended (%s) without report_result" % s.state))
             elif s.state == "waiting" and getattr(s, "idle", False) and time.time() - max(s.since or 0, step["started"]) > IDLE_STALL_S:
@@ -1017,6 +1031,11 @@ class _Wait(Exception):
 
 def _is_limit(e: Exception) -> bool:
     return "concurrent sessions" in str(e) or "Quiet" in str(e) or "quiet" in str(e)
+
+
+def _is_soon(e: Exception) -> bool:
+    """A refusal that passes by itself (the closed session's sandbox still shuts down): wait, never a second writer."""
+    return "shutting down" in str(e) or "cannot be resumed yet" in str(e) or "is running" in str(e)
 
 
 def _active() -> set:

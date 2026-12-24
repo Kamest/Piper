@@ -514,7 +514,7 @@ def public(run: dict) -> dict:
     kind, label = NODES.get(run.get("at") or "", ("", ""))
     out["step"] = {"node": run.get("at"), "kind": kind, "label": label}
     gate = next((g for g in reversed(run.get("gates") or []) if not g.get("decided")), None)
-    out["waiting"] = "you" if run.get("status") in ("gate", "stalled", "paused") else \
+    out["waiting"] = "you" if run.get("status") in ("gate", "stalled", "paused") or (run.get("step") or {}).get("blocked") else \
         "a free slot" if run.get("status") == "queued" else "the agent" if kind == "agent" and run.get("status") == "active" else ""
     out["gate"] = gate
     return out
@@ -620,6 +620,8 @@ class Lines:
             source = {"kind": "issue", "issue": {"gl": str(issue.get("gl") or "")[:300], "iid": issue["iid"],
                                                  "type": "mr" if issue.get("type") == "mr" else "issue",
                                                  "web_url": str(issue.get("web_url") or "")[:500]}}
+            if issue.get("key"):   # an inbox item: what the host read from the forge, not what the caller says
+                source["issue"], title = self._line_inbox_issue(project, issue["key"])
             title = title or str(issue.get("title") or "") or "#%d" % issue["iid"]
         elif text.strip():
             source = {"kind": "text", "text": text.strip()}
@@ -643,6 +645,29 @@ class Lines:
         self.bump()
         self._lines_wake()
         return public(run)
+
+    def _line_inbox_issue(self, project: str, key) -> tuple[dict, str]:
+        """The issue of an inbox item for a line of `project`: read on the host, and only where the project's
+        sessions may read that forge project - the line's sessions are then bound to it like an inbox session."""
+        import inbox      # noqa: PLC0415 - optional forges; sessions imports both modules
+        import projects   # noqa: PLC0415
+        if not isinstance(key, str) or not hasattr(self, "_ib_item"):
+            raise LineError("issue.key must name an inbox item")
+        try:
+            it = self._ib_item(key)
+        except (KeyError, ValueError) as e:
+            raise LineError(str(e).strip("'\"")) from None
+        p = projects.find(project, self._ib_pp())
+        if p is None:
+            raise LineError("unknown project %s" % project)
+        if inbox.is_gh(it["gl"]):
+            ok = inbox.gh_entry(it["gl"]) in {r.lower() for r in self._gh_projects(p)}
+        else:
+            ok = it["gl"] in self._gl_projects(p)
+        if not ok:
+            raise LineError("project %s is not mapped to %s" % (project, it["gl"]))
+        ref = inbox.session_issue(it)
+        return {k: ref[k] for k in ("key", "gl", "type", "iid", "web_url", "forge") if k in ref}, ref["title"]
 
     def _line_feed(self, run: dict, title: str, body: str) -> None:
         """A copy into the Feed while the Feed is on (module `agent`); the line's own timeline is the record."""
