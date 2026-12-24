@@ -3386,6 +3386,58 @@ def lines_e2e_body(pj, root):
     c, j, b = post("/api/lines", {"project": pj, "issue": {"key": "grp/app#issue#999", "iid": 999}})
     check("an issue that is not in the inbox -> 409", c == 409 and b"not in the inbox" in b, (c, b[:200]))
     post("/api/lines/%s/stop" % rid2)
+    lines_conductor_e2e(pj)
+
+
+def lines_conductor_e2e(pj) -> None:
+    """The project conductor (lineconductor.py) over the real inbox poll: a new to-do in an issue of an enrolled
+    project becomes a proposal, nothing starts without the human, accepting starts the line from that issue."""
+    with open(GL_STATE) as f:
+        st = json.load(f)
+    issue = dict(GL_ISSUE, iid=11, title="Export of orders password=PLANTED_T1", references={"full": "grp/app#11"},
+                 web_url="https://%s/grp/app/-/issues/11" % GL_HOST, assignees=[])
+    todo = lambda i: {"id": i, "action_name": "assigned", "target_type": "Issue", "target": issue, "state": "pending",   # noqa: E731
+                      "project": {"path_with_namespace": "grp/app"}, "author": {"username": "rep", "name": "Rep"},
+                      "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "body": "PLANTED_T2 take it",
+                      "target_url": issue["web_url"]}
+    asks = lambda: (get("/api/lines")[1] or {}).get("conductor") or []   # noqa: E731
+    n_lines, s0 = len((get("/api/lines")[1] or {}).get("lines") or []), len(state()["sessions"])
+    gl_state(issues=dict(st["issues"], **{"11": issue}), todos=[todo(9001)])
+    post("/api/inbox/refresh")
+    wait(lambda: [i for i in ((get("/api/inbox")[1] or {}).get("items") or []) if i.get("iid") == 11], 30)
+    time.sleep(3)
+    check("conductor off: a new to-do in an enrolled project proposes nothing", asks() == []
+          and not os.path.exists(os.path.join(PH, "lines", "conductor.json")), asks())
+    c, j, b = post("/api/settings", {"section": "lines", "values": {"conductor": True}})
+    check("conductor: the switch is saved", c == 200 and not (j or {}).get("errors"), b[:200])
+    time.sleep(1.1)                                  # the forge's stamps are whole seconds
+    gl_state(todos=[todo(9001), todo(9002)])
+    post("/api/inbox/refresh")
+    ps = wait(asks, 40, 0.5) or []
+    check("conductor on: the new to-do becomes one proposal to start a line", len(ps) == 1 and ps[0].get("iid") == 11
+          and ps[0].get("project") == pj and ps[0].get("why") == ["assigned"], ps)
+    check("the proposal carries no planted text", "PLANTED" not in json.dumps(ps), ps)
+    rows = [a for a in state()["queue"]["actions"] if a.get("source") == "line" and a["title"] == "Proposal · Start a line"]
+    check("the proposal waits in Needs you and opens the Lines view", len(rows) == 1 and ps
+          and rows[0]["actions"][0]["args"].get("line") == "c:" + ps[0]["id"], rows)
+    time.sleep(5)
+    check("without a decision nothing starts: no line, no session", len((get("/api/lines")[1] or {}).get("lines") or []) == n_lines
+          and len(state()["sessions"]) == s0 and len(asks()) == 1, (len(state()["sessions"]), s0, asks()))
+    if not ps:
+        return
+    c, j, b = post("/api/lines/conductor", {"proposal": ps[0]["id"], "decision": "accept"})
+    rid = (j or {}).get("line")
+    check("Start the line: a line from that issue", c == 200 and bool(rid) and asks() == [], (c, b[:300]))
+    if rid:
+        r = line_wait(rid, lambda x: x.get("status") == "active" and (x.get("current") or {}).get("session"), 60)
+        src = ((r.get("source") or {}).get("issue") or {})
+        check("its step 1 runs in a session bound to the issue", r.get("at") == "intake" and src.get("iid") == 11
+              and "PLANTED" not in r.get("title", ""), (r.get("status"), r.get("at"), r.get("stalled"), src))
+        c, j, b = post("/api/lines/conductor", {"proposal": ps[0]["id"], "decision": "accept"})
+        check("a decided proposal cannot start a second line -> 409", c == 409, (c, b[:200]))
+        post("/api/lines/%s/stop" % rid)
+    post("/api/settings", {"section": "lines", "values": {"conductor": False}})
+    check("conductor off again: nothing is offered", asks() == [], asks())
 
 
 @section("END")

@@ -49,6 +49,18 @@ running sessions survive it.
   worker even when no GUI is open. Verified by `test_lineevents.py`, `lines.test.mjs`, the `LINES` section of
   `tests/piper-e2e/run.py` (47 checks; the fake forge's call log shows no request while the switch is off) and
   headless-browser screenshots of the proposal card at 1440 and 390 px.
+- Lines: the project conductor (Settings › Lines › "Project conductor", off by default). When the inbox poll finds
+  a new assignment, mention or somebody else's comment in an issue of a project that has lines, the conductor -
+  plain code, no model and no session - proposes to start a line from it: a row in Needs you and a card in the
+  Lines view ("Start the line" / "Dismiss"). A proposal starts nothing at any level. For those issues it replaces
+  the inbox's "analyze only" automation, so an issue is not analysed twice, and the automation does not catch up on
+  them when the conductor is switched off again; merge requests, projects without lines and shadow projects keep
+  the automation. An issue that already has an open line gets no proposal, and what was in the inbox before the
+  switch was turned on proposes nothing. Not included: passing an issue's later comments to its running line.
+  Verified by `test_lineconductor.py` (the inbox poll over a fake forge, the switch on/off/on, a second line
+  refused, a shadow project; and a level switched in the middle of a line changes only the gates that can be
+  skipped), `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (57 checks) and headless-browser
+  screenshots at 1440 and 390 px.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

@@ -545,18 +545,23 @@ class Lines:
             return None
         runs = load_runs()
         self._lines_wake()   # after a restart: the first poll (or the daemon's start) picks the open lines up
+        import lineconductor   # noqa: PLC0415 - it imports this module
         cfg = config()
         return {"projects": cfg["projects"], "open": sum(1 for r in runs if r.get("status") in OPEN),
                 "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled")
-                               or any(not p.get("decided") for p in r.get("proposals") or [])),
+                               or any(not p.get("decided") for p in r.get("proposals") or []))
+                + len(lineconductor.open_proposals()),
                 "shadow": cfg["shadow"]}
 
     def lines_list(self, project: str = "") -> dict:
         """GET /api/lines: every line (of one project), newest first, with the enrolled projects' settings."""
+        import lineconductor   # noqa: PLC0415 - it imports this module
         cfg = config()
         with self._lines_lock:
             runs = [public(r) for r in load_runs() if not project or r.get("project") == project]
         return {"lines": runs[::-1],
+                "conductor": [lineconductor.public(p) for p in lineconductor.open_proposals()
+                              if not project or p.get("project") == project],
                 "projects": [dict(project_settings(cfg, k), key=k, shadow_effective=is_shadow(cfg, k),
                                   plan=plan(project_settings(cfg, k))) for k in cfg["projects"]],
                 "shadow": cfg["shadow"], "gates": dict(GATES, **EXTRA_GATES), "mandatory": list(MANDATORY_GATES),
@@ -596,6 +601,7 @@ class Lines:
         """Settings > Lines was saved. The worker is asked whether it has something to watch now (`events`
         switched on with a finished line: nobody may be looking at the GUI to wake it)."""
         self._lines_prune_projects()
+        self.lines_conductor_settings()   # lineconductor.py: since when it listens
         self._lines_wake()
 
     def _lines_prune_projects(self) -> None:

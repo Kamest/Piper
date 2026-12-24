@@ -658,7 +658,21 @@ def seed_lines() -> dict:
     code, j, body = R.post("/api/lines", {"project": "demo/http", "text": "Rotate the API token of the ping check"})
     out["shadow"] = (j or {}).get("id")
     out["proposal"] = seed_line_proposal(out["g1"])
+    out["conductor"] = seed_conductor()
     return out
+
+
+def seed_conductor() -> str:
+    """The conductor's proposal to start a line (lineconductor.py), written as its state file: this fixture's
+    inbox has no forge to poll. Display only."""
+    R.post("/api/settings", {"section": "lines", "values": {"conductor": True}})
+    now = time.time()
+    with open(os.path.join(R.PH, "lines", "conductor.json"), "w") as f:
+        json.dump({"since": now, "n": 1, "seen": ["todo:1"], "proposals": [{
+            "id": "c1", "project": "demo/plain", "key": "acme/shop#issue#231", "iid": 231,
+            "title": "Customers cannot filter orders by date", "why": ["assigned", "new comment"], "opened": now - 420,
+            "web_url": "https://example.com/acme/shop/-/issues/231", "shadow": False}]}, f)
+    return "c1"
 
 
 def seed_line_proposal(like: str) -> str:

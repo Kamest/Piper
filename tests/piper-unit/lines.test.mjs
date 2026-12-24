@@ -145,3 +145,12 @@ test('module off: the view asks piperd nothing and holds nothing', async () => {
   v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
   assert.equal(v.count(), 0);
 });
+
+test("a conductor's proposal has its own selection key and says why", () => {
+  assert.equal(L.conductorSel('c3'), 'c:c3');
+  assert.doesNotMatch('l0123456789', /:/);                    // a line's id never collides with it
+  const p = { project: 'acme/shop', why: ['assigned', 'new comment'] };
+  assert.equal(L.conductorSub(p), 'acme/shop · assigned, new comment');
+  assert.equal(L.conductorSub({ ...p, shadow: true }, false), 'assigned, new comment · shadow');
+  assert.equal(L.conductorSub({ project: 'acme/shop', why: [] }), 'acme/shop · news in the issue');
+});

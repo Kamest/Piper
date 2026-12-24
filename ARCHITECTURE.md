@@ -105,6 +105,14 @@ in the line's record and a row in Needs you. A proposal starts nothing. Acceptin
 pipeline-fix loop, so the push waits at G5 again and no second merge request is made; the forge's text never
 enters a prompt (the handoff file names the pipeline or the merge request). Off: no request and no worker.
 
+The project conductor (`lineconductor.py`, the sub-switch `conductor`, off by default) is code without a model,
+a session or a thread: after each inbox poll (`inbox._ib_absorb`, never the baseline one) it is handed what is new
+in the issues of enrolled projects and stores a proposal to start a line (`$PIPER_HOME/lines/conductor.json`) - a
+row in Needs you and a card in the Lines view; accepting calls the same `line_start` as the inbox. For those
+issues it replaces the inbox's "analyze only" automation by marking their events handled in the inbox state, so
+one issue is never analysed twice (shadow projects and merge requests stay the automation's). Off: one config
+read per poll and nothing else.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the

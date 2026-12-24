@@ -8,7 +8,7 @@ import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
 import { markBidi, showBidi } from './text.js';
-import type { LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary } from './types.js';
+import type { LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary } from './types.js';
 
 export type LineSection = 'needs' | 'running' | 'shadow' | 'done';
 
@@ -25,6 +25,14 @@ export const SECTIONS: { id: LineSection; cls: string; title: string; hint: stri
   { id: 'shadow', cls: 'later', title: 'Shadow', hint: 'records only' },
   { id: 'done', cls: 'recent', title: 'Done', hint: '' },
 ];
+
+/** the list selection of a conductor's proposal ("c:<id>": a line's id never has a colon) */
+export const conductorSel = (id: string): string => `c:${id}`;
+
+/** the second line of a conductor's proposal in the list */
+export function conductorSub(p: { project: string; why: string[]; shadow?: boolean }, withProject = true): string {
+  return [withProject ? p.project : '', p.why.join(', ') || 'news in the issue', p.shadow ? 'shadow' : ''].filter(Boolean).join(' · ');
+}
 
 /** the state dot of a line (the queue's glyph classes) */
 export function lineGlyph(status: LineStatus, proposals: { decided?: number }[] = []): string {
@@ -191,6 +199,8 @@ export function createLines(deps: LinesDeps) {
   const mandatory = () => data?.mandatory ?? ['G1', 'G5', 'G7'];
   const runs = () => (data?.lines ?? []).filter((r) => !project || r.project === project);
   const current = () => data?.lines.find((r) => r.id === sel) ?? null;
+  const proposals = () => (data?.conductor ?? []).filter((p) => !project || p.project === project);
+  const currentProposal = () => data?.conductor?.find((p) => conductorSel(p.id) === sel) ?? null;
   const draftOf = (run: LineRun): Draft => {
     const key = `${run.id}:${run.gate?.id ?? ''}`;
     let d = drafts.get(key);
@@ -206,7 +216,7 @@ export function createLines(deps: LinesDeps) {
         data = (await call<LinesList>('GET', '/api/lines')).data;
         error = '';
         if (project && !data?.projects.some((p) => p.key === project)) project = '';
-        if (!current()) sel = pickFirst();
+        if (!current() && !currentProposal()) sel = pickFirst();
       } catch (e) {
         error = errText(e);
       } finally {
@@ -234,7 +244,7 @@ export function createLines(deps: LinesDeps) {
     const pills = (data?.projects ?? []).map((p) => {
       const n = (data?.lines ?? []).filter((r) => r.project === p.key && lineSection(r.status, r.proposals) === 'needs').length;
       return h('button', { class: 'pill' + (project === p.key ? ' on' : ''), title: `only the lines of ${showBidi(p.key)} - click again for all`,
-        onclick: () => { project = project === p.key ? '' : p.key; if (!runs().some((r) => r.id === sel)) sel = pickFirst(); draw(true); } },
+        onclick: () => { project = project === p.key ? '' : p.key; if (!runs().some((r) => r.id === sel) && !proposals().some((x) => conductorSel(x.id) === sel)) sel = pickFirst(); draw(true); } },
         markBidi(p.key), ' ', h('span', { class: 'count' + (n ? ' wait' : '') }, String(n)));
     });
     const picked = data?.projects.find((p) => p.key === project) ?? (data?.projects.length === 1 ? data.projects[0] : undefined);
@@ -249,8 +259,15 @@ export function createLines(deps: LinesDeps) {
     if (data && !data.projects.length) {
       scroll.append(h('p', { class: 'q-empty' }, 'No project has lines yet. '),
         h('p', { class: 'q-empty' }, h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Choose the projects')));
-    } else if (data && !list.length) {
+    } else if (data && !list.length && !proposals().length) {
       scroll.append(h('p', { class: 'q-empty' }, 'No line yet. + Line starts one from a text; the inbox starts one from an issue.'));
+    }
+    const asks = proposals();
+    if (asks.length) {
+      scroll.append(h('section', { class: 'q-sec needs blocked ln-conductor' },
+        h('div', { class: 'q-sechead' }, h('div', { class: 'q-heading' }, h('span', { class: 'q-sectitle' }, 'Proposals'), h('span', { class: 'q-count' }, String(asks.length))),
+          h('span', { class: 'q-hint' }, 'the conductor: nothing starts until you decide')),
+        ...asks.map(proposalRow)));
     }
     for (const s of SECTIONS) {
       const rows = list.filter((r) => lineSection(r.status, r.proposals) === s.id);
@@ -275,16 +292,71 @@ export function createLines(deps: LinesDeps) {
       h('span', { class: 'qi-chips' }, ...lineChips(run).map((c) => h('span', { class: 'qi-meta ' + (c.cls ?? '') }, c.label))));
   }
 
+  function proposalRow(p: LineConductorProposal): HTMLElement {
+    const id = conductorSel(p.id);
+    const pick = () => { sel = id; draw(true); };
+    return h('div', { class: `qi g-wait${id === sel ? ' sel' : ''}`, tabindex: '0', role: 'button', 'data-proposal': p.id,
+      onclick: pick, onkeydown: (ev: Event) => { const e = ev as KeyboardEvent; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } } },
+      h('span', { class: 'st wait', role: 'img', 'aria-label': 'proposal' }),
+      h('span', { class: 'qi-title' }, `#${p.iid} ${showBidi(p.title)}`),
+      h('span', { class: 'qi-age' }, ago(p.opened)),
+      h('span', { class: 'qi-sub' }, showBidi(conductorSub(p, !project))),
+      h('span', { class: 'qi-chips' }, h('span', { class: 'qi-meta' }, 'start a line?')));
+  }
+
+  /** the conductor's proposal in the detail: the same card as a gate, two answers */
+  function conductorDetail(p: LineConductorProposal): void {
+    const answer = async (decision: 'accept' | 'dismiss'): Promise<void> => {
+      if (busy || !deps.on()) return;
+      busy = true;
+      draw(true);
+      let line = '';
+      try {
+        line = (await call<{ line?: string | null }>('POST', '/api/lines/conductor', { proposal: p.id, decision })).data?.line ?? '';
+      } catch (e) {
+        deps.toast(`Conductor: ${errText(e)}`);
+      }
+      busy = false;
+      await load();
+      if (line) sel = line;
+      else if (!currentProposal()) sel = pickFirst();
+      draw(true);
+      deps.changed();
+    };
+    const accept = h('button', { class: 'primary', disabled: busy, title: p.shadow ? 'Shadow: the line only records its plan' : 'The line starts with step 1: it reads the issue and writes the brief you approve at G1',
+      onclick: () => void answer('accept') }, 'Start the line');
+    const dismiss = h('button', { disabled: busy, title: 'Nothing starts; the proposal is closed', onclick: () => void answer('dismiss') }, 'Dismiss');
+    mainEl.append(h('header', { class: 'head detail one', 'data-state': 'waiting' },
+      h('div', { class: 'dh-top' },
+        h('span', { class: 'st wait', role: 'img', 'aria-label': 'proposal' }),
+        h('div', { class: 'title session-identity', title: `${showBidi(p.project)} · ${showBidi(p.title)}` },
+          h('span', { class: 'session-project' }, showBidi(p.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'),
+          h('span', { class: 'session-label' }, showBidi(p.title))),
+        h('div', { class: 'dh-chips' },
+          p.web_url && /^https?:\/\//.test(p.web_url) ? h('a', { class: 'chip link', href: p.web_url, target: '_blank', rel: 'noopener' }, `#${p.iid} ↗`) : null,
+          h('span', { class: 'chip warn' }, 'proposal')))),
+      h('div', { class: 'ln-detail' },
+        h('div', { class: 'pending ln-gate ln-proposal', tabindex: '0', 'aria-label': `Proposal: start a line from issue ${p.iid}` },
+          h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, 'Proposal · Start a line'), h('span', { class: 'grow' }), h('span', { class: 'mut' }, clock(p.opened))),
+          h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, `Issue #${p.iid} of ${showBidi(p.project)}: ${p.why.join(', ') || 'news'}.`)),
+            h('div', { class: 'pwhy' }, p.shadow
+              ? 'This project is in shadow: starting records what the line would do and starts nothing.'
+              : 'Nothing starts until you decide. The line replaces the inbox’s “analyze only” session for this issue: its first step reads the issue and writes the brief.')),
+          h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), dismiss, accept))));
+  }
+
   // ---------------------------------------------------------------- the detail
   function drawDetail(force: boolean): void {
     const run = current();
     // the same line in the same state keeps its DOM: a poll must not take a typed note, the focus or the scroll
-    const sig = JSON.stringify([run?.id, run?.updated, run?.status, run?.gate?.id, run?.gate?.evidence?.collected ?? null, busy, error && !data]);
+    const ask = run ? null : currentProposal();
+    const sig = JSON.stringify([run?.id, run?.updated, run?.status, run?.gate?.id, run?.gate?.evidence?.collected ?? null, busy, error && !data, ask]);
     if (!force && sig === detailSig) return;
     detailSig = sig;
     const focus = document.activeElement instanceof HTMLElement && mainEl.contains(document.activeElement) ? document.activeElement.dataset.f ?? '' : '';
     const scrollTop = mainEl.querySelector('.ln-detail')?.scrollTop ?? 0;
     clear(mainEl);
+    if (ask) { conductorDetail(ask); return; }
     if (!run) {
       mainEl.append(h('div', { class: 'ln-detail' }, h('p', { class: 'mut' }, data ? 'Choose a line on the left.' : error ? '' : 'Loading…')));
       return;
@@ -568,7 +640,7 @@ export function createLines(deps: LinesDeps) {
       shown = true;
       if (id) { sel = id; project = ''; }
       draw(true);
-      void load().then(() => { if (id && current()) draw(true); });
+      void load().then(() => { if (id && (current() || currentProposal())) draw(true); });
     },
     hide(): void { shown = false; },
     /** every state poll: /api/state `lines`. Off or absent: the view forgets what it had and asks nothing. */

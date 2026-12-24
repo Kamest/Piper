@@ -1001,7 +1001,7 @@ class LineRunner:
         """The Needs-you rows of lines (feed.queue): an open gate, a stalled step, a line taken over."""
         if not lines.active():
             return []
-        out = []
+        out = self._conductor_rows()   # lineconductor.py: [] while the conductor is off
         for r in lines.load_runs():
             st = r.get("status")
             out.extend(self._lines_proposal_rows(r))

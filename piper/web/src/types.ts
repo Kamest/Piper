@@ -1554,8 +1554,22 @@ export interface LineProject {
   shadow_effective: boolean;
 }
 
+/** the project conductor's proposal to start a line from an issue (lineconductor.py) */
+export interface LineConductorProposal {
+  id: string;
+  project: string;
+  key: string;
+  iid: number;
+  title: string;
+  web_url?: string;
+  why: string[];
+  shadow?: boolean;
+  opened: number;
+}
+
 export interface LinesList {
   lines: LineRun[];
+  conductor?: LineConductorProposal[];
   projects: LineProject[];
   shadow: boolean;
   gates: Record<string, string>;
