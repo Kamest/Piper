@@ -97,7 +97,7 @@ ID_RX = re.compile(r"^l[0-9a-f]{10}$")
 PROJECT_RX = re.compile(r"^[^\x00-\x1f/\\][^\x00-\x1f]{0,200}$")
 
 DEFAULTS = {"projects": [], "project": {}, "shadow": False, "events": False, "conductor": False,
-            "scheduler": False, "gate_stop_min": 10}
+            "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70, "gate_stop_min": 10}
 PROJECT_DEFAULTS = {"level": DEFAULT_LEVEL, "shadow": False, "disabled_gates": [], "hold": False,
                     "agent": "", "review_agent": "", "runtime": "", "verify": ""}
 
@@ -118,9 +118,10 @@ def config() -> dict:
     for k in ("shadow", "events", "conductor", "scheduler"):
         if isinstance(raw.get(k), bool):
             out[k] = raw[k]
-    n = raw.get("gate_stop_min")
-    if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 1440:
-        out["gate_stop_min"] = n
+    for k, lo, hi in (("gate_stop_min", 1, 1440), ("scheduler_max", 1, 8), ("scheduler_budget", 10, 100)):
+        n = raw.get(k)
+        if isinstance(n, int) and not isinstance(n, bool) and lo <= n <= hi:
+            out[k] = n
     keys = raw.get("projects")
     out["projects"] = [k for k in keys if isinstance(k, str) and PROJECT_RX.match(k)] if isinstance(keys, list) else []
     per = raw.get("project")

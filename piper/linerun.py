@@ -163,6 +163,8 @@ class LineRunner:
             self._lines_pause_all()
             return False
         runs = [r for r in lines.load_runs() if r.get("status") in ("active", "gate", "queued")]
+        if lines.config()["scheduler"]:   # a queue: the step that waits longest is offered the free place first
+            runs.sort(key=lambda r: r.get("waits_since") or r.get("updated") or 0)
         for r in runs:
             try:
                 self._line_advance(r)
@@ -262,6 +264,7 @@ class LineRunner:
                 return False
             changed = run.get("wait") != why
             run["wait"], run["tried"] = why, time.time()
+            run.setdefault("waits_since", run["tried"])   # the scheduler's queue: who waits longest goes first
             if changed:
                 lines.note(run, "queued", "Waits: %s" % why, time.time())
         self._line_update(rid, fn)
@@ -276,6 +279,8 @@ class LineRunner:
             mode = self._line_verify_mode(run, settings)
         if mode == "agent":
             try:
+                if (why := self._line_sched_hold(run, node, settings)):   # linesched.py: "" while `scheduler` is off
+                    raise _Wait(why)
                 self._line_worktree(run)
                 base = self._line_baseline(run)
                 sid, how = self._line_agent(run, node, settings)
@@ -298,6 +303,7 @@ class LineRunner:
             if r.get("status") != "queued" or r.get("at") != node:
                 return False
             r["status"], r["step"], r["wait"] = "active", step, ""
+            r.pop("waits_since", None)
             if step["session"]:
                 r["sessions"].setdefault("all", [])
                 if step["session"] not in r["sessions"]["all"]:
@@ -400,6 +406,8 @@ class LineRunner:
                 if s is not None and s.state in ("working", "preflight", "preparing", "spawning", "trust", "starting", "attesting", "stopping"):
                     raise _Wait("the writer session is busy")
                 if s is not None:
+                    if (why := self._line_sched_slot(run)):
+                        raise _Wait(why)
                     try:
                         self.continue_session(s.id, prompt)
                         return s.id, "session resumed"
@@ -409,6 +417,8 @@ class LineRunner:
                         # the conversation cannot be resumed: a fresh session, the handoff files carry the state
             agent = reviewer if node == "review" else writer
             src = run.get("source") or {}
+            if (why := self._line_sched_slot(run)):
+                raise _Wait(why)
             try:
                 s = self.create(run["worktree"], task=prompt, title=("%s · %s" % (lines.NODES[node][1], run["title"]))[:200],
                                 origin="line", agent=agent, runtime=settings.get("runtime") or None,

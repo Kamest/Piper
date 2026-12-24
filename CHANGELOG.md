@@ -61,6 +61,16 @@ running sessions survive it.
   refused, a shadow project; and a level switched in the middle of a line changes only the gates that can be
   skipped), `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (57 checks) and headless-browser
   screenshots at 1440 and 390 px.
+- Lines: the scheduler (Settings › Lines › "Queue and budget for line steps", off by default, with "Agent steps of
+  lines at once" = 2 and "Hold line steps from this plan usage (%)" = 70). With it on, an agent step of a line
+  waits - and the line says why, once - while two agent steps of other lines run (the longest-waiting line goes
+  first), while fewer than two session slots are free for a step that needs a session of its own, while the plan
+  limit of the step's agent is at or over the threshold in a window that has not reset (the reason names the reset
+  time; a limit that is not known holds nothing) and during a Quiet window. A session you start yourself is never
+  asked. The agent of a step stays the project's setting; a model per step is not offered. Verified by
+  `test_linesched.py` (each rule, the off state reading nothing, a manual start passing while a line waits) and the
+  `LINES` section of `tests/piper-e2e/run.py` (the queue over real sessions); the plan-limit rule is exercised with
+  the limit numbers faked in the unit tests only.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

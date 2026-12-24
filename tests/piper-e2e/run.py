@@ -3438,6 +3438,34 @@ def lines_conductor_e2e(pj) -> None:
         post("/api/lines/%s/stop" % rid)
     post("/api/settings", {"section": "lines", "values": {"conductor": False}})
     check("conductor off again: nothing is offered", asks() == [], asks())
+    lines_scheduler_e2e(pj)
+
+
+def lines_scheduler_e2e(pj) -> None:
+    """The scheduler (linesched.py) over real sessions: with one place in the queue the second line's step waits
+    and says why, starts nothing, and goes on by itself once the place is free."""
+    c, j, b = post("/api/settings", {"section": "lines", "values": {"scheduler": True, "scheduler_max": 1}})
+    check("scheduler: the switch and its values are saved", c == 200 and not (j or {}).get("errors"), b[:200])
+    busy = lambda x: x.get("status") == "active" and (x.get("current") or {}).get("session")   # noqa: E731
+    a = post("/api/lines", {"project": pj, "text": "Queue A"})[1]["id"]
+    ra = line_wait(a, busy, 60)
+    check("the first line's step runs", bool(busy(ra)), (ra.get("status"), ra.get("wait"), ra.get("stalled")))
+    s0 = len(state()["sessions"])
+    b_id = post("/api/lines", {"project": pj, "text": "Queue B"})[1]["id"]
+    rb = line_wait(b_id, lambda x: x.get("status") == "queued" and x.get("wait"), 30)
+    check("the second line waits and says why", rb.get("status") == "queued"
+          and rb.get("wait") == "1 agent step of other lines run - the most at once (Settings > Lines)", (rb.get("status"), rb.get("wait")))
+    time.sleep(4)
+    rb = line(b_id)
+    check("while it waits it starts no session and notes the reason once", len(state()["sessions"]) == s0
+          and len([t for t in rb.get("timeline", []) if t.get("kind") == "queued"]) == 1 and not rb.get("sessions", {}).get("all"),
+          [t["text"] for t in rb.get("timeline", [])])
+    post("/api/lines/%s/stop" % a)
+    rb = line_wait(b_id, busy, 60)
+    check("the place is free: the waiting step starts by itself", bool(busy(rb)) and rb.get("at") == "intake",
+          (rb.get("status"), rb.get("wait"), rb.get("stalled")))
+    post("/api/lines/%s/stop" % b_id)
+    post("/api/settings", {"section": "lines", "values": {"scheduler": False, "scheduler_max": 2}})
 
 
 @section("END")

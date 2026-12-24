@@ -113,6 +113,13 @@ issues it replaces the inbox's "analyze only" automation by marking their events
 one issue is never analysed twice (shadow projects and merge requests stay the automation's). Off: one config
 read per poll and nothing else.
 
+The scheduler (`linesched.py`, the sub-switch `scheduler`, off by default) is asked by `linerun._line_begin`
+before an agent step and can only make it wait with a reason: the queue of lines (`scheduler_max` agent steps at
+once, the longest-waiting first), two free session slots for a step that needs its own session, the plan limit of
+the step's agent from the cached numbers of `limits.py` / `codexlimits.py` (`scheduler_budget`; an unknown limit
+holds nothing) and a Quiet window. It is never on the path of a session the human starts. Off: it answers before
+reading anything.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the
