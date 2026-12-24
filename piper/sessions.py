@@ -66,6 +66,7 @@ import httpclient
 import inbox
 import m2settings
 import issuestate
+import linerun
 import lines
 import prodcheck
 import mattermost
@@ -223,7 +224,7 @@ RUNNING = ACTIVE - {"preflight", "preparing", "spawning"}
 LOGIN_LOCK = threading.Lock()   # one login copy-back at a time: the template and <session>/*-auth.sha256 agree
 # who asked for a session: the GUI, the Global agent, an inbox rule, a handoff, the production check,
 # or `piper attach` in a native terminal
-ORIGINS = ("gui", "advisor", "inbox", "handoff", "prod", "tty")
+ORIGINS = ("gui", "advisor", "inbox", "handoff", "prod", "tty", "line")
 # the GUI polls /api/state every 1.5 s (6 s in a hidden tab); none for this long = it is closed,
 # so piperd tells the terminal user itself (a desktop notification on the host)
 GUI_GONE_S = 90   # a long-hidden tab: Chrome throttles its chained timers to one a minute
@@ -922,7 +923,7 @@ class Session:
                 self.storage_dirty = False
 
 
-class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
+class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
               feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
@@ -1021,6 +1022,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 self._prod_start_thread()
                 self.mm.start()
                 self._feed_start_thread()
+                self._lines_wake()   # open lines go on after a restart; nothing while Lines are off
                 self._reap_start_thread()
                 extensions.call("start", self)
             except BaseException:
@@ -5764,6 +5766,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         "istate": istate,
                         "tokens": (usage["input"] + usage["output"] + usage["cache_read"] + usage["cache_write"])
                         if usage else None})
+            line = self.line_of_session(s.id)   # Lines: the strip shows the line's steps; no key for other sessions
+            if line:
+                out[-1]["line"] = line
         return out
 
     def audit_log(self, sid: str | None, limit: int) -> list[dict]:
@@ -6908,7 +6913,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         limit = self.max_sessions()
         with self.lock:
             running = [x for x in self.sessions.values() if x.state in ACTIVE and x is not s]
-        if len(running) >= limit:
+        if len(running) >= limit and not self._lines_yield(running, limit):   # Lines: sessions waiting at a gate give way
             raise ValueError("limit of %d concurrent sessions reached (Settings → Sessions)" % limit)
 
     def _reserve(self, s: "Session", from_states: tuple = ("blocked",), fresh: bool = False, *, runtime: str | None = None) -> None:
@@ -9357,6 +9362,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     "note": "Piper tells you in the terminal when it reports; then call handoff_result"}
         if tool == "report_result":
             if not s.parent and not s.delegated_from:
+                reported = self._line_report(s, args)   # a step of a line (Lines); None while nothing of it exists
+                if reported is not None:
+                    return reported
                 raise ValueError("this session was not proposed by another one")
             summary = str(args.get("summary") or "").strip()
             if not summary:

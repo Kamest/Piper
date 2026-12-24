@@ -788,6 +788,7 @@ class Feed:
             prod = {}
         inbox = self._feed_inbox_items() if features.on("gitlab") or features.on("github") else []
         out = derive_actions(snaps, self.pending_list(), inbox, prod, ci, now, 0)
+        out += self.lines_queue(now) if hasattr(self, "lines_queue") else []   # Lines: [] while nothing of it exists
         with self._feed_lock:   # B-N8-1: an allowed card whose action then failed, for ALLOWED_FAILED_S
             failed = [x for x in getattr(self, "_allowed_failed", []) if x.get("sticky") or x["ts"] > now - ALLOWED_FAILED_S]
         by_id = {x["id"]: x for x in snaps}

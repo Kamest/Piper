@@ -248,14 +248,10 @@ class LinesAutomatonTest(unittest.TestCase):
                 return seen
             if kind == "gate" or node in lines.EXTRA_GATES:
                 node = lines.after_gate(run, node, "continue", run.pop("_ctx", {}))
-                if node == "fix":
-                    run["rounds"]["ci" if run["loop"] == "ci" else "fix"] += 1
                 continue
             r = results.get(node, {"ok": True, "host_verified": True})
             r = r.pop(0) if isinstance(r, list) else r
             node, ctx = lines.after_step(run, node, r)
-            if node == "G6":
-                run["loop"] = "ci"
             run["_ctx"] = ctx
         self.fail("the line does not end: %s" % seen)
 

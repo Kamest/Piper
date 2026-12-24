@@ -1010,6 +1010,7 @@ class PiperdHttpTest(unittest.TestCase):
         ["mattermost", "test"], ["stack", "restart"], ["stack", "action"], ["stack", "cancel"],
         ["projects", "add"], ["projects", "import"], ["pending", "p1"],
         *[["notes", op] for op in ("append", "file", "write", "check")], ["lines"], ["lines", "project"],
+        *[["lines", "l0123456789", op] for op in ("gate", "resume", "stop")],
         *[["http", op] for op in ("run", "envcfg", "tunnel", "share", "install")],
         *[["db", op] for op in ("query", "fetch", "execute", "cancel", "tx", "save", "delete", "unpin", "tunnel", "install")],
         *[["prod", op] for op in ("run", "mapping", "ignore", "mute", "unmute", "investigate")],

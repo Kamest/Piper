@@ -268,8 +268,10 @@ def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
     if node == "ci":
         status = result.get("status") or ""
         if status == "success":
+            run["loop"] = ""
             return "mr_draft", {}
         if status in ("failed", "canceled"):
+            run["loop"] = "ci"   # the fix of a red pipeline goes verify > G3 > G5, not through the review again
             exhausted = run["rounds"]["ci"] >= CI_ROUNDS
             return "G6", {"ok": False, "round": run["rounds"]["ci"], "exhausted": exhausted, "trouble": exhausted}
         return "mr_draft", {"unverified": "pipeline"}   # no pipeline for the branch: said on G7, not hidden
@@ -281,9 +283,17 @@ def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
 
 
 def after_gate(run: dict, gate: str, decision: str, ctx: dict) -> str:
-    """The node a decision at a gate leads to. `continue` only; return / takeover / stop are the caller's."""
+    """The node a decision at a gate leads to. `continue` only; return / takeover / stop are the caller's.
+    A step into a fix counts its round here (run["rounds"]), so the caps hold whoever drives the automaton."""
     if decision != "continue":
         raise LineError("only continue moves the line on")
+    nxt = _after_gate(run, gate, ctx)
+    if nxt == "fix":
+        run["rounds"]["ci" if run.get("loop") == "ci" else "fix"] += 1
+    return nxt
+
+
+def _after_gate(run: dict, gate: str, ctx: dict) -> str:
     if gate == "G1":
         return "implement"
     if gate == "G2":
@@ -314,6 +324,27 @@ def return_target(gate: str, ctx: dict) -> str:
     if gate in EXTRA_GATES:
         return ctx.get("from") if NODES.get(ctx.get("from") or "", ("",))[0] == "agent" else "implement"
     return "implement" if gate == "G2" else "fix"
+
+
+def strip(run: dict) -> list[dict]:
+    """The line's progress for a strip: the straight path with each node's state -
+    done | skipped | failed | now | todo - and the fix loop's round when one runs."""
+    done: dict[str, str] = {}
+    for s in run.get("steps") or []:
+        done[s.get("node")] = "done" if (s.get("result") or {}).get("ok", True) else "failed"
+    for g in run.get("gates") or []:
+        if g.get("decided"):
+            done[g["gate"]] = "skipped" if g.get("skipped") else "done"
+    at, out = run.get("at"), []
+    closed = run.get("status") in ("done",)
+    for node in PATH:
+        kind, label = NODES[node]
+        state = "done" if closed else "now" if node == at else done.get(node, "todo")
+        out.append({"node": node, "kind": kind, "label": label, "state": state})
+    if at not in PATH and not closed:   # a fix round or a trouble gate: said next to the path, not hidden
+        kind, label = NODES.get(at) or ("gate", EXTRA_GATES.get(at, at))
+        out.append({"node": at, "kind": kind, "label": label, "state": "now", "extra": True})
+    return out
 
 
 def plan(settings: dict) -> list[dict]:
@@ -363,25 +394,51 @@ def load_run(rid: str) -> dict:
     return run
 
 
+_CACHE: dict[str, tuple[tuple, dict]] = {}   # path -> ((mtime_ns, size), run): a poll never parses an unchanged file
+_CACHE_LOCK = threading.Lock()
+
+
 def load_runs() -> list[dict]:
+    """Every stored line, oldest first. READ-ONLY records (shared with the cache): a change goes through
+    load_run + save_run. Takes no lock a caller could hold, so the session limit check may ask it."""
     try:
         names = sorted(os.listdir(RUNS_DIR))
     except OSError:
         return []
-    out = []
+    out, seen = [], set()
     for n in names:
-        if n.endswith(".json") and ID_RX.match(n[:-5]):
+        if not (n.endswith(".json") and ID_RX.match(n[:-5])):
+            continue
+        path = os.path.join(RUNS_DIR, n)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        key = (st.st_mtime_ns, st.st_size)
+        seen.add(path)
+        with _CACHE_LOCK:
+            hit = _CACHE.get(path)
+        if hit is None or hit[0] != key:
             try:
-                out.append(load_run(n[:-5]))
+                hit = (key, load_run(n[:-5]))
             except KeyError:
                 continue
+            with _CACHE_LOCK:
+                _CACHE[path] = hit
+        out.append(hit[1])
+    with _CACHE_LOCK:
+        for path in [p for p in _CACHE if p not in seen and os.path.dirname(p) == RUNS_DIR]:
+            del _CACHE[path]
     return sorted(out, key=lambda r: r.get("created") or 0)
 
 
 def public(run: dict) -> dict:
     """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
-                                   "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns")}
+                                   "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
+                                   "wait", "stalled", "mr", "mr_draft", "paused_from")}
+    out["strip"] = strip(run)
+    out["current"] = run.get("step")
     src = run.get("source") or {}
     out["source"] = {k: src.get(k) for k in ("kind", "issue") if src.get(k) is not None}
     kind, label = NODES.get(run.get("at") or "", ("", ""))
@@ -403,8 +460,8 @@ class Lines:
         """/api/state `lines`: None while nothing of Lines exists (module off, or no enrolled project)."""
         if not active():
             return None
-        with self._lines_lock:
-            runs = load_runs()
+        runs = load_runs()
+        self._lines_wake()   # after a restart: the first poll (or the daemon's start) picks the open lines up
         cfg = config()
         return {"projects": cfg["projects"], "open": sum(1 for r in runs if r.get("status") in OPEN),
                 "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled")),

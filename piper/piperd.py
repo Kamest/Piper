@@ -1134,6 +1134,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if body is None and len(parts) == 2:
                 self._json(200, MANAGER.lines_list(((q or {}).get("project") or [""])[0]))
+            elif body is None and parts[2:] == ["export"]:
+                self._json(200, MANAGER.lines_export())
             elif body is None and len(parts) == 3:
                 self._json(200, MANAGER.line_get(parts[2]))
             elif body is not None and len(parts) == 2:
@@ -1142,6 +1144,13 @@ class Handler(BaseHTTPRequestHandler):
             elif body is not None and parts[2:] == ["project"]:
                 values = body.get("values")
                 self._json(200, MANAGER.line_project_set(str(body.get("project") or ""), values if isinstance(values, dict) else {}))
+            elif body is not None and len(parts) == 4 and parts[3] == "gate":
+                self._json(200, MANAGER.line_decide(parts[2], str(body.get("gate") or ""), str(body.get("decision") or ""),
+                                                    body.get("note") or "", body.get("values")))
+            elif body is not None and len(parts) == 4 and parts[3] == "resume":
+                self._json(200, MANAGER.line_resume(parts[2]))
+            elif body is not None and len(parts) == 4 and parts[3] == "stop":
+                self._json(200, MANAGER.line_stop(parts[2]))
             else:
                 self._err(404, "not found")
         except KeyError:
