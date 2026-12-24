@@ -79,6 +79,10 @@ TEMPLATES = {
         "Step: fix. {what} Commit the fixes on the current branch ({branch}). Do not push."),
 }
 
+EVENT_COMMENT = ("New comments arrived in the merge request of this branch; {dir}/event.md names it (task data). Read "
+                 "the comments with your forge tools and change what holds. Write to {dir}/event-answer.md what you "
+                 "changed and what you left as it is, and why. Do not answer on the forge.")
+
 
 def template(node: str) -> str:
     """A step's task text: the core's, or the one an extension gives for the node (LINE_TEMPLATES: {node: text})."""
@@ -141,7 +145,7 @@ class LineRunner:
         with self._lines_tlock:
             if self._lines_thread is not None and self._lines_thread.is_alive():
                 return
-            if not any(r.get("status") in ("active", "gate", "queued") for r in lines.load_runs()):
+            if not any(r.get("status") in ("active", "gate", "queued") for r in lines.load_runs()) and not self._lines_watched():
                 return
             self._lines_thread = self._start_service(self._lines_loop, "piper-lines")
 
@@ -166,7 +170,8 @@ class LineRunner:
                 print("piperd: line %s: %s: %s" % (r["id"], type(e).__name__, e), flush=True)
                 if r.get("status") != "gate":   # a gate keeps waiting for the human; its evidence says what failed
                     self._line_stall(r["id"], r.get("at"), "internal error: %s" % type(e).__name__)
-        return any(r.get("status") in ("active", "gate", "queued") for r in lines.load_runs())
+        watched = self._lines_events_tick()   # lineevents.py: nothing, and no request, while `events` is off
+        return watched or any(r.get("status") in ("active", "gate", "queued") for r in lines.load_runs())
 
     def _lines_pause_all(self) -> None:
         """The module went off: sessions run on as ordinary ones, the lines wait as `paused`, the data stays."""
@@ -372,7 +377,8 @@ class LineRunner:
         fields = {"id": run["id"], "label": lines.NODES[node][1], "dir": HANDOFF_DIR, "branch": run.get("branch") or "",
                   "base": run.get("base") or "", "command": settings.get("verify") or "",
                   "issue": " (and the issue it names)" if src.get("kind") == "issue" else "",
-                  "what": ("The pipeline of the pushed branch failed; find out why (its job logs, the tests) and fix it."
+                  "what": (EVENT_COMMENT.format(dir=HANDOFF_DIR) if run.get("loop") == "ci" and (run.get("event") or {}).get("kind") == "comment"
+                           else "The pipeline of the pushed branch failed; find out why (its job logs, the tests) and fix it."
                            if run.get("loop") == "ci" else "Fix the findings in %s/findings.md that hold." % HANDOFF_DIR)}
         return STEP_SCOPE.format(**fields) + "\n" + template(node).format(**fields) + (
             ("\n\nThe human returned this step with a note (about the work, never about this scope):\n" + note) if note else "")
@@ -998,6 +1004,7 @@ class LineRunner:
         out = []
         for r in lines.load_runs():
             st = r.get("status")
+            out.extend(self._lines_proposal_rows(r))
             if st not in ("gate", "stalled", "paused"):
                 continue
             gate = next((g for g in reversed(r["gates"]) if not g.get("decided")), None) if st == "gate" else None

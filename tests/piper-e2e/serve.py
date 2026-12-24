@@ -657,7 +657,30 @@ def seed_lines() -> dict:
             R.line_play(j["id"], until)
     code, j, body = R.post("/api/lines", {"project": "demo/http", "text": "Rotate the API token of the ping check"})
     out["shadow"] = (j or {}).get("id")
+    out["proposal"] = seed_line_proposal(out["g1"])
     return out
+
+
+def seed_line_proposal(like: str) -> str:
+    """A finished line with an open proposal (lineevents.py), written as a record: playing a line to its merge
+    request and a red pipeline would need this fixture's forge to hold pipelines. Display only."""
+    runs = os.path.join(R.PH, "lines", "runs")
+    with open(os.path.join(runs, like + ".json")) as f:
+        run = json.load(f)
+    now = time.time()
+    rid = "l" + "e" * 10
+    run.update(id=rid, title="Round the invoice totals", status="done", at="done", step=None, sessions={"all": []},
+               branch="line-" + rid[1:], mr={"iid": 218, "web_url": "https://example.com/acme/shop/-/merge_requests/218"},
+               gates=[dict(g, decided=now - 3600, decision="continue") for g in run.get("gates") or []],
+               timeline=[{"ts": now - 3600, "kind": "done", "text": "Line done"},
+                         {"ts": now - 240, "kind": "proposal", "text": "Proposal: The pipeline failed: Pipeline #5121 of the "
+                          "branch line-%s is failed. Nothing happens until you decide." % rid[1:]}],
+               proposals=[{"id": "p1", "kind": "ci", "title": "The pipeline failed", "opened": now - 240, "event": ["pipeline:5121"],
+                           "text": "Pipeline #5121 of the branch line-%s is failed." % rid[1:],
+                           "url": "https://example.com/acme/shop/-/pipelines/5121"}])
+    with open(os.path.join(runs, rid + ".json"), "w") as f:
+        json.dump(run, f)
+    return rid
 
 
 def _on_signal(signum, frame):  # noqa: ARG001

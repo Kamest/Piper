@@ -242,6 +242,12 @@ def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
     return ""
 
 
+def past_ci(run: dict) -> str:
+    """After the pipeline: the merge request's draft, or the end for a line whose merge request already exists
+    (a fix its human accepted from an event, lineevents.py)."""
+    return "done" if run.get("mr") else "mr_draft"
+
+
 def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
     """The node after a finished step and the context of the gate it may open.
     result: {ok, host_verified?, findings?, status?, scope?: [what the step did beyond its scope], manual?}"""
@@ -269,11 +275,16 @@ def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
         status = result.get("status") or ""
         if status == "success":
             run["loop"] = ""
-            return "mr_draft", {}
+            run.pop("event", None)
+            return past_ci(run), {}
         if status in ("failed", "canceled"):
             run["loop"] = "ci"   # the fix of a red pipeline goes verify > G3 > G5, not through the review again
             exhausted = run["rounds"]["ci"] >= CI_ROUNDS
             return "G6", {"ok": False, "round": run["rounds"]["ci"], "exhausted": exhausted, "trouble": exhausted}
+        if run.get("mr"):
+            run["loop"] = ""
+            run.pop("event", None)
+            return "done", {}
         return "mr_draft", {"unverified": "pipeline"}   # no pipeline for the branch: said on G7, not hidden
     if node == "mr_draft":
         return "G7", {"ok": ok, "trouble": not ok}
@@ -307,7 +318,7 @@ def _after_gate(run: dict, gate: str, ctx: dict) -> str:
     if gate == "G5":
         return "push"
     if gate == "G6":
-        return "mr_draft" if ctx.get("exhausted") else "fix"
+        return past_ci(run) if ctx.get("exhausted") else "fix"
     if gate == "G7":
         return "mr"
     if gate in EXTRA_GATES:   # the human saw what happened: on from where the step would have gone
@@ -505,7 +516,9 @@ def public(run: dict) -> dict:
     """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
-                                   "wait", "stalled", "mr", "mr_draft", "paused_from")}
+                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event")}
+    out["proposals"] = [{k: p.get(k) for k in ("id", "kind", "title", "text", "url", "opened", "decided", "decision")}
+                        for p in (run.get("proposals") or [])[-50:]]
     out["strip"] = strip(run)
     out["rail"] = rail(run)
     out["current"] = run.get("step")
@@ -534,7 +547,8 @@ class Lines:
         self._lines_wake()   # after a restart: the first poll (or the daemon's start) picks the open lines up
         cfg = config()
         return {"projects": cfg["projects"], "open": sum(1 for r in runs if r.get("status") in OPEN),
-                "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled")),
+                "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled")
+                               or any(not p.get("decided") for p in r.get("proposals") or [])),
                 "shadow": cfg["shadow"]}
 
     def lines_list(self, project: str = "") -> dict:
@@ -579,7 +593,13 @@ class Lines:
         return dict(new, key=project)
 
     def lines_settings_changed(self) -> None:
-        """Settings > Lines was saved: a project taken off the list loses its level and gates, so enrolling it
+        """Settings > Lines was saved. The worker is asked whether it has something to watch now (`events`
+        switched on with a finished line: nobody may be looking at the GUI to wake it)."""
+        self._lines_prune_projects()
+        self._lines_wake()
+
+    def _lines_prune_projects(self) -> None:
+        """A project taken off the list loses its level and gates, so enrolling it
         again starts at the default (L1, every gate) and not at what it once had."""
         import quietwindow   # noqa: PLC0415
         with quietwindow.CONFIG_LOCK, self._lines_lock:
@@ -600,7 +620,6 @@ class Lines:
             audit({"event": "line-project-change", "project": k, "changed": ["removed"], "level": DEFAULT_LEVEL,
                    "disabled_gates": []})
         self.bump()
-        self._lines_wake()
 
     # ------------------------------------------------------------ starting a line
     def line_start(self, project: str, text: str = "", issue: dict | None = None, title: str = "") -> dict:

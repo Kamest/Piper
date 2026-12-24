@@ -8,8 +8,8 @@ import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
 import { markBidi, showBidi } from './text.js';
 /** where a line sits in the list: what waits for the human first, what only records, what is over last */
-export function lineSection(status) {
-    if (status === 'gate' || status === 'stalled' || status === 'paused')
+export function lineSection(status, proposals = []) {
+    if (status === 'gate' || status === 'stalled' || status === 'paused' || proposals.some((p) => !p.decided))
         return 'needs';
     if (status === 'active' || status === 'queued')
         return 'running';
@@ -22,8 +22,8 @@ export const SECTIONS = [
     { id: 'done', cls: 'recent', title: 'Done', hint: '' },
 ];
 /** the state dot of a line (the queue's glyph classes) */
-export function lineGlyph(status) {
-    return status === 'gate' || status === 'paused' ? 'wait' : status === 'stalled' ? 'stuck' : status === 'active' ? 'run'
+export function lineGlyph(status, proposals = []) {
+    return status === 'gate' || status === 'paused' || proposals.some((p) => !p.decided) ? 'wait' : status === 'stalled' ? 'stuck' : status === 'active' ? 'run'
         : status === 'done' || status === 'stopped' ? 'idle' : 'off';
 }
 /** "6 min", "3 min 12 s" under ten minutes, "1 h 42 min" */
@@ -44,6 +44,9 @@ const WAITS = { queued: 'waits for a free slot', stalled: 'stalled', paused: 'pa
 /** the list row's second line */
 export function lineSub(run) {
     const label = run.step?.label || run.at;
+    const asks = (run.proposals ?? []).find((p) => !p.decided);
+    if (asks && run.status !== 'gate')
+        return `Proposal · ${asks.title} · waits for you`;
     switch (run.status) {
         case 'gate': return `${run.at} ${label} · waits for you`;
         case 'active': return `${label} · ${run.step?.kind === 'agent' ? 'the agent is working' : 'running'}`;
@@ -211,7 +214,7 @@ export function createLines(deps) {
     function pickFirst() {
         const list = runs();
         for (const s of SECTIONS) {
-            const hit = list.find((r) => lineSection(r.status) === s.id);
+            const hit = list.find((r) => lineSection(r.status, r.proposals) === s.id);
             if (hit)
                 return hit.id;
         }
@@ -222,7 +225,7 @@ export function createLines(deps) {
         clear(listEl);
         const list = runs();
         const pills = (data?.projects ?? []).map((p) => {
-            const n = (data?.lines ?? []).filter((r) => r.project === p.key && lineSection(r.status) === 'needs').length;
+            const n = (data?.lines ?? []).filter((r) => r.project === p.key && lineSection(r.status, r.proposals) === 'needs').length;
             return h('button', { class: 'pill' + (project === p.key ? ' on' : ''), title: `only the lines of ${showBidi(p.key)} - click again for all`,
                 onclick: () => { project = project === p.key ? '' : p.key; if (!runs().some((r) => r.id === sel))
                     sel = pickFirst(); draw(true); } }, markBidi(p.key), ' ', h('span', { class: 'count' + (n ? ' wait' : '') }, String(n)));
@@ -243,7 +246,7 @@ export function createLines(deps) {
             scroll.append(h('p', { class: 'q-empty' }, 'No line yet. + Line starts one from a text; the inbox starts one from an issue.'));
         }
         for (const s of SECTIONS) {
-            const rows = list.filter((r) => lineSection(r.status) === s.id);
+            const rows = list.filter((r) => lineSection(r.status, r.proposals) === s.id);
             if (!rows.length)
                 continue;
             scroll.append(h('section', { class: `q-sec ${s.cls}` }, h('div', { class: 'q-sechead' }, h('div', { class: 'q-heading' }, h('span', { class: 'q-sectitle' }, s.title), h('span', { class: 'q-count' }, String(rows.length))), s.hint ? h('span', { class: 'q-hint' }, s.hint) : null), ...rows.map(row)));
@@ -251,7 +254,7 @@ export function createLines(deps) {
         listEl.append(h('div', { class: 'q-wrap' }, head, scroll));
     }
     function row(run) {
-        const glyph = lineGlyph(run.status);
+        const glyph = lineGlyph(run.status, run.proposals);
         const pick = () => { sel = run.id; draw(true); };
         return h('div', { class: `qi g-${glyph}${run.id === sel ? ' sel' : ''}`, tabindex: '0', role: 'button', 'data-line': run.id,
             onclick: pick, onkeydown: (ev) => { const e = ev; if (e.key === 'Enter' || e.key === ' ') {
@@ -279,7 +282,7 @@ export function createLines(deps) {
         const settings = data?.projects.find((p) => p.key === run.project);
         const open = lineSection(run.status) !== 'done' && run.status !== 'shadow';
         const state = run.status === 'gate' ? `gate ${run.at}` : run.status;
-        mainEl.append(h('header', { class: 'head detail one', 'data-state': run.status === 'gate' ? 'waiting' : run.status }, h('div', { class: 'dh-top' }, h('span', { class: `st ${lineGlyph(run.status)}`, role: 'img', 'aria-label': run.status }), h('div', { class: 'title session-identity', title: `${showBidi(run.project)} · ${showBidi(run.title)}` }, h('span', { class: 'session-project' }, showBidi(run.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, showBidi(run.title))), h('div', { class: 'dh-chips' }, src?.web_url && /^https?:\/\//.test(src.web_url) ? h('a', { class: 'chip link', href: src.web_url, target: '_blank', rel: 'noopener' }, `#${src.iid} ↗`) : null, run.branch ? h('span', { class: 'chip dh-branch', title: 'the branch and worktree of this line' }, showBidi(run.branch)) : null, settings ? h('button', { class: 'chip', title: 'level, gates and agents of this project', onclick: () => projectDialog(settings) }, `level ${settings.level}`) : null, h('span', { class: 'chip' + (lineSection(run.status) === 'needs' ? ' warn' : '') }, state), run.mr?.web_url && /^https?:\/\//.test(run.mr.web_url) ? h('a', { class: 'chip link', href: run.mr.web_url, target: '_blank', rel: 'noopener' }, `merge request !${run.mr.iid} ↗`) : null), h('span', { class: 'grow' }), h('div', { class: 'actions' }, writer && deps.hasSession(writer) ? h('button', { class: 'small', title: 'the session that writes for this line', onclick: () => deps.select(writer) }, 'Session') : null, run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null, open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, 'Stop the line') : null))));
+        mainEl.append(h('header', { class: 'head detail one', 'data-state': run.status === 'gate' ? 'waiting' : run.status }, h('div', { class: 'dh-top' }, h('span', { class: `st ${lineGlyph(run.status, run.proposals)}`, role: 'img', 'aria-label': run.status }), h('div', { class: 'title session-identity', title: `${showBidi(run.project)} · ${showBidi(run.title)}` }, h('span', { class: 'session-project' }, showBidi(run.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, showBidi(run.title))), h('div', { class: 'dh-chips' }, src?.web_url && /^https?:\/\//.test(src.web_url) ? h('a', { class: 'chip link', href: src.web_url, target: '_blank', rel: 'noopener' }, `#${src.iid} ↗`) : null, run.branch ? h('span', { class: 'chip dh-branch', title: 'the branch and worktree of this line' }, showBidi(run.branch)) : null, settings ? h('button', { class: 'chip', title: 'level, gates and agents of this project', onclick: () => projectDialog(settings) }, `level ${settings.level}`) : null, h('span', { class: 'chip' + (lineSection(run.status, run.proposals) === 'needs' ? ' warn' : '') }, state), run.mr?.web_url && /^https?:\/\//.test(run.mr.web_url) ? h('a', { class: 'chip link', href: run.mr.web_url, target: '_blank', rel: 'noopener' }, `merge request !${run.mr.iid} ↗`) : null), h('span', { class: 'grow' }), h('div', { class: 'actions' }, writer && deps.hasSession(writer) ? h('button', { class: 'small', title: 'the session that writes for this line', onclick: () => deps.select(writer) }, 'Session') : null, run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null, open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, 'Stop the line') : null))));
         const detail = h('div', { class: 'ln-detail' });
         if (run.status === 'stalled')
             detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`));
@@ -287,13 +290,15 @@ export function createLines(deps) {
             detail.append(h('p', { class: 'mut' }, `Waits: ${showBidi(run.wait)}`));
         if (run.status === 'shadow')
             detail.append(h('p', { class: 'mut' }, 'Shadow: the line only records what it would do. Nothing was started.'));
+        for (const p of (run.proposals ?? []).filter((x) => !x.decided))
+            detail.append(proposalCard(run, p));
         const rail = h('ol', { class: 'ln-rail', 'aria-label': 'line steps' });
         for (const g of railGroups(run.rail ?? [])) {
             if (!g.loop) {
                 rail.append(step(run, g.rows[0]));
                 continue;
             }
-            rail.append(h('li', { class: 'ln-loop' }, h('div', { class: 'prop-h' }, `${g.loop === 'ci' ? 'Pipeline fix' : 'Fix loop'} · round ${g.round} of 2`), h('ol', { class: 'ln-rail' }, ...g.rows.map((r) => step(run, r)))));
+            rail.append(h('li', { class: 'ln-loop' }, h('div', { class: 'prop-h' }, `${g.loop === 'ci' ? 'Pipeline fix' : 'Fix loop'} · round ${g.round}${g.round <= 2 ? ' of 2' : ''}`), h('ol', { class: 'ln-rail' }, ...g.rows.map((r) => step(run, r)))));
         }
         detail.append(rail, h('div', { class: 'prop-h' }, 'Timeline'), timeline(run));
         mainEl.append(detail);
@@ -364,6 +369,14 @@ export function createLines(deps) {
             scroll.append(h('label', { class: 'pctx' }, 'Note to the agent, sent with Return', note));
         scroll.append(h('div', { class: 'pwhy' }, gateWhy(run, mandatory())));
         return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Gate ${g.gate}: ${label}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Gate ${g.gate} · ${label}`), loop ? h('span', { class: 'mut' }, loop) : null, h('span', { class: 'grow' }), g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : trouble ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null), scroll, h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, cont, ret));
+    }
+    /** an event's proposal (lineevents.py): what happened, and the two answers; nothing moves before one */
+    function proposalCard(run, p) {
+        const can = !busy && (run.status === 'done' || (run.status === 'gate' && run.at === 'G7'));
+        const accept = h('button', { class: 'primary', disabled: !can, title: can ? 'The line fixes it, runs the build and tests and asks you again before the push' : 'Decide it when the line waits',
+            onclick: () => void post(run, 'proposal', { proposal: p.id, decision: 'accept' }) }, 'Fix it');
+        const dismiss = h('button', { disabled: busy, title: 'Nothing changes; the proposal is closed', onclick: () => void post(run, 'proposal', { proposal: p.id, decision: 'dismiss' }) }, 'Dismiss');
+        return h('div', { class: 'pending ln-gate ln-proposal', tabindex: '0', 'aria-label': `Proposal: ${p.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Proposal · ${p.title}`), h('span', { class: 'grow' }), h('span', { class: 'mut' }, clock(p.opened))), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, showBidi(p.text)), p.url && /^https?:\/\//.test(p.url) ? h('a', { class: 'pe-link', href: p.url, target: '_blank', rel: 'noopener' }, 'Open on the forge ↗') : null), h('div', { class: 'pwhy' }, 'Nothing happens until you decide. Fix it sends the line through fix, build and tests, and the push gate again.')), h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), dismiss, accept));
     }
     function timeline(run) {
         const rows = [...(run.timeline ?? [])].reverse().map((t) => {

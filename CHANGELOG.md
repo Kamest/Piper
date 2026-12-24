@@ -39,6 +39,16 @@ running sessions survive it.
   round to a draft merge request, a line from an inbox issue, the module off before and after) and `serve.py
   --lines` seeds lines for the browser. Verified by that section (35 checks), `test_linerun.py` and headless
   screenshots of the Lines view at 1440 and 390 px against the chosen mock; not yet exercised with a real agent.
+- Lines: events (Settings › Lines › "React to pipeline and review events", off by default). A line that waits at the
+  merge-request gate or finished within a week is asked about on the forge by the line worker: a red pipeline of
+  its branch or new comments in its merge request become a proposal - a card in the line's view and a row in Needs
+  you. Nothing happens without the card: "Fix it" sends the line through fix, build and tests and the push gate G5
+  again (a finished line ends without a second merge request), "Dismiss" only closes the proposal. The comment's
+  text is never read by the host or put into a prompt; the step's handoff file names the merge request. With the
+  switch off no forge request is made and the worker does not run for finished lines; saving the switch wakes the
+  worker even when no GUI is open. Verified by `test_lineevents.py`, `lines.test.mjs`, the `LINES` section of
+  `tests/piper-e2e/run.py` (47 checks; the fake forge's call log shows no request while the switch is off) and
+  headless-browser screenshots of the proposal card at 1440 and 390 px.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

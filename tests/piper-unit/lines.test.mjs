@@ -48,7 +48,16 @@ const LIST = { lines: [{ ...base, status: 'gate', at: 'G3', gate, step: { node: 
 test('a line sits in one list section by its status, with the queue\'s state dot', () => {
   const sec = Object.fromEntries(['gate', 'stalled', 'paused', 'active', 'queued', 'shadow', 'done', 'stopped'].map(s => [s, L.lineSection(s)]));
   assert.deepEqual(sec, { gate: 'needs', stalled: 'needs', paused: 'needs', active: 'running', queued: 'running', shadow: 'shadow', done: 'done', stopped: 'done' });
-  assert.deepEqual(['gate', 'stalled', 'active', 'queued', 'done'].map(L.lineGlyph), ['wait', 'stuck', 'run', 'off', 'idle']);
+  assert.deepEqual(['gate', 'stalled', 'active', 'queued', 'done'].map(s => L.lineGlyph(s)), ['wait', 'stuck', 'run', 'off', 'idle']);
+});
+
+test('a finished line with an open proposal waits for the human; a decided one does not', () => {
+  const open = [{ id: 'p1', kind: 'ci', title: 'The pipeline failed', text: 'Pipeline #12 failed.', opened: 5 }];
+  const decided = [{ ...open[0], decided: 9, decision: 'dismiss' }];
+  assert.deepEqual([L.lineSection('done', open), L.lineSection('done', decided), L.lineSection('done')], ['needs', 'done', 'done']);
+  assert.deepEqual([L.lineGlyph('done', open), L.lineGlyph('done', decided)], ['wait', 'idle']);
+  assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 218 }, proposals: open }), 'Proposal · The pipeline failed · waits for you');
+  assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 218 }, proposals: decided }), 'Done · merge request !218');
 });
 
 test('durations and the second line of a row read as words', () => {

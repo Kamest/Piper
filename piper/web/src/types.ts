@@ -1526,6 +1526,19 @@ export interface LineRun {
   gate: LineGate | null;
   waiting: string;
   rail: LineRailRow[];
+  proposals?: LineProposal[];
+}
+
+/** what happened on the forge to a line that already pushed; it changes nothing until decided */
+export interface LineProposal {
+  id: string;
+  kind: string;
+  title: string;
+  text: string;
+  url?: string;
+  opened: number;
+  decided?: number;
+  decision?: string;
 }
 
 export interface LineProject {

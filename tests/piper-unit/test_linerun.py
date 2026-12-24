@@ -99,7 +99,7 @@ class RunBase(unittest.TestCase):
     def fake_ci(self, key):
         top = self.m._top(self.m.gui_project(key))
         head = git(top, "rev-parse", "HEAD")
-        pipeline = {"id": 11, "status": self.ci["status"], "sha": head, "web_url": "https://example.com/p/11"} if self.ci.get("status") else None
+        pipeline = {"id": self.ci.get("id", 11), "status": self.ci["status"], "sha": head, "web_url": "https://example.com/p/11"} if self.ci.get("status") else None
         return {"project": key, "branch": gitops.current_branch(top), "pipeline": pipeline, "mr": self.mrs[-1] if self.mrs else None}
 
     def fake_mr(self, key, title, description, target, draft):

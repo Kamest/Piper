@@ -98,6 +98,13 @@ same host code a human's click does: the push is bound to what G5 showed, the me
 A line started from an inbox item takes the issue as the host read it and binds its sessions to it. Extensions
 reach a line only through `LINE_TEMPLATES`, `LINE_VERIFY`, `LINE_MR_TARGET` and `LINE_EVIDENCE`.
 
+Events (`lineevents.py`, the sub-switch `events`, off by default) watch only lines whose branch is on the forge
+and that no step works on: one waiting at G7, or one finished within a week. The line worker asks the forge for
+the branch's pipeline and for the ids of the merge request's notes; a red pipeline or new notes become a proposal
+in the line's record and a row in Needs you. A proposal starts nothing. Accepting one sends the line into the
+pipeline-fix loop, so the push waits at G5 again and no second merge request is made; the forge's text never
+enters a prompt (the handoff file names the pipeline or the merge request). Off: no request and no worker.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the

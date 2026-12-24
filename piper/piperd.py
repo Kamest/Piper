@@ -1147,6 +1147,8 @@ class Handler(BaseHTTPRequestHandler):
             elif body is not None and len(parts) == 4 and parts[3] == "gate":
                 self._json(200, MANAGER.line_decide(parts[2], str(body.get("gate") or ""), str(body.get("decision") or ""),
                                                     body.get("note") or "", body.get("values")))
+            elif body is not None and len(parts) == 4 and parts[3] == "proposal":
+                self._json(200, MANAGER.line_proposal(parts[2], str(body.get("proposal") or ""), str(body.get("decision") or "")))
             elif body is not None and len(parts) == 4 and parts[3] == "resume":
                 self._json(200, MANAGER.line_resume(parts[2]))
             elif body is not None and len(parts) == 4 and parts[3] == "stop":

@@ -66,6 +66,7 @@ import httpclient
 import inbox
 import m2settings
 import issuestate
+import lineevents
 import linerun
 import lines
 import prodcheck
@@ -923,7 +924,7 @@ class Session:
                 self.storage_dirty = False
 
 
-class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
+class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineevents.LineEvents, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
               feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
