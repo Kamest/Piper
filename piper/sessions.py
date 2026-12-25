@@ -4742,7 +4742,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                              "deletion is intended.%s" % (", ".join(gone[:5]), self._deletions_why(top)))
         r = gitops.push(top, expected) if expected is not None else gitops.push(top)
         self.review_done(sid)
-        audit(dict({"event": "git-push", "session": s.id, "branch": r["branch"]}, **({"by": by} if by else {})))
+        audit(dict({"event": "git-push", "session": s.id, "branch": r["branch"], "head": r.get("head", "")}, **({"by": by} if by else {})))
         return r
 
     def push_with_card(self, s: Session, top: str, view=None) -> dict:
@@ -8715,9 +8715,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         abs(time.time() - e["ts"]) <= workbench.EVENT_MAX_AGE:   # a replay after a piperd restart: no refresh per old turn
                     self.issue_state_refresh_soon(s)   # 9.12 D: piperd's facts block, worker thread
                 if ev == "UserPromptSubmit":
-                    if e.get("_human") and not live:   # typed while piperd was down: the line still hears of it
+                    if live and not e.get("_human") or not live and e.get("_human") is not False:
+                        # typed while piperd was down (None: too old to tell by whom), or live and nobody's
                         try:
-                            self._line_human_prompt(s, str(e.get("prompt") or ""), e.get("ts"))
+                            self._line_human_prompt(s, str(e.get("prompt") or ""), e.get("ts"), live=live,
+                                                    human=False if live else e.get("_human"))
                         except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
                             print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     if e.get("_human") and live:   # W10: the issue the human names becomes the session's

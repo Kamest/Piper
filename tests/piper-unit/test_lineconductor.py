@@ -215,6 +215,19 @@ class LineConductorTest(unittest.TestCase):
         self.assertEqual(lines.load_run(out["line"])["status"], "shadow")
         self.assertEqual([s for s in self.m.sessions.values() if s.origin == "line"], [])
 
+    def test_news_of_a_shadow_projects_open_line_stays_with_the_automation(self):
+        self.enroll(conductor=True)
+        self.rule()
+        self.poll()
+        with mock.patch.object(lineconductor, "open_line", return_value={"id": "l0"}), \
+                mock.patch.object(self.m, "line_issue_news") as news:
+            self.gl.todo("grp/app", "issue", 8, "mentioned")
+            self.enroll(conductor=True, project={"shadow": True})
+            self.poll()
+            self.assertEqual((news.call_count, self.auto()), (0, ["grp/app#issue#8"]))   # one of the two, never both
+            self.assertNotIn("grp/app#issue#8", json.dumps(self.proposals()))
+        self.assertFalse(any(e.startswith("todo:") for e in lineconductor.load()["seen"]))   # not swallowed
+
     def test_a_failing_conductor_never_breaks_the_inbox_poll_and_the_switch_is_the_humans(self):
         self.assertIn(("lines", "conductor"), settings.AGENT_DENY)
         self.enroll(conductor=True)

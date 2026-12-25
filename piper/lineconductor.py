@@ -162,10 +162,10 @@ class LineConductor:
     def _conduct_propose(self, found: dict, now: float) -> None:
         """Store what the news of each issue calls for: a proposal on its open line, else one to start a line."""
         made, seen0, since0 = [], set(load()["seen"]), load()["since"]
-        for key, (it, _project, _shadow, evs) in sorted(found.items()):
+        for key, (it, _project, shadow, evs) in sorted(found.items()):
             run = open_line(key)
             new = [(e, why) for e, why, created in evs if e not in seen0 and created >= int(now if since0 is None else since0)]
-            if run is not None and new:   # no lock held: the line's own is taken inside
+            if run is not None and new and not shadow:   # a shadow project's news stays with the automation; no lock held: the line's own is taken inside
                 self.line_issue_news(run["id"], it.get("iid"), sorted({w for _e, w in new}), str(it.get("web_url") or ""), [e for e, _w in new])
         with self._cond_lock:
             st = load()
@@ -174,7 +174,7 @@ class LineConductor:
             seen = set(st["seen"])
             for key, (it, project, shadow, evs) in sorted(found.items()):
                 new = [(e, why, created) for e, why, created in evs if e not in seen]
-                if not new:
+                if not new or shadow and open_line(key) is not None:   # not heard: the line gets it once shadow mode ends
                     continue
                 dirty = True
                 st["seen"] += [e for e, _w, _c in new]

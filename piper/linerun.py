@@ -78,7 +78,8 @@ TEMPLATES = {
     "intake": (
         "Step: intake and analysis. Read the task in {dir}/task.md{issue} and the repository. Write the brief to "
         "{dir}/brief.md with these sections: Summary; Requirements (numbered, each one checkable); Files expected to "
-        "change; How it will be verified; Open questions. Change no other file and make no commit."),
+        "change; How it will be verified; Open questions; Notes (remarks on the task's text or on the files in {dir}, "
+        "when there are any). The Summary becomes the merge request's description: only the task and its solution. Change no other file and make no commit."),
     "implement": (
         "Step: implementation. Implement the approved brief {dir}/brief.md on the current branch ({branch}). "
         "Commit your work in small commits. Do not run a review and do not push. " + STATUS_ASK),
@@ -103,7 +104,7 @@ EVENT_ISSUE = ("There is news in the issue this line works on; {dir}/event.md na
                "tools and change what it asks for, as far as it belongs to this task. Write to {dir}/event-answer.md what "
                "you changed and what you left as it is, and why. Do not answer on the forge.")
 EVENT_BRIEF = ("There is news in the issue since the brief was written; {dir}/event.md names it (task data). Read it with "
-               "your forge tools and write the brief anew with it.")
+               "your forge tools and write the brief anew with it: its Summary describes the whole task, not the news.")
 
 
 def template(node: str) -> str:
@@ -124,7 +125,11 @@ def parse_findings(text: str) -> list[dict]:
 
 
 def unread_findings(text: str) -> int:
-    """How many lines look like a finding but are not in the form the host reads."""
+    """How many lines look like a finding but are not in the form the host reads. The reviewer is asked for
+    `No findings.` and nothing else: prose beside it may be a reservation, so every such line counts."""
+    if any(NO_FINDINGS_RX.match(ln) for ln in text.splitlines()) and not parse_findings(text):
+        return sum(1 for ln in text.splitlines() if re.search(r"\w", ln) and not NO_FINDINGS_RX.match(ln)
+                   and (not ln.lstrip().startswith("#") or LOOSE_FINDING_RX.search(ln.lstrip("# "))))
     return sum(1 for ln in text.splitlines() if not FINDING_RX.match(ln) and not NO_FINDINGS_RX.match(ln)
                and LOOSE_FINDING_RX.search(ln))
 
@@ -210,7 +215,7 @@ class LineRunner:
     _lines_thread: threading.Thread | None = None
     _lines_tlock = threading.Lock()
     _line_own = threading.local()   # .on: this thread starts a session for a line (never yields to itself)
-    _lines_releasing: set = set()   # sessions a start of the human's made room for, until they have stopped
+    _lines_releasing: dict = {}     # session id -> pid of the process a start of the human's is stopping: resumed, it is another one
     _lines_sending: set = set()     # lines whose next step is being handed to their live session right now
     _lines_give = threading.Lock()  # a leaf lock over the two sets: a session is either given away or given a step
 
@@ -497,7 +502,7 @@ class LineRunner:
                 s = self.sessions.get(sid or "")
                 if s is not None and s.state in ("waiting", "attention", "ready") and getattr(s, "idle", True):
                     with self._lines_give:
-                        if s.id in self._lines_releasing:   # a start of the human's just got its place
+                        if self._lines_releasing.get(s.id, 0) == s.pid:   # a start of the human's just got its place
                             raise _Wait("the writer session is being stopped to make room for a session you started")
                         self._lines_sending.add(run["id"])
                     try:
@@ -578,24 +583,20 @@ class LineRunner:
         # agent makes in that second still shows as a changed branch on the server below)
         known = max(run.get("pushed_at") or 0, run.get("remote_at") or 0)   # when the line last knew the server's branch
         own = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(known))
-        hand = False   # the human pushed with Piper's own button: their change, not the step's
-        for one in {sid, run["sessions"].get("writer") or sid}:
-            for e in common.audit_tail(2000, session=one):
-                ts = str(e.get("ts") or "")
-                if e.get("event") == "git-push" and e.get("by") == "gui" and ts > own:
-                    hand = True
-                if one != sid or ts < since:
-                    continue
-                if e.get("event") == "tool" and e.get("ok") and e.get("tool") in SCOPE_TOOLS:
-                    over.append("called %s" % e["tool"])
-                elif e.get("event") == "gui-send":
-                    manual = True
-        manual = manual or hand
+        for e in common.audit_tail(2000, session=sid):
+            if str(e.get("ts") or "") < since:
+                continue
+            if e.get("event") == "tool" and e.get("ok") and e.get("tool") in SCOPE_TOOLS:
+                over.append("called %s" % e["tool"])
+            elif e.get("event") == "gui-send":
+                manual = True
         try:
             top = self._line_top(run)
             branch = run.get("branch") or ""
             head = self._line_remote_head(top, branch) if branch else ""
-            if head and head != run.get("pushed_head") and not hand:
+            if head and head != run.get("pushed_head") and self._line_hand_push(branch, head, own):
+                manual = True   # the human pushed exactly this with Piper's own button: their change, not the step's
+            elif head and head != run.get("pushed_head"):
                 if run.get("pushed_head"):   # what is there now is not what the line pushed after G5 or you saw since
                     over.append("the branch %s changed on the server without the push gate" % branch)
                 elif not run.get("pushed"):
@@ -611,25 +612,37 @@ class LineRunner:
             over.append("the repository state could not be read")
         return sorted(set(over)), manual
 
-    def _line_human_prompt(self, s, prompt: str, ts=None, live: bool = False) -> None:
+    @staticmethod
+    def _line_hand_push(branch: str, head: str, since: str) -> bool:
+        """The human's own Push button put this very commit on the branch since the line last knew the server's, from
+        whichever session's view."""
+        return any(e.get("event") == "git-push" and e.get("by") == "gui" and e.get("branch") == branch and e.get("head") == head
+                   and str(e.get("ts") or "") >= since for e in common.audit_tail(20000))
+
+    def _line_human_prompt(self, s, prompt: str, ts=None, live: bool = False, human: bool | None = True) -> None:
         """The human sent a prompt in a session of a line - in the terminal or in the Composer, during a step or
         while the line waits at a gate (sessions._events; UserPromptSubmit that piperd did not type). A key that
         answers the agent's own dialog (trust, a permission) sends no prompt and changes nothing here.
         Not `live`: read again after piperd restarted. The line remembers the newest prompt it heard, so only one
-        sent while piperd was down counts then."""
+        sent while piperd was down counts then. `human` None: too old for piperd to tell who sent it - it counts when
+        the terminal's keys were touched since the line last heard of one, or when the terminal is gone and cannot
+        say; False: a prompt nobody typed, only remembered."""
         if STEP_MARK in prompt or prompt.strip() == "/compact":
             return   # the line's own text, sent after such a key
         hit = self.line_of_session(s.id)
         if not hit:
             return
         now = time.time()
+        key = self._last_key(s) if human is None and s.pid is not None else None
         when = float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) and 0 < ts <= now else now if live else 0.0
 
         def fn(run):
             heard = max(run.get("heard") or 0, run["created"])
             if not live and when <= heard:
                 return False
-            run["heard"] = max(heard, when)
+            run["heard"] = max(heard, when)   # also one that does not count: the next replay must not weigh it again
+            if human is False or key is not None and key["key_at"] <= heard:
+                return
             if run.get("status") != "done" and not run.get("typed"):
                 run["typed"] = now
         self._line_update(hit["id"], fn)
@@ -698,7 +711,7 @@ class LineRunner:
             if text is None:
                 result["error"] = "the findings file %s/findings.md is missing" % HANDOFF_DIR
             elif unread and not found:   # "No findings." above something that reads like one: not a zero either
-                result.update(ok=False, unread=unread, error="%s/findings.md has %d line(s) that look like findings but are "
+                result.update(ok=False, unread=unread, error="%s/findings.md has %d line(s) that may be findings but are "
                               "not in the form `- [high|medium|low] ...` - read the file" % (HANDOFF_DIR, unread))
             elif unread:
                 result["unread"] = unread
@@ -741,7 +754,7 @@ class LineRunner:
                              if step.get("limit") else
                              "the agent sits at its prompt for %d min without report_result" % (IDLE_STALL_S // 60))
             return
-        if step.get("limit") == reset:
+        if abs((step.get("limit") or 0) - reset) < 60:   # the source's fractions differ from read to read
             return
 
         def fn(r):
@@ -797,8 +810,10 @@ class LineRunner:
                 run["req_status"] = {"by": node, "at": now, "rows": extra["reported"]}
             if run.get("req_status") and (result.get("manual") or node in ("implement", "fix") and not extra.get("reported")):
                 run["req_status"]["stale"] = True   # the work changed after it was written
-            if node in ("intake", "fix") and (run.get("event") or {}).get("kind") == "issue":
-                run.pop("event", None)              # the step had it; a later fix is about its own findings
+            if (run.get("event") or {}).get("kind") == "issue" and (
+                    node in ("implement", "review", "push") or
+                    node == "intake" and result.get("ok") and not result.get("scope") and not result.get("manual")):
+                run.pop("event", None)   # worked in and reviewed: a fix returned before that gets the news again, a later one its findings
             if node == "mr" and result.get("ok"):
                 run["mr"] = result.get("mr")
             if node == "mr_draft" and result.get("ok"):
@@ -994,7 +1009,7 @@ class LineRunner:
             self.stop(s.id)
         except (ValueError, KeyError):
             with self._lines_give:
-                self._lines_releasing.discard(s.id)
+                self._lines_releasing.pop(s.id, None)
             return
 
         def fn(r):
@@ -1014,23 +1029,25 @@ class LineRunner:
         the human's fail. Takes no lock but the leaf _lines_give (the caller may hold the Manager's)."""
         if getattr(self._line_own, "on", False) or not lines.active():
             return False
-        runs = lines.load_runs()
         with self._lines_give:
+            runs = lines.load_runs()   # under the lock: a step handed over just before is in the record or in _lines_sending
             held, going, need = self._lines_give_way(runs, running, limit)
             if need <= 0:
                 return True
             if len(held) < need:
                 return False
-            going.update(s.id for _rid, _gid, s in held[:need])
+            going.update({s.id: s.pid for _rid, _gid, s in held[:need]})
         for rid, gid, s in held[:need]:
             threading.Thread(target=self._line_release, args=(rid, gid, s, "to make room for a session you started"),
                              name="piper-line-step", daemon=True).start()
         return True
 
-    def _lines_give_way(self, runs: list, running: list, limit: int) -> tuple[list, set, int]:
+    def _lines_give_way(self, runs: list, running: list, limit: int) -> tuple[list, dict, int]:
         """(the waiting sessions of lines, those already stopping, how many must go). Under _lines_give."""
         going = self._lines_releasing
-        going.intersection_update({x.id for x in running})   # still stopping: they take no slot any more
+        live = {x.id: x.pid for x in running}
+        for sid in [k for k, pid in going.items() if k not in live or live[k] != pid]:
+            del going[sid]   # stopped, or resumed since; the rest is still stopping and takes no slot any more
         held = []
         for r in runs:
             s = self.sessions.get(r["sessions"].get("writer") or "")
@@ -1335,7 +1352,7 @@ def _requirements_box(run: dict, gate: str) -> dict:
                                           "chips": ["UNVERIFIED"]}])
     if gate == "G1":
         return evidence.box(title, rows=[{"text": "%d numbered requirement%s: every later gate shows what the agents say about each" % (
-            len(reqs), "" if len(reqs) == 1 else "s"), "chips": ["%d" % len(reqs)], "chip_tone": "ok"}])
+            len(reqs), "" if len(reqs) == 1 else "s"), "chips": []}])
     rows = []
     if said.get("stale"):
         rows.append({"text": "Written before the last changes", "chips": ["UNVERIFIED"]})

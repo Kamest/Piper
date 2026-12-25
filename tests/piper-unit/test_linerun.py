@@ -764,6 +764,7 @@ class LinePartsTest(unittest.TestCase):
                 self.assertIn(node, linerun.TEMPLATES)
         self.assertIn("Do not push", linerun.STEP_SCOPE)
         self.assertIn("report_result", linerun.STEP_SCOPE)
+        self.assertIn("Summary becomes the merge request's description", linerun.TEMPLATES["intake"])
 
     def test_metrics_count_steps_gates_and_waiting(self):
         run = lines.new_run(KEY, "t", {"kind": "text", "text": "t"}, shadow=False, now=100.0)
@@ -794,7 +795,8 @@ class LinePartsTest(unittest.TestCase):
 
     def test_a_line_that_looks_like_a_finding_is_counted_when_it_cannot_be_read(self):
         for text, n in (("No findings.\n", 0), ("# Review\nNo findings.\n", 0), ("No findings.\n\n1. **high** rows are lost\n", 1),
-                        ("- [high] a\n", 0), ("- [urgent] a\n- [low] b\n", 1), ("High: src/a.py:12 drops rows\n", 1)):
+                        ("No findings.\nThe empty list still breaks the export, though.\n", 1),
+                        ("No findings.\n## High: src/a.py:12 drops rows\n", 1), ("# Review\n\nNo findings.\n---\n", 0), ("- [high] a\n", 0), ("- [urgent] a\n- [low] b\n", 1), ("High: src/a.py:12 drops rows\n", 1)):
             self.assertEqual(linerun.unread_findings(text), n, text)
 
     def test_the_model_of_a_step_goes_only_to_the_agent_it_belongs_to(self):
@@ -873,7 +875,7 @@ class LineReviewedTest(RunBase):
         r = self.settle(rid)
         self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "G4"))   # L3 skips G4 only without findings
         shown = json.dumps(r["gate"]["evidence"])
-        self.assertIn("look like findings", shown)
+        self.assertIn("may be findings", shown)
         self.assertNotIn("No findings", shown.replace("`No findings.`", ""))
 
     def test_shadow_mode_and_a_project_taken_off_the_list_hold_a_line_that_already_runs(self):
@@ -1025,7 +1027,9 @@ class LineCompletionTest(RunBase):
         rid = self.start()
         self.settle(rid)
         self.agent(rid, handoff={"brief.md": "# Requirements\n1. export\n2. header\n3. docs\n"})
-        self.assertIn("3 numbered requirements", self.box(self.settle(rid))["rows"][0]["text"])
+        row = self.box(self.settle(rid))["rows"][0]
+        self.assertIn("3 numbered requirements", row["text"])
+        self.assertNotIn("chip_tone", row)                             # never green
         self.decide(rid)
         self.settle(rid)
         self.assertIn("status.md", self.started[-1].task)
@@ -1071,15 +1075,71 @@ class LineCompletionTest(RunBase):
                 self.to_gate(rid, "G1")
                 self.decide(rid)
                 self.settle(rid)
-                time.sleep(1.1)                                         # the audit's clock has whole seconds
                 self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
                 top, sid = self.top(rid), lines.load_run(rid)["step"]["session"]
-                git(top, "push", "-q", "origin", "HEAD")
-                common.audit(dict({"event": "git-push", "session": sid, "branch": "b"}, **({"by": by} if by else {})))
+                self.m.git_push(sid, by=by)
                 self.m.handoff_tool(self.m.sessions[sid], "report_result", {"summary": "done"})
                 self.assertEqual(self.settle(rid)["gate"]["gate"], gate)
                 self.decide(rid)
                 self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")   # asked once
+
+    def test_your_push_excuses_only_the_commit_you_pushed(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
+        self.m.git_push(lines.load_run(rid)["step"]["session"], by="gui")
+        self.agent(rid, files={"q.txt": "x\n"}, commit="more", report="")
+        git(self.top(rid), "push", "-q", "origin", "HEAD")              # and then the agent pushes by itself
+        self.m.handoff_tool(self.started[-1], "report_result", {"summary": "done"})
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "GX")
+        head = git(self.top(rid), "rev-parse", "HEAD").strip()
+        common.audit({"event": "git-push", "session": "s", "branch": "b", "head": head, "by": "gui"})
+        self.assertTrue(self.m._line_hand_push("b", head, "2000"))
+        self.assertFalse(self.m._line_hand_push("b", head, "2999"))     # before the line last looked: no excuse
+
+    def test_a_released_session_that_went_on_gets_the_steps_after_that_too(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        writer = self.started[1]
+        writer.pid = 4242                                               # the process that is stopped, not the next one
+        with mock.patch.object(self.m, "max_sessions", return_value=1):
+            self.m._check_limit()                                       # your start takes its place
+            for t in threading.enumerate():
+                if t.name == "piper-line-step":
+                    t.join(20)
+        self.assertEqual(self.stopped.count(writer.id), 1)
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "verify")
+        self.assertEqual(self.resumed[-1][0], writer.id)                # Continue resumed the conversation
+        self.agent(rid, handoff={"verify.txt": "exit: 1\nboom\n"})
+        self.to_gate(rid, "G3")
+        n = len(self.typed)
+        self.decide(rid, "return", note="fix the build")
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["wait"], len(self.typed)), ("active", "", n + 1))   # typed into the same session
+        with mock.patch.object(self.m, "max_sessions", return_value=1), self.assertRaisesRegex(ValueError, "limit of 1"):
+            self.m._check_limit()                                       # it works: it counts again
+
+    def test_news_a_failed_intake_did_not_take_in_is_given_to_it_again_and_never_to_a_later_fix(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+
+        def news(node, result):
+            self.m._line_update(rid, lambda r: r.update(event={"proposal": "p1", "kind": "issue"}, status="active", at=node,
+                                                        step={"node": node, "kind": "agent", "started": 0, "session": "s"}))
+            self.m._line_step_done(rid, node, result)
+            return "event" in lines.load_run(rid)
+        self.assertTrue(news("intake", {"ok": False, "error": "no brief"}))
+        self.assertTrue(news("intake", {"ok": True, "manual": True}))
+        for result in ({"ok": True, "scope": ["called git_push"]}, {"ok": False, "error": "the step made no commit"}, {"ok": True}):
+            self.assertTrue(news("fix", result), result)               # Return before the review runs it again
+        for node in ("intake", "implement", "review"):
+            self.assertFalse(news(node, {"ok": True}), node)
 
     def test_a_remote_with_another_name_is_watched_too(self):
         git(self.root, "remote", "rename", "origin", "upstream")
@@ -1115,7 +1175,7 @@ class LineCompletionTest(RunBase):
         self.agent(rid, handoff={"verify.txt": "exit: 0\nok\n"})        # ... and the other way round
         self.settle(rid)
         with self.m._lines_give:
-            self.m._lines_releasing.add(writer.id)
+            self.m._lines_releasing[writer.id] = writer.pid
         run = lines.load_run(rid)
         run["at"], run["status"] = "verify", "queued"
         with self.assertRaisesRegex(Exception, "make room"):
@@ -1132,9 +1192,13 @@ class LineCompletionTest(RunBase):
         s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
         s.state, s.idle, s.since = "waiting", True, time.time()
         now = time.time()
-        full = {"status": "ok", "session": {"percent": 100, "resets_at": now + 5000}}
+        full = {"status": "ok", "session": {"percent": 100, "resets_at": 60 * (now // 60) + 6000}}
         with mock.patch.object(linerun, "IDLE_STALL_S", -1), mock.patch.object(linesched, "limit_summary", return_value=full):
-            r = self.tick(rid, 3)
+            self.tick(rid)
+            full["session"]["resets_at"] += 30.2                        # the source's clock is not exact
+            self.tick(rid)
+            full["session"]["resets_at"] -= 0.7
+            r = self.tick(rid)
             self.assertEqual(r["status"], "active")
             self.assertEqual(sum("plan limit" in t["text"] for t in r["timeline"]), 1)
             full["session"]["resets_at"] = now - 1                     # it has reset
@@ -1161,6 +1225,30 @@ class LineCompletionTest(RunBase):
         time.sleep(0.02)
         self.m._line_human_prompt(s, "sent meanwhile", time.time())
         self.assertIn("typed", lines.load_run(rid))
+
+    def test_a_prompt_sent_long_before_piperd_came_back_is_heard_from_the_replayed_events(self):
+        self.enroll()
+        for name, prompt, key, typed in (("typed", "also rename it", 200, True), ("nobody typed", "a task ended", -900, False),
+                                         ("the line's own", linerun.STEP_MARK + " (line x)", 200, False)):
+            with self.subTest(name):
+                self.m.sessions.clear()
+                rid = self.start()
+                self.to_gate(rid, "G2")
+                s = self.m.sessions[lines.load_run(rid)["sessions"]["writer"]]
+                now = time.time()                                       # the line is old, piperd was down for ten minutes
+                self.m._line_update(rid, lambda r: r.update(created=now - 1000, heard=now - 800) and None)
+                os.makedirs(s.box, exist_ok=True)
+                with open(os.path.join(s.box, s.names["events"]), "w") as f:
+                    f.write(json.dumps({"ev": "UserPromptSubmit", "prompt": prompt, "ts": now - 600}) + "\n")
+                s.events_off, s.ev_live = 0, False
+                with mock.patch.object(self.m, "_last_key", return_value={"key_at": now - 801 + key, "enter_at": now - 600.5}):
+                    self.m._events(s)
+                self.assertEqual("typed" in lines.load_run(rid), typed)
+                if name == "nobody typed":                              # another restart after a key of yours: weighed once
+                    s.events_off, s.ev_live = 0, False
+                    with mock.patch.object(self.m, "_last_key", return_value={"key_at": now, "enter_at": now}):
+                        self.m._events(s)
+                    self.assertNotIn("typed", lines.load_run(rid))
 
 
 if __name__ == "__main__":

@@ -764,10 +764,12 @@ def push(path: str, expected: str | None = None) -> dict:
     if plan["branch"] == "HEAD" or not plan["remote"]:
         raise GitError("nothing to push to: %s" % ("HEAD is detached" if plan["branch"] == "HEAD" else "no remote"))
     source = "HEAD"
+    pushed = _git(root, "rev-parse", "--verify", "HEAD").strip() if has_head(root) else ""
     args = plan["args"]
     tracking_updated = False
     if expected is not None:
         source, actual, urls = push_snapshot(root, plan)
+        pushed = source
         if not isinstance(expected, str) or expected != actual or not source:
             raise GitError("Push scope changed - reopen Push to review the current commits and destination.")
         operation = repo_state(root)
@@ -813,7 +815,7 @@ def push(path: str, expected: str | None = None) -> dict:
                 _git(root, "branch", "--set-upstream-to=" + plan["remote"] + "/" + plan["target"], plan["branch"])
         except GitError:
             out += "\nPushed, but tracking could not be set; refresh Git and set the upstream."
-    return {"branch": plan["branch"], "output": (lfs + out)[-2000:]}
+    return {"branch": plan["branch"], "head": pushed, "output": (lfs + out)[-2000:]}
 
 
 def _lfs_repo(root: str) -> bool:

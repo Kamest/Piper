@@ -106,8 +106,13 @@ running sessions survive it.
 - Lines: fixes. A push with the Git panel's own button opened the "outside its scope" gate instead of "changed by
   hand"; a session given up for a session you start could get the line's next step at the same moment; a remote not
   called `origin` was not watched for pushes; `No findings.` above a finding in another form counted as none; a
-  prompt you sent while piperd was down was not noticed; stopping a line left its proposals in Needs you; an event
-  whose proposal could not be stored was still marked as handled in the inbox.
+  prompt you sent while piperd was down was not noticed, however long it was down; stopping a line left its proposals
+  in Needs you; an event whose proposal could not be stored was still marked as handled in the inbox. A writer session
+  stopped for a session you start and resumed later never got another step and the line waited for good. Your push
+  excuses only the commit it put on the server (the audit's `git-push` now names it), from any view of the worktree;
+  a reservation written as prose beside `No findings.` counts as unread; news of an issue is given to a returned step again
+  until it was reviewed; a shadow project's news stays with the inbox automation only; the
+  brief's Summary, which becomes the merge request's description, no longer carries remarks about handoff files.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.
