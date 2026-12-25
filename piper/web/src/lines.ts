@@ -8,7 +8,7 @@ import { call } from './api.js';
 import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
-import { verdictWord } from './lead.js';
+import { atGate, verdictWord } from './lead.js';
 import { markBidi, showBidi } from './text.js';
 import type { LeadAdvice, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary } from './types.js';
 
@@ -532,7 +532,7 @@ export function createLines(deps: LinesDeps) {
     if (g.gate === 'G3' && g.ctx.host_verified === false) body.append(h('div', { class: 'pwarn' }, 'Reported by the agent, not verified by the host'));
     if (ev?.summary) body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
     const advice = deps.advice?.(run.id);
-    const scroll = h('div', { class: 'pscroll' }, advice?.what === 'gate' && advice.gate === g.gate ? adviceBox(advice, run) : null, body);
+    const scroll = h('div', { class: 'pscroll' }, advice && atGate(advice, run.id, g.id) ? adviceBox(advice, run) : null, body);
     if (!ev) scroll.append(h('section', { class: 'pevidence checking' }, h('div', { class: 'pe-head' }, h('span', {}, label), h('time', {}, 'checking…')),
       h('div', { class: 'pe-row mut' }, 'The host is reading the facts. Continue waits for them.')));
     if (ev?.text && g.gate !== 'G7') scroll.append(h('details', { class: 'pe-diffstat ln-text', open: true }, h('summary', {}, h('span', { class: 'mut' }, g.gate === 'G1' ? 'The brief · ' : 'Text · '), h('span', { class: 'pe-link' }, 'Fold')),

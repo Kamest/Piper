@@ -267,6 +267,30 @@ class WakeTest(LeadBase):
         self.m.lead_tick(now=time.time() + 200)
         self.assertEqual(len(self.typed), 1)
 
+    def test_a_turn_cut_off_by_the_plan_limit_is_judged_after_the_reset(self):
+        self.enable()
+        self.led()
+        self.api("say", text="The export comes first")
+        self.m.lead_tick()
+        first, t = self.lead_session(), time.time()
+        used = {"status": "ok", "session": {"percent": 100, "resets_at": t + 999}}
+        with mock.patch.object(lead.linesched, "limit_summary", return_value=used):
+            self.m.lead_tick(now=t + 5)    # it is back at its prompt and recommended nothing
+        self.assertEqual((self.stopped, len(self.leads)), ([first.id], 1))
+        self.assertIn("plan limit", self.api()["hold"])
+        self.m.lead_tick(now=t + 70)       # nothing new happened, only the reset
+        self.assertEqual((len(self.leads), self.leads[1].task), (2, first.task))
+
+    def test_what_it_did_not_judge_is_asked_once_more_and_no_more(self):
+        self.enable()
+        self.led()
+        self.m.lead_tick()
+        self.lead_session()
+        t = time.time()
+        for dt, n in ((1, 0), (30, 0), (62, 1), (63, 1), (200, 1), (900, 1)):
+            self.m.lead_tick(now=t + dt)
+            self.assertEqual(len(self.typed), n, dt)
+
     def test_pause_ends_it_and_the_users_words_wake_it(self):
         self.enable()
         self.led()
@@ -373,6 +397,31 @@ class PowerTest(LeadBase):
         with self.assertRaisesRegex(ValueError, "not under this lead"):
             self.tool(self.ld, "lead_read", id=self.work().id)
 
+    def test_a_link_and_the_worktrees_own_rule_hide_what_they_hide(self):
+        import projects
+        for name, text in (("shown.md", "SHOWN"), ("own.md", "OWN"), ("code.py", "SOURCE")):
+            with open(os.path.join(self.root, name), "w") as f:
+                f.write(text + "\n")
+        os.symlink("code.py", os.path.join(self.root, "link.md"))
+        self.s.project = KEY + "@wt"
+        p = projects.find(KEY)
+        wt = dict(p, key=KEY + "@wt")
+        rule = lambda q: (lambda rel: q["key"].endswith("@wt") and rel == "own.md")   # noqa: E731
+        with mock.patch.object(lead.projects, "find", side_effect=lambda k, _p=None: wt if k.endswith("@wt") else dict(p, path=lead.WORK_DIR)), \
+                mock.patch.object(self.m, "project_hidden", side_effect=rule):
+            self.assertIn("SHOWN", json.dumps(self.tool(self.ld, "lead_read", id=self.s.id, file="shown.md")))
+            for name in ("own.md", "link.md"):
+                with self.assertRaisesRegex(ValueError, "no such document"):
+                    self.tool(self.ld, "lead_read", id=self.s.id, file=name)
+
+    def test_it_reads_a_codex_conversation_too(self):
+        self.s.agent = "codex"
+        rows = [{"role": "user", "text": "Review it", "ts": None}, {"role": "assistant", "text": "One finding", "ts": None}]
+        with mock.patch.object(self.m, "_transcript_src", return_value=("/codex", "sid")), \
+                mock.patch.object(lead.digest, "codex_digest", return_value=rows) as read:
+            got = self.tool(self.ld, "lead_read", id=self.s.id, turns=2)
+        self.assertEqual(([t["text"] for t in got["turns"]], read.call_args.args), (["Review it", "One finding"], ("/codex", "sid", 2)))
+
     def test_a_recommendation_needs_a_live_subject_a_known_verdict_and_a_reason(self):
         key = self.key(self.ld)
         for args, why in ((dict(key="turn:x:1", verdict="done", reason="r"), "does not wait"),
@@ -463,6 +512,18 @@ class LineTest(LeadBase):
         self.decide(self.rid)
         self.m.lead_tick()
         self.assertEqual((self.api()["score"]["same"], self.api()["score"]["different"]), (1, 1))
+
+    def test_the_lead_takes_no_slot_and_stops_no_line_session(self):
+        self.to_gate(self.rid, "G2")
+        writer = self.m.sessions[self.line(self.rid)["sessions"]["writer"]]
+        self.assertTrue(sessions.takes_slot(writer))
+        with mock.patch.object(self.m, "max_sessions", return_value=1), mock.patch.object(self.m, "_line_release") as release:
+            self.m.lead_tick(now=time.time() + 60)
+            self.assertEqual((len(self.leads), release.called), (1, False))
+            ld = self.lead_session()
+            self.assertFalse(sessions.takes_slot(ld))
+            writer.state = "exited"
+            self.m._check_limit()      # the lead alone fills nothing
 
     def test_a_gate_opens_and_is_decided_without_the_lead(self):
         self.at("G1")

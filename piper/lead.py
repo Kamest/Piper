@@ -127,7 +127,7 @@ def active() -> bool:
 
 def _blank() -> dict:
     return {"members": [], "session": None, "paused": False, "told": [], "say": [], "advice": [], "day": "", "wakes": 0, "turns": 0,
-            "hold": "", "retry_at": 0.0, "fails": 0, "sent": {"keys": [], "say": []}}
+            "hold": "", "retry_at": 0.0, "fails": 0, "sent": {"keys": [], "say": []}, "again": {}}
 
 
 def load() -> dict:
@@ -149,6 +149,7 @@ def load() -> dict:
         r["advice"] = [a for a in r["advice"] if isinstance(a, dict) and a.get("id") and a.get("key")]
         r["say"] = [t for t in r["say"] if isinstance(t, str)]
         r["told"] = [t for t in r["told"] if isinstance(t, str)]
+        r["again"] = {k: v for k, v in r["again"].items() if isinstance(v, (int, float))}
         r["sent"] = {k: [t for t in r["sent"].get(k) or [] if isinstance(t, str)] for k in ("keys", "say")}
         out[key] = r
     return out
@@ -360,11 +361,24 @@ class Lead:
         subjects = self._lead_subjects(rec, now)
         live = {x["key"] for x in subjects}
         rec["told"] = [k for k in rec["told"] if k in live]
+        busy = s is not None and not (s.state == "waiting" and s.idle)
+        rec["again"] = {k: at for k, at in rec["again"].items() if k in live}
+        if s is not None and not busy:   # its turn is over
+            silent = [k for k in rec["sent"]["keys"] if k in live and k not in advised]
+            if (silent or rec["sent"]["say"]) and self._lead_plan(now):   # the plan limit cut it off: a new session gets it all after the reset
+                rec["told"] = [k for k in rec["told"] if k not in silent]
+                rec["say"] = rec["sent"]["say"] + rec["say"]
+                self._lead_retire(rec)
+                s = None
+            else:
+                rec["again"].update({k: now + RETRY_S for k in silent if k not in rec["again"]})   # said nothing: asked once more
+            rec["sent"], rec["fails"] = {"keys": [], "say": []}, 0
+        due = [k for k, at in rec["again"].items() if at and now >= at]
+        if due and not busy:
+            rec["told"] = [k for k in rec["told"] if k not in due]
+            rec["again"].update(dict.fromkeys(due, 0))
         fresh = [x for x in subjects if x["key"] not in rec["told"] and x["key"] not in advised]
         ready = [x for x in fresh if now - x["since"] >= SETTLE_S]
-        busy = s is not None and not (s.state == "waiting" and s.idle)
-        if s is not None and not busy:   # it got through what it was told
-            rec["sent"], rec["fails"] = {"keys": [], "say": []}, 0
         if s is not None and not busy and (s.compactions or rec["turns"] >= RENEW_TURNS):
             self._lead_retire(rec)
             s = None
@@ -407,6 +421,11 @@ class Lead:
         quiet = getattr(self, "quiet", None)
         if quiet is not None and (why := quiet.blocked()):
             return str(why)
+        return self._lead_plan(now)
+
+    @staticmethod
+    def _lead_plan(now: float) -> str:
+        """The plan limit that stops the lead ("" = none)."""
         window, reset = linesched.budget_hold(linesched.limit_summary("claude"), PLAN_STOP, now)
         return linesched.budget_text("claude", window, PLAN_STOP, reset) if window else ""
 
@@ -424,7 +443,7 @@ class Lead:
 
     def _lead_create(self, key: str, task: str):
         import sessions   # noqa: PLC0415
-        self._check_limit()
+        # no _check_limit: a lead takes no session slot (sessions.takes_slot), so it never makes a line's session give way
         os.makedirs(WORK_DIR, mode=0o700, exist_ok=True)
         s = sessions.Session(kind="lead", project=key, path=WORK_DIR, title="Lead · " + key.split("/")[-1], task=task, origin="lead",
                              profile="advisor", gitlab=[], runtime=self.policy.get("advisor_runtime", "hole"), agent="claude")
@@ -493,6 +512,8 @@ class Lead:
     def _lead_turns(self, s, n: int) -> list:
         src = self._transcript_src(s)
         try:
+            if src and s.agent == "codex":
+                return [dict(t, text=_clip(t["text"], MAX_READ // 2 // n)) for t in digest.codex_digest(src[0], src[1], n)]
             return digest.digest(src[0], src[1], n, MAX_READ // 2) if src else []
         except (OSError, ValueError):
             return []
@@ -519,23 +540,24 @@ class Lead:
         against its assignment. The project's hidden files stay hidden (projectfs)."""
         if not name.endswith(".md"):
             raise ValueError("the lead reads .md documents only")
-        p = projects.find(key, os.environ.get("PROJECT_PATH", ""))
-        if p is None or not p["exists"]:
-            raise ValueError("the project's folder is not available")
-        hidden, roots = self.project_hidden(p), []
         s = self.sessions.get(m["id"]) if m["kind"] == "session" else None
-        for root in ([s.path] if s is not None else []) + [p["path"]]:
-            real = os.path.realpath(root)
-            if real not in roots:
-                roots.append(real)
-        for root in roots:   # the session's own checkout first, then the project's
+        found = {}
+        for k in ([s.project] if s is not None else []) + [key]:   # the session's own checkout first, then the project's
+            p = projects.find(k, os.environ.get("PROJECT_PATH", ""))
+            if p is not None and p["exists"]:
+                found.setdefault(os.path.realpath(p["path"]), p)
+        if not found:
+            raise ValueError("the project's folder is not available")
+        for root, p in found.items():
             rel = os.path.relpath(name, root) if os.path.isabs(name) else name
             if rel.startswith(".."):
                 continue
             try:
-                return projectfs.read_file(root, rel, hidden, offset, 1500)
+                doc = projectfs.read_file(root, rel, self.project_hidden(p), offset, 1500)   # each checkout by its own rule
             except (OSError, ValueError):
                 continue
+            if doc["path"].endswith(".md"):   # the real path: a link named x.md to a source file is no document
+                return doc
         raise ValueError("no such document in the project: %s" % name[:200])
 
     def _lead_recommend(self, key: str, args: dict) -> dict:
@@ -687,7 +709,7 @@ class Lead:
     def _lead_public(self, key: str, rec: dict, full: bool = True) -> dict:
         s = self._lead_session(rec)
         live = {x["key"] for x in self._lead_subjects(rec, time.time())} if rec["members"] else set()
-        fields = ("id", "what", "kind", "ref", "title", "gate", "session", "verdict", "text", "reason", "at", "outcome", "decision", "decided")
+        fields = ("id", "key", "what", "kind", "ref", "title", "gate", "session", "verdict", "text", "reason", "at", "outcome", "decision", "decided")
         now_ = [{k: a.get(k) for k in fields} for a in rec["advice"] if not a.get("outcome") and a["key"] in live]
         out = {"project": key, "session": s.id if s is not None else "", "state": s.state if s is not None else "", "asks": self._lead_asks(s, time.time()), "paused": rec["paused"],
                "hold": rec["hold"], "tasks": self._lead_tasks(rec), "advice": now_}

@@ -1408,7 +1408,7 @@ class Inbox:
             elif self._ib_used_hour() >= PER_HOUR:
                 why = limit = "per-hour limit"
                 audit({"event": "inbox-auto-skipped", "key": key, "why": why})
-            elif self.max_sessions() - sum(1 for s in list(self.sessions.values()) if s.state in sessions.ACTIVE) < 2:
+            elif self.max_sessions() - sum(1 for s in list(self.sessions.values()) if sessions.takes_slot(s)) < 2:
                 why = limit = "fewer than 2 free session slots"
                 audit({"event": "inbox-auto-skipped", "key": key, "why": why})
             if not hits or why:

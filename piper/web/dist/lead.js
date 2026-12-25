@@ -53,6 +53,8 @@ export function leadSub(p) {
 }
 export const leadOf = (s, project) => s?.projects.find((p) => p.project === project || project.startsWith(p.project + '@'));
 export const isLed = (p, kind, id) => !!p?.tasks.some((t) => t.kind === kind && t.id === id);
+/** is it about this very opening of the line's gate? The same gate opens again after a fix, over another commit. */
+export const atGate = (a, run, gate) => a?.key === `gate:${run}:${gate}`;
 /** the recommendation that stands for a session's turn or question, or a line's open gate */
 export function adviceFor(s, kind, id) {
     for (const p of s?.projects ?? [])

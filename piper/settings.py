@@ -385,7 +385,7 @@ REGISTRY: list[Section] = [
             "are remembered per project in the New session dialog; a running session's options are in its "
             "Isolation panel.", [
         Field("max_sessions", "Concurrent sessions at most", "int", default=_env_max_sessions(), min=1, max=50,
-              apply="now", help="Blocked and ended sessions do not count. The default comes from Piper's environment (%d here)." % _env_max_sessions()),
+              apply="now", help="Blocked and ended sessions do not count, nor does a project's lead. The default comes from Piper's environment (%d here)." % _env_max_sessions()),
         Field("default_unlocks", "Unlocked in every new session", "list", default=[], apply="session",
               choices=[["projects", "read other projects"], ["projects_write", "edit other projects"],
                        ["git", "full git (guarded git mode)"], ["db_write_other", "write other projects' databases"]],

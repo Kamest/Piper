@@ -7,7 +7,7 @@ import { call } from './api.js';
 import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
-import { verdictWord } from './lead.js';
+import { atGate, verdictWord } from './lead.js';
 import { markBidi, showBidi } from './text.js';
 /** where a line sits in the list: what waits for the human first, what only records, what is over last */
 export function lineSection(status, proposals = [], asks = false) {
@@ -483,7 +483,7 @@ export function createLines(deps) {
         if (ev?.summary)
             body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
         const advice = deps.advice?.(run.id);
-        const scroll = h('div', { class: 'pscroll' }, advice?.what === 'gate' && advice.gate === g.gate ? adviceBox(advice, run) : null, body);
+        const scroll = h('div', { class: 'pscroll' }, advice && atGate(advice, run.id, g.id) ? adviceBox(advice, run) : null, body);
         if (!ev)
             scroll.append(h('section', { class: 'pevidence checking' }, h('div', { class: 'pe-head' }, h('span', {}, label), h('time', {}, 'checking…')), h('div', { class: 'pe-row mut' }, 'The host is reading the facts. Continue waits for them.')));
         if (ev?.text && g.gate !== 'G7')

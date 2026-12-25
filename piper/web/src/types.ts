@@ -1467,6 +1467,8 @@ export interface ProjectGitStatus { root?: string; branch: string; files: GitFil
 // ---- Lead (module `lead`): one lead per project recommends the next step of the work put under it
 export interface LeadAdvice {
   id: string;
+  /** the one moment it judged: `turn:…`, `ask:…` or `gate:<line>:<opening of the gate>` */
+  key: string;
   what: 'turn' | 'question' | 'gate';
   kind: 'session' | 'line';
   ref: string;

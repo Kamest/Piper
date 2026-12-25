@@ -85,6 +85,11 @@ test('without a lead nothing of it is in the queue', () => {
   assert.deepEqual([q.led, q.running.length], [[], 1]);
 });
 
+test('the same gate opened again is another moment: an old recommendation is not on its card', () => {
+  const old = advice({ what: 'gate', kind: 'line', ref: 'l1', gate: 'G5', key: 'gate:l1:g05' });
+  assert.deepEqual([M.atGate(old, 'l1', 'g05'), M.atGate(old, 'l1', 'g09'), M.atGate(old, 'l2', 'g05'), M.atGate(undefined, 'l1', 'g05')], [true, false, false, false]);
+});
+
 test('the words: compactions, outcomes, agreement, the lead row', () => {
   assert.deepEqual([0, 1, 2, null, undefined].map(M.compactionWord), ['0 compactions', '1 compaction', '2 compactions', 'compactions not known', 'compactions not known']);
   assert.equal(M.outcomeWord(advice({ outcome: 'stale' })), 'outdated before you decided');

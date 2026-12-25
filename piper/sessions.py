@@ -237,6 +237,11 @@ GUI_GONE_S = 90   # a long-hidden tab: Chrome throttles its chained timers to on
 DESKTOP_NOTIFY = os.environ.get("PIPER_DESKTOP_NOTIFY", "1") != "0"
 
 
+def takes_slot(s) -> bool:
+    """Counts against max_sessions(). A project's lead does not: it only watches, and must not cost the work a slot."""
+    return s.state in ACTIVE and getattr(s, "kind", "") != "lead"
+
+
 class Unreadable:
     """project_hidden() when the isolation policy cannot be read: hides everything (every caller
     fails closed), and says so - `unreadable` is the reason; the GUI shows one flag
@@ -6941,7 +6946,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError(why)
         limit = self.max_sessions()
         with self.lock:
-            running = [x for x in self.sessions.values() if x.state in ACTIVE and x is not s]
+            running = [x for x in self.sessions.values() if takes_slot(x) and x is not s]
         if len(running) >= limit and not self._lines_yield(running, limit):   # Lines: sessions waiting at a gate give way
             raise ValueError("limit of %d concurrent sessions reached (Settings → Sessions)" % limit)
 

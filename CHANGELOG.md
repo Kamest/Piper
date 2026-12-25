@@ -163,7 +163,7 @@ running sessions survive it.
   three tools (overview, read, recommend) and nothing else: no built-in tools, none of your MCP servers, account
   connectors, plugins, hooks or CLAUDE.md; it reads the conversation and the Markdown documents of the led work, not
   the code. It is woken by events only, batched, at most a set number of times a day, and Piper replaces its session
-  after a limit. A session of its own that ends by itself keeps the work, says why and is tried again later. The
+  after a limit. It takes no session slot and a Quiet window does not wait for it. A session of its own that ends by itself keeps the work, says why and is tried again later. The
   switch, the projects and the model are set by a human only (`settings.AGENT_DENY`).
 - Sessions: Piper counts how often a Claude conversation was compacted (`compactions`; for Codex it is not known and
   not shown as 0). Verified, with the lead, by `test_lead.py`, `lead.test.mjs`, `test_feed.py` and on a separate

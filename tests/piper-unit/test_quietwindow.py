@@ -42,6 +42,17 @@ class QuietTest(unittest.TestCase):
         self.assertEqual(self.q.snapshot()["active"]["phase"], "ready")
         return rid
 
+    def test_a_projects_lead_is_not_waited_for(self):
+        self.rows[1].kind, self.rows[1].state = "lead", "waiting"
+        rid = self.request()
+        self.assertEqual([p["id"] for p in self.q.snapshot()["active"]["participants"]], ["2", "3", "4"])
+        for s in self.rows[2:]:
+            self.q.ack(s.id, rid, done=True)
+        self.q.tick()
+        self.time += qw.SETTLE_S
+        self.q.tick()
+        self.assertEqual(self.q.snapshot()["active"]["phase"], "ready")
+
     def test_activity_is_durable_truthful_and_does_not_log_heartbeats(self):
         rid = self.request()
         self.q.delivery("1", rid, "Sent", sent=True)
