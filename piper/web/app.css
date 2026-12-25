@@ -5791,6 +5791,13 @@ button.ln-name { justify-self: start; }
 .ld-lead .qi-title { white-space: nowrap; }
 .ld-say { width: 100%; }
 .ld-view { height: 100%; }
+.ld-view .phead { align-items: baseline; }
+.ld-view .phead strong { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .ld-view .phead { flex-wrap: wrap; row-gap: 2px; }
+  .ld-view .phead strong { flex: 1 1 calc(100% - 24px); }
+  .ld-view .phead .mut { padding-left: 14px; }
+}
 @media (max-width: 900px) {
   .ln-view { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; overflow-y: auto; }   /* one scrolling column: the list, then the line */
   .ln-list { border-right: 0; border-bottom: 1px solid var(--line); }

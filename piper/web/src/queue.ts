@@ -569,7 +569,7 @@ export function rowSummary(it: QItem): string {
   }
   if (it.status) return it.status;   // F01: a session row's second line is its state + time
   if (it.action?.level === 'waiting' || it.action?.level === 'confirm' && it.action.body) return '';
-  return it.action || it.glyph === 'stuck' ? it.sub : '';
+  return it.action || it.led || it.glyph === 'stuck' ? it.sub : '';   // the lead and a led line have no session status of their own
 }
 
 // ------------------------------------------------------------------ the component

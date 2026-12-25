@@ -154,6 +154,22 @@ running sessions survive it.
   set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+- Lead, an optional module (off by default, in no preset): one lead per project watches the sessions and lines you put
+  under it and recommends what to do when a turn ends, an agent asks or a gate waits. **It only recommends**: nothing
+  is sent, decided or stopped by it, and a gate never waits for it. The queue has the group **Led projects** with the
+  lead and its work beneath; its view shows the open recommendations (Agree, Disagree, Send it), the led work and how
+  often your decision matched, and a gate in Lines shows the recommendation above its evidence. A recommendation is
+  tied to the turn or gate it judged and disappears when that is over. The lead is an ordinary Claude session with
+  three tools (overview, read, recommend) and nothing else: no built-in tools, none of your MCP servers, account
+  connectors, plugins, hooks or CLAUDE.md; it reads the conversation and the Markdown documents of the led work, not
+  the code. It is woken by events only, batched, at most a set number of times a day, and Piper replaces its session
+  after a limit. A session of its own that ends by itself keeps the work, says why and is tried again later. The
+  switch, the projects and the model are set by a human only (`settings.AGENT_DENY`).
+- Sessions: Piper counts how often a Claude conversation was compacted (`compactions`; for Codex it is not known and
+  not shown as 0). Verified, with the lead, by `test_lead.py`, `lead.test.mjs`, `test_feed.py` and on a separate
+  instance with real direct sessions: a question, finished turns and three gates judged, a recommendation sent, a
+  decision scored, headless screenshots at 1280 and 390 px. Not exercised: the lead in a Hole session, its replacement
+  after a real plan limit.
 
 ## 0.1.73 (2026-12-21)
 

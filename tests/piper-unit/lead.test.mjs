@@ -34,7 +34,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 globalThis.sessionStorage = globalThis.localStorage;
 
 const D = '../../piper/web/dist/';
-const { buildQueue, laterSessions, matchesText, menuSession, sessionOrder } = await import(D + 'queue.js');
+const { buildQueue, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
 const M = await import(D + 'lead.js');
 const { createLead } = await import(D + 'leadview.js');
 const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
@@ -59,6 +59,7 @@ test('led work is under its lead and not in Running; the lead itself is no sessi
   assert.deepEqual(q.led.map(x => [x.led.kind, x.title]), [['lead', 'Lead · acme/shop'], ['session', 's1'], ['line', 'Line · Add export']]);
   assert.deepEqual(q.running.map(x => x.session), ['free']);
   assert.equal(q.led[2].sub, 'G2 Scope · waits for you');
+  assert.deepEqual([rowSummary(q.led[0]), rowSummary(q.led[2])], [q.led[0].sub, 'G2 Scope · waits for you'], 'the row really shows it');
   assert.deepEqual(q.led[1].chips.map(c => c.label).slice(0, 1), ['2 compactions']);
   assert.ok(!q.led[2].chips.some(c => /compaction/.test(c.label)), 'not known is not said as 0');
   assert.equal(new Set(Object.values(q).flat().filter(x => x?.key).map(x => x.key)).size, 4);

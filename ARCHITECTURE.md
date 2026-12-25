@@ -147,6 +147,15 @@ the step's agent from the cached numbers of `limits.py` / `codexlimits.py` (`sch
 holds nothing) and a Quiet window. It is never on the path of a session the human starts. Off: it answers before
 reading anything.
 
+Lead (module `lead`, `lead.py`, a Manager mixin, off by default and in no preset) keeps a record of each project under
+`$PIPER_HOME/lead/`: the led sessions and lines, what was judged and the pairs recommendation x decision. Its only
+output is a recommendation; no path in it decides a gate, types into a session or stops one, except the text a human
+sends from its view, which goes the way of any message of theirs. The lead's session (kind `lead`) runs in an empty
+folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
+not allowed denied; `piper-mcp.py --role lead` offers three tools, answered by the host from the led work of that
+project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and
+stand before `--`. A subject has a key (question, turn or gate); a recommendation whose key is no longer open is stale.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the
