@@ -441,7 +441,7 @@ export function createLines(deps: LinesDeps) {
     // the same line in the same state keeps its DOM: a poll must not take a typed note, the focus or the scroll
     const ask = run ? null : currentProposal();
     const sig = JSON.stringify([run?.id, run?.updated, run?.status, run?.gate?.id, run?.gate?.evidence?.collected ?? null, busy, error && !data, ask,
-      run ? [deps.advice?.(run.id)?.id, deps.led?.(run.project, run.id)] : null]);
+      run ? [deps.advice?.(run.id)?.id, deps.led?.(run.project, run.id)] : data && !data.lines.length ? data.projects : !!data]);
     if (!force && sig === detailSig) return;
     detailSig = sig;
     const focus = document.activeElement instanceof HTMLElement && mainEl.contains(document.activeElement) ? document.activeElement.dataset.f ?? '' : '';
@@ -980,7 +980,7 @@ export function createLines(deps: LinesDeps) {
   }
   function projectRow(p: LineProject): HTMLElement {
     const facts = [`level ${p.level}`, setupText(lineSetup(p, deps.defaultRuntime(), deps.codex()), (k) => deps.startOpt(k).label),
-      `merge request to ${p.target || 'the default branch'}`, p.deploy ? `test on ${p.deploy}` : 'no test branch'];
+      `merge request to ${p.target || 'the default branch'}`, p.deploy ? `test branch ${p.deploy}` : 'no test branch'];
     return h('div', { class: 'ln-way' }, h('div', { class: 'grow' }, h('b', {}, showBidi(p.key)), h('div', { class: 'mut small' }, showBidi(facts.join(' · ')))),
       h('button', { class: 'small', onclick: () => projectDialog(p) }, 'Settings'),
       h('button', { class: 'small primary', onclick: () => { deps.closeModal(); startDialog({ project: p.key }); } }, 'Start a line'));

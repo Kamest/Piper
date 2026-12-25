@@ -245,3 +245,10 @@ test('every setting of a project has a control in its dialog', () => {
 test('both start dialogs share one issue list', () => {
   for (const f of ['main.ts', 'lines.ts']) assert.match(readFileSync(new URL(`../../piper/web/src/${f}`, import.meta.url), 'utf8'), /issueList\(\{ project/);
 });
+
+test('the empty view is drawn again when the list arrives, and leads to a first line', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  const draw = src.slice(src.indexOf('function drawDetail'), src.indexOf('function drawDetail') + 1600);
+  assert.match(draw, /: data && !data\.lines\.length \? data\.projects : !!data\]\)/);   // "Loading…" stayed for good
+  assert.match(draw, /data && !data\.lines\.length \? firstLine\(\)/);
+});
