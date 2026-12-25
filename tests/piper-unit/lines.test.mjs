@@ -252,3 +252,9 @@ test('the empty view is drawn again when the list arrives, and leads to a first 
   assert.match(draw, /: data && !data\.lines\.length \? data\.projects : !!data\]\)/);   // "Loading…" stayed for good
   assert.match(draw, /data && !data\.lines\.length \? firstLine\(\)/);
 });
+
+test('on a phone a line still says where it works: its chips wrap instead of going', () => {
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ln-main > \.head\.detail\.one \.dh-chips \{ display: flex; flex-wrap: wrap;/);
+  assert.ok(css.indexOf('.ln-main > .head.detail.one .dh-chips') > css.lastIndexOf('.head.detail.one .dh-chips { display: none; }'));
+});

@@ -5824,3 +5824,5 @@ button.ln-name { justify-self: start; }
 .ln-way > .grow { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 560px) { .ln-start .wk-project-row { flex-direction: column; } .ln-way { flex-wrap: wrap; } .ln-way > .grow { flex-basis: 100%; } }
 .ln-start .wk-form > div:empty { display: none; }
+/* the lines have no tabs to give way to: on a phone their chips take a line of their own */
+@container dh (max-width: 800px) { .ln-main > .head.detail.one .dh-chips { display: flex; flex-wrap: wrap; flex: 1 1 100%; } }
