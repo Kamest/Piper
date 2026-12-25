@@ -49,6 +49,7 @@ RENEW_TURNS = 20         # a lead session this long is replaced; so is one that 
 HANDOVER_AT = 2          # compactions of a led session after which a handover is worth recommending
 PLAN_STOP = 90           # % of the plan limit from which the lead sleeps: what is left is for the work itself
 START_WAIT_S = 60
+BROKE_WAIT_S = 15          # well before Claude's idle reminder (60 s), which makes a broken turn look like a finished one
 ASK_WAIT_S = 15
 RETRY_S = 60
 FAIL_WAIT_MAX_S = 1800   # a lead whose session keeps ending by itself is started ever more rarely
@@ -346,7 +347,7 @@ class Lead:
         import sessions   # noqa: PLC0415
         s = self._lead_session(rec)
         # an API error ends Claude's turn without its Stop hook: the session waits, but never gets idle
-        broke = s is not None and s.state == "waiting" and not s.idle and now - s.since > START_WAIT_S
+        broke = s is not None and s.state == "waiting" and not s.idle and now - s.since > BROKE_WAIT_S
         if s is not None and not rec["paused"] and (broke or s.state not in sessions.ACTIVE):
             # it ended by itself (a failed start, a crash, a stop by hand): what it was told last nobody has judged
             rec["fails"] += 1
@@ -371,7 +372,7 @@ class Lead:
             sent = rec["sent"]
             # the plan limit cut it off: a new session gets it all after the reset. A judged item proves that the turn went
             # through; a message alone proves nothing, so it is said again only when the limit is really used up
-            if silent and self._lead_plan(now) or sent["say"] and not sent["keys"] and self._lead_plan(now, 100):
+            if silent and self._lead_plan(now) or sent["say"] and not advised & set(sent["keys"]) and self._lead_plan(now, 100):
                 self._lead_retire(rec)
                 s = None
             else:
@@ -545,19 +546,31 @@ class Lead:
         if not name.endswith(".md"):
             raise ValueError("the lead reads .md documents only")
         s = self.sessions.get(m["id"]) if m["kind"] == "session" else None
-        found = {}
-        for k in ([s.project] if s is not None else []) + [key]:   # the session's own checkout first, then the project's
-            p = projects.find(k, os.environ.get("PROJECT_PATH", ""))
-            if p is not None and p["exists"]:
-                found.setdefault(os.path.realpath(p["path"]), p)
-        if not found:
+        find = lambda k: projects.find(k, os.environ.get("PROJECT_PATH", ""))   # noqa: E731
+        main, own = find(key), find(s.project) if s is not None and s.project != key else None
+        if main is None or not main["exists"]:
             raise ValueError("the project's folder is not available")
-        for root, p in found.items():
-            rel = os.path.relpath(name, root) if os.path.isabs(name) else name
+        top = os.path.realpath(main["path"])
+        nested = projects.WORKTREES + os.sep
+        for p in [x for x in (own, main) if x is not None]:   # the session's own checkout first, then the project's
+            hidden = self.project_hidden(p)   # each checkout by its own rule
+            root = top if p is main else p["path"]   # as projects.worktree checked it; resolved again it could be another place by now
+            rel = os.path.normpath(os.path.relpath(name, root) if os.path.isabs(name) else name)
             if rel.startswith(".."):
                 continue
+            at = os.path.relpath(root, top)
+            if p is main:
+                rule = lambda r, hidden=hidden: r.startswith(nested) or hidden(r)   # noqa: E731 - a worktree is read by its own rule only
+            elif at.startswith(nested):
+                # read from the main checkout down: a sandbox can swap the worktree's folder for a link, not the checkout itself
+                rule = lambda r, hidden=hidden, at=at: not r.startswith(at + os.sep) or hidden(r[len(at) + 1:])   # noqa: E731
+                root, rel = top, os.path.join(at, rel)
+            elif os.path.realpath(root) != root:
+                continue
+            else:
+                rule = hidden
             try:
-                doc = projectfs.read_file(root, rel, self.project_hidden(p), offset, 1500)   # each checkout by its own rule
+                doc = projectfs.read_file(root, rel, rule, offset, 1500)
             except (OSError, ValueError):
                 continue
             if doc["path"].endswith(".md"):   # the real path: a link named x.md to a source file is no document

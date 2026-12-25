@@ -289,6 +289,18 @@ class WakeTest(LeadBase):
         self.m.lead_tick(now=t + 70)       # nothing new happened, only the reset
         self.assertEqual((len(self.leads), self.leads[1].task), (2, first.task))
 
+    def test_a_message_whose_gate_went_meanwhile_survives_the_limit(self):
+        self.enable()
+        s = self.led()
+        self.api("say", text="The export comes first")
+        self.m.lead_tick()
+        self.lead_session()
+        s.stop_ts, s.idle, s.state = time.time(), False, "working"   # you answered it yourself
+        used = {"status": "ok", "session": {"percent": 100, "resets_at": time.time() + 999}}
+        with mock.patch.object(lead.linesched, "limit_summary", return_value=used):
+            self.m.lead_tick()
+        self.assertEqual(lead.load()[KEY]["say"], ["The export comes first"])
+
     def test_a_message_it_worked_through_is_not_said_again_near_the_plan_limit(self):
         for judged, percent, again in ((True, 95, False), (True, 100, False), (False, 95, False), (False, 100, True)):
             with self.subTest(judged=judged, percent=percent):
@@ -332,7 +344,8 @@ class WakeTest(LeadBase):
         ld.idle, ld.since = False, t
         self.m.lead_tick(now=t + 5)
         self.assertEqual(self.stopped, [])
-        t += lead.START_WAIT_S + 1
+        t += lead.BROKE_WAIT_S + 1
+        self.assertLess(lead.BROKE_WAIT_S, 45)   # before Claude's own idle reminder
         self.m.lead_tick(now=t)
         self.assertEqual((self.stopped, self.api()["hold"]), ([ld.id], "its turn broke off"))
         self.m.lead_tick(now=t + 61)
@@ -481,8 +494,13 @@ class PowerTest(LeadBase):
             f.write("HERE\n")
         self.s.project, self.s.path = KEY + "@wt", wt
         self.assertIn("HERE", json.dumps(self.tool(self.ld, "lead_read", id=self.s.id, file="here.md")))
+        with mock.patch.object(self.m, "project_hidden", side_effect=lambda p: (lambda rel: "@" in p["key"] and rel == "here.md")):
+            for name in (os.path.join(wt, "here.md"), ".claude/worktrees/wt/here.md", "here.md"):   # not around its rule through the main checkout
+                with self.assertRaisesRegex(ValueError, "no such document"):
+                    self.tool(self.ld, "lead_read", id=self.s.id, file=name)
         out = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, out, True)
+        good = lead.projects.find(KEY + "@wt")
         os.rename(wt, os.path.join(out, "moved"))
         os.makedirs(os.path.join(out, "home"))
         with open(os.path.join(out, "home", "private.md"), "w") as f:
@@ -491,6 +509,27 @@ class PowerTest(LeadBase):
         self.addCleanup(os.unlink, wt)
         with self.assertRaises(ValueError):
             self.tool(self.ld, "lead_read", id=self.s.id, file="private.md")
+        real = lead.projects.find                     # swapped after the check: the read still does not follow it
+        with mock.patch.object(lead.projects, "find", side_effect=lambda k, p=None: good if "@" in k else real(k, p)), \
+                self.assertRaises(ValueError):
+            self.tool(self.ld, "lead_read", id=self.s.id, file="private.md")
+
+    def test_a_pipe_in_the_worktrees_metadata_does_not_hold_the_daemon(self):
+        import subprocess
+        import threading
+        wt = os.path.join(self.root, ".claude", "worktrees", "wt")
+        subprocess.run(["git", "-C", self.root, "worktree", "add", "-q", "-b", "wt", wt], check=True)
+        self.addCleanup(subprocess.run, ["git", "-C", self.root, "worktree", "prune"], check=False)
+        self.addCleanup(shutil.rmtree, wt, True)
+        meta = os.path.join(self.root, ".git", "worktrees", "wt", "gitdir")
+        os.unlink(meta)
+        os.mkfifo(meta)
+        self.addCleanup(os.unlink, meta)   # first: git's own prune would wait on it
+        got = []
+        t = threading.Thread(target=lambda: got.append(lead.projects.find(KEY + "@wt")), daemon=True)
+        t.start()
+        t.join(10)
+        self.assertEqual(got, [None])
 
     def test_it_reads_a_codex_conversation_too(self):
         self.s.agent = "codex"
