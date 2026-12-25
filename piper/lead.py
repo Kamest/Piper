@@ -368,7 +368,10 @@ class Lead:
         rec["again"] = {k: at for k, at in rec["again"].items() if k in live}
         if s is not None and not busy:   # its turn is over
             silent = [k for k in rec["sent"]["keys"] if k in live and k not in advised]
-            if (silent or rec["sent"]["say"]) and self._lead_plan(now):   # the plan limit cut it off: a new session gets it all after the reset
+            sent = rec["sent"]
+            # the plan limit cut it off: a new session gets it all after the reset. A judged item proves that the turn went
+            # through; a message alone proves nothing, so it is said again only when the limit is really used up
+            if silent and self._lead_plan(now) or sent["say"] and not sent["keys"] and self._lead_plan(now, 100):
                 self._lead_retire(rec)
                 s = None
             else:
@@ -425,10 +428,10 @@ class Lead:
         return self._lead_plan(now)
 
     @staticmethod
-    def _lead_plan(now: float) -> str:
+    def _lead_plan(now: float, stop: int = PLAN_STOP) -> str:
         """The plan limit that stops the lead ("" = none)."""
-        window, reset = linesched.budget_hold(linesched.limit_summary("claude"), PLAN_STOP, now)
-        return linesched.budget_text("claude", window, PLAN_STOP, reset) if window else ""
+        window, reset = linesched.budget_hold(linesched.limit_summary("claude"), stop, now)
+        return linesched.budget_text("claude", window, stop, reset) if window else ""
 
     @staticmethod
     def _lead_note(items: list[dict], say: list[str]) -> str:

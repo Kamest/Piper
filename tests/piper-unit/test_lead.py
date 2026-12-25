@@ -289,6 +289,24 @@ class WakeTest(LeadBase):
         self.m.lead_tick(now=t + 70)       # nothing new happened, only the reset
         self.assertEqual((len(self.leads), self.leads[1].task), (2, first.task))
 
+    def test_a_message_it_worked_through_is_not_said_again_near_the_plan_limit(self):
+        for judged, percent, again in ((True, 95, False), (True, 100, False), (False, 95, False), (False, 100, True)):
+            with self.subTest(judged=judged, percent=percent):
+                shutil.rmtree(lead.DIR, ignore_errors=True)
+                self.enable()
+                self.leads.clear()
+                if judged:
+                    self.led()
+                self.api("say", text="The export comes first")
+                self.m.lead_tick()
+                ld, t = self.lead_session(), time.time()
+                if judged:
+                    self.tool(ld, "lead_recommend", key=self.key(ld), verdict="done", reason="All has evidence.")
+                used = {"status": "ok", "session": {"percent": percent, "resets_at": t + 999}}
+                with mock.patch.object(lead.linesched, "limit_summary", return_value=used):
+                    self.m.lead_tick(now=t + 5)
+                self.assertEqual(lead.load()[KEY]["say"], ["The export comes first"] if again else [])
+
     def test_a_pause_in_the_middle_loses_nothing(self):
         self.enable()
         self.led()
@@ -452,6 +470,27 @@ class PowerTest(LeadBase):
             for name in ("own.md", "link.md"):
                 with self.assertRaisesRegex(ValueError, "no such document"):
                     self.tool(self.ld, "lead_read", id=self.s.id, file=name)
+
+    def test_a_worktree_folder_swapped_for_a_link_is_not_read(self):
+        import subprocess
+        import tempfile
+        wt = os.path.join(self.root, ".claude", "worktrees", "wt")
+        subprocess.run(["git", "-C", self.root, "worktree", "add", "-q", "-b", "wt", wt], check=True)
+        self.addCleanup(subprocess.run, ["git", "-C", self.root, "worktree", "prune"], check=False)
+        with open(os.path.join(wt, "here.md"), "w") as f:
+            f.write("HERE\n")
+        self.s.project, self.s.path = KEY + "@wt", wt
+        self.assertIn("HERE", json.dumps(self.tool(self.ld, "lead_read", id=self.s.id, file="here.md")))
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        os.rename(wt, os.path.join(out, "moved"))
+        os.makedirs(os.path.join(out, "home"))
+        with open(os.path.join(out, "home", "private.md"), "w") as f:
+            f.write("PRIVATE\n")
+        os.symlink(os.path.join(out, "home"), wt)
+        self.addCleanup(os.unlink, wt)
+        with self.assertRaises(ValueError):
+            self.tool(self.ld, "lead_read", id=self.s.id, file="private.md")
 
     def test_it_reads_a_codex_conversation_too(self):
         self.s.agent = "codex"
