@@ -115,7 +115,7 @@ class StackReap:
     # ------------------------------------------------------------------ lifecycle hooks
     def _reap_started(self, s) -> None:
         """At a spawn (before the agent runs): the runtime's start and the roots running now (off-thread)."""
-        if s.kind == "prodcheck":
+        if s.kind in ("prodcheck", "lead"):
             return
         since = time.time()
         with self._reap_lock:

@@ -47,6 +47,7 @@ import security
 import holehome
 import ideamcp
 import mattermost
+import lead
 import lines
 import notes
 import prodcheck
@@ -604,6 +605,18 @@ REGISTRY: list[Section] = [
                    "over this; the line waits for the reset and says when. An unknown limit holds nothing."),
     ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
             group="vcs", module="lines"),
+    Section("lead", "Lead", "One lead per project watches the sessions and lines you put under it and recommends what to do when a "
+            "turn ends or a gate waits. It only recommends: every decision stays yours, and Piper shows how often you "
+            "agreed. The lead sees that work's conversation and Markdown documents, not the code. Set by you only.", [
+        Field("projects", "Projects with a lead", "list", store=lead.STORE, default=[], apply="now",
+              help="Project keys, one per line. Nothing runs until you put a session or a line under the lead."),
+        Field("model", "Model of the lead", "string", store=lead.STORE, default="opus", apply="now",
+              check=lambda v: None if not v or common.MODEL_RX.fullmatch(v) else "a model name or alias, or empty",
+              help="A Claude model name or alias for the lead's next session. Empty: Claude's own default."),
+        Field("wakes_max", "Wake-ups per project and day", "int", store=lead.STORE, default=60, min=1, max=1000, apply="now",
+              help="Each finished turn, question or gate in led work wakes the lead once; at this number it rests until tomorrow."),
+    ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
+            group="vcs", module="lead"),
     # ---------------------------------------------------------------- Tools
     Section("databases", "Databases", "The DB client: sessions use db_* tools, you the Database view. Connections "
             "are edited in the Database view (Connections); here the limits and the policy for agents, and the "
@@ -1207,6 +1220,7 @@ AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "hos
               # Lines: the switch, the project list and every sub-switch are the human's (gates, levels and the
               # shadow mode decide what runs without a card) - a session can neither see nor propose them
               ("features", "lines"),
+              ("features", "lead"), ("lead", "projects"), ("lead", "model"), ("lead", "wakes_max"),   # the same for the lead
               *((("lines", k)) for k in ("projects", "shadow", "gate_stop_min", "events", "conductor", "scheduler",
                                                     "scheduler_max", "scheduler_budget"))}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
 
