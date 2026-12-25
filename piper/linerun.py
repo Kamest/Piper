@@ -318,6 +318,8 @@ class LineRunner:
                 run.pop("typed", None)
             kind = lines.NODES.get(node, ("gate" if node in lines.EXTRA_GATES else "", ""))[0]
             if kind == "gate":
+                if run.pop("answered", None):
+                    ctx = dict(ctx, answered=True)
                 label = lines.GATES.get(node) or lines.EXTRA_GATES[node]
                 why = lines.gate_skipped(node, settings, ctx)
                 if why:
@@ -625,6 +627,18 @@ class LineRunner:
                    and str(e.get("ts") or "") >= since for e in common.audit_tail(20000))
 
     @staticmethod
+    def _line_changes(run: dict, top: str) -> tuple[int, list[str]]:
+        """What this part of the line changed: (its commits, the files not committed)."""
+        return len(gitops.subjects(top, run["base"])) if run.get("base") else 0, \
+            [f["path"] for f in gitops.status(top)["files"] if not f["path"].startswith(HANDOFF_DIR + "/")]
+
+    def _line_ahead(self, run: dict, top: str) -> int:
+        """The commits of the line's branch the target does not have: an adopted branch or an earlier part's work that
+        waits for its merge request, also when this part changed nothing."""
+        ref = "refs/remotes/%s/%s" % (gitops.branch_remote(top, run.get("branch") or ""), self._line_target(run, top))
+        return linelap.count(top, "%s..HEAD" % ref) if gitops.ref_exists(top, ref) else 0
+
+    @staticmethod
     def _line_answered(run: dict, step: dict, now: float) -> None:
         if not step.get("answered"):
             lines.note(run, "answered", "You answered the agent during %s" % lines.NODES[step["node"]][1], now,
@@ -658,6 +672,9 @@ class LineRunner:
             step = run.get("step") or {}
             if run.get("status") == "active" and step.get("session") == s.id and step.get("result") is None \
                     and self._line_answers(step, when or now):
+                last = step["asks"][-1]
+                if live and not last.get("dialog"):
+                    last.setdefault("to", now)   # it works on the answer: the next prompt is no answer any more
                 self._line_answered(run, step, now)   # what the agent waited for: no gate of its own, the step's gate says it
                 return
             if run.get("status") != "done" and not run.get("typed"):
@@ -700,7 +717,7 @@ class LineRunner:
                 return
             ask = "" if not stopped or for_s <= (ASK_IDLE_S if quiet else ASK_DIALOG_S) else \
                 "the agent stopped without a result - it may wait for your answer" if quiet else \
-                scrub(common.no_bidi(getattr(s, "detail", "") or "it asks something"))[:200]
+                feed.QUESTION_DETAIL if getattr(s, "detail", "") == feed.QUESTION_DETAIL else "a dialog in its session waits for you"
             # its question, or any dialog the line said it waits at: closing it sends no prompt, and is an answer too
             dialog = s.state == "attention" and (getattr(s, "detail", "") == feed.QUESTION_DETAIL or bool(ask))
             asks = step.get("asks") or []
@@ -770,10 +787,10 @@ class LineRunner:
             try:
                 top = self._line_top(run)
                 head = gitops._git(top, "rev-parse", "HEAD").strip()
-                result["commits"] = len(gitops.subjects(top, run["base"])) if run.get("base") else 0
-                left = [f["path"] for f in gitops.status(top)["files"] if not f["path"].startswith(HANDOFF_DIR + "/")]
+                result["commits"], left = self._line_changes(run, top)
                 if node == "implement" and not result["commits"] and not left:
                     result["unchanged"] = True   # not a failure by itself: some tasks need no change here
+                    result["ahead"] = self._line_ahead(run, top)
                 elif head == step.get("head"):
                     result.update(ok=False, error="the step made no commit" + (": %d changed file(s) are not committed" % len(left) if left else ""))
             except (gitops.GitError, KeyError, OSError):
@@ -873,8 +890,10 @@ class LineRunner:
                                                       ": " + result["error"] if result.get("error") else ""), now, node=node)
             audit({"event": "line-step-done", "line": rid, "node": node, "ok": bool(result.get("ok")),
                    "scope": len(result.get("scope") or []), "manual": bool(result.get("manual"))})
-            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits", "answered")
+            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits", "answered", "ahead")
             nxt, ctx = lines.after_step(run, node, result)
+            if result.get("answered") and lines.NODES.get(nxt, ("gate",))[0] not in ("gate", "end"):
+                run["answered"] = True   # a fix goes to the build, not to a gate: the next gate says it, whichever it is
             if nxt in lines.EXTRA_GATES:   # where the step led, with what it found: Continue at the extra gate goes there
                 then, tctx = lines.after_step(run, node, dict(result, scope=None, manual=False))
                 for k in keep:
@@ -1209,7 +1228,9 @@ class LineRunner:
             boxes.append(evidence.box("Test branch", rows=rows))
         if g == "G2" and ctx.get("unchanged"):
             boxes.insert(0, evidence.box("Nothing was changed", rows=[
-                {"text": "The agent made no commit and left no changed file: finish the line without a change when that is right, or return it with a note", "chips": ["NO CHANGE"]}]))
+                {"text": "The agent made no commit and left no changed file: finish the line without a change when that is right, or return it with a note", "chips": ["NO CHANGE"]}]
+                + ([{"text": "The branch has %d commit(s) from before that the target does not have: Continue takes them on" % ctx["ahead"], "chips": ["COMMIT"]}]
+                   if ctx.get("ahead") else [])))
         if ctx.get("answered"):
             boxes.insert(0, evidence.box("You answered the agent", rows=[
                 {"text": "The agent stopped during this step and you answered it: what you told it is in its session, not here", "chips": ["ANSWERED"]}]))
@@ -1251,6 +1272,7 @@ class LineRunner:
             raise lines.LineError("Return needs a note for the agent")
         now = time.time()
         err: list[str] = []
+        changed = decision in ("continue", "finish") and self._line_changed_since(rid)
 
         def fn(run):
             gate = next((g for g in reversed(run["gates"]) if not g.get("decided")), None)
@@ -1264,7 +1286,10 @@ class LineRunner:
             if decision == "finish" and not lines.can_finish(run, gate):
                 err.append("the line cannot be finished at this gate")
                 return False
-            if decision == "continue" and g == "G2" and ctx.get("unchanged"):
+            if decision == "finish" and g == "G2" and changed:
+                err.append("there are changes now, made after the step: continue with them, or take the line over")
+                return False
+            if decision == "continue" and g == "G2" and ctx.get("unchanged") and not ctx.get("ahead") and not changed:
                 err.append("nothing was changed, there is nothing to build or push: finish the line without a change, return it, or take it over")
                 return False
             if decision == "continue" and g == "G8" and not (gate["evidence"] or {}).get("deploy"):
@@ -1283,6 +1308,8 @@ class LineRunner:
                 lines.note(run, "decision", "You continued at %s %s" % (g, label), now, gate=g)
                 then = (ctx.get("then") or {}) if g in lines.EXTRA_GATES else {}
                 nctx = dict(then.get("ctx") or {})
+                if changed:   # by hand, after a step that changed nothing
+                    nctx.pop("unchanged", None)
                 if nctx:   # a result from before what this gate stopped for: shown as such, never skipped on
                     nctx["stale"] = True
                 self._line_enter(run, lines.after_gate(run, g, "continue", ctx), nctx, now)
@@ -1314,6 +1341,17 @@ class LineRunner:
         self._line_feed(run, "Line: %s" % run["title"], run["timeline"][-1]["text"])
         self._lines_wake()
         return lines.public(run)
+
+    def _line_changed_since(self, rid: str) -> bool:
+        """The open gate stands on a step that changed nothing, and there is a change now (made by hand)."""
+        try:
+            run = lines.load_run(rid)
+            ctx = next((g.get("ctx") or {} for g in reversed(run["gates"]) if not g.get("decided")), {})
+            if not (ctx.get("unchanged") or ((ctx.get("then") or {}).get("ctx") or {}).get("unchanged")):
+                return False
+            return any(self._line_changes(run, self._line_top(run)))
+        except (gitops.GitError, KeyError, OSError, ValueError):
+            return False
 
     def line_resume(self, rid: str) -> dict:
         """POST /api/lines/<id>/resume: a stalled step is tried again, also one whose agent stopped and waits for the

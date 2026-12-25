@@ -506,12 +506,12 @@ export function createLines(deps) {
         const finish = g.can_finish && !closesPart(run)
             ? h('button', { title: g.gate === 'G8' ? 'The line is done; nothing is merged into the test branch' : 'Nothing has to change in the repository: the line is done without a push and a merge request',
                 onclick: () => void decide(run, 'finish') }, g.gate === 'G8' ? 'Finish without it' : 'Finish without a change') : null;
-        const same = g.gate === 'G2' && g.ctx.unchanged === true; // nothing to build or push: Continue leads nowhere
+        const same = g.gate === 'G2' && g.ctx.unchanged === true; // Finish is the usual way on; the host lets Continue pass when there is something to push
         const ret = h('button', { title: 'Send the note to the agent and repeat the step', onclick: () => void decide(run, 'return') }, 'Return');
         (same && finish ? finish : trouble ? ret : cont).classList.add('primary');
         const sync = () => {
             const can = gateCan(run, note.value, busy);
-            cont.disabled = !can.cont || same;
+            cont.disabled = !can.cont;
             if (finish)
                 finish.disabled = !can.other;
             ret.disabled = !can.ret;

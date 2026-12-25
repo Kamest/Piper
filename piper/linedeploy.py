@@ -86,6 +86,8 @@ class LineDeploy:
         main = {target, self.mr_draft(run["project"])["target"], "main", "master"} | set(gitops.main_lines()[len(gitops.MAIN_LINES):])
         if to in main or to == run.get("branch"):
             return "%s is not a test branch: work goes there through the line's own merge request only" % to
+        if to == ((run.get("mr") and run.get("mr_draft")) or {}).get("target"):   # changed by hand at G7
+            return "the line's own merge request goes to %s: that one is yours to merge" % to
         for k in ("protected_branches", "mr_target_protected"):
             if to in (self.policy.get(k) or []):
                 return "%s is protected (policy %s)" % (to, k)
@@ -134,14 +136,14 @@ class LineDeploy:
             raise ValueError(why)
         if (stale := self._line_fetch(top)):
             raise ValueError("the server did not answer: %s" % stale)
-        if self._line_remote_head(top, branch) != head:
-            raise ValueError("the branch %s changed on the server after the gate showed it - look at it again" % branch)
         remote = gitops.branch_remote(top, branch)
         if not gitops.ref_exists(top, "refs/remotes/%s/%s" % (remote, to)):
             raise ValueError("the test branch %s is not on the server" % to)
         done = {"to": to, "sha": head, "at": time.time()}
         if not int(gitops._git(top, "rev-list", "--count", "refs/remotes/%s/%s..%s" % (remote, to, head)).strip() or 0):
-            return {"ok": True, "deployed": done, "already": True}
+            return {"ok": True, "deployed": done, "already": True}   # also when piperd ended right after the merge
+        if self._line_remote_head(top, branch) != head:
+            raise ValueError("the branch %s changed on the server after the gate showed it - look at it again" % branch)
         forge = self._line_forge(run)
         if forge is None:
             raise ValueError("the project has no GitLab project or GitHub repository to merge on")
@@ -149,6 +151,7 @@ class LineDeploy:
 
         def wait() -> bool:
             return time.monotonic() < until and not self._stop_event.wait(MERGE_EVERY)
-        mr = forge[0].merge_into(*forge[1:], branch, to, head, run["title"], "The line's work for a test on %s." % to, wait)
+        mr = forge[0].merge_into(*forge[1:], branch, to, head, run["title"], "The line's work for a test on %s." % to, wait,
+                                 own=(run.get("mr") or {}).get("iid"))
         audit({"event": "line-deploy", "line": run["id"], "branch": branch, "to": to, "head": head, "iid": mr.get("iid")})
         return {"ok": True, "deployed": dict(done, at=time.time(), mr={k: mr.get(k) for k in ("iid", "web_url")})}

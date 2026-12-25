@@ -45,7 +45,7 @@ class DeployTest(Lap):
     def merged_targets(self, *_a):
         return self.targets
 
-    def merge_into(self, _client, _project, _allowed, source, target, sha, title, description, wait):
+    def merge_into(self, _client, _project, _allowed, source, target, sha, title, description, wait, own=None):
         if self.refuse:
             raise gitlab.GitLabError(409, self.refuse)
         self.merges.append((source, target, sha))
@@ -133,6 +133,27 @@ class DeployTest(Lap):
         self.assertEqual(self.settle(rid)["deployed"]["sha"], pin["head"])
         self.assertEqual(len(self.merges), 1)
 
+    def test_a_merge_interrupted_by_a_restart_counts_also_when_the_branch_moved_on(self):
+        rid, r = self.to_g8()
+        pin = r["gate"]["evidence"]["deploy"]
+        self.merge_into(None, None, None, BRANCH, "test", pin["head"], "", "", None)
+        self.colleague(BRANCH, "late.txt")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["deployed"]["sha"], pin["head"])
+        self.assertEqual(len(self.merges), 1)
+
+    def test_the_lines_own_merge_request_sent_to_the_test_branch_by_hand_is_not_merged_by_the_line(self):
+        self.colleague("test", "test-only.txt", new=True)
+        self.enroll({"target": "main", "deploy": "test"})
+        rid = self.issue_line()
+        self.to_gate(rid, "G7")
+        self.decide(rid, values={"target": "test"})
+        r = self.settle(rid)
+        self.assertEqual(r["at"], "G8")
+        self.assertIn("own merge request goes to test", self.texts(r))
+        self.decide(rid)
+        self.assertEqual((self.settle(rid)["at"], self.merges), ("G8", []))
+
     def test_the_line_can_be_finished_without_it_and_a_branch_that_is_no_test_branch_is_refused(self):
         rid, r = self.to_g8()
         self.assertTrue(r["gate"]["can_finish"])
@@ -211,6 +232,45 @@ class NoChangeTest(Lap):
         states = {x["node"]: x["state"] for x in r["strip"]}
         self.assertEqual((states["implement"], states["push"], states["mr"]), ("done", "skipped", "skipped"))
         self.assertEqual(self.go_on(rid, "Now a change")["part"], 2)
+
+    def test_a_commit_made_by_hand_after_a_step_without_a_change_goes_on(self):
+        for way in ("takeover", "at the gate"):
+            with self.subTest(way):
+                rid = self.at_implement()
+                self.agent(rid)
+                self.assertTrue(self.settle(rid)["gate"]["ctx"]["unchanged"])
+                top = self.m._line_top(lines.load_run(rid))
+                if way == "takeover":
+                    self.decide(rid, "takeover")
+                with open(os.path.join(top, "by-hand.txt"), "w") as f:
+                    f.write("x\n")
+                git(top, "add", "by-hand.txt")
+                git(top, "commit", "-q", "-m", "By hand")
+                if way == "takeover":
+                    self.assertEqual(post("/api/lines/%s/resume" % rid, {}, token=self.gui)[0], 200)
+                    self.assertEqual(self.settle(rid)["at"], "GM")
+                    self.decide(rid)
+                    r = self.settle(rid)
+                    self.assertEqual((r["at"], r["gate"]["ctx"].get("unchanged"), r["gate"]["can_finish"]), ("G2", None, False))
+                self.decide(rid, "finish", code=409)              # it would leave the commit behind, unsaid
+                self.decide(rid)
+                self.assertNotEqual(self.settle(rid)["at"], "G2")
+                self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+
+    def test_a_later_part_without_a_change_can_take_the_earlier_commits_on(self):
+        rid = self.at_implement()
+        self.agent(rid, files={"a.txt": "a\n"}, commit="First")
+        self.to_gate(rid, "G7")
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        self.go_on(rid, "Only push it and make the merge request")
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        self.agent(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["gate"]["ctx"]["unchanged"], r["gate"]["ctx"]["ahead"]), ("G2", True, 1))
+        self.decide(rid)
+        self.assertNotEqual(self.settle(rid)["at"], "G2")
 
     def test_it_can_be_returned_with_a_note_instead(self):
         rid = self.at_implement()
@@ -308,6 +368,45 @@ class AskTest(Lap):
         self.assertNotIn("semicolon", json.dumps(lines.load_run(rid)))
         self.assertEqual(lines.gate_skipped("G2", {"answered": True}, dict(lines.PROJECT_DEFAULTS, level="L3", disabled_gates=["G2"])), "")
 
+    def test_an_answer_in_a_fix_is_said_at_the_gate_after_the_build(self):
+        run = {"id": "l1", "project": "acme/shop", "status": "active", "at": "fix", "answered": True, "gates": [], "timeline": [], "steps": [],
+               "rounds": {"fix": 1, "ci": 0}}
+        green = {"ok": True, "host_verified": True}
+        with mock.patch.object(self.m, "_line_settings", return_value=dict(lines.PROJECT_DEFAULTS, level="L3")):
+            self.m._line_enter(run, "verify", {}, 1.0)
+            self.assertEqual((run["at"], run["answered"]), ("verify", True))
+            self.m._line_enter(run, "G3", dict(green), 2.0)
+            self.assertEqual((run["status"], run["at"], run["gates"][-1]["ctx"].get("answered")), ("gate", "G3", True))
+            self.m._line_enter(run, "G3", dict(green), 3.0)       # once
+            self.assertNotEqual(run["at"], "G3")
+
+    def test_a_fix_step_the_human_answered_remembers_it_for_the_next_gate(self):
+        self.enroll()
+        rid = self.issue_line()
+        self.settle(rid)
+        run = lines.load_run(rid)
+        run.update(at="fix", step=dict(run["step"], node="fix", kind="agent"))
+        lines.save_run(run)
+        self.m._line_step_done(rid, "fix", {"ok": True, "summary": "", "answered": True})
+        self.assertTrue(lines.load_run(rid)["answered"])
+
+    def test_a_second_prompt_right_after_the_answer_is_work_by_hand(self):
+        rid, s = self.asking("waiting", ago=linerun.ASK_IDLE_S + 1)
+        self.tick(rid)
+        self.m._line_human_prompt(s, "Use the semicolon", time.time(), live=True)
+        run = lines.load_run(rid)                                 # five seconds pass, without a look at the session
+        run["step"]["asks"][-1]["to"] -= 5
+        lines.save_run(run)
+        self.answer(s)
+        self.m._line_human_prompt(s, "And rename the class", time.time(), live=True)
+        run = lines.load_run(rid)
+        self.assertTrue(run["step"]["answered"] and run.get("typed"))
+
+    def test_the_text_of_a_dialog_stays_in_its_session(self):
+        rid, _s = self.asking(detail="Allow a mail to jane.doe@example.com?", ago=linerun.ASK_DIALOG_S + 1)
+        self.assertEqual(self.tick(rid)["waiting"], "you")
+        self.assertNotIn("jane.doe", json.dumps(lines.load_run(rid)))
+
     def test_a_prompt_into_a_working_step_is_still_work_by_hand(self):
         rid, s = self.asking("waiting", ago=linerun.ASK_IDLE_S + 1)
         self.tick(rid)
@@ -373,6 +472,13 @@ class MergeTest(unittest.TestCase):
         self.assertEqual([x for x in calls if x[0] != "GET"], [
             ("POST", "/projects/acme%2Fshop/merge_requests", {"source_branch": "12-x", "target_branch": "test", "title": "T", "description": "D", "remove_source_branch": False}),
             ("PUT", "/projects/acme%2Fshop/merge_requests/31/merge", {"sha": SHA, "should_remove_source_branch": False})])
+
+    def test_the_lines_own_open_merge_request_is_never_the_one_that_is_merged(self):
+        for mod, (c, calls), err in ((gitlab, self.gl(rows=[self.MR]), gitlab.GitLabError), (github, self.gh(rows=[{
+                "number": 31, "state": "open", "merged_at": None, "head": {"sha": SHA}, "base": {"ref": "test"}}]), github.GitHubError)):
+            with self.assertRaisesRegex(err, "own"):
+                mod.merge_into(c, "acme/shop", ["acme/shop"], "12-x", "test", SHA, "T", "D", self.wait(), own=31)
+            self.assertEqual([x for x in calls if x[0] != "GET"], [])
 
     def test_gitlab_somebodys_open_one_is_used_and_does_not_delete_the_branch(self):
         c, calls = self.gl(rows=[self.MR], looks=[{"force_remove_source_branch": True}])

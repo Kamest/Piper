@@ -113,7 +113,7 @@ branches, uncommitted files) stalls the line with the reason; nothing is guessed
 The test branch and the target (`linedeploy.py`, a mixin of the runner). A project that names a test branch (`deploy`,
 off by default) gets gate G8 and one fixed step after the merge request: the forge merges exactly the commit the gate
 showed into that branch through a merge request (`merge_into` of the forge client), never into the target, the default
-branch, a main line or a protected one, and the line's branch stays. The pipeline the merge starts is not the line's. A
+branch, main, master, an extension's main line or one Piper's policy protects, and the line's branch stays. The pipeline the merge starts is not the line's. A
 target nobody set is the default branch only when the forge's last merged merge requests do not say otherwise.
 
 An agent that stops in the middle of a step (a dialog, or the end of its turn without `report_result`) does not end

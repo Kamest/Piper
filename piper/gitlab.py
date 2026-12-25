@@ -1443,9 +1443,9 @@ MERGE_CHECKING = ("checking", "unchecked", "preparing", "approvals_syncing", "ci
 
 
 def merge_into(gl: GitLab, project: str, allowed_projects: list[str], source: str, target: str, sha: str, title: str,
-               description: str, wait) -> dict:
+               description: str, wait, own: int | None = None) -> dict:
     """Merge the commit `sha` of `source` into `target` through a merge request, which is made when there is none; the
-    source branch stays. wait() sleeps between two looks and is False when the time is up. Run again after an
+    source branch stays. The line's `own` merge request (somebody gave it this target) is never the one that is merged. wait() sleeps between two looks and is False when the time is up. Run again after an
     interruption it finds the merge done. Raises with the forge's reason; the merge request then stays open."""
     pid = _scoped(project, allowed_projects)
     path = "/projects/%s/merge_requests" % pid
@@ -1455,6 +1455,8 @@ def merge_into(gl: GitLab, project: str, allowed_projects: list[str], source: st
     if done:
         return dict(_pick(done, MR_ROW_KEYS), already=True)
     mr = next((r for r in rows if r.get("state") == "opened"), None)
+    if mr and own and mr.get("iid") == own:
+        raise GitLabError(409, "the line's own merge request !%s goes to %s: that one is yours to merge" % (own, target))
     if mr is None:
         mr = _dict(gl._req("POST", path, body={"source_branch": source, "target_branch": target, "title": title[:255],
                                                "description": description, "remove_source_branch": False}), "merge request")

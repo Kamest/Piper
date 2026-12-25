@@ -680,7 +680,7 @@ def merged_targets(gh: GitHub, repo: str, allowed: list[str]) -> list[str]:
 
 
 def merge_into(gh: GitHub, repo: str, allowed: list[str], source: str, target: str, sha: str, title: str,
-               description: str, wait) -> dict:
+               description: str, wait, own: int | None = None) -> dict:
     """gitlab.merge_into for a pull request. GitHub deletes the head branch by the repository's setting only, so with
     that on nothing is merged here."""
     repo = _scoped(repo, allowed)
@@ -695,6 +695,8 @@ def merge_into(gh: GitHub, repo: str, allowed: list[str], source: str, target: s
     if done:
         return dict(_mr_row(done), state="merged", already=True)
     pr = next((r for r in rows if r.get("state") == "open"), None)
+    if pr and own and pr.get("number") == own:
+        raise GitHubError(409, "the line's own pull request #%s goes to %s: that one is yours to merge" % (own, target))
     if pr is None:
         pr = _dict(gh._req("POST", "/repos/%s/pulls" % repo, body={"head": source, "base": target, "title": title[:256],
                                                                    "body": description}), "pull request")
