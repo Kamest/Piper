@@ -8774,6 +8774,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         conversation starts at 0. A resumed one keeps its number."""
         if e.get("source") in ("startup", "clear"):
             s.compactions, s.compacted_at = 0, 0.0
+        elif e.get("source") == "resume" and s.fork_from and s.compactions == 0:
+            s.compactions = None   # a copied or imported conversation: how often it was compacted before is not known
         elif e.get("source") == "compact" and s.compactions is not None and isinstance(ts, (int, float)) \
                 and not isinstance(ts, bool) and math.isfinite(ts) and ts > s.compacted_at:
             s.compactions, s.compacted_at = s.compactions + 1, float(ts)

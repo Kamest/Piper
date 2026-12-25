@@ -128,6 +128,14 @@ class CompactionTest(LeadBase):
         self.feed_events(s, {"ev": "SessionStart", "source": "clear", "ts": now})
         self.assertEqual(s.compactions, 0)
 
+    def test_a_copied_conversation_is_not_known_either(self):
+        for source, n in ((None, 0), ({"session": "x", "conversation": "c"}, None)):
+            s = sessions.Session(project=KEY, path=self.root, title="x", fork_from=source)
+            s.state = "working"
+            self.m.sessions[s.id] = s
+            self.feed_events(s, {"ev": "SessionStart", "source": "resume", "ts": time.time()})
+            self.assertEqual(s.compactions, n)
+
     def test_not_known_is_not_zero(self):
         self.assertIsNone(sessions.Session(project=KEY, path=self.root, agent="codex").compactions)
         old = sessions.Session(project=KEY, path=self.root).to_json()
@@ -555,6 +563,16 @@ class LineTest(LeadBase):
             self.assertFalse(sessions.takes_slot(ld))
             writer.state = "exited"
             self.m._check_limit()      # the lead alone fills nothing
+
+    def test_a_gate_closed_by_an_accepted_proposal_is_no_decision_about_the_advice(self):
+        self.at("G1")
+        self.recommend("continue")
+        run = self.line(self.rid)
+        run["gates"][-1].update(decided=time.time(), decision="return", proposal="p1")
+        run["status"] = "active"
+        with mock.patch.object(lead.lines, "load_runs", return_value=[run]), mock.patch.object(lead.lines, "load_run", return_value=run):
+            self.m.lead_tick()
+            self.assertEqual({k: self.api()["score"][k] for k in ("same", "different", "stale")}, {"same": 0, "different": 0, "stale": 1})
 
     def test_a_gate_opens_and_is_decided_without_the_lead(self):
         self.at("G1")

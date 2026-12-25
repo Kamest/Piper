@@ -300,7 +300,7 @@ class Lead:
                 except KeyError:
                     run = {}
                 gate = next((g for g in run.get("gates") or [] if g["id"] == akey.rsplit(":", 1)[1]), None)
-                if gate is None or not gate.get("decided"):
+                if gate is None or not gate.get("decided") or gate.get("proposal"):   # closed by news from the forge: no answer to the advice
                     a.update(outcome="stale", decided=now)
                     continue
                 a.update(decided=gate["decided"], decision=gate.get("decision") or "")
