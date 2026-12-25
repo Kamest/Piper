@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lines: a project's settings can be reached to the end.** The dialog cut its form off at the window's height, so the
+  branches, the models and Save could not be reached. It scrolls now, Save stays in sight and the branches come before the gates.
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and

@@ -5808,3 +5808,7 @@ button.ln-name { justify-self: start; }
   .ln-step > .pending { grid-column: 1 / -1; margin-left: var(--s2); }
   .audit.ln-tl { padding: 8px 6px; }
 }
+/* Lines › a project's settings: .settings clips its content, so the long form scrolls itself and its buttons stay in sight */
+.settings.ln-project { display: block; overflow-y: auto; }
+.ln-project .sc-switchline { display: flex; align-items: center; gap: 10px; }
+.ln-project > .ln-save { position: sticky; bottom: 0; padding-top: 12px; background: var(--card); border-top: 1px solid var(--line); }

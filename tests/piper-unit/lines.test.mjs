@@ -214,3 +214,13 @@ test('a finished line says what is on the test branch, and whether it is the new
   assert.equal(L.lineSub({ ...run, mr: null, deployed: { ...run.deployed, current: false } }), 'Done · an older state is on test');
   assert.equal(L.lineSub({ ...base, status: 'done' }), 'Done');
 });
+
+test('the project dialog scrolls, keeps Save in sight and asks for the branches before the gates', () => {
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(css, /\.settings\.ln-project \{[^}]*display: block;[^}]*overflow-y: auto;/);
+  assert.match(css, /\.ln-project > \.ln-save \{[^}]*position: sticky; bottom: 0;/);
+  const form = src.slice(src.indexOf("class: 'settings ln-project'"));
+  const at = ["field('Level'", "field('Target branch'", "field('Test branch'", "'Gates'", 'ln-save'].map((x) => form.indexOf(x));
+  assert.ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), String(at));
+});
