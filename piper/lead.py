@@ -323,7 +323,11 @@ class Lead:
                                   s.state == "starting" and s.runtime == "direct" and now - s.since > ASK_WAIT_S)
 
     def _lead_retire(self, rec: dict) -> None:
-        """End the lead session; it leaves the lists, its tokens stay counted."""
+        """End the lead session; it leaves the lists, its tokens stay counted. What it was told last and did not get
+        through (a pause, a crash, the plan limit) is there for the next one; `advised` keeps the judged out of it."""
+        rec["told"] = [k for k in rec["told"] if k not in rec["sent"]["keys"]]
+        rec["say"] = rec["sent"]["say"] + rec["say"]
+        rec["sent"] = {"keys": [], "say": []}
         s = self._lead_session(rec)
         rec["session"], rec["turns"] = None, 0
         if s is None:
@@ -341,14 +345,13 @@ class Lead:
         """Hand the project's news to its lead: an idle one hears it now, a missing one is started for it."""
         import sessions   # noqa: PLC0415
         s = self._lead_session(rec)
-        if s is not None and s.state not in sessions.ACTIVE:
+        # an API error ends Claude's turn without its Stop hook: the session waits, but never gets idle
+        broke = s is not None and s.state == "waiting" and not s.idle and now - s.since > START_WAIT_S
+        if s is not None and not rec["paused"] and (broke or s.state not in sessions.ACTIVE):
             # it ended by itself (a failed start, a crash, a stop by hand): what it was told last nobody has judged
             rec["fails"] += 1
-            rec["told"] = [k for k in rec["told"] if k not in rec["sent"]["keys"]]
-            rec["say"] = rec["sent"]["say"] + rec["say"]
-            rec["hold"] = "its session ended: %s" % (s.detail or s.state)[:160]
+            rec["hold"] = "its turn broke off" if broke else "its session ended: %s" % (s.detail or s.state)[:160]
             rec["retry_at"] = now + min(FAIL_WAIT_MAX_S, RETRY_S * 2 ** (rec["fails"] - 1))
-            rec["sent"] = {"keys": [], "say": []}
             audit({"event": "lead-failed", "project": key, "session": s.id, "fails": rec["fails"]})
             self._lead_retire(rec)
             s = None
@@ -366,8 +369,6 @@ class Lead:
         if s is not None and not busy:   # its turn is over
             silent = [k for k in rec["sent"]["keys"] if k in live and k not in advised]
             if (silent or rec["sent"]["say"]) and self._lead_plan(now):   # the plan limit cut it off: a new session gets it all after the reset
-                rec["told"] = [k for k in rec["told"] if k not in silent]
-                rec["say"] = rec["sent"]["say"] + rec["say"]
                 self._lead_retire(rec)
                 s = None
             else:

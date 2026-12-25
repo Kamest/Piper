@@ -281,6 +281,37 @@ class WakeTest(LeadBase):
         self.m.lead_tick(now=t + 70)       # nothing new happened, only the reset
         self.assertEqual((len(self.leads), self.leads[1].task), (2, first.task))
 
+    def test_a_pause_in_the_middle_loses_nothing(self):
+        self.enable()
+        self.led()
+        self.api("say", text="The export comes first")
+        self.m.lead_tick()
+        self.lead_session().state = "working"
+        for off, on in ((lambda: self.api("pause", on=True), lambda: self.api("pause", on=False)),
+                        (lambda: features.save({"lead": False}), lambda: self.enable())):
+            before = self.leads[-1].task
+            off()
+            self.m.lead_tick()
+            on()
+            self.m.lead_tick()
+            self.assertEqual(self.leads[-1].task, before)
+            self.lead_session().state = "working"
+        self.assertEqual(len(self.leads), 3)
+
+    def test_a_turn_that_broke_off_is_given_to_a_new_session(self):
+        self.enable()
+        self.led()
+        self.m.lead_tick()
+        ld, t = self.lead_session(), time.time()
+        ld.idle, ld.since = False, t
+        self.m.lead_tick(now=t + 5)
+        self.assertEqual(self.stopped, [])
+        t += lead.START_WAIT_S + 1
+        self.m.lead_tick(now=t)
+        self.assertEqual((self.stopped, self.api()["hold"]), ([ld.id], "its turn broke off"))
+        self.m.lead_tick(now=t + 61)
+        self.assertEqual((len(self.leads), self.leads[1].task), (2, ld.task))
+
     def test_what_it_did_not_judge_is_asked_once_more_and_no_more(self):
         self.enable()
         self.led()
