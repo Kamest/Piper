@@ -70,6 +70,13 @@ test('durations and the second line of a row read as words', () => {
   assert.deepEqual(L.lineChips({ ...base, status: 'gate', gate, rounds: { fix: 1, ci: 0 }, source: { kind: 'issue', issue: { iid: 482 } } }).map(c => c.label), ['#482', 'failed', 'fix round 1']);
 });
 
+test('a rail row names the model and the tokens of an agent step, without what the cache gave back', () => {
+  const row = { node: 'intake', kind: 'agent', label: 'Intake', state: 'done', agent: 'claude', model: 'opus', secs: 360 };
+  assert.equal(L.railMeta(row, []), 'agent · Claude · opus · 6 min');
+  const tokens = { input: 1000, output: 2000, cache_read: 900000, cache_write: 9000, models: ['m-1'] };
+  assert.equal(L.railMeta({ ...row, tokens }, []), 'agent · Claude · m-1 · 12 k tokens · 6 min');
+});
+
 test('a rail row says who did the step, what came out and how long it took or waited', () => {
   const m = (row) => L.railMeta(row, ['G1', 'G5', 'G7'], () => '4 min');
   assert.equal(m({ node: 'intake', kind: 'agent', label: 'Intake', state: 'done', agent: 'claude', secs: 360 }), 'agent · Claude · 6 min');

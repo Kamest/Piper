@@ -99,7 +99,27 @@ PROJECT_RX = re.compile(r"^[^\x00-\x1f/\\][^\x00-\x1f]{0,200}$")
 DEFAULTS = {"projects": [], "project": {}, "shadow": False, "events": False, "conductor": False,
             "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70, "gate_stop_min": 10}
 PROJECT_DEFAULTS = {"level": DEFAULT_LEVEL, "shadow": False, "disabled_gates": [], "hold": False,
-                    "agent": "", "review_agent": "", "runtime": "", "verify": ""}
+                    "agent": "", "review_agent": "", "runtime": "", "verify": "",
+                    "model_intake": "", "model_write": "", "model_review": ""}
+# a step's model: "" is the default below, INHERIT the agent's own choice. The writer session (implement, fix,
+# an agent-run verify) is one process, so its three steps share one model.
+MODEL_KEYS = ("model_intake", "model_write", "model_review")
+MODEL_OF = {"intake": "model_intake", "review": "model_review"}
+MODEL_DEFAULTS = {("model_intake", "claude"): "opus", ("model_review", "claude"): "opus"}
+INHERIT = "inherit"
+_CLAUDE_MODEL = re.compile(r"claude|^(opus|sonnet|haiku|fable|opusplan|best|default)(\[|$)", re.I)
+_CODEX_MODEL = re.compile(r"^(gpt|codex|o\d)", re.I)
+
+
+def step_model(settings: dict, node: str, agent: str) -> str:
+    """The model a step's new process gets ("" = the agent's own default). A name that plainly belongs to the
+    other agent is not passed on: the reviewer may be either one, whatever is installed."""
+    key = MODEL_OF.get(node, "model_write")
+    v = settings.get(key) or MODEL_DEFAULTS.get((key, agent), "")
+    if v == INHERIT or not common.MODEL_RX.fullmatch(v):
+        return ""
+    foreign = _CODEX_MODEL.search(v) if agent == "claude" else _CLAUDE_MODEL.search(v)
+    return "" if foreign else v
 
 
 class LineError(ValueError):
@@ -149,6 +169,9 @@ def normalise_project(raw) -> dict:
     v = raw.get("verify")
     if isinstance(v, str) and len(v) <= 500 and v.isprintable():
         out["verify"] = v.strip()
+    for k in MODEL_KEYS:
+        if isinstance(raw.get(k), str) and common.MODEL_RX.fullmatch(raw[k]):
+            out[k] = raw[k]
     return out
 
 
@@ -175,6 +198,10 @@ def check_project(raw: dict) -> dict:
     v = raw.get("verify", "")
     if not isinstance(v, str) or len(v) > 500 or not v.isprintable():
         raise LineError("the verify command must be one printable line of at most 500 characters")
+    for k in MODEL_KEYS:
+        m = raw.get(k, "")
+        if not isinstance(m, str) or (m and not common.MODEL_RX.fullmatch(m)):
+            raise LineError("a model must be a model name or alias (letters, digits and . _ : / @ [ ] -), or empty")
     return normalise_project(dict(PROJECT_DEFAULTS, **raw))
 
 
@@ -377,6 +404,10 @@ def rail(run: dict) -> list[dict]:
         row = {"node": node, "kind": NODES[node][0], "label": NODES[node][1], "state": "done" if res.get("ok", True) else "bad",
                "secs": round(max(0.0, (s.get("ended") or 0) - (s.get("started") or 0))), "agent": s.get("agent") or "",
                "how": s.get("how") or "", "session": s.get("session")}
+        if s.get("model"):
+            row["model"] = s["model"]
+        if s.get("tokens"):
+            row["tokens"] = s["tokens"]
         for k in ("exit", "status", "findings", "skipped", "host_verified"):
             if res.get(k) is not None:
                 row[k] = res[k]
@@ -522,7 +553,9 @@ def public(run: dict) -> dict:
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
                                    "wait", "stalled", "mr", "mr_draft", "paused_from", "event")}
-    out["proposals"] = [{k: p.get(k) for k in ("id", "kind", "title", "text", "url", "opened", "decided", "decision")}
+    import lineevents   # noqa: PLC0415 - it imports this module
+    out["proposals"] = [dict({k: p.get(k) for k in ("id", "kind", "title", "text", "url", "opened", "decided", "decision")},
+                             can=not p.get("decided") and lineevents.takes(run, p))
                         for p in (run.get("proposals") or [])[-50:]]
     out["strip"] = strip(run)
     out["rail"] = rail(run)

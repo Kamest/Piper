@@ -7,8 +7,8 @@ starts the line or dismisses it, in the Lines view (a row in Needs you leads the
 
 For those issues the conductor replaces the inbox's "analyze only" automation - step 1 of the line (intake) is the
 one analysis: their events are marked as handled in the inbox state, so the automation never starts a session for
-them, not even after the conductor is switched off again. An issue that already has an open line gets no proposal
-(the line is its answer; the inbox still shows the news). A shadow project is only told what would be proposed:
+them, not even after the conductor is switched off again. News in an issue that already has an open
+line becomes a proposal on that line (lineevents.line_issue_news: hand it over, or dismiss), never a second line. A shadow project is only told what would be proposed:
 its events stay the automation's.
 
 What happens on the forge to a line that already pushed is lineevents.py.
@@ -125,7 +125,6 @@ class LineConductor:
         heard = int(now if since0 is None else since0)   # older events were never the conductor's: the automation keeps them
         found: dict[str, tuple] = {}   # key -> (item, project, shadow, [(event id, why, created)])
         with self._ib_lock:
-            changed = False
             for key, it in self._ib_items.items():
                 st = self._ib_state["items"].get(key)
                 project = self._conductor_project(it["gl"], scopes) if it.get("type") == "issue" and st is not None else ""
@@ -143,14 +142,31 @@ class LineConductor:
                 if not evs:
                     continue
                 found[key] = (it, project, shadow, evs)
-                if not shadow:   # the conductor answers for this issue: the automation finds its events handled
-                    new = handled | {e for e, _w, c in evs if c >= heard}
-                    left = [n for n in st.get("pending_notes") or [] if inbox._ts(n.get("created_at")) < heard]
-                    if new != handled or left != list(st.get("pending_notes") or []):
-                        st["handled"], st["pending_notes"], changed = sorted(new), left, True
+        self._conduct_propose(found, now)
+        # only now that the proposals are stored: a write that failed above leaves the events to the next poll and
+        # to the automation, never answered by nobody
+        with self._ib_lock:
+            changed = False
+            for key, (_it, _project, shadow, evs) in found.items():
+                st = self._ib_state["items"].get(key)
+                if shadow or st is None:
+                    continue
+                mine = {e for e, _w, c in evs if c >= heard}   # the conductor answers for this issue
+                handled = set(st.get("handled") or [])
+                left = [n for n in st.get("pending_notes") or [] if "note:%d" % int(n["id"]) not in mine]
+                if mine - handled or left != list(st.get("pending_notes") or []):
+                    st["handled"], st["pending_notes"], changed = sorted(handled | mine), left, True
             if changed:
                 self._ib_save()
-        made = []
+
+    def _conduct_propose(self, found: dict, now: float) -> None:
+        """Store what the news of each issue calls for: a proposal on its open line, else one to start a line."""
+        made, seen0, since0 = [], set(load()["seen"]), load()["since"]
+        for key, (it, _project, _shadow, evs) in sorted(found.items()):
+            run = open_line(key)
+            new = [(e, why) for e, why, created in evs if e not in seen0 and created >= int(now if since0 is None else since0)]
+            if run is not None and new:   # no lock held: the line's own is taken inside
+                self.line_issue_news(run["id"], it.get("iid"), sorted({w for _e, w in new}), str(it.get("web_url") or ""), [e for e, _w in new])
         with self._cond_lock:
             st = load()
             dirty = st["since"] is None

@@ -626,6 +626,13 @@ def _cfg(root: str, key: str) -> str:
         return ""
 
 
+def branch_remote(root: str, branch: str) -> str:
+    """The remote a push of `branch` goes to: its own, else origin, else the first one; "" = there is none."""
+    remotes = [r for r in _git(root, "remote").split() if r]
+    remote = _cfg(root, "branch.%s.remote" % branch) if branch != "HEAD" else ""
+    return remote if remote in remotes else "origin" if "origin" in remotes else (remotes[0] if remotes else "")
+
+
 def push_plan(root: str) -> dict:
     """Where a push of HEAD goes: {branch, remote, target (the remote's branch), upstream, args, new (no such
     remote branch yet), ref (refs/remotes/... or "")}. The upstream when it has the branch's name; otherwise
@@ -633,11 +640,9 @@ def push_plan(root: str) -> dict:
     the upstream by the push."""
     branch = current_branch(root)
     up = upstream(root)
-    remote = _cfg(root, "branch.%s.remote" % branch) if branch != "HEAD" else ""
     merge = _cfg(root, "branch.%s.merge" % branch) if branch != "HEAD" else ""
     remotes = [r for r in _git(root, "remote").split() if r]
-    if remote not in remotes:
-        remote = "origin" if "origin" in remotes else (remotes[0] if remotes else "")
+    remote = branch_remote(root, branch)
     same = bool(up) and merge == "refs/heads/" + branch
     args = ["push"] if same else ["push", "-u", remote, "HEAD"]
     ref = "refs/remotes/%s/%s" % (remote, branch)

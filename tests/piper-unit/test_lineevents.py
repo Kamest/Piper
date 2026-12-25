@@ -2,6 +2,7 @@
 become proposals; nothing moves before the human's decision, and nothing is asked while `events` is off."""
 import json
 import os
+import unittest
 from unittest import mock
 
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
@@ -165,3 +166,65 @@ class LineEventsTest(RunBase):
         rid = self.done_line(events=True)
         self.assertTrue(lineevents.watched(lines.load_run(rid), lines.load_run(rid)["updated"] + 60))
         self.assertFalse(lineevents.watched(lines.load_run(rid), lines.load_run(rid)["updated"] + lineevents.WATCH_S + 60))
+
+    # ------------------------------------------------------------ news of the issue (lineconductor.py finds it)
+    def news(self, rid, *events) -> bool:
+        return self.m.line_issue_news(rid, 8, ["new comment"], "https://example.com/i/8", list(events))
+
+    def test_news_in_the_issue_at_the_brief_writes_the_brief_anew_and_asks_again(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        self.assertTrue(self.news(rid, "note:1"))
+        p = self.line(rid)["proposals"][0]
+        self.assertEqual((p["kind"], p["can"]), ("issue", False))      # the intake still runs
+        self.proposal(rid, "p1", "accept", code=409)
+        self.to_gate(rid, "G1")
+        self.assertTrue(self.news(rid, "note:1", "note:2"))            # one card for all the news, each heard once
+        self.assertFalse(self.news(rid, "note:1", "note:2"))
+        r = self.line(rid)
+        self.assertEqual([(p["id"], p["can"]) for p in r["proposals"]], [("p1", True)])
+        self.assertIn("2 events", r["proposals"][0]["text"])
+        self.assertIn("Proposal · News in the issue", self.rows())
+        r = self.proposal(rid, "p1", "accept")
+        self.assertEqual((r["status"], r["at"], r["gates"][-1]["decision"]), ("queued", "intake", "return"))
+        self.settle(rid)
+        self.assertIn("write the brief anew", self.started[-1].task)
+        self.assertIn("issue", open(os.path.join(self.top(rid), ".piper-line", lineevents.EVENT_FILE)).read().lower())
+        r = self.to_gate(rid, "G1")
+        self.assertEqual([g["gate"] for g in r["gates"]], ["G1", "G1"])
+        self.assertNotIn("event", lines.load_run(rid))
+
+    def test_news_in_the_issue_later_is_worked_in_and_built_reviewed_and_asked_about_again(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G5")
+        self.news(rid, "note:3")
+        self.assertEqual(self.proposal(rid, "p1", "accept")["at"], "fix")
+        self.settle(rid)
+        self.assertIn("news in the issue", (self.resumed + self.typed)[-1][1])
+        self.assertNotIn("Fix the findings in", (self.resumed + self.typed)[-1][1])
+        n = len(lines.load_run(rid)["steps"])
+        r = self.to_gate(rid, "G5")
+        self.assertEqual([s["node"] for s in r["steps"][n:]], ["fix", "verify", "review"])
+        self.assertEqual((r["rounds"]["ci"], self.mrs), (0, []))
+
+    def test_a_proposal_waits_at_an_extra_gate_and_goes_with_a_stopped_line(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        self.decide(rid, "takeover")
+        self.news(rid, "note:4")
+        self.assertFalse(self.line(rid)["proposals"][0]["can"])        # it is yours now
+        self.proposal(rid, "p1", "accept", code=409)
+        self.assertEqual(post("/api/lines/%s/resume" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "GM")
+        self.proposal(rid, "p1", "accept", code=409)                   # first what this gate asks
+        self.decide(rid, "stop")
+        r = self.line(rid)
+        self.assertEqual((r["status"], r["proposals"][0]["decision"], self.rows()), ("stopped", "stop", []))
+        self.assertFalse(self.news(rid, "note:5"))                     # a closed line hears nothing
+
+
+if __name__ == "__main__":
+    unittest.main()

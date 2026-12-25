@@ -3189,7 +3189,7 @@ def lines_setup(project="e2e/line", shadow="e2e/shadow", **values) -> None:
     c, j, b = post("/api/settings", {"section": "lines", "values": {"projects": [project] + ([shadow] if shadow else [])}})
     if c != 200 or (j or {}).get("errors"):
         raise RuntimeError("enrolling %s: %s %s" % (project, c, b[:300]))
-    c, j, b = post("/api/lines/project", {"project": project, "values": dict({"verify": "make test"}, **values)})
+    c, j, b = post("/api/lines/project", {"project": project, "values": dict({"verify": "make test", "model_write": "sonnet"}, **values)})
     if c != 200:
         raise RuntimeError("line settings of %s: %s %s" % (project, c, b[:300]))
     if shadow:
@@ -3300,6 +3300,13 @@ def lines_e2e_body(pj, root):
 
     r = line_play(rid, "G2")
     writer = (line(rid).get("sessions") or {}).get("writer")
+    models = [(s_["node"], s_.get("model")) for s_ in r.get("steps", [])]
+    check("each step's session was started with the step's model", models == [("intake", "opus"), ("implement", "sonnet")], models)
+    argv = (audit_events(writer, "spawn") or [{}])[0].get("argv") or []
+    check("the writer's process got the model as its option", "--model sonnet" in " ".join(argv), argv)
+    req = next((bx for bx in ((r.get("gate") or {}).get("evidence") or {}).get("boxes", []) if bx["title"] == "Requirements of the brief"), {})
+    check("G2 lists the brief's requirements and calls none of them verified", bool(req.get("rows")) and all(
+        x["chips"] == ["UNVERIFIED"] and x.get("chip_tone") != "ok" for x in req["rows"]), req)
     check("G2 opens after the implementation with its commit", r.get("at") == "G2" and bool(writer) and any(
         "1 commit(s)" in row["text"] for bx in r["gate"]["evidence"]["boxes"] for row in bx["rows"]), (r.get("status"), r.get("at"), r.get("stalled")))
     board = wait(lambda: [c_ for c_ in (get("/api/board")[1] or {}).get("cards") or [] if c_.get("id") == writer and c_.get("line")], 20) or []
@@ -3354,6 +3361,8 @@ def lines_e2e_body(pj, root):
         "line-create", "line-worktree", "line-step", "line-gate-open", "line-gate", "line-report", "line-push", "line-mr", "line-done")), sorted(set(ev)))
     m = next((x for x in (get("/api/lines/export")[1] or {}).get("lines", []) if x["id"] == rid), {})
     check("export: the line's measurements", m.get("gates_asked") == 8 and m.get("fix_rounds") == 1 and len(m.get("sessions") or []) == 4, m)
+    check("export: tokens nobody could read are unknown, not zero", m.get("tokens") is None and m.get("tokens_unknown_steps") == len(
+        [x for x in m.get("steps", []) if x["kind"] == "agent"]) and all("model" in x for x in m.get("steps", []) if x["kind"] == "agent"), m)
     check("the worktree and the branch stay after the line", os.path.isdir(line_top(rid)), "")
     lines_events_e2e(rid, remote)
 
@@ -3435,6 +3444,21 @@ def lines_conductor_e2e(pj) -> None:
               and "PLANTED" not in r.get("title", ""), (r.get("status"), r.get("at"), r.get("stalled"), src))
         c, j, b = post("/api/lines/conductor", {"proposal": ps[0]["id"], "decision": "accept"})
         check("a decided proposal cannot start a second line -> 409", c == 409, (c, b[:200]))
+        # ---- news in the issue while its line is open: the line is asked, no second one is offered
+        line_play(rid, "G1")
+        time.sleep(1.1)
+        gl_state(todos=[todo(9001), todo(9002), todo(9003)])
+        post("/api/inbox/refresh")
+        news = wait(lambda: line(rid).get("proposals"), 40, 0.5) or []
+        check("news in the issue becomes a proposal on its open line, not a second line", [(p["kind"], p.get("can")) for p in news] == [("issue", True)]
+              and asks() == [], (news, asks()))
+        if news:
+            c, j, b = post("/api/lines/%s/proposal" % rid, {"proposal": news[0]["id"], "decision": "accept"})
+            check("Hand it to the line at G1: the brief is written anew", c == 200 and j.get("at") == "intake", (c, b[:300]))
+            event = open(os.path.join(line_top(rid), ".piper-line", "event.md")).read()
+            check("the handoff file names the news as data, without its text", "untrusted" in event and "PLANTED" not in event, event)
+            r = line_play(rid, "G1")
+            check("and G1 asks again", r.get("at") == "G1" and [g["gate"] for g in r["gates"]] == ["G1", "G1"], (r.get("status"), r.get("at"), r.get("stalled")))
         post("/api/lines/%s/stop" % rid)
     post("/api/settings", {"section": "lines", "values": {"conductor": False}})
     check("conductor off again: nothing is offered", asks() == [], asks())

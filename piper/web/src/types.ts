@@ -1477,6 +1477,9 @@ export interface LineRailRow {
   secs?: number;
   agent?: string;
   how?: string;
+  /** what the step's CLI got as --model ("" or absent: its own default) and what the step used */
+  model?: string;
+  tokens?: { input: number; output: number; cache_read: number; cache_write: number; models?: string[] };
   session?: string | null;
   exit?: number;
   status?: string;
@@ -1537,6 +1540,8 @@ export interface LineProposal {
   text: string;
   url?: string;
   opened: number;
+  /** the line can take it now (it waits where the proposal fits) */
+  can?: boolean;
   decided?: number;
   decision?: string;
 }
@@ -1551,6 +1556,9 @@ export interface LineProject {
   review_agent: string;
   runtime: string;
   verify: string;
+  model_intake?: string;
+  model_write?: string;
+  model_review?: string;
   shadow_effective: boolean;
 }
 

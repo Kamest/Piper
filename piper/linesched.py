@@ -17,8 +17,8 @@ timeline). Nothing here is asked when the human starts a session, and no session
            refused by the session limit check anyway)
 
 Off: the mixin answers "" before it reads anything and a step starts as it did without it (linerun._line_begin).
-The agent of a step is the project's choice (Settings > Lines > the project: Agent, Review agent); a model per
-step is not offered - a session is started with its agent's own default model.
+The agent of a step is the project's choice (Settings > Lines > the project: Agent, Review agent)), and so
+is the model a new process of it gets (Model for the analysis / implementation / review, lines.step_model).
 """
 from __future__ import annotations
 

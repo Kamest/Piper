@@ -4,6 +4,7 @@
 // view only reads GET /api/lines and posts the human's decisions. Nothing here asks piperd while
 // the module is off.
 import { call } from './api.js';
+import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
 import { markBidi, showBidi } from './text.js';
@@ -110,6 +111,14 @@ export function railMeta(row, mandatory, sinceText = ago) {
         row.findings !== undefined ? `${row.findings} ${row.findings === 1 ? 'finding' : 'findings'}` : '',
         row.node === 'verify' && row.host_verified === false && !row.skipped ? 'reported by the agent' : '',
     ].filter(Boolean);
+    if (row.kind === 'agent') {
+        // the name the agent's own transcript gives, else what the line asked for
+        const model = row.tokens?.models?.length ? row.tokens.models.join(', ') : row.model ?? '';
+        if (model)
+            facts.push(model);
+        if (row.tokens)
+            facts.push(`${fmtTokens(row.tokens.input + row.tokens.output + row.tokens.cache_write)} tokens`);
+    }
     return [who, ...facts, row.secs !== undefined ? dur(row.secs) : ''].filter(Boolean).join(' · ');
 }
 /** the rail with every fix round's rows boxed together */
@@ -438,11 +447,16 @@ export function createLines(deps) {
     }
     /** an event's proposal (lineevents.py): what happened, and the two answers; nothing moves before one */
     function proposalCard(run, p) {
-        const can = !busy && (run.status === 'done' || (run.status === 'gate' && run.at === 'G7'));
-        const accept = h('button', { class: 'primary', disabled: !can, title: can ? 'The line fixes it, runs the build and tests and asks you again before the push' : 'Decide it when the line waits',
-            onclick: () => void post(run, 'proposal', { proposal: p.id, decision: 'accept' }) }, 'Fix it');
+        const can = !busy && p.can === true;
+        const news = p.kind === 'issue';
+        const brief = news && run.at === 'G1';
+        const accept = h('button', { class: 'primary', disabled: !can, title: !can ? 'The line cannot take it now: decide it when the line waits at a gate'
+                : brief ? 'The line writes the brief anew with it and asks you to approve it again' : 'The line works it in, runs the build and tests and asks you again before the push',
+            onclick: () => void post(run, 'proposal', { proposal: p.id, decision: 'accept' }) }, news ? 'Hand it to the line' : 'Fix it');
         const dismiss = h('button', { disabled: busy, title: 'Nothing changes; the proposal is closed', onclick: () => void post(run, 'proposal', { proposal: p.id, decision: 'dismiss' }) }, 'Dismiss');
-        return h('div', { class: 'pending ln-gate ln-proposal', tabindex: '0', 'aria-label': `Proposal: ${p.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Proposal · ${p.title}`), h('span', { class: 'grow' }), h('span', { class: 'mut' }, clock(p.opened))), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, showBidi(p.text)), p.url && /^https?:\/\//.test(p.url) ? h('a', { class: 'pe-link', href: p.url, target: '_blank', rel: 'noopener' }, 'Open on the forge ↗') : null), h('div', { class: 'pwhy' }, 'Nothing happens until you decide. Fix it sends the line through fix, build and tests, and the push gate again.')), h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), dismiss, accept));
+        return h('div', { class: 'pending ln-gate ln-proposal', tabindex: '0', 'aria-label': `Proposal: ${p.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Proposal · ${p.title}`), h('span', { class: 'grow' }), h('span', { class: 'mut' }, clock(p.opened))), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, showBidi(p.text)), p.url && /^https?:\/\//.test(p.url) ? h('a', { class: 'pe-link', href: p.url, target: '_blank', rel: 'noopener' }, 'Open on the forge ↗') : null), h('div', { class: 'pwhy' }, `Nothing happens until you decide. ${!news ? 'Fix it sends the line through fix, build and tests, and the push gate again.'
+            : brief ? 'Hand it to the line: the brief is written anew and G1 asks again.'
+                : 'Hand it to the line: it goes through fix, build and tests, review and the push gate again.'}`)), h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), dismiss, accept));
     }
     function timeline(run) {
         const rows = [...(run.timeline ?? [])].reverse().map((t) => {
@@ -542,7 +556,8 @@ export function createLines(deps) {
     }
     // ---------------------------------------------------------------- one project's settings
     function projectDialog(p) {
-        const v = { level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime, verify: p.verify };
+        const v = { level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime, verify: p.verify,
+            model_intake: p.model_intake ?? '', model_write: p.model_write ?? '', model_review: p.model_review ?? '' };
         const field = (label, help, ctl, cls = '') => h('div', { class: 'st-field ' + cls }, h('div', { class: 'st-description' }, h('div', { class: 'st-label' }, label), h('div', { class: 'st-help mut small' }, help)), h('div', { class: 'st-ctl' }, ctl));
         const choices = (name, opts, get, set) => {
             const box = h('span', { class: 'st-choices', role: 'radiogroup', 'aria-label': name });
@@ -564,6 +579,11 @@ export function createLines(deps) {
         };
         const gates = Object.entries(data?.gates ?? {}).filter(([id]) => /^G\d$/.test(id));
         const verify = h('input', { type: 'text', value: v.verify, placeholder: 'npm test', 'aria-label': 'build and test command' });
+        const model = (key, label, placeholder) => {
+            const input = h('input', { type: 'text', value: v[key], placeholder, 'aria-label': label, autocapitalize: 'off', spellcheck: 'false' });
+            input.addEventListener('input', () => { v[key] = input.value.trim(); });
+            return input;
+        };
         const save = h('button', { class: 'primary' }, 'Save');
         save.addEventListener('click', () => {
             save.disabled = true;
@@ -577,7 +597,7 @@ export function createLines(deps) {
         deps.modal(`Lines › ${p.key}`, h('div', { class: 'settings ln-project' }, h('p', { class: 'mut' }, 'Set by you only. A session can neither read nor propose anything here.'), field('Level', 'L0 shadow: the line only records what it would do. L1 every gate asks. L2 and L3 skip the gates switched off below when nothing is wrong.', choices('Level', (data?.levels ?? ['L0', 'L1', 'L2', 'L3']).map((l) => [l, l]), () => v.level, (x) => { v.level = x; })), h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Gates'), ...gates.map(([id, label]) => {
             const locked = mandatory().includes(id);
             return field(`${id} ${label}`, locked ? 'Always asks.' : 'Asks; switched off it is passed at L2 and L3 when nothing is wrong.', sw(`${id} ${label}`, !v.disabled_gates.includes(id), locked, (on) => { v.disabled_gates = v.disabled_gates.filter((g) => g !== id).concat(on ? [] : [id]); }, ['asks', 'skipped']), 'sc-option');
-        })), field('Shadow', 'The lines of this project only record their plan.', sw('Shadow', v.shadow, false, (on) => { v.shadow = on; }, ['on', 'off'])), field('Keep the session at a gate', 'Off: a session waiting at a gate is stopped after the timeout and resumed when you continue.', sw('Keep the session at a gate', v.hold, false, (on) => { v.hold = on; }, ['kept', 'stopped'])), field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', verify), field('Agent', 'Who writes: implementation and fixes.', choices('Agent', [['', 'Default'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; })), field('Review agent', 'Who reviews, in a fresh read-only session.', choices('Review agent', [['', 'The other one'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.review_agent, (x) => { v.review_agent = x; })), h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
+        })), field('Shadow', 'The lines of this project only record their plan.', sw('Shadow', v.shadow, false, (on) => { v.shadow = on; }, ['on', 'off'])), field('Keep the session at a gate', 'Off: a session waiting at a gate is stopped after the timeout and resumed when you continue.', sw('Keep the session at a gate', v.hold, false, (on) => { v.hold = on; }, ['kept', 'stopped'])), field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', verify), field('Agent', 'Who writes: implementation and fixes.', choices('Agent', [['', 'Default'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; })), field('Review agent', 'Who reviews, in a fresh read-only session.', choices('Review agent', [['', 'The other one'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.review_agent, (x) => { v.review_agent = x; })), field('Model for the analysis', 'A model name or alias for the agent’s --model. Empty: opus with Claude, which uses more of the plan than a smaller model; Codex keeps its own. “inherit”: the agent’s own default.', model('model_intake', 'Model for the analysis', 'opus')), field('Model for the implementation', 'Implementation, fixes and an agent-run build share one session and so one model. Empty: the agent’s own default. A change counts from the session’s next start.', model('model_write', 'Model for the implementation', 'the agent’s own')), field('Model for the review', 'As for the analysis. A name that belongs to the other agent is not used.', model('model_review', 'Model for the review', 'opus')), h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
     }
     function draw(force = false) {
         drawList();

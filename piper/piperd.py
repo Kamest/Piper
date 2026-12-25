@@ -1769,7 +1769,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     self._json(200, MANAGER.mr_message(parts[2], str(body.get("target", ""))))
                 elif parts[4] == "push":
-                    self._json(200, MANAGER.git_push(parts[2], body.get("snapshot")))
+                    self._json(200, MANAGER.git_push(parts[2], body.get("snapshot"), by="gui"))
                 else:
                     self._err(404, "unknown git action")
                 return

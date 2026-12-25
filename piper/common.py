@@ -548,6 +548,9 @@ def audit(event: dict) -> None:
             os.close(fd)
 
 
+MODEL_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}")   # an agent CLI's --model value, never an option
+
+
 def audit_tail(limit: int = 300, session: str | None = None, max_bytes: int = 4 << 20) -> list[dict]:
     """The newest audit records first (the last max_bytes of the log), optionally of one session."""
     try:

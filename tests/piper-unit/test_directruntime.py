@@ -49,6 +49,15 @@ class DirectRuntimeTest(unittest.TestCase):
         self.assertNotIn("--dangerously-bypass-hook-trust", argv)
         self.assertNotIn("danger-full-access", " ".join(argv))
 
+    def test_a_sessions_model_is_the_clis_own_option_and_never_another_one(self):
+        argv, _ = self.prepare(self.session(task="work", model="opus"))
+        self.assertEqual(argv[argv.index("--model") + 1], "opus")
+        self.assertLess(argv.index("--model"), argv.index("--"))
+        argv, _ = self.prepare(self.session("codex", resume="12345678-abcd", model="gpt-5.1"))
+        self.assertLess(argv.index("--model"), argv.index("resume"))
+        for bad in ("--yolo", "a b", None, 5):
+            self.assertNotIn("--model", self.prepare(self.session(task="work", model=bad))[0])
+
     def test_codex_hook_trust_stays_stable_while_events_stay_session_scoped(self):
         import tomllib
 

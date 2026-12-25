@@ -174,6 +174,36 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(sum(d["input"] for d in days.values()), 10)
         self.assertEqual(digest.usage_by_day(self.cfg, "s1", seen), {})   # shared `seen`: a resume repeats ids
 
+    def test_usage_between_counts_only_the_window_and_says_when_it_does_not_know(self):
+        from datetime import datetime
+        at = lambda t: datetime.fromisoformat(t).timestamp()   # noqa: E731
+        u = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 1}
+        row = lambda i, t, **kw: {"type": "assistant", "timestamp": "2026-10-06T10:%s:00Z" % t, "message": dict({"id": i, "usage": u, "model": "m-1"}, **kw)}   # noqa: E731
+        self.write("session-1234", [row("a", "00"), row("b", "10"), row("b", "11"), row("c", "12", model="m-2"), row("d", "30")])
+        t0, t1 = at("2026-10-06T10:05:00+00:00"), at("2026-10-06T10:20:00+00:00")
+        self.assertEqual(digest.usage_between(self.cfg, "session-1234", t0, t1),
+                         {"input": 20, "output": 10, "cache_read": 200, "cache_write": 2, "models": ["m-1", "m-2"]})
+        self.assertIsNone(digest.usage_between(self.cfg, "session-1234", t1 + 5000, t1 + 6000))
+        self.assertIsNone(digest.usage_between(self.cfg, "session-gone", t0, t1))
+        self.assertIsNone(digest.usage_between(self.cfg, None, t0, t1))
+
+    def test_codex_usage_between_is_what_the_window_added(self):
+        from datetime import datetime
+        sid = '12345678-1234-1234-1234-123456789abd'
+        directory = os.path.join(self.cfg, 'sessions', '2026', '10', '06')
+        os.makedirs(directory, exist_ok=True)
+        rows = [{'type': 'session_meta', 'payload': {'id': sid, 'source': 'exec'}}]
+        for t, model, i, o, c in (('10:00', 'x-1', 11, 7, 2), ('10:10', 'x-2', 20, 12, 5), ('10:30', 'x-3', 90, 90, 9)):
+            stamp = '2026-10-06T%s:00Z' % t
+            rows += [{'type': 'turn_context', 'timestamp': stamp, 'payload': {'model': model}},
+                     {'type': 'event_msg', 'timestamp': stamp, 'payload': {'type': 'token_count', 'info': {
+                         'total_token_usage': {'input_tokens': i, 'output_tokens': o, 'cached_input_tokens': c}}}}]
+        with open(os.path.join(directory, 'rollout-' + sid + '.jsonl'), 'w') as f:
+            f.write('\n'.join(json.dumps(r) for r in rows) + '\n')
+        at = lambda t: datetime.fromisoformat('2026-10-06T%s:00+00:00' % t).timestamp()   # noqa: E731
+        self.assertEqual(digest.usage_between(self.cfg, sid, at('10:05'), at('10:20'), 'codex'),
+                         {'input': 6, 'output': 5, 'cache_read': 3, 'cache_write': 0, 'models': ['x-2']})
+
     def test_record_iteration_does_not_keep_decoded_copies_of_the_whole_transcript(self):
         import tracemalloc
         path = os.path.join(self.dir, 'large.jsonl')

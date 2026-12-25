@@ -639,6 +639,7 @@ class Session:
               "hole_legacy",   # running Hole <2.4: settings location and library-exclude semantics
               "hole_home",   # pinned host/container HOME: old sessions keep their original paths on resume
               "security_sandbox_rev", "runtime", "agent",   # AGENTS: the CLI hole starts (claude_session holds Codex's thread id too)
+              "model",   # the CLI's --model at every start of its process (Lines: a step's model); "" = the agent's own
               "host_claude",   # the sandbox has the real ~/.claude (Manager.host_claude, set at start)
               "host_codex",   # the sandbox has the real ~/.codex: a Codex session or a Claude one's Codex
               #               subagent under policy codex_dir=host (Manager.codex_subagent, set at start)
@@ -792,6 +793,8 @@ class Session:
         self.hole_legacy = bool(kw.get("hole_legacy", False))
         self.runtime = directruntime.validate(kw.get("runtime"))
         self.agent = kw.get("agent") if kw.get("agent") in AGENTS else "claude"
+        model = kw.get("model")
+        self.model = model if isinstance(model, str) and common.MODEL_RX.fullmatch(model) else ""
         self.host_claude = bool(kw.get("host_claude"))
         self.host_codex = bool(kw.get("host_codex"))
         self.rebuild = bool(kw.get("rebuild"))
@@ -1459,13 +1462,14 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                agent: str = "claude", _fork_source: Session | None = None, image_rebuild: bool = False,
                _switched: tuple[dict, bytes] | None = None, _replaces: Session | None = None,
                runtime: str | None = None, images: list | None = None, transfer_in: str | None = None,
-               _imported: bool = False, _delegated: dict | None = None) -> Session:
+               _imported: bool = False, _delegated: dict | None = None, _model: str = "") -> Session:
         """`opts`: START_OPTS for this session - the GUI's dialog only (piperd checks the token).
         `agent`: AGENTS, the CLI hole starts - Claude for the Global agent.
         `image_rebuild`: the dialog's "Rebuild image at this start" (9.54) - reserved for this session.
         `_switched`: (switched_from, handoff document) of switch_agent (9.140) - kept host-side in the session dir,
         placed into the sandbox at every start (_place_handoff); `_replaces`: its source, stopped for it - not
         counted against the session limit.
+        `_model`: the CLI's --model, for host code only (Lines) - no HTTP body and no tool argument reaches it.
         `transfer_in`: the id of a "Move to server" transfer the peer unpacked into $PIPER_HOME/transfers/<id>/
         (transfer.py) - its handoff document is placed like a switched session's, its task points at it."""
         initial_images = self.validate_initial_images(images)
@@ -1501,6 +1505,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         opts = opts or {}
         if agent not in AGENTS:
             raise ValueError("unknown agent %r (one of %s)" % (agent, ", ".join(AGENTS)))
+        if _model and not common.MODEL_RX.fullmatch(_model):
+            raise ValueError("invalid model name")
         available = features.session_agents()
         if available is not None and not available.get(agent):
             raise ValueError(f"{agent.title()} is not installed or executable on this server. Install it in the service PATH; Piper detects it automatically.")
@@ -1585,7 +1591,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             # Settings -> Sessions -> New sessions: what every new project session starts unlocked (still lockable per session)
             dflt = [k for k in self.policy.get("default_unlocks") or [] if k in UNLOCKS]
             s.unlock.update({k: True for k in dflt}, **({"projects": True} if "projects_write" in dflt else {}))
-        s.runtime = runtime
+        s.runtime, s.model = runtime, _model
         if _fork_source is not None and runtime == "direct":
             s.claude_mode = "none" if agent == "codex" else "host"
             s.host_claude, s.host_codex = agent == "claude", agent == "codex"
@@ -2581,6 +2587,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 argv += codexcfg.overrides(self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
                                            extra_md=self._extra_md(s), idea=self._idea_args(s),
                                            local=read_json(os.path.join(s.box, "piper/mcp.json"), {}).get("mcpServers", {}).get("piper_local"))
+            if s.model:
+                argv += ["--model", s.model]
             if s.resume:
                 argv += ["fork" if s.fork_pending else "resume", s.resume]
         elif s.claude_mode == "host":
@@ -2611,6 +2619,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if main_git and main_git in (s.mount_roots or []):   # a linked worktree: git there needs its main
             # repository's .git, read-write - only as _preflight scanned it (not under a library)
             argv[argv.index("--"):argv.index("--")] = ["--library", "%s:%s:rw" % (main_git, main_git)]
+        if s.model and s.claude_mode != "none":
+            argv += ["--model", s.model]
         if s.resume and s.claude_mode != "none":
             argv += ["--resume", s.resume]
             if s.fork_pending:
@@ -4721,7 +4731,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return "" if known else (" Nothing was fetched from the remote yet, so the whole history was checked - "
                                  "a git fetch narrows it to the new commits.")
 
-    def git_push(self, sid: str, expected: str | None = None) -> dict:
+    def git_push(self, sid: str, expected: str | None = None, by: str = "") -> dict:
+        """`by` "gui": the human's own Push button (a line then knows it was not its agent)."""
         s = self.git_view(sid)
         top = self._turn_top(s)
         gone = self.hidden_deletions(s, top)
@@ -4731,7 +4742,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                              "deletion is intended.%s" % (", ".join(gone[:5]), self._deletions_why(top)))
         r = gitops.push(top, expected) if expected is not None else gitops.push(top)
         self.review_done(sid)
-        audit({"event": "git-push", "session": s.id, "branch": r["branch"]})
+        audit(dict({"event": "git-push", "session": s.id, "branch": r["branch"]}, **({"by": by} if by else {})))
         return r
 
     def push_with_card(self, s: Session, top: str, view=None) -> dict:
@@ -8704,13 +8715,18 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         abs(time.time() - e["ts"]) <= workbench.EVENT_MAX_AGE:   # a replay after a piperd restart: no refresh per old turn
                     self.issue_state_refresh_soon(s)   # 9.12 D: piperd's facts block, worker thread
                 if ev == "UserPromptSubmit":
+                    if e.get("_human") and not live:   # typed while piperd was down: the line still hears of it
+                        try:
+                            self._line_human_prompt(s, str(e.get("prompt") or ""), e.get("ts"))
+                        except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
+                            print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     if e.get("_human") and live:   # W10: the issue the human names becomes the session's
                         try:
                             self.issue_from_prompt(s, str(e.get("prompt") or ""))
                         except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
                             print("piperd: issue link %s: %s" % (s.id, x), flush=True)
                         try:
-                            self._line_human_prompt(s, str(e.get("prompt") or ""))
+                            self._line_human_prompt(s, str(e.get("prompt") or ""), e.get("ts"), live=True)
                         except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
                             print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     self.ts_prompt_event(s, e, e.get("_human"))   # 9.12 A: when the user worked on what

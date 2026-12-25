@@ -77,6 +77,8 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) ->
                 "--settings", settings_path, "--append-system-prompt", instructions]
         for d in add_dirs or []:
             argv += ["--add-dir=" + d]   # the joined form: --add-dir takes several values and must not swallow the next one
+        if s.model:
+            argv += ["--model", s.model]
         if s.resume:
             argv += ["--resume", s.resume]
             if s.fork_pending:
@@ -116,6 +118,8 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) ->
                 raise ValueError("Codex hooks.%s must be an array; fix the native configuration" % event)
             combined = inherited + [{"hooks": [{"type": "command", "command": command}]}]
             argv += ["-c", "hooks.%s=%s" % (event, codexcfg._toml(combined))]
+        if s.model:
+            argv += ["--model", s.model]
         if s.resume:
             argv += ["fork" if s.fork_pending else "resume", s.resume]
     if s.task and not s.task_sent:

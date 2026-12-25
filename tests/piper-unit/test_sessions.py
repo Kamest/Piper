@@ -1161,6 +1161,19 @@ class SessionsTest(unittest.TestCase):
         self.assertNotIn("-r", argv[argv.index("--") + 1:])
         self.assertTrue(sessions.Session(**s.to_json()).rebuild)
 
+    def test_a_sessions_model_reaches_the_cli_at_every_start_and_survives_meta(self):
+        for agent, sub in (("claude", "--resume"), ("codex", "resume")):
+            with self.subTest(agent=agent):
+                s, _ = self._saved_conversation(agent, "model-argv-" + agent)
+                s.resume = s.claude_session
+                self.assertNotIn("--model", self.m._argv(s, "/home/agent"))
+                s.model = "some-model"
+                argv = self.m._argv(s, "/home/agent")
+                inner = argv[argv.index("--") + 1:]
+                self.assertEqual(inner[inner.index("--model") + 1], "some-model")
+                self.assertLess(inner.index("--model"), inner.index(sub))
+                self.assertEqual(sessions.Session(**s.to_json()).model, "some-model")
+
     def test_codex_terminal_preserves_scrollback_for_start_resume_and_fork(self):
         s, _ = self._saved_conversation("codex", "codex-scrollback")
         for resume, fork in ((None, False), (s.claude_session, False), (s.claude_session, True)):

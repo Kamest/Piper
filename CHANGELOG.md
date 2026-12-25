@@ -55,8 +55,8 @@ running sessions survive it.
   Lines view ("Start the line" / "Dismiss"). A proposal starts nothing at any level. For those issues it replaces
   the inbox's "analyze only" automation, so an issue is not analysed twice, and the automation does not catch up on
   them when the conductor is switched off again; merge requests, projects without lines and shadow projects keep
-  the automation. An issue that already has an open line gets no proposal, and what was in the inbox before the
-  switch was turned on proposes nothing. Not included: passing an issue's later comments to its running line.
+  the automation. An issue that already has an open line gets no second one, and what was in the inbox before the
+  switch was turned on proposes nothing.
   Verified by `test_lineconductor.py` (the inbox poll over a fake forge, the switch on/off/on, a second line
   refused, a shadow project; and a level switched in the middle of a line changes only the gates that can be
   skipped), `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (57 checks) and headless-browser
@@ -92,6 +92,22 @@ running sessions survive it.
 - Lines: the context panel of a line's session shows the steps of the line (section "Line", with "Open") instead of
   the guessed issue workflow, which stood at "0 of 6" beside a line at its third gate (`lines.test.mjs`; checked in
   a headless browser at 1440 and 390 px).
+- Lines: the open ends of the module. **Model per step** (Settings › Lines › the project): analysis, implementation
+  and review each take a model name for the agent's `--model`; empty means `opus` for the analysis and the review
+  when Claude runs them and the agent's own default otherwise, `inherit` the agent's own default. A name of the
+  other agent's models is not passed on, and no session, tool or HTTP field can set a session's model. **Tokens**:
+  the rail and `GET /api/lines/export` give the model and the tokens of each finished agent step from the agent's
+  transcript (main conversation only); a step that cannot be read is counted as unknown, never as zero.
+  **Requirements**: every gate after the brief lists its numbered requirements with what the agent said about each
+  in `.piper-line/status.md` - always marked as reported, never as verified, and without effect on any gate.
+  **News in an issue** that already has an open line becomes a proposal on that line: at G1 the brief is written
+  anew, later it is worked in, built, reviewed and asked about again. A step whose agent stopped on a used-up plan
+  limit waits for the reset and then asks to be run again.
+- Lines: fixes. A push with the Git panel's own button opened the "outside its scope" gate instead of "changed by
+  hand"; a session given up for a session you start could get the line's next step at the same moment; a remote not
+  called `origin` was not watched for pushes; `No findings.` above a finding in another form counted as none; a
+  prompt you sent while piperd was down was not noticed; stopping a line left its proposals in Needs you; an event
+  whose proposal could not be stored was still marked as handled in the inbox.
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

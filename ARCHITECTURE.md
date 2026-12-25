@@ -97,6 +97,10 @@ the line's own worktree `<project>@line-<id>`; what the step produced is read fr
 same host code a human's click does: the push is bound to what G5 showed, the merge request is created after G7.
 A line started from an inbox item takes the issue as the host read it and binds its sessions to it. Extensions
 reach a line only through `LINE_TEMPLATES`, `LINE_VERIFY`, `LINE_MR_TARGET` and `LINE_EVIDENCE`.
+What an agent says about its work - a build it ran, the state of the brief's requirements (`status.md`) - is shown on
+the gate cards as its word and never decides about a gate. The model of a step is a property of its session
+(`Session.model`, the CLI's `--model`), set only by host code from the project's Lines settings. Tokens of a step come
+from the agent's transcript in the step's time (`digest.usage_between`); unknown stays unknown.
 
 Events (`lineevents.py`, the sub-switch `events`, off by default) watch only lines whose branch is on the forge
 and that no step works on: one waiting at G7, or one finished within a week. The line worker asks the forge for
@@ -110,7 +114,9 @@ a session or a thread: after each inbox poll (`inbox._ib_absorb`, never the base
 in the issues of enrolled projects and stores a proposal to start a line (`$PIPER_HOME/lines/conductor.json`) - a
 row in Needs you and a card in the Lines view; accepting calls the same `line_start` as the inbox. For those
 issues it replaces the inbox's "analyze only" automation by marking their events handled in the inbox state, so
-one issue is never analysed twice (shadow projects and merge requests stay the automation's). Off: one config
+one issue is never analysed twice (shadow projects and merge requests stay the automation's). News in an issue
+whose line is still open goes to that line as a proposal (`line_issue_news`). The inbox state is changed only after
+the proposals are stored; no lock is held across the two. Off: one config
 read per poll and nothing else.
 
 The scheduler (`linesched.py`, the sub-switch `scheduler`, off by default) is asked by `linerun._line_begin`

@@ -665,7 +665,7 @@ class LineExtensionTest(RunBase):
         r = self.to_gate(rid, "G1")
         ev = r["gate"]["evidence"]
         self.assertIn("Adds the export.", ev["text"])
-        self.assertEqual([(b["title"], b["rows"][0]["text"]) for b in ev["boxes"]], [("Extension", "Could not check: extension evidence: RuntimeError")])
+        self.assertEqual([(b["title"], b["rows"][0]["text"]) for b in ev["boxes"] if b["title"] == "Extension"], [("Extension", "Could not check: extension evidence: RuntimeError")])
         self.assertNotIn("secret-looking", json.dumps(ev))
 
 
@@ -775,6 +775,40 @@ class LinePartsTest(unittest.TestCase):
         m = linerun.metrics(run)
         self.assertEqual((m["agent_secs"], m["fixed_secs"], m["gate_wait_secs"], m["gates_asked"], m["gates_skipped"], m["total_secs"]),
                          (60.0, 10.0, 240.0, 1, 1, 310.0))
+        self.assertEqual((m["tokens"], m["tokens_unknown_steps"]), (None, 1))   # not known is never a zero
+        run["steps"][0].update(agent="claude", model="opus", tokens={"input": 5, "output": 2, "cache_read": 9, "cache_write": 1, "models": ["m"]})
+        m = linerun.metrics(run)
+        self.assertEqual((m["tokens"], m["tokens_unknown_steps"]), ({"input": 5, "output": 2, "cache_read": 9, "cache_write": 1}, 0))
+        self.assertEqual((m["steps"][0]["model"], m["steps"][0]["agent"]), ("opus", "claude"))
+        self.assertNotIn("tokens", m["steps"][1])
+
+    def test_requirements_and_their_reported_state_are_read_as_data(self):
+        brief = ("# Brief\n\n## Summary\n1. not one\n\n## Requirements\n\n1. **Add** works\n   for two numbers\n2. total([]) is 0\n"
+                 "```\n3. in code\n```\n### Notes\n4. still inside\n\n## Open questions\n1. which?\n")
+        self.assertEqual(linerun.parse_requirements(brief), [{"n": 1, "text": "Add works for two numbers"}, {"n": 2, "text": "total([]) is 0"},
+                                                             {"n": 4, "text": "still inside"}])
+        self.assertEqual(linerun.parse_requirements("## Summary\n1. x\n"), [])
+        st = linerun.parse_status("1. done - test_add\n- 2. Partly: no test\n**3.** not done - later\n4. doneish\nall done, trust me\n5) DONE\n")
+        self.assertEqual({n: (r["state"], r["note"]) for n, r in st.items()},
+                         {1: ("done", "test_add"), 2: ("partly", "no test"), 3: ("not done", "later"), 5: ("done", "")})
+
+    def test_a_line_that_looks_like_a_finding_is_counted_when_it_cannot_be_read(self):
+        for text, n in (("No findings.\n", 0), ("# Review\nNo findings.\n", 0), ("No findings.\n\n1. **high** rows are lost\n", 1),
+                        ("- [high] a\n", 0), ("- [urgent] a\n- [low] b\n", 1), ("High: src/a.py:12 drops rows\n", 1)):
+            self.assertEqual(linerun.unread_findings(text), n, text)
+
+    def test_the_model_of_a_step_goes_only_to_the_agent_it_belongs_to(self):
+        d = lines.PROJECT_DEFAULTS
+        got = lambda node, agent, **kw: lines.step_model(dict(d, **kw), node, agent)   # noqa: E731
+        self.assertEqual([got(n, "claude") for n in ("intake", "implement", "verify", "fix", "review")], ["opus", "", "", "", "opus"])
+        self.assertEqual([got(n, "codex") for n in ("intake", "implement", "review")], ["", "", ""])
+        self.assertEqual(got("review", "claude", model_review="inherit"), "")
+        self.assertEqual([got("review", a, model_review="gpt-5.1-codex") for a in ("claude", "codex")], ["", "gpt-5.1-codex"])
+        self.assertEqual([got("fix", a, model_write="sonnet[1m]") for a in ("claude", "codex")], ["sonnet[1m]", ""])
+        for bad in ("--dangerously-skip-permissions", "-m", "a b", "x;y", "x" * 101, 5):
+            with self.assertRaises(lines.LineError):
+                lines.check_project({"model_write": bad})
+        self.assertEqual(lines.normalise_project({"model_write": "--x", "model_review": "opus"})["model_write"], "")
 
 
 class LineReviewedTest(RunBase):
@@ -839,7 +873,7 @@ class LineReviewedTest(RunBase):
         r = self.settle(rid)
         self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "G4"))   # L3 skips G4 only without findings
         shown = json.dumps(r["gate"]["evidence"])
-        self.assertIn("has neither", shown)
+        self.assertIn("look like findings", shown)
         self.assertNotIn("No findings", shown.replace("`No findings.`", ""))
 
     def test_shadow_mode_and_a_project_taken_off_the_list_hold_a_line_that_already_runs(self):
@@ -977,6 +1011,156 @@ class LineReviewedTest(RunBase):
         run["tried"] = 0
         lines.save_run(run)
         self.assertEqual(self.settle(rid)["status"], "active")
+
+
+
+class LineCompletionTest(RunBase):
+    """Models, tokens, the requirements' state, a push by hand, the plan limit and a prompt sent while piperd was down."""
+
+    def box(self, r) -> dict:
+        return next(b for b in r["gate"]["evidence"]["boxes"] if b["title"] == "Requirements of the brief")
+
+    def test_the_card_shows_the_agents_word_on_each_requirement_and_never_as_verified(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        self.agent(rid, handoff={"brief.md": "# Requirements\n1. export\n2. header\n3. docs\n"})
+        self.assertIn("3 numbered requirements", self.box(self.settle(rid))["rows"][0]["text"])
+        self.decide(rid)
+        self.settle(rid)
+        self.assertIn("status.md", self.started[-1].task)
+        self.agent(rid, files={"e.txt": "x\n"}, commit="work", handoff={"status.md": "1. done - ran it\n2. partly - no test\n3. not done\n"})
+        b = self.box(self.settle(rid))
+        self.assertEqual([(x["chips"], x["chip_tone"]) for x in b["rows"]], [(["REPORTED DONE"], "warn"), (["PARTLY"], "warn"), (["NOT DONE"], "bad")])
+        self.assertIn("the host has not checked it", b["notes"][0])
+        self.agent_note = self.decide(rid, "return", note="more")       # the step runs again and writes no new status
+        self.settle(rid)
+        old = time.time() - 60
+        os.utime(os.path.join(self.top(rid), ".piper-line", "status.md"), (old, old))
+        self.agent(rid, files={"f.txt": "x\n"}, commit="more")
+        self.assertEqual(self.box(self.settle(rid))["rows"][0]["text"], "Written before the last changes")
+
+    def test_a_brief_without_numbered_requirements_is_said_and_holds_nothing(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        self.agent(rid, handoff={"brief.md": "Just do it.\n"})
+        r = self.settle(rid)
+        self.assertEqual((r["gate"]["gate"], self.box(r)["rows"][0]["chips"]), ("G1", ["UNVERIFIED"]))
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "implement")
+
+    def test_each_session_starts_with_its_steps_model_and_the_export_holds_what_it_used(self):
+        self.enroll({"model_write": "sonnet", "review_agent": "claude"})
+        used = {"input": 10, "output": 5, "cache_read": 100, "cache_write": 1, "models": ["some-model"]}
+        rid = self.start()
+        with mock.patch.object(self.m, "_line_tokens", side_effect=[used, None, used, used]):
+            r = self.to_gate(rid, "G4")
+        self.assertEqual([c.kwargs.get("_model") for c in self.p_create.call_args_list], ["opus", "sonnet", "opus"])
+        self.assertEqual([x.get("tokens") for x in r["rail"] if x["kind"] == "agent" and x["state"] == "done"][0], used)
+        m = json.loads(get("/api/lines/export", token=self.gui)[2])["lines"][0]
+        self.assertEqual((m["tokens"]["input"], m["tokens_unknown_steps"]), (30, 1))
+        self.assertIn("as set for the project", next(s["how"] for s in r["steps"] if s["node"] == "review"))
+
+    def test_a_push_with_your_own_button_is_yours_and_one_without_it_is_the_steps(self):
+        for by, gate in (("gui", "GM"), ("", "GX")):
+            with self.subTest(by=by):
+                self.m.sessions.clear()
+                self.enroll()
+                rid = self.start()
+                self.to_gate(rid, "G1")
+                self.decide(rid)
+                self.settle(rid)
+                time.sleep(1.1)                                         # the audit's clock has whole seconds
+                self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
+                top, sid = self.top(rid), lines.load_run(rid)["step"]["session"]
+                git(top, "push", "-q", "origin", "HEAD")
+                common.audit(dict({"event": "git-push", "session": sid, "branch": "b"}, **({"by": by} if by else {})))
+                self.m.handoff_tool(self.m.sessions[sid], "report_result", {"summary": "done"})
+                self.assertEqual(self.settle(rid)["gate"]["gate"], gate)
+                self.decide(rid)
+                self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")   # asked once
+
+    def test_a_remote_with_another_name_is_watched_too(self):
+        git(self.root, "remote", "rename", "origin", "upstream")
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
+        git(self.top(rid), "push", "-q", "upstream", "HEAD")
+        self.m.handoff_tool(self.m.sessions[lines.load_run(rid)["step"]["session"]], "report_result", {"summary": "done"})
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "GX")
+
+    def test_a_session_is_either_given_to_you_or_gets_the_next_step_never_both(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        writer = self.started[1]
+        p = mock.patch.object(self.m, "max_sessions", return_value=1)
+        p.start()
+        self.addCleanup(p.stop)
+        seen = []
+
+        def typing(s, text, **_kw):                                    # your start comes in the middle of the hand-over
+            seen.append(self.m._lines_yield([writer], 1))
+            return self.fake_type(s, text)
+        self.p_type_text.side_effect = typing
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["status"], "active")
+        self.assertEqual((seen, self.stopped.count(writer.id)), ([False], 0))
+        self.assertEqual(self.m._lines_sending, set())
+        self.p_type_text.side_effect = self.fake_type
+        self.agent(rid, handoff={"verify.txt": "exit: 0\nok\n"})        # ... and the other way round
+        self.settle(rid)
+        with self.m._lines_give:
+            self.m._lines_releasing.add(writer.id)
+        run = lines.load_run(rid)
+        run["at"], run["status"] = "verify", "queued"
+        with self.assertRaisesRegex(Exception, "make room"):
+            self.m._line_agent(run, "verify", lines.project_settings(lines.config(), KEY))
+        self.m._lines_releasing.clear()
+
+    def test_a_used_up_plan_limit_is_waited_out_and_resume_runs_the_step_again(self):
+        import linesched
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        self.decide(rid)
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        s.state, s.idle, s.since = "waiting", True, time.time()
+        now = time.time()
+        full = {"status": "ok", "session": {"percent": 100, "resets_at": now + 5000}}
+        with mock.patch.object(linerun, "IDLE_STALL_S", -1), mock.patch.object(linesched, "limit_summary", return_value=full):
+            r = self.tick(rid, 3)
+            self.assertEqual(r["status"], "active")
+            self.assertEqual(sum("plan limit" in t["text"] for t in r["timeline"]), 1)
+            full["session"]["resets_at"] = now - 1                     # it has reset
+            r = self.tick(rid)
+        self.assertEqual(r["status"], "stalled")
+        self.assertIn("Resume runs the step again", r["stalled"])
+        n = len(self.typed)
+        self.assertEqual(post("/api/lines/%s/resume" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual(self.settle(rid)["status"], "active")
+        self.assertEqual(len(self.typed), n + 1)                       # the prompt went to the live session again
+
+    def test_a_prompt_sent_while_piperd_was_down_opens_the_manual_gate_once(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        s = self.m.sessions[lines.load_run(rid)["sessions"]["writer"]]
+        now = time.time()
+        self.m._line_human_prompt(s, "heard live", now, live=True)
+        self.assertIn("typed", lines.load_run(rid))
+        self.m._line_update(rid, lambda r: r.pop("typed") and None)
+        self.m._line_human_prompt(s, "heard live", now)                # the restart reads it again
+        self.m._line_human_prompt(s, "no time")
+        self.assertNotIn("typed", lines.load_run(rid))
+        time.sleep(0.02)
+        self.m._line_human_prompt(s, "sent meanwhile", time.time())
+        self.assertIn("typed", lines.load_run(rid))
 
 
 if __name__ == "__main__":

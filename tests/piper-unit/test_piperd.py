@@ -1868,7 +1868,7 @@ class PiperdHttpTest(unittest.TestCase):
                 code, _, raw = post("/api/sessions/s1/git/push", body, self.tok)
                 self.assertEqual(code, 200)
                 self.assertEqual(json.loads(raw)["branch"], "main")
-                push.assert_called_once_with("s1", snapshot)
+                push.assert_called_once_with("s1", snapshot, by="gui")   # a line reads it as yours
                 push.reset_mock()
             push.side_effect = ValueError("Push scope changed - reopen Push")
             code, _, raw = post("/api/sessions/s1/git/push", {"snapshot": "stale"}, self.tok)

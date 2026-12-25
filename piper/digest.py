@@ -1346,6 +1346,64 @@ def usage(cfg_dir: str, session_id: str | None, *, files: dict[str, str] | None 
     return tot
 
 
+def usage_between(cfg_dir: str, session_id: str | None, start: float, end: float, agent: str = "claude") -> dict | None:
+    """Tokens of the main conversation's answers written between two times: {input, output, cache_read, cache_write,
+    models}. None = not known (no transcript, or no answer with usage in it) - never a zero. Subagents keep
+    transcripts of their own and are not counted."""
+    from datetime import datetime
+    rel = session_file(cfg_dir, session_id, agent) if session_id else None
+    if not rel:
+        return None
+
+    def at(rec) -> float:
+        try:
+            return datetime.fromisoformat(str(rec.get("timestamp")).replace("Z", "+00:00")).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            return -1.0
+
+    def count(row, name) -> int:
+        v = row.get(name)
+        return v if type(v) is int and v > 0 else 0
+    tot, models, seen, hit = dict(input=0, output=0, cache_read=0, cache_write=0), [], set(), False
+    before = dict(tot)   # Codex counts up: what it had reached before the window
+    try:
+        for _, rec in iter_records(cfg_dir, rel):
+            if rec is None:
+                continue
+            inside = start <= at(rec) <= end
+            if agent == "codex":
+                payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+                if rec.get("type") == "turn_context" and inside and isinstance(payload.get("model"), str):
+                    models.append(payload["model"])
+                info = payload.get("info") if rec.get("type") == "event_msg" and payload.get("type") == "token_count" else None
+                u = info.get("total_token_usage") if isinstance(info, dict) else None
+                if not isinstance(u, dict):
+                    continue
+                cached = min(count(u, "cached_input_tokens"), count(u, "input_tokens"))
+                now = dict(input=count(u, "input_tokens") - cached, output=count(u, "output_tokens"), cache_read=cached, cache_write=0)
+                if inside:
+                    hit = True
+                    for k in tot:
+                        tot[k] += max(0, now[k] - before[k])
+                before = {k: max(before[k], now[k]) for k in now}
+                continue
+            msg = rec.get("message")
+            if not inside or rec.get("type") != "assistant" or not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                continue
+            if msg.get("id") and msg["id"] in seen:
+                continue
+            seen.add(msg.get("id"))
+            hit = True
+            if isinstance(msg.get("model"), str):
+                models.append(msg["model"])
+            for k, src in (("input", "input_tokens"), ("output", "output_tokens"),
+                           ("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
+                tot[k] += count(msg["usage"], src)
+    except OSError:
+        return None
+    return dict(tot, models=sorted({common.scrub(common.no_bidi(m))[:100] for m in models})[:5]) if hit else None
+
+
 def usage_by_day(cfg_dir: str, session_id: str | None, seen: set, agent: str = "claude") -> dict:
     """{local date: token row} of the transcript's assistant messages; `seen` (message ids,
     shared across transcripts - a resumed conversation repeats them) keeps each once."""

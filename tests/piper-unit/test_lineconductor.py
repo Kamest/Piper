@@ -165,7 +165,7 @@ class LineConductorTest(unittest.TestCase):
         self.poll()
         self.assertEqual(sorted(p["key"] for p in self.proposals()), ["grp/app#issue#10", "grp/app#issue#8"])
 
-    def test_accepting_starts_the_line_from_the_issue_once_and_an_open_line_gets_no_new_proposal(self):
+    def test_accepting_starts_the_line_from_the_issue_once_and_an_open_line_gets_the_news_itself(self):
         self.enroll(conductor=True)
         self.poll()
         self.gl.todo("grp/app", "issue", 8, "assigned", title="Export of orders")
@@ -183,14 +183,18 @@ class LineConductorTest(unittest.TestCase):
 
         self.gl.note("grp/app", "issue", 8)
         self.poll()
-        self.assertEqual([p["id"] for p in self.proposals()], ["c2"])   # the open line is the answer to its issue
+        self.assertEqual([p["id"] for p in self.proposals()], ["c2"])   # no second line: the open one is asked about it
+        news = [p for p in lines.load_run(run["id"])["proposals"] if p["kind"] == "issue"]
+        self.assertEqual([("new comment" in p["text"], len(p["event"])) for p in news], [(True, 1)])
+        self.poll()
+        self.assertEqual(len(lines.load_run(run["id"])["proposals"]), 1)
         self.assertEqual(self.auto(), [])
 
         self.m.line_start(KEY, issue={"key": "grp/app#issue#9", "iid": 9})    # the human was faster, from the inbox
         code, _h, body = post("/api/lines/conductor", {"proposal": "c2", "decision": "accept"}, token=self.gui)
         self.assertEqual((code, b"already has an open line" in body, len(lines.load_runs())), (409, True, 2), body)
         self.assertEqual(self.decide("c2", "dismiss")["line"], None)
-        self.assertEqual((self.proposals(), self.rows()), ([], []))
+        self.assertEqual((self.proposals(), self.rows()), ([], ["Proposal · News in the issue"]))
 
         self.m.line_stop(run["id"])
         self.gl.note("grp/app", "issue", 8)
@@ -219,6 +223,16 @@ class LineConductorTest(unittest.TestCase):
         with mock.patch.object(lineconductor, "load", side_effect=RuntimeError("boom")):
             self.poll()
         self.assertIn("grp/app#issue#8", {v["key"] for v in self.m.inbox()["items"]})
+
+    def test_a_proposal_that_could_not_be_stored_leaves_the_event_unanswered(self):
+        self.enroll(conductor=True)
+        self.poll()
+        self.gl.todo("grp/app", "issue", 8, "assigned")
+        with mock.patch.object(lineconductor, "save", side_effect=OSError("disk full")):
+            self.poll()
+        self.assertFalse(any(e.startswith("todo:") for e in self.m._ib_state["items"]["grp/app#issue#8"].get("handled") or []))
+        self.poll()
+        self.assertEqual([p["key"] for p in self.proposals()], ["grp/app#issue#8"])   # the next poll proposes it
 
 
 class LineLevelTest(TR.RunBase):
