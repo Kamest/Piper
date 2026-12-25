@@ -12,11 +12,12 @@ import { decisionButtons, HOST_RUN_KEEP_TITLE } from './decision.js';
 import { kbd } from './clipkeys.js';
 import { ago, clear, fi, h } from './dom.js';
 import { dangerWord, KIND_TEXT, LEVEL, SOURCE_ICON, type FeedAction, type FeedEvent, type Source, type Subject } from './feed.js';
+import { adviceFor, compactionWord, leadGlyph, leadSub, taskGlyph, taskOver, taskWord, verdictWord } from './lead.js';
 import { interruptedStatus, sectionTitle, UNFINISHED } from './restorenotice.js';
 import { cutText, showBidi } from './text.js';
-import type { BoardCard, PendingGone, Session } from './types.js';
+import type { BoardCard, LeadSummary, PendingGone, Session } from './types.js';
 
-export type Section = 'needs' | 'new' | 'interrupted' | 'running' | 'later' | 'recent' | 'ended';
+export type Section = 'needs' | 'new' | 'interrupted' | 'led' | 'running' | 'later' | 'recent' | 'ended';
 /** the state mark: shape + colour + word (never colour alone); intr = a restart interrupted it (9.141) */
 export type Glyph = 'wait' | 'run' | 'idle' | 'stuck' | 'off' | 'new' | 'intr';
 
@@ -44,6 +45,8 @@ export interface QItem {
   resume?: 'Continue' | 'Retry';
   /** F01: a session row's second line - its state + time ("turn done 5 min"); the row then has no age column */
   status?: string;
+  /** Led projects: the lead's own row, or a session / line under it */
+  led?: { kind: 'lead' | 'session' | 'line'; id: string };
 }
 
 export interface Queue {
@@ -51,6 +54,8 @@ export interface Queue {
   new: QItem[];
   /** 9.141: sessions a restart interrupted, until restored, removed or dismissed (not repeated under Ended) */
   interrupted: QItem[];
+  /** the projects with a lead: its row, then the live work it leads (never in Running too) */
+  led: QItem[];
   running: QItem[];
   /** 9.157: sessions set aside for later - out of Running, ⌘1–9, the rail and Your turn until opened again */
   later: QItem[];
@@ -78,6 +83,8 @@ export interface QueueInput {
   now: number;
   /** F17: /api/state pending_gone (absent on an older piperd) */
   gone?: PendingGone[];
+  /** /api/state `lead` (absent while the module is off) */
+  lead?: LeadSummary | null;
 }
 
 /** F17: how long a card that went unanswered stays a line in Needs you (piperd sessions.GONE_S) */
@@ -96,11 +103,14 @@ export const canForget = (s: Pick<Session, 'state'>): boolean => !ACTIVE.has(s.s
 export const continueLabel = (s: Pick<Session, 'state' | 'claude_session'>): 'Continue' | 'Retry' =>
   (s.state === 'exited' && s.claude_session ? 'Continue' : 'Retry');
 
+/** never rows of their own: the production check, and a project's lead (its row is in Led projects) */
+export const ownRow = (s: Pick<Session, 'hidden' | 'kind'>): boolean => !s.hidden && s.kind !== 'prodcheck' && s.kind !== 'lead';
+
 /** ⌘1–9 and the strip's tiles: one stable order of the sessions - pinned first, the Global agent, the user's
  *  order (drag, ⌘⇧↑↓), then the oldest. Waiting for you never moves a session (it is only a mark). */
 export function sessionOrder(sessions: Session[], pins: Set<string>, order: string[], later?: Set<string>): Session[] {
   const rank = (s: Session) => { const i = order.indexOf(s.id); return i < 0 ? Infinity : i; };
-  return sessions.filter((s) => !s.hidden && s.kind !== 'prodcheck' && !later?.has(s.id)   // 9.157: set aside = its own section
+  return sessions.filter((s) => ownRow(s) && !later?.has(s.id)   // 9.157: set aside = its own section
     && (ACTIVE.has(s.state) || (s.state === 'exited' && pins.has(s.id))))   // a pinned one stays up even when it ends
     .sort((a, b) => Number(!pins.has(a.id)) - Number(!pins.has(b.id)) || Number(b.kind === 'advisor') - Number(a.kind === 'advisor')
       || (rank(a) - rank(b) || 0) || a.created - b.created);
@@ -108,7 +118,7 @@ export function sessionOrder(sessions: Session[], pins: Set<string>, order: stri
 
 /** Sessions remain set aside after ending; opening one never implies resuming its agent. */
 export function laterSessions(sessions: Session[], later: Set<string>): Session[] {
-  return sessions.filter((s) => later.has(s.id) && !s.hidden && s.kind !== 'prodcheck')
+  return sessions.filter((s) => later.has(s.id) && ownRow(s))
     .sort((a, b) => a.created - b.created);
 }
 
@@ -258,7 +268,7 @@ export function questionId(a: FeedAction | undefined): string {
 
 /** the whole queue of this moment (pure: queue.test.mjs) */
 export function buildQueue(q: QueueInput): Queue {
-  const out: Queue = { needs: [], new: [], interrupted: [], running: [], later: [], recent: [], ended: [] };
+  const out: Queue = { needs: [], new: [], interrupted: [], led: [], running: [], later: [], recent: [], ended: [] };
   const later = q.later ?? new Set<string>();
   const laterTurn = new Map<string, FeedAction>();   // 9.157: a set-aside session's finished turn is its Later row's mark
   const byId = new Map(q.sessions.map((s) => [s.id, s]));
@@ -319,14 +329,17 @@ export function buildQueue(q: QueueInput): Queue {
     if (a.level === 'gitlab' || a.subject.type === 'issue' || a.subject.type === 'mr') it.chips.push({ label: a.subject.label, cls: 'link' });
     // F01: the project is the title's first word - no project chip under it
     if (s) it.chips.push(...rowChips(s, card, it.chips, it.title, q.now).filter((c) => !(c.proj && it.status)));
+    const advice = a.subject.type === 'line' ? adviceFor(q.lead, 'line', a.subject.key) : sid && a.level === 'waiting' ? adviceFor(q.lead, 'session', sid) : undefined;
+    if (advice) it.chips.unshift({ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason });
     (needs ? out.needs : out.new).push(it);
   }
   const live = sessionOrder(q.sessions, q.pins, q.order, later).filter((s) => !acted.has(s.id));
+  const led = ledItems(q, byId, later, out.led);
   for (const s of live) {
     const it = runningItem(s, q);
     if (s.state === 'exited') { it.glyph = 'off'; it.sub = it.status = [q.label(s.state), 'pinned'].join(' · '); }
     if (it.glyph === 'stuck') out.needs.push({ ...it, section: 'needs' });   // a stop that hangs: you see it, piperd escalates
-    else out.running.push(it);
+    else if (!led.has(s.id)) out.running.push(it);
   }
   for (const s of laterSessions(q.sessions, later)) {
     if (acted.has(s.id)) continue;   // a card of a set-aside session is in Blocked - not listed twice (as Running)
@@ -345,7 +358,7 @@ export function buildQueue(q: QueueInput): Queue {
     else out.later.push(it);
   }
   // Ended is the complete list: pins and attention rows must not hide an ended session here.
-  const ended = q.sessions.filter((s) => !s.hidden && s.kind !== 'prodcheck' && !later.has(s.id)
+  const ended = q.sessions.filter((s) => ownRow(s) && !later.has(s.id)
     && ['exited', 'error', 'blocked'].includes(s.state))
     .sort((a, b) => (b.since || b.created) - (a.since || a.created));
   for (const s of ended) {
@@ -395,6 +408,37 @@ export function buildQueue(q: QueueInput): Queue {
     }
   }
   return out;
+}
+
+/** Led projects: each lead with the live work under it, into `out`. Returns the sessions shown there. A line stands for
+ *  its sessions; what waits for you keeps its row in Blocked / Your turn as well - there you act, here you see the whole. */
+function ledItems(q: QueueInput, byId: Map<string, Session>, later: Set<string>, out: QItem[]): Set<string> {
+  const shown = new Set<string>();
+  for (const p of q.lead?.projects ?? []) {
+    out.push({ key: 'led:' + p.project, section: 'led', glyph: leadGlyph(p), source: 'session', title: `Lead · ${p.project}`, sub: leadSub(p), since: 0, chips: [],
+      session: '', project: p.project, unread: false, led: { kind: 'lead', id: p.project } });
+    for (const t of p.tasks) {
+      if (taskOver(t)) continue;
+      const advice = adviceFor(q.lead, t.kind, t.id);
+      const chips: QChip[] = [
+        ...(advice ? [{ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason }] : []),
+        ...(t.issue ? [{ label: `#${t.issue}` }] : []),
+        ...(typeof t.compactions === 'number' ? [{ label: compactionWord(t.compactions), cls: t.compactions > 1 ? 'warn' : '', title: 'how often the conversation was compacted' }] : []),
+        ...(t.fix ? [{ label: `fix round ${t.fix}`, cls: 'warn' }] : []),
+      ];
+      if (t.kind === 'line') {
+        out.push({ key: `led:l:${t.id}`, section: 'led', glyph: taskGlyph(t), source: 'session', title: `Line · ${t.title}`, sub: taskWord(t), since: t.since, chips,
+          session: '', project: p.project, unread: false, led: { kind: 'line', id: t.id } });
+      } else {
+        const s = byId.get(t.id);
+        if (!s || later.has(s.id)) continue;
+        const row = runningItem(s, q);
+        out.push({ ...row, key: `led:s:${s.id}`, section: 'led', title: s.title || sessionName(s), project: p.project, chips: [...chips, ...row.chips.filter((c) => !c.proj)], led: { kind: 'session', id: s.id } });
+      }
+      for (const sid of t.sessions) shown.add(sid);
+    }
+  }
+  return shown;
 }
 
 /** the session whose menu (Stop, Remove…) a row offers: only a row about that session -
@@ -632,7 +676,7 @@ export function createQueue(deps: QueueDeps) {
   let recentAll = false;   // Recently shows the newest 12; "show all" the rest of what the Feed keeps here
   let frozenUntil = 0;
   const order = new Map<Section, string[]>();
-  let current: Queue = { needs: [], new: [], interrupted: [], running: [], later: [], recent: [], ended: [] };
+  let current: Queue = { needs: [], new: [], interrupted: [], led: [], running: [], later: [], recent: [], ended: [] };
   let shownItems: QItem[] = [];
   let lastSig = '';
   const previewIds = new Set<string>();
@@ -659,10 +703,11 @@ export function createQueue(deps: QueueDeps) {
     if (dragId) return;
     current = model();
     const vis = (list: QItem[]) => list.filter((x) => matchesText(x, text));
-    const sec = { needs: vis(current.needs), new: vis(current.new), interrupted: vis(current.interrupted), running: vis(current.running), later: vis(current.later), recent: vis(current.recent), ended: vis(current.ended), gone: current.gone ?? [] };
+    const hits = new Set(vis(current.led).map((x) => x.project));   // a found session keeps its lead's row above it
+    const sec = { needs: vis(current.needs), new: vis(current.new), interrupted: vis(current.interrupted), led: current.led.filter((x) => matchesText(x, text) || x.led?.kind === 'lead' && hits.has(x.project)), running: vis(current.running), later: vis(current.later), recent: vis(current.recent), ended: vis(current.ended), gone: current.gone ?? [] };
     if (sec.gone.length) { window.clearTimeout(goneTimer); goneTimer = window.setTimeout(render, 1000); }   // F17: the line goes after GONE_S
     const quiet = deps.quiet?.() ?? null;
-    const sig = JSON.stringify([text, quiet?.textContent, sec.gone.map((g) => g.key), runningOpen, laterOpen, endedOpen, recentOpen, recentAll, deps.feedOn(), deps.dismissed(), deps.muted(), [sec.needs, sec.new, sec.interrupted, sec.running, sec.later, sec.recent, sec.ended].map((l) => l.map((x) => [x.key, x.title, x.sub, x.glyph, x.unread, x.chips, x.status, x.session && hostOffline(x.session), x.session && hostName(x.session), deps.selected(x), ago(x.since), x.action?.trash?.map((t) => t.id)]))]);
+    const sig = JSON.stringify([text, quiet?.textContent, sec.gone.map((g) => g.key), runningOpen, laterOpen, endedOpen, recentOpen, recentAll, deps.feedOn(), deps.dismissed(), deps.muted(), [sec.needs, sec.new, sec.interrupted, sec.led, sec.running, sec.later, sec.recent, sec.ended].map((l) => l.map((x) => [x.key, x.title, x.sub, x.glyph, x.unread, x.chips, x.status, x.session && hostOffline(x.session), x.session && hostName(x.session), deps.selected(x), ago(x.since), x.action?.trash?.map((t) => t.id)]))]);
     if (sig === lastSig) return;
     lastSig = sig;
     const f = document.activeElement instanceof HTMLElement && el.contains(document.activeElement) ? document.activeElement : null;
@@ -677,7 +722,7 @@ export function createQueue(deps: QueueDeps) {
     el.append(next);
     const scroller = el.querySelector('.q-scroll');
     if (scroller) scroller.scrollTop = top;
-    shownItems = [...sec.needs, ...sec.new, ...sec.interrupted, ...(runningOpen ? sec.running : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
+    shownItems = [...sec.needs, ...sec.new, ...sec.interrupted, ...sec.led, ...(runningOpen ? sec.running : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
     if (inSearch) {
       const s = el.querySelector<HTMLInputElement>('.q-search');
       s?.focus();
@@ -743,6 +788,16 @@ export function createQueue(deps: QueueDeps) {
           onclick: () => deps.dismissInterrupted?.() }, 'Dismiss') : null);
       scroll.append(h('section', { class: 'q-sec interrupted' }, secHead(sectionTitle(causes), sec.interrupted.length, acts, undefined,
         'a restart stopped them; Continue brings one back, Restore… several'), ...sec.interrupted.map(item)));
+    }
+    if (sec.led.length) {
+      const box = h('section', { class: 'q-sec led' }, secHead('Led projects', sec.led.filter((x) => x.led?.kind === 'lead').length, null, undefined,
+        'a lead watches the work under it and recommends the next step; you decide'));
+      for (const lead of sec.led.filter((x) => x.led?.kind === 'lead')) {
+        const kids = sec.led.filter((x) => x.led?.kind !== 'lead' && x.project === lead.project);
+        box.append(item(lead));
+        if (kids.length) box.append(h('div', { class: 'ld-kids', role: 'group', 'aria-label': `work led in ${lead.project}` }, ...kids.map(item)));
+      }
+      scroll.append(box);
     }
     {
       const idle = sec.running.filter((x) => x.glyph === 'idle').length;
@@ -848,12 +903,12 @@ export function createQueue(deps: QueueDeps) {
     }
     const icon = !it.status && it.source !== 'session' && it.source !== 'agent' ? h('span', { class: 'qi-src', 'aria-hidden': 'true', title: it.source }, a ? LEVEL[a.level]?.icon ?? SOURCE_ICON[it.source] ?? '' : SOURCE_ICON[it.source] ?? '') : null;
     // ⌘1–9: the session's place in sessionOrder (the strip's numbers too), on its Needs you row as well
-    const runIdx = it.session && (it.section === 'running' || it.section === 'needs') ? (deps.numberOf?.(it.session) ?? -1) : -1;
+    const runIdx = it.session && (it.section === 'running' || it.section === 'needs' || it.section === 'led') ? (deps.numberOf?.(it.session) ?? -1) : -1;
     // Overview: the tab number of another workspace that shows this session (only with 2+ workspaces)
     const ws = it.session && it.status ? deps.workspaceOf?.(it.session) ?? null : null;   // a session row (q2): column 3 is free
     // F01: a session row has its time in the second line (state + time), the others an age column
     const row = h('div', {
-      class: `qi g-${it.glyph}` + (it.session && hostOffline(it.session) ? ' qi-offline' : '') + (sel ? ' sel' : '') + (it.unread ? ' unread' : '') + (a?.level === 'confirm' ? ' confirm ra-row' : '') + (it.status ? ' q2' : ''), tabindex: '0', role: 'button',
+      class: `qi g-${it.glyph}` + (it.session && hostOffline(it.session) ? ' qi-offline' : '') + (sel ? ' sel' : '') + (it.unread ? ' unread' : '') + (a?.level === 'confirm' ? ' confirm ra-row' : '') + (it.status ? ' q2' : '') + (it.led?.kind === 'lead' ? ' ld-lead' : ''), tabindex: '0', role: 'button',
       'data-key': it.key, 'data-sid': it.session || undefined,
       draggable: it.section === 'running' && it.session ? 'true' : undefined,
       title: showBidi([it.title, glyphWord(it), runIdx >= 0 && runIdx < 9 ? kbd(`⌘${runIdx + 1}`) : '', it.session ? 'right click = actions' : ''].filter(Boolean).join(' · ')),
@@ -864,7 +919,7 @@ export function createQueue(deps: QueueDeps) {
     ws ? h('span', { class: 'qi-ws', role: 'button', tabindex: '0', title: showBidi(`Shown in workspace ${ws.place} · ${ws.name} · click = switch to it`), 'aria-label': showBidi(`Switch to workspace ${ws.place}, ${ws.name}`),
       onclick: (e: Event) => { e.stopPropagation(); deps.toWorkspace?.(ws.slot); },
       onkeydown: (e: Event) => { if (['Enter', ' '].includes((e as KeyboardEvent).key)) { e.preventDefault(); e.stopPropagation(); deps.toWorkspace?.(ws.slot); } } }, h('kbd', {}, String(ws.place))) : null,
-    it.status ? null : h('span', { class: 'qi-age', title: new Date(it.since * 1000).toLocaleString() }, ago(it.since)),
+    it.status || !it.since ? null : h('span', { class: 'qi-age', title: new Date(it.since * 1000).toLocaleString() }, ago(it.since)),
     summary || it.session && refHost(it.session) ? h('span', { class: 'qi-sub', title: it.status && it.sub ? showBidi(it.sub) : undefined }, it.session && refHost(it.session) ? h('span', { class: 'qi-host' }, hostName(it.session) + ' · ') : null, it.session && hostOffline(it.session) ? 'Server unavailable · last known state' : showBidi(summary)) : null,   // actionable detail only
     // F17/F01: the whole card (diff, command) is the floating card's (⌘J); the row's y / n and its buttons on hover stay
     it.chips.length || ops.length ? h('span', { class: 'qi-chips' }, ...capChips(it.chips).map((c) => h('span', { class: 'qi-meta' + (c.cls ? ' ' + c.cls : ''), title: c.title && showBidi(c.title) }, showBidi(c.label))),

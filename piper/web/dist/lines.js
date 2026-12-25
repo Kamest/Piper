@@ -7,6 +7,7 @@ import { call } from './api.js';
 import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
+import { verdictWord } from './lead.js';
 import { markBidi, showBidi } from './text.js';
 /** where a line sits in the list: what waits for the human first, what only records, what is over last */
 export function lineSection(status, proposals = [], asks = false) {
@@ -377,7 +378,8 @@ export function createLines(deps) {
         const run = current();
         // the same line in the same state keeps its DOM: a poll must not take a typed note, the focus or the scroll
         const ask = run ? null : currentProposal();
-        const sig = JSON.stringify([run?.id, run?.updated, run?.status, run?.gate?.id, run?.gate?.evidence?.collected ?? null, busy, error && !data, ask]);
+        const sig = JSON.stringify([run?.id, run?.updated, run?.status, run?.gate?.id, run?.gate?.evidence?.collected ?? null, busy, error && !data, ask,
+            run ? [deps.advice?.(run.id)?.id, deps.led?.(run.project, run.id)] : null]);
         if (!force && sig === detailSig)
             return;
         detailSig = sig;
@@ -397,8 +399,10 @@ export function createLines(deps) {
         const settings = data?.projects.find((p) => p.key === run.project);
         const open = lineSection(run.status) !== 'done' && run.status !== 'shadow';
         const asks = lineAsks(run);
+        const led = deps.led?.(run.project, run.id) ?? null;
         const state = run.status === 'gate' ? `gate ${run.at}` : asks ? 'waits for you' : run.status;
-        mainEl.append(h('header', { class: 'head detail one', 'data-state': run.status === 'gate' ? 'waiting' : run.status }, h('div', { class: 'dh-top' }, h('span', { class: `st ${lineGlyph(run.status, run.proposals, lineAsks(run))}`, role: 'img', 'aria-label': asks ? 'waits for you' : run.status }), h('div', { class: 'title session-identity', title: `${showBidi(run.project)} · ${showBidi(run.title)}` }, h('span', { class: 'session-project' }, showBidi(run.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, showBidi(run.title))), h('div', { class: 'dh-chips' }, src?.web_url && /^https?:\/\//.test(src.web_url) ? h('a', { class: 'chip link', href: src.web_url, target: '_blank', rel: 'noopener' }, `#${src.iid} ↗`) : null, run.branch ? h('span', { class: 'chip dh-branch', title: 'the branch and worktree of this line' }, showBidi(run.branch)) : null, settings ? h('button', { class: 'chip', title: 'level, gates and agents of this project', onclick: () => projectDialog(settings) }, `level ${settings.level}`) : null, h('span', { class: 'chip' + (sectionOf(run) === 'needs' ? ' warn' : '') }, state), run.deployed?.mr?.web_url && /^https?:\/\//.test(run.deployed.mr.web_url) ? h('a', { class: 'chip link', href: run.deployed.mr.web_url, target: '_blank', rel: 'noopener', title: 'merged into the test branch by the line' }, `on ${showBidi(run.deployed.to)} ↗`) : null, run.mr?.web_url && /^https?:\/\//.test(run.mr.web_url) ? h('a', { class: 'chip link', href: run.mr.web_url, target: '_blank', rel: 'noopener' }, `merge request !${run.mr.iid} ↗`) : null), h('span', { class: 'grow' }), h('div', { class: 'actions' }, writer && deps.hasSession(writer) ? h('button', { class: 'small', title: 'the session that writes for this line', onclick: () => deps.select(writer) }, 'Session') : null, canContinue(run) ? h('button', { class: 'small', disabled: busy, title: 'a change request or a further task: the same line goes on with its next part', onclick: () => continueDialog(run) }, 'Continue the line') : null, run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null, open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, closesPart(run) ? 'Close this part' : 'Stop the line') : null))));
+        mainEl.append(h('header', { class: 'head detail one', 'data-state': run.status === 'gate' ? 'waiting' : run.status }, h('div', { class: 'dh-top' }, h('span', { class: `st ${lineGlyph(run.status, run.proposals, lineAsks(run))}`, role: 'img', 'aria-label': asks ? 'waits for you' : run.status }), h('div', { class: 'title session-identity', title: `${showBidi(run.project)} · ${showBidi(run.title)}` }, h('span', { class: 'session-project' }, showBidi(run.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, showBidi(run.title))), h('div', { class: 'dh-chips' }, src?.web_url && /^https?:\/\//.test(src.web_url) ? h('a', { class: 'chip link', href: src.web_url, target: '_blank', rel: 'noopener' }, `#${src.iid} ↗`) : null, run.branch ? h('span', { class: 'chip dh-branch', title: 'the branch and worktree of this line' }, showBidi(run.branch)) : null, settings ? h('button', { class: 'chip', title: 'level, gates and agents of this project', onclick: () => projectDialog(settings) }, `level ${settings.level}`) : null, h('span', { class: 'chip' + (sectionOf(run) === 'needs' ? ' warn' : '') }, state), run.deployed?.mr?.web_url && /^https?:\/\//.test(run.deployed.mr.web_url) ? h('a', { class: 'chip link', href: run.deployed.mr.web_url, target: '_blank', rel: 'noopener', title: 'merged into the test branch by the line' }, `on ${showBidi(run.deployed.to)} ↗`) : null, run.mr?.web_url && /^https?:\/\//.test(run.mr.web_url) ? h('a', { class: 'chip link', href: run.mr.web_url, target: '_blank', rel: 'noopener' }, `merge request !${run.mr.iid} ↗`) : null), h('span', { class: 'grow' }), h('div', { class: 'actions' }, writer && deps.hasSession(writer) ? h('button', { class: 'small', title: 'the session that writes for this line', onclick: () => deps.select(writer) }, 'Session') : null, open && led !== null ? h('button', { class: 'small', disabled: busy, title: led ? 'the line goes on; the lead no longer watches it' : 'the lead reads this line and recommends at its gates; you decide',
+            onclick: () => void deps.lead?.(run.project, run.id, !led).then(() => draw(true)) }, led ? 'Take from the lead' : 'Put under the lead') : null, canContinue(run) ? h('button', { class: 'small', disabled: busy, title: 'a change request or a further task: the same line goes on with its next part', onclick: () => continueDialog(run) }, 'Continue the line') : null, run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null, open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, closesPart(run) ? 'Close this part' : 'Stop the line') : null))));
         const detail = h('div', { class: 'ln-detail' });
         if (run.status === 'stalled')
             detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`));
@@ -478,7 +482,8 @@ export function createLines(deps) {
             body.append(h('div', { class: 'pwarn' }, 'Reported by the agent, not verified by the host'));
         if (ev?.summary)
             body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
-        const scroll = h('div', { class: 'pscroll' }, body);
+        const advice = deps.advice?.(run.id);
+        const scroll = h('div', { class: 'pscroll' }, advice?.what === 'gate' && advice.gate === g.gate ? adviceBox(advice, run) : null, body);
         if (!ev)
             scroll.append(h('section', { class: 'pevidence checking' }, h('div', { class: 'pe-head' }, h('span', {}, label), h('time', {}, 'checking…')), h('div', { class: 'pe-row mut' }, 'The host is reading the facts. Continue waits for them.')));
         if (ev?.text && g.gate !== 'G7')
@@ -523,6 +528,11 @@ export function createLines(deps) {
             scroll.append(h('label', { class: 'pctx' }, 'Note to the agent, sent with Return', note));
         scroll.append(h('div', { class: 'pwhy' }, gateWhy(run, mandatory())));
         return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Gate ${g.gate}: ${label}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Gate ${g.gate} · ${label}`), loop ? h('span', { class: 'mut' }, loop) : null, h('span', { class: 'grow' }), g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : trouble ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null), scroll, h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, finish, cont, ret));
+    }
+    /** the lead's word at the gate: it presses nothing, its text only goes into the note when you say so */
+    function adviceBox(a, run) {
+        return h('section', { class: 'pevidence' }, h('div', { class: 'pe-head' }, h('span', {}, `The lead recommends: ${verdictWord(a.verdict)}`), h('time', {}, ago(a.at))), h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.reason))), a.text ? h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.text)), a.verdict === 'return' ? h('button', { class: 'link small', title: 'puts this text into the note below; nothing is sent',
+            onclick: () => { draftOf(run).note = a.text; draw(true); } }, 'Use as the note') : null) : null);
     }
     /** an event's proposal (lineevents.py): what happened, and the two answers; nothing moves before one */
     function proposalCard(run, p) {
@@ -777,6 +787,8 @@ export function createLines(deps) {
             }
             if (shown && Date.now() - loadedAt > 1500)
                 void load();
+            else if (shown)
+                drawDetail(false);
         },
         /** lines that wait for the human: the number next to Lines in the navigation */
         count: () => summary?.waiting ?? 0,

@@ -5786,6 +5786,11 @@ button.ln-name { justify-self: start; }
 .ln-gate label.pctx { display: flex; flex-direction: column; gap: 4px; }
 .ln-gate .ln-text > pre, .ln-more > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .audit.ln-tl .atime { min-width: 5ch; }
+/* Lead (module `lead`): a project's lead in the queue with the work under it; its view uses the line's rail */
+.ld-kids { margin-left: 20px; border-left: 1px solid var(--line); }
+.ld-lead .qi-title { white-space: nowrap; }
+.ld-say { width: 100%; }
+.ld-view { height: 100%; }
 @media (max-width: 900px) {
   .ln-view { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; overflow-y: auto; }   /* one scrolling column: the list, then the line */
   .ln-list { border-right: 0; border-bottom: 1px solid var(--line); }

@@ -34,8 +34,10 @@ export interface Session {
   approvals?: string[];
   approval_grants?: { scope: string; description: string; project: string; expires_at: number }[];
   id: string;
-  /** 'prodcheck': the morning production check - no project, one report tool */
-  kind: 'project' | 'advisor' | 'prodcheck' | 'workspace';
+  /** 'prodcheck': the morning production check - no project, one report tool; 'lead': a project's lead (lead.py) */
+  kind: 'project' | 'advisor' | 'prodcheck' | 'workspace' | 'lead';
+  /** the conversation was compacted this often; null = not known (Codex), absent on an older piperd */
+  compactions?: number | null;
   project: string;
   path: string;
   title: string;
@@ -56,7 +58,7 @@ export interface Session {
   attest: { ok: boolean; failures: string[]; checks: number; skipped?: boolean } | null;
   rc: number | null;
   /** 'inbox': started by a GitLab inbox automation rule */
-  origin: 'gui' | 'advisor' | 'inbox' | 'handoff' | 'prod' | 'tty';
+  origin: 'gui' | 'advisor' | 'inbox' | 'handoff' | 'prod' | 'tty' | 'line' | 'lead';
   /** handoff: id of the project session that proposed this one */
   parent?: string | null;
   claude_session: string | null;
@@ -406,6 +408,8 @@ export interface State {
   prod?: ProdSummary;
   /** Lines (module `lines`): null / absent while the module is off or no project is enrolled */
   lines?: LinesSummary | null;
+  /** Lead (module `lead`): null / absent while the module is off or no project has one */
+  lead?: LeadSummary | null;
   /** Feed; `{on: false}` while the feature is off, absent on an older piperd */
   feed?: FeedSummary;
   /** the Overview queue's open actions (feed.derive_actions), also with the Feed off; absent on an older piperd */
@@ -464,7 +468,7 @@ export interface LimitsSummary {
   scoped?: (LimitWindow & { label: string })[];
 }
 
-export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines';
+export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines' | 'lead';
 
 /** 9.141 a session's `interrupted`: reboot = the machine restarted, ptyhost = Piper's terminal host did, piperd = Piper
  *  restarted during its start; was = the state it had; resumes = Continue resumes its conversation (else it starts again) */
@@ -1459,6 +1463,58 @@ export interface GrepHit { path: string; line: number; text: string; hidden?: bo
 /** GET /api/git/status?project= (K2): a project's git state without a session; `root` = the repository
  *  root when the project is a subdirectory (paths are repository-relative then) */
 export interface ProjectGitStatus { root?: string; branch: string; files: GitFile[] }
+
+// ---- Lead (module `lead`): one lead per project recommends the next step of the work put under it
+export interface LeadAdvice {
+  id: string;
+  what: 'turn' | 'question' | 'gate';
+  kind: 'session' | 'line';
+  ref: string;
+  title: string;
+  gate?: string | null;
+  session?: string | null;
+  verdict: string;
+  text: string;
+  reason: string;
+  at: number;
+  outcome?: 'same' | 'different' | 'stale' | 'open' | null;
+  decision?: string | null;
+  decided?: number | null;
+}
+export interface LeadTask {
+  kind: 'session' | 'line';
+  id: string;
+  title: string;
+  state: string;
+  session: string;
+  since: number;
+  compactions: number | null;
+  /** every session of the task: they are shown under it, not in Running */
+  sessions: string[];
+  at?: string;
+  step?: string;
+  issue?: number | null;
+  fix?: number;
+}
+export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number }
+export interface LeadProject {
+  project: string;
+  session: string;
+  state: string;
+  paused: boolean;
+  /** why it rests although something waits for it ('' = it does not) */
+  hold: string;
+  tasks: LeadTask[];
+  advice: LeadAdvice[];
+  /** GET /api/lead only */
+  history?: LeadAdvice[];
+  score?: LeadScore;
+  wakes?: number;
+  wakes_max?: number;
+  waiting?: number;
+}
+export interface LeadSummary { projects: LeadProject[] }
+export type LeadList = LeadSummary;
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
 export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean }

@@ -49,6 +49,8 @@ import { LayerStack } from './layers.js';
 import { branchNameProblem, shortDir, worktreeLabel, worktreeNameProblem } from './gitwindow.js';
 import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
+import { adviceFor, isLed, leadOf } from './lead.js';
+import { createLead } from './leadview.js';
 import { createLines, lineBar, lineStrip } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
@@ -66,7 +68,7 @@ import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, lay
 import { openPalette, type Command } from './palette.js';
 import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, missingIssueTracker, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows, type HeadBit, type Tone } from './inspector.js';
-import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type QItem } from './queue.js';
+import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type QItem } from './queue.js';
 import { NavHistory, type Place } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
@@ -137,7 +139,7 @@ function closeAsk(key: string): void {
 }
 let pendingSelect = '';   // a session just started from the GUI: switch to it once /api/state lists it
 let addStarted = '';   // that session joins an open grid as another pane (it replaces none)
-type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines';
+type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines' | 'lead';
 let view: View = 'term';
 let grid = false;               // ⌘G: up to 9 panes at once (sessions, host shells, Database - W26), in the layout the user picked (W3) - the grid (or a zoomed pane, 9.45) is the center
 let gridAdd = false;   // 9.38: the "Add to grid" cell shows (gridSlot)
@@ -193,10 +195,10 @@ function switchWorkspace(id: string): void {
   }
 }
 /** views that are not about one session (no context panel, no composer) */
-const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines']);
+const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines', 'lead']);
 /** a view that belongs to a feature module: gone while the module is off */
 // D8: Audit is core (the security log) - its icon and palette row in every preset, no module
-const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], notes: ['notes'] };
+const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], lead: ['lead'], notes: ['notes'] };
 
 /** a view whose module is off has none (W23: the inbox lives while GitLab or GitHub is on) */
 function viewOn(v: View): boolean {
@@ -374,6 +376,7 @@ async function pollState(): Promise<void> {
       extensionRequests();
       inbox.sync(state.inbox);
       prod.sync(state.prod);
+      leadView.sync(state.lead);
       linesView.sync(state.lines);
       feed.sync(state.feed);
       limits.sync(on('usage') ? state.limits : null, on('usage') && on('codex') ? state.codex_limits : null);
@@ -1046,7 +1049,7 @@ function renderQueueMini(): void {
   // (a crash = exited with a Needs you item) - it must not drop off the rail
   const onRail = new Set(list.map((s) => s.id));
   for (const s of state.sessions) {
-    if (s.hidden || s.kind === 'prodcheck' || onRail.has(s.id)) continue;
+    if (!ownRow(s) || onRail.has(s.id)) continue;
     if (s.state === 'error' || s.state === 'blocked' || waits.has(s.id)) { list.push(s); onRail.add(s.id); }
   }
   const aside = laterSessions(state.sessions, laterIds()).filter((s) => !onRail.has(s.id));
@@ -1808,6 +1811,8 @@ function openItem(it: QItem): void {
   const subj = a?.subject ?? e?.subject;
   if (a && (a.level === 'gitlab' || a.subject.type === 'issue' || a.subject.type === 'mr')) return openGitlab(a.subject.key);
   if (a?.level === 'prod' || subj?.type === 'prod') return setView('prod');
+  if (it.led?.kind === 'lead') return openLead(it.led.id);
+  if (it.led?.kind === 'line') return openLine(it.led.id);
   if (subj?.type === 'line') return openLine(subj.key);
   if (e && (subj?.type === 'issue' || subj?.type === 'mr')) return openGitlab(subj.key);
   if (it.session && session(it.session)) {
@@ -1835,6 +1840,7 @@ function openGitlab(key: string): void {
 function isSelected(it: QItem): boolean {
   if (view === 'gitlab') return !!it.action && it.action.subject.key === glKey && (it.source === 'gitlab');
   if (view === 'prod') return it.source === 'prod';
+  if (it.led?.kind === 'lead') return view === 'lead' && leadView.project() === it.led.id;
   if (!QUEUE_VIEWS.has(view) || !it.session || it.session !== active) return false;
   // the item it was opened from; when that one is gone (answered), every item of the session
   return !selKey || selKey === it.key || !queue.has(selKey);
@@ -1910,10 +1916,11 @@ function railEntries(s: Session): MenuEntry[] {
       disabled: moveTarget(order, railPins, s.id, -1) < 0 && 'already at the top (pinned sessions stay on top)' } : false,
     inList ? { label: 'Move down', icon: 'fi-down', run: () => moveInRail(s.id, 1), keys: kbd('⌘⇧↓'),
       disabled: moveTarget(order, railPins, s.id, 1) < 0 && 'already at the bottom (pinned sessions stay on top)' } : false,
-    s.kind !== 'prodcheck' && (ACTIVE.has(s.state) || ended) && s.state !== 'stopping' && !sshOnly(s.id) ? (isLater(s.id)
+    s.kind !== 'prodcheck' && s.kind !== 'lead' && (ACTIVE.has(s.state) || ended) && s.state !== 'stopping' && !sshOnly(s.id) ? (isLater(s.id)
       ? { label: ended ? 'Back to Ended' : 'Back to Running', icon: 'fi-later', run: () => setLater(s, false), title: ended ? 'Back to Ended without resuming the agent' : 'into Running again: ⌘1–9, the rail and Your turn' }
       : { label: 'Set aside for later', icon: 'fi-later', run: () => setLater(s, true),
         title: ended ? 'Move to Later without resuming the agent. Opening it shows Conversation.' : 'Keeps it running but out of the way: off the rail, ⌘1–9, the grid and Your turn, folded under Later in the Overview. Its finished turns and questions wait there quietly; approval cards and permission requests still reach you. A click on it there brings it back.' }) : false,
+    leadEntry(s),
     s.kind !== 'advisor' ? { label: 'Rename…', icon: 'fi-pen', run: () => renameSession(s) } : false,
     null,
     on('quiet') && s.kind !== 'prodcheck' && !refHost(s.id) && live ? { label: 'Request a quiet window…', icon: 'fi-settings', run: () => openQuiet(s.id, true), title: 'Ask other sessions to pause for heavy work',
@@ -2217,7 +2224,7 @@ function sessionUrl(uri: string, source = session(active)): boolean {
     if (target.path && owner) linkTask(openReference(owner, { kind: 'file', path: target.path, line: target.line }, target.view === 'files'));
     else if (target.table && owner) linkTask(openDbReference(owner, target.table, target.connection));
     else if (target.commit && owner) linkTask(openReference(owner, { kind: 'commit', hash: target.commit }));
-    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'lines'].includes(target.view)) setView(target.view as View);
+    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'lines', 'lead'].includes(target.view)) setView(target.view as View);
     else if (url.pathname === '/' || target.session) { if (owner) setView('term'); }
     else toast('This Piper link has no supported destination');
   } catch { toast('Invalid Piper link'); }
@@ -2363,6 +2370,7 @@ function setView(v: View, then?: () => void): void {
   if (view === 'convo') convo.hide();
   if (view === 'host') hostView.hide();
   if (view === 'lines' && v !== 'lines') linesView.hide();
+  if (view === 'lead' && v !== 'lead') leadView.hide();
   composerDismissed = false;
   if (!viewOn(v)) return;   // a module that is off has no view (a key, an old link)
   // into Files / HTTP: the whole queue folds to the strip while there (the code gets the width) - not stored (W12 #5)
@@ -2380,6 +2388,7 @@ function setView(v: View, then?: () => void): void {
   else if (v === 'prod') prod.redraw();
   else if (v === 'usage') usage.show();
   else if (v === 'lines') linesView.show();
+  else if (v === 'lead') leadView.show();
   else if (v === 'timesheet') timesheet.show();
   else if (v === 'notes') notes.show();
   else if (v === 'settings') settings.show();
@@ -2501,7 +2510,7 @@ function renderMain(): void {
   const s = session(active);
   if (!s && !GLOBAL_VIEWS.has(view)) view = 'term';
   // the Database view is its own full-height workspace (its header line is in its left column)
-  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
+  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || view === 'lead' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
   // the same header stays (a poll changed something else): no flicker, the spinner keeps turning
   nextHead.dataset.sid = s?.id ?? '';
   if (nextHead.outerHTML !== headEl.outerHTML) {
@@ -2525,7 +2534,7 @@ function renderMain(): void {
     panelEl = null;
     if (view === 'quiet') quietView.update();
     const want = view === 'quiet' ? quietView.el : view === 'files' ? files.el : view === 'http' ? httpPanel.el : view === 'db' ? dbView.el : view === 'convo' ? convo.el : view === 'review' ? turnReview.el : view === 'gitlab' ? gitlabView : view === 'prod' ? prodView
-      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
+      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'lead' ? leadView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
     if (viewEl.firstChild !== want && !(view === 'settings' && settings.el.closest('.wk-project-settings'))) {
       clear(viewEl);
       viewEl.append(want);
@@ -3515,9 +3524,28 @@ const globalStacks = createStackOverview({ toast, modal, closeModal, dashboard: 
   changed: () => { actSig = ''; renderActbar(); } });
 const dbSection = createDbSection({ pending: () => state.pending, open: (connection) => openDb(connection), openPane: (connection) => openDbPane(connection) });   // 9.37: the beside pair needs no grid module
 const usage = createUsage();
+/** Lead: one project's lead, opened from its row in Led projects */
+const leadView = createLead({ on: () => on('lead'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), openLine: (id) => openLine(id),
+  openSettings: () => { settings.show('lead'); setView('settings'); }, changed: () => { etag = ''; } });
+function openLead(project: string): void {
+  if (!on('lead')) { toast('Lead is switched off (Settings › Features)'); return; }
+  leadView.show(project);
+  if (view !== 'lead') setView('lead');
+}
+/** a session's menu: under its project's lead, or out again. A line's session goes with its line. */
+function leadEntry(s: Session): MenuEntry {
+  const p = on('lead') && s.kind === 'project' && !refHost(s.id) && s.origin !== 'line' ? leadOf(state.lead, s.project) : undefined;
+  if (!p) return false;
+  const led = isLed(p, 'session', s.id);
+  return { label: led ? 'Take from the lead' : 'Put under the lead', icon: 'fi-later', run: () => void leadView.member(p.project, 'session', s.id, !led),
+    title: led ? 'the session goes on; the lead no longer watches it' : 'the lead reads its conversation and recommends the next step; it sends nothing by itself' };
+}
 /** Lines: its view, and the way from a queue row, a session's chip or the inbox to one line */
 const linesView = createLines({ on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
-  openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); } });
+  openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); },
+  advice: (id) => on('lead') ? adviceFor(state.lead, 'line', id) : undefined,
+  led: (project, id) => { const p = on('lead') ? leadOf(state.lead, project) : undefined; return p ? isLed(p, 'line', id) : null; },
+  lead: (project, id, yes) => leadView.member(project, 'line', id, yes) });
 function openLine(id: string): void {
   if (!on('lines')) { toast('Lines are switched off (Settings › Features)'); return; }
   if (view !== 'lines') setView('lines');
@@ -3985,6 +4013,7 @@ const queue = createQueue({
     later: laterIds(),
     label: (st) => LABEL[st] ?? st,
     gone: state.pending_gone ?? [],
+    lead: on('lead') ? state.lead ?? null : null,
   }),
   feedOn: () => !!state.feed?.on,
   legacy: () => !state.queue && state.sessions.length > 0,
