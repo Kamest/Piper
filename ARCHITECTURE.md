@@ -102,8 +102,17 @@ the gate cards as its word and never decides about a gate. The model of a step i
 (`Session.model`, the CLI's `--model`), set only by host code from the project's Lines settings. Tokens of a step come
 from the agent's transcript in the step's time (`digest.usage_between`); unknown stays unknown.
 
+Parts and places (`linelap.py`, a mixin of the runner). A finished or stopped line is continued as its next part in the
+same record: a fresh writer, a new brief and every gate again; decisions and results of an earlier part count for
+nothing (`part_at`). Where a line works is decided by the worker, never in the request, from a fetch and the forge's
+merge requests of the branch: a new line starts from the target branch as the server has it, and the target is one
+value for that and for the merge request (project setting, `LINE_MR_TARGET`, default branch). Only a merge into that
+target ends a branch - one into a test branch does not. What cannot be settled (the forge does not answer, diverged
+branches, uncommitted files) stalls the line with the reason; nothing is guessed, merged by force or deleted.
+
 Events (`lineevents.py`, the sub-switch `events`, off by default) watch only lines whose branch is on the forge
-and that no step works on: one waiting at G7, or one finished within a week. The line worker asks the forge for
+and that no step works on: one waiting at G7, or a finished one until its merge request is merged or closed, for 90
+days at most (hourly after the first week). The line worker asks the forge for
 the branch's pipeline and for the ids of the merge request's notes; a red pipeline or new notes become a proposal
 in the line's record and a row in Needs you. A proposal starts nothing. Accepting one sends the line into the
 pipeline-fix loop, so the push waits at G5 again and no second merge request is made; the forge's text never
@@ -115,7 +124,8 @@ in the issues of enrolled projects and stores a proposal to start a line (`$PIPE
 row in Needs you and a card in the Lines view; accepting calls the same `line_start` as the inbox. For those
 issues it replaces the inbox's "analyze only" automation by marking their events handled in the inbox state, so
 one issue is never analysed twice (shadow projects and merge requests stay the automation's). News in an issue
-whose line is still open goes to that line as a proposal (`line_issue_news`). The inbox state is changed only after
+that has a line goes to that line as a proposal (`line_issue_news`), also when it is finished: accepted, it opens the
+line's next part. The inbox state is changed only after
 the proposals are stored; no lock is held across the two. Off: one config
 read per poll and nothing else.
 

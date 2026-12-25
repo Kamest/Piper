@@ -1423,6 +1423,14 @@ def open_mr(gl: GitLab, project: str, branch: str, allowed_projects: list[str]) 
     return _scrub_obj(_pick(rows[0], MR_ROW_KEYS)) if rows else None
 
 
+def branch_mrs(gl: GitLab, project: str, branch: str, allowed_projects: list[str]) -> list[dict]:
+    """The merge requests from `branch` to any target and in any state (opened | merged | closed | locked), newest first."""
+    pid = _scoped(project, allowed_projects)
+    rows = _list(gl._req("GET", "/projects/%s/merge_requests" % pid,
+                         {"source_branch": branch, "order_by": "created_at", "sort": "desc", "per_page": 50}) or [], "merge_requests")
+    return [_scrub_obj(_pick(r, MR_ROW_KEYS)) for r in rows]
+
+
 def default_branch(gl: GitLab, project: str, allowed_projects: list[str]) -> str | None:
     pid = _scoped(project, allowed_projects)
     return (gl._req("GET", "/projects/%s" % pid) or {}).get("default_branch") or None

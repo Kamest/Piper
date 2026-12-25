@@ -91,13 +91,13 @@ class LineEventsTest(RunBase):
         self.proposal(rid, "p9", "accept", code=409)
         r = self.proposal(rid, "p1", "accept")
         self.assertEqual((r["status"], r["at"], r["loop"], r["proposals"][0]["decision"]), ("queued", "fix", "ci", "accept"))
-        event = open(os.path.join(self.top(rid), ".piper-line", lineevents.EVENT_FILE)).read()
-        self.assertIn("Pipeline #12", event)
-        self.assertIn("untrusted", event)
         head = self.top(rid)
         before = self.p_create_mr.call_count
         self.ci = {"status": "success", "id": 13}
         r = self.settle(rid)
+        event = open(os.path.join(self.top(rid), ".piper-line", lineevents.EVENT_FILE)).read()   # written with the step
+        self.assertIn("Pipeline #12", event)
+        self.assertIn("untrusted", event)
         self.assertEqual((r["status"], r["at"]), ("active", "fix"))
         self.assertIn("The pipeline of the pushed branch failed", (self.resumed or self.typed)[-1][1])
         self.proposal(rid, "p1", "accept", code=409)           # it is decided

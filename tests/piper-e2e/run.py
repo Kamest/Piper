@@ -313,7 +313,8 @@ def install(state_file, calls_file):
                 json.dump(st, f)
             return reply(mr, 201)
         if parts == ["merge_requests"]:
-            return reply([x for x in st.get("mrs", []) if x.get("source_branch") == q.get("source_branch")][:1])
+            rows = [x for x in st.get("mrs", []) if x.get("source_branch") == q.get("source_branch") and q.get("state") in (None, "all", x.get("state"))]
+            return reply(rows[::-1][:int(q.get("per_page") or 20)])   # the newest first, like GitLab
         if parts == ["milestones"]:
             return reply([])
         if parts == ["uploads"] and m == "POST":
@@ -3081,10 +3082,11 @@ def line(rid) -> dict:
 
 
 def line_top(rid) -> str:
-    """The checkout of the line's own worktree (branch line-<id>)."""
-    out = sh("git", "-C", PROJECTS[line(rid)["project"]], "worktree", "list", "--porcelain", env=GIT_ENV)
+    """The checkout of the line's own worktree."""
+    r = line(rid)
+    out = sh("git", "-C", PROJECTS[r["project"]], "worktree", "list", "--porcelain", env=GIT_ENV)
     for block in out.split("\n\n"):
-        if "branch refs/heads/line-%s" % rid[1:] in block:
+        if "branch refs/heads/" + (r.get("branch") or "line-" + rid[1:]) in block.splitlines():
             return block.splitlines()[0].split(" ", 1)[1]
     raise RuntimeError("line %s has no worktree" % rid)
 
@@ -3230,7 +3232,8 @@ def lines_events_e2e(rid, remote) -> None:
     n_mr = len(gl_calls(lambda c_: c_["m"] == "POST" and c_["path"].endswith("/merge_requests")))
     c, j, b = post("/api/lines/%s/proposal" % rid, {"proposal": by.get("ci"), "decision": "accept"})
     check("Fix it sends the line into the pipeline fix", c == 200 and j.get("at") == "fix" and j.get("loop") == "ci", (c, b[:200]))
-    event = open(os.path.join(line_top(rid), ".piper-line", "event.md")).read()
+    path = os.path.join(line_top(rid), ".piper-line", "event.md")   # written before the step starts
+    event = (wait(lambda: os.path.exists(path), 30, 0.2) or "") and open(path).read()
     check("the handoff file names the pipeline as data", "Pipeline #78" in event and "untrusted" in event and "PLANTED" not in event, event)
     r = line_play(rid, "G5")
     check("the fix waits at G5: nothing new is on the server", r.get("at") == "G5" and remote() == sha0, (r.get("status"), r.get("at"), r.get("stalled")))
@@ -3244,6 +3247,33 @@ def lines_events_e2e(rid, remote) -> None:
     time.sleep(5)
     check("its own green pipeline proposes nothing", len(line(rid).get("proposals") or []) == 2, line(rid).get("proposals"))
     post("/api/settings", {"section": "lines", "values": {"events": False}})
+
+
+def lines_return_e2e(rid, root) -> None:
+    """The finished line is continued after its merge request was squash-merged and its worktree removed (linelap.py):
+    a new branch from the server's target, the earlier brief at hand, and a part with nothing to change is closed."""
+    was = line(rid)
+    c, j, b = post("/api/lines/%s/continue" % rid, {"text": ""})
+    check("continue: a text task wants to know what to do", c == 409, (c, b[:200]))
+    with open(GL_STATE) as f:
+        mrs = json.load(f).get("mrs", [])
+    gl_state(mrs=[dict(m, state="merged") if m.get("source_branch") == was["branch"] else m for m in mrs])
+    git(root, "worktree", "remove", "--force", line_top(rid))
+    n = len(state()["sessions"])
+    c, j, b = post("/api/lines/%s/continue" % rid, {"text": "Deploy the export"})
+    check("continue: the line queues its second part", c == 200 and j.get("part") == 2 and j.get("at") == "intake", (c, b[:300]))
+    r = line_play(rid, "G1")
+    check("after the merge the part works on a new branch", r.get("at") == "G1" and r.get("branch") == was["branch"] + "-2" and not r.get("mr"),
+          (r.get("status"), r.get("at"), r.get("stalled"), r.get("branch"), r.get("mr")))
+    top = line_top(rid)
+    check("the new branch starts from the server's main", git(top, "rev-parse", "HEAD") == git(root, "rev-parse", "origin/main"), "")
+    check("the earlier brief is at hand though the worktree was gone", "Adds the export." in open(os.path.join(top, ".piper-line", "part-1", "brief.md")).read()
+          and "Deploy the export" in open(os.path.join(top, ".piper-line", "request.md")).read(), "")
+    check("the first gate says where the line works", any(bx["title"] == "Where the line works" for bx in r["gate"]["evidence"]["boxes"]), r["gate"])
+    check("one session was started for it", len(state()["sessions"]) == n + 1, (n, len(state()["sessions"])))
+    c, j, b = line_decide(rid, "stop")
+    check("a part with nothing to change is closed: the line is done as before", c == 200 and j.get("status") == "done"
+          and (j.get("mr") or {}).get("iid") == was["mr"]["iid"], (c, b[:300]))
 
 
 @section("LINES")
@@ -3365,6 +3395,7 @@ def lines_e2e_body(pj, root):
         [x for x in m.get("steps", []) if x["kind"] == "agent"]) and all("model" in x for x in m.get("steps", []) if x["kind"] == "agent"), m)
     check("the worktree and the branch stay after the line", os.path.isdir(line_top(rid)), "")
     lines_events_e2e(rid, remote)
+    lines_return_e2e(rid, root)
 
     # ---- a line from an inbox issue (the fake GitLab's #7 of grp/app; its title carries a planted secret)
     gl_token(True)

@@ -99,7 +99,7 @@ PROJECT_RX = re.compile(r"^[^\x00-\x1f/\\][^\x00-\x1f]{0,200}$")
 DEFAULTS = {"projects": [], "project": {}, "shadow": False, "events": False, "conductor": False,
             "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70, "gate_stop_min": 10}
 PROJECT_DEFAULTS = {"level": DEFAULT_LEVEL, "shadow": False, "disabled_gates": [], "hold": False,
-                    "agent": "", "review_agent": "", "runtime": "", "verify": "",
+                    "agent": "", "review_agent": "", "runtime": "", "verify": "", "target": "",
                     "model_intake": "", "model_write": "", "model_review": ""}
 # a step's model: "" is the default below, INHERIT the agent's own choice. The writer session (implement, fix,
 # an agent-run verify) is one process, so its three steps share one model.
@@ -108,6 +108,7 @@ MODEL_OF = {"intake": "model_intake", "review": "model_review"}
 MODEL_DEFAULTS = {("model_intake", "claude"): "opus", ("model_review", "claude"): "opus"}
 INHERIT = "inherit"
 _CLAUDE_MODEL = re.compile(r"claude|^(opus|sonnet|haiku|fable|opusplan|best|default)(\[|$)", re.I)
+TARGET_RX = re.compile(r"^(?!-)[A-Za-z0-9._/-]{1,200}$")
 _CODEX_MODEL = re.compile(r"^(gpt|codex|o\d)", re.I)
 
 
@@ -169,6 +170,8 @@ def normalise_project(raw) -> dict:
     v = raw.get("verify")
     if isinstance(v, str) and len(v) <= 500 and v.isprintable():
         out["verify"] = v.strip()
+    if isinstance(raw.get("target"), str) and TARGET_RX.match(raw["target"]):
+        out["target"] = raw["target"]
     for k in MODEL_KEYS:
         if isinstance(raw.get(k), str) and common.MODEL_RX.fullmatch(raw[k]):
             out[k] = raw[k]
@@ -198,6 +201,9 @@ def check_project(raw: dict) -> dict:
     v = raw.get("verify", "")
     if not isinstance(v, str) or len(v) > 500 or not v.isprintable():
         raise LineError("the verify command must be one printable line of at most 500 characters")
+    t = raw.get("target", "")
+    if not isinstance(t, str) or t and not TARGET_RX.match(t):
+        raise LineError("the target branch must be a branch name (letters, digits and . _ / -), or empty")
     for k in MODEL_KEYS:
         m = raw.get(k, "")
         if not isinstance(m, str) or (m and not common.MODEL_RX.fullmatch(m)):
@@ -245,6 +251,35 @@ def note(run: dict, kind: str, text: str, now: float, **extra) -> None:
     run["timeline"].append(dict({"ts": now, "kind": kind, "text": scrub(text)[:2000]}, **extra))
     del run["timeline"][:-MAX_TIMELINE]
     run["updated"] = now
+
+
+def part(run: dict) -> int:
+    """Which part of the line runs, or ran last: 1, and one more each time the human continues it (linelap.py)."""
+    return run.get("part") or 1
+
+
+def finished(run: dict) -> bool:
+    """Over for now, with work on the forge or the human's Done: what comes to its issue later belongs to it."""
+    return run.get("status") == "done" or run.get("status") == "stopped" and bool(run.get("mr"))
+
+
+def ended(run: dict) -> float:
+    """When the last part was over. Not `updated`: news and decisions about them come later and change that."""
+    return run.get("ended") or max((t["ts"] for t in run.get("timeline") or [] if t.get("kind") == "done"), default=0) or run.get("updated") or 0
+
+
+def same_issue(run: dict, issue: dict | None) -> bool:
+    mine = (run.get("source") or {}).get("issue") or {}
+    if not issue or not mine:
+        return False
+    if mine.get("key") and mine.get("key") == issue.get("key"):
+        return True
+    return bool(mine.get("gl")) and all(mine.get(k) == issue.get(k) for k in ("gl", "type", "iid"))
+
+
+def open_line(issue: dict | None, project: str) -> dict | None:
+    """The line of this project that works on the issue now."""
+    return next((r for r in load_runs() if r.get("status") in OPEN and r.get("project") == project and same_issue(r, issue)), None)
 
 
 def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
@@ -373,10 +408,13 @@ def strip(run: dict) -> list[dict]:
     """The line's progress for a strip: the straight path with each node's state -
     done | skipped | failed | now | todo - and the fix loop's round when one runs."""
     done: dict[str, str] = {}
+    since = run.get("part_at") or 0   # an earlier part's steps say nothing about this one
     for s in run.get("steps") or []:
+        if (s.get("started") or 0) < since:
+            continue
         done[s.get("node")] = "done" if (s.get("result") or {}).get("ok", True) else "failed"
     for g in run.get("gates") or []:
-        if g.get("decided"):
+        if g.get("decided") and (g.get("opened") or 0) >= since:
             done[g["gate"]] = "skipped" if g.get("skipped") else "done"
     at, out = run.get("at"), []
     closed = run.get("status") in ("done",)
@@ -396,6 +434,9 @@ def rail(run: dict) -> list[dict]:
     A finished step carries secs, agent, how and its result's short facts; a gate its decision and the time
     it waited; the rows of a fix round carry loop (fix | ci) and round, so the view can box them."""
     rows: list[tuple[float, int, dict]] = []
+    for was in run.get("history") or []:   # where a later part begins
+        rows.append((was.get("next") or 0, -1, {"node": "part", "kind": "part", "label": "Part %d" % ((was.get("part") or 1) + 1),
+                                               "state": "done", "since": was.get("next")}))
     for s in run.get("steps") or []:
         node = s.get("node")
         if node not in NODES:
@@ -436,7 +477,9 @@ def rail(run: dict) -> list[dict]:
     # the fix rounds: fix, then the build and its gate, boxed with their number
     loops, kind, n, prev = {"fix": 0, "ci": 0}, "", 0, ""
     for r in out:
-        if r["node"] == "fix":
+        if r["node"] == "part":
+            loops, kind, prev = {"fix": 0, "ci": 0}, "", ""
+        elif r["node"] == "fix":
             kind = "ci" if prev == "G6" else "fix"
             loops[kind] += 1
             n = loops[kind]
@@ -552,7 +595,9 @@ def public(run: dict) -> dict:
     """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
-                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event")}
+                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start")}
+    out["part"] = part(run)
+    out["history"] = [{k: h.get(k) for k in ("part", "status", "branch", "mr", "ended", "next")} for h in run.get("history") or []]
     import lineevents   # noqa: PLC0415 - it imports this module
     out["proposals"] = [dict({k: p.get(k) for k in ("id", "kind", "title", "text", "url", "opened", "decided", "decision")},
                              can=not p.get("decided") and lineevents.takes(run, p))
@@ -666,8 +711,9 @@ class Lines:
         self.bump()
 
     # ------------------------------------------------------------ starting a line
-    def line_start(self, project: str, text: str = "", issue: dict | None = None, title: str = "") -> dict:
-        """POST /api/lines: a new line for a task of an enrolled project. In shadow it only records its plan."""
+    def line_start(self, project: str, text: str = "", issue: dict | None = None, title: str = "", branch: str = "") -> dict:
+        """POST /api/lines: a new line for a task of an enrolled project. In shadow it only records its plan.
+        branch: one the issue already has (linelap.line_branches) - the line goes on there."""
         if not features.on(MODULE):
             raise LineError("Lines are switched off (Settings > Features)")
         cfg = config()
@@ -696,11 +742,19 @@ class Lines:
         shadow = is_shadow(cfg, project)
         settings = project_settings(cfg, project)
         run = new_run(project, title, source, shadow=shadow, now=now)
+        if branch:
+            if source["kind"] != "issue" or branch not in {b["name"] for b in self.line_branches(project, source["issue"]["iid"])["branches"]}:
+                raise LineError("%s is not a branch of this issue" % branch[:100])
+            if not shadow:
+                run["branch"], run["adopted"], run["reopen"] = branch, True, {"kind": "adopt", "at": now, "text": ""}
         if shadow:
             note(run, "shadow", "Shadow: this line would run these steps and start nothing now.\n" + plan_text(settings), now)
         else:
             note(run, "created", "Line created at level %s" % settings["level"], now)
         with self._lines_lock:
+            have = None if shadow else open_line(source.get("issue"), project)
+            if have is not None:
+                raise LineError("this issue already has an open line (%s)" % have["title"])
             save_run(run)
         audit({"event": "line-create", "line": run["id"], "project": project, "source": source["kind"],
                "shadow": shadow, "level": settings["level"]})

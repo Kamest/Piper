@@ -1471,7 +1471,8 @@ export type LineStatus = 'shadow' | 'active' | 'gate' | 'queued' | 'stalled' | '
 /** one row of a line's rail: what happened, top to bottom, then what is left of the path */
 export interface LineRailRow {
   node: string;
-  kind: 'agent' | 'fixed' | 'gate' | 'end';
+  /** part: where a continued line's next part begins */
+  kind: 'agent' | 'fixed' | 'gate' | 'end' | 'part';
   label: string;
   state: 'done' | 'bad' | 'skipped' | 'now' | 'todo';
   secs?: number;
@@ -1522,7 +1523,7 @@ export interface LineRun {
   worktree: string;
   wait?: string;
   stalled?: string;
-  mr?: { iid?: number; web_url?: string; title?: string } | null;
+  mr?: { iid?: number; web_url?: string; title?: string; state?: string } | null;
   mr_draft?: { title?: string; target?: string; source?: string; description?: string } | null;
   source: { kind?: string; issue?: { gl: string; iid: number; type: string; web_url: string } };
   step: { node: string; kind: string; label: string };
@@ -1530,6 +1531,9 @@ export interface LineRun {
   waiting: string;
   rail: LineRailRow[];
   proposals?: LineProposal[];
+  /** which part runs, or ran last: 1, one more each time the line was continued; the earlier ones */
+  part?: number;
+  history?: { part: number; status: string; branch: string; mr?: { iid?: number; web_url?: string; state?: string } | null; ended?: number; next?: number }[];
 }
 
 /** what happened on the forge to a line that already pushed; it changes nothing until decided */
@@ -1556,6 +1560,7 @@ export interface LineProject {
   review_agent: string;
   runtime: string;
   verify: string;
+  target?: string;
   model_intake?: string;
   model_write?: string;
   model_review?: string;

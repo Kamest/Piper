@@ -662,6 +662,15 @@ def open_mr(gh: GitHub, repo: str, branch: str, allowed: list[str]) -> dict | No
     return _scrub_obj(_mr_row(rows[0])) if rows else None
 
 
+def branch_mrs(gh: GitHub, repo: str, branch: str, allowed: list[str]) -> list[dict]:
+    """The pull requests from `branch` to any base and in any state, newest first, in GitLab's words: opened | merged | closed."""
+    repo = _scoped(repo, allowed)
+    rows = _list(gh._req("GET", "/repos/%s/pulls" % repo, {"head": "%s:%s" % (repo.split("/")[0], branch), "state": "all",
+                                                           "sort": "created", "direction": "desc", "per_page": 50}) or [], "pulls")
+    return [_scrub_obj(dict(_mr_row(r), state="merged" if r.get("merged_at") else "opened" if r.get("state") == "open" else "closed"))
+            for r in rows]
+
+
 def default_branch(gh: GitHub, repo: str, allowed: list[str]) -> str | None:
     repo = _scoped(repo, allowed)
     return (gh._req("GET", "/repos/%s" % repo) or {}).get("default_branch") or None

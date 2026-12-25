@@ -134,6 +134,33 @@ test('evidence: the host names a chip\'s colour, and a log is plain text under t
   assert.match(cls(box, 'pe-log')[0].textContent, /Log tail · 2 lines/);
 });
 
+test('a finished or stopped line can be continued, and a later part is closed, not stopped, before any work', () => {
+  assert.deepEqual(['done', 'stopped', 'gate', 'active', 'queued', 'stalled', 'paused', 'shadow'].map(status => L.canContinue({ status })),
+    [true, true, false, false, false, false, false, false]);
+  assert.deepEqual([[1, 'G1'], [2, 'G1'], [2, 'intake'], [2, 'G2'], [undefined, 'G1']].map(([part, at]) => L.closesPart({ part, at })), [false, true, true, false, false]);
+  assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 7, state: 'merged' } }), 'Done · merge request !7 merged');
+  assert.deepEqual(L.lineChips({ ...base, part: 2 }).map(c => c.label), ['free text', 'part 2']);
+});
+
+test('the start of a line finds the issue\'s open line and its newest finished one', () => {
+  const issue = { gl: 'acme/shop', type: 'issue', iid: 12 };
+  const mk = (id, status, updated, more = {}) => ({ ...base, id, status, updated, source: { kind: 'issue', issue }, ...more });
+  const all = [mk('a', 'done', 1), mk('b', 'done', 5), mk('c', 'stopped', 9), mk('d', 'shadow', 9), mk('e', 'done', 9, { project: 'acme/other' }),
+    mk('f', 'done', 9, { source: { kind: 'issue', issue: { ...issue, iid: 13 } } })];
+  const got = L.linesOfIssue(all, 'acme/shop', issue);
+  assert.deepEqual([got.open?.id, got.over?.id], [undefined, 'b']);
+  assert.equal(L.linesOfIssue([...all, mk('g', 'gate', 2)], 'acme/shop', issue).open.id, 'g');
+});
+
+test('a later part starts a new block of the rail and an old time carries its day', () => {
+  const rail = [{ node: 'mr', kind: 'fixed' }, { node: 'part', kind: 'part', label: 'Part 2' }, { node: 'intake', kind: 'agent' }];
+  assert.deepEqual(L.railParts(rail).map(p => [p.label, p.rows.map(r => r.node)]), [['Part 1', ['mr']], ['Part 2', ['intake']]]);
+  assert.deepEqual(L.railParts([]).map(p => p.rows.length), [0]);
+  const now = new Date(2026, 0, 20, 12, 0).getTime();
+  assert.doesNotMatch(L.stamp(now / 1000 - 60, now), / /);
+  assert.match(L.stamp(now / 1000 - 14 * 86400, now), /6.* /);
+});
+
 test('module off: the view asks piperd nothing and holds nothing', async () => {
   let on = false;
   const v = L.createLines({ on: () => on, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {} });

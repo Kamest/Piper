@@ -124,6 +124,24 @@ running sessions survive it.
   npm updates for `desktop/`. Verified by `desktop-dependencies.test.mjs` (floors per lockfile entry, the real
   electron-updater loading the patched semver), the desktop unit suite, `npm audit` and a macOS arm64 `npm run pack`
   whose toolset archives electron-builder extracted with tar 8.
+- Lines: a finished line can be gone back to. **Continue the line** (`POST /api/lines/<id>/continue`) on a done or
+  stopped line starts its next part - a change request, a deployment to prepare - with a fresh writer, a new brief and
+  every gate again; the earlier parts stay in the record, folded in the rail. The line works where the earlier work is: in
+  the same branch and merge request while that is open, in a new branch from the target once it is merged there (a
+  squash merge too), in the same branch with a new merge request when it was closed. A merge of the branch into another
+  branch, such as a test branch, does not count as the end of the work and is only named at G1; an open one is no longer
+  adopted as the line's own at G7. A removed worktree is made again. A forge that does not answer, diverged branches or
+  uncommitted files stall the line with the reason. Commits of an earlier part that were never pushed are named at G1
+  and stay in what the review and the gates before the push show. A part with nothing to change is closed at G1. News in the issue of
+  a finished line is a proposal on that line instead of a second line; a second open line of one issue is refused.
+- Lines: a line of an issue works in a branch named as GitLab names it (`<iid>-<title>`), and every new line starts from
+  the fetched target branch instead of what the project's checkout has now. The target is a project setting
+  (Settings › Lines › the project › "Target branch"). An issue's existing branch is offered when a line is started and
+  never taken silently. A finished line's merge request is watched until it is merged or closed, for 90 days at most.
+  Verified by `test_linelap.py`, `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (78 checks) and on a
+  separate instance with a real agent and a fake forge: a record of the previous version aged by 14 days, with its
+  worktree removed, continued after each state of its merge request; headless screenshots at 1280 and 390 px. Not
+  exercised: a real GitLab or GitHub.
 
 ## 0.1.73 (2026-12-21)
 

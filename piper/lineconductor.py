@@ -8,7 +8,8 @@ starts the line or dismisses it, in the Lines view (a row in Needs you leads the
 For those issues the conductor replaces the inbox's "analyze only" automation - step 1 of the line (intake) is the
 one analysis: their events are marked as handled in the inbox state, so the automation never starts a session for
 them, not even after the conductor is switched off again. News in an issue that already has an open
-line becomes a proposal on that line (lineevents.line_issue_news: hand it over, or dismiss), never a second line. A shadow project is only told what would be proposed:
+line, or a finished one, becomes a proposal on that line (lineevents.line_issue_news: hand it over, or dismiss), never a
+second line; a finished line goes on with its next part (linelap.py). A shadow project is only told what would be proposed:
 its events stay the automation's.
 
 What happens on the forge to a line that already pushed is lineevents.py.
@@ -75,6 +76,12 @@ def public(p: dict) -> dict:
 def open_line(key: str) -> dict | None:
     return next((r for r in lines.load_runs() if r.get("status") in lines.OPEN
                  and ((r.get("source") or {}).get("issue") or {}).get("key") == key), None)
+
+
+def line_for(key: str) -> dict | None:
+    """The line the issue's news belong to: the open one, else the newest finished one."""
+    return open_line(key) or next((r for r in reversed(lines.load_runs()) if lines.finished(r)
+                                   and ((r.get("source") or {}).get("issue") or {}).get("key") == key), None)
 
 
 class LineConductor:
@@ -163,7 +170,7 @@ class LineConductor:
         """Store what the news of each issue calls for: a proposal on its open line, else one to start a line."""
         made, seen0, since0 = [], set(load()["seen"]), load()["since"]
         for key, (it, _project, shadow, evs) in sorted(found.items()):
-            run = open_line(key)
+            run = line_for(key)
             new = [(e, why) for e, why, created in evs if e not in seen0 and created >= int(now if since0 is None else since0)]
             if run is not None and new and not shadow:   # a shadow project's news stays with the automation; no lock held: the line's own is taken inside
                 self.line_issue_news(run["id"], it.get("iid"), sorted({w for _e, w in new}), str(it.get("web_url") or ""), [e for e, _w in new])
@@ -180,7 +187,7 @@ class LineConductor:
                 st["seen"] += [e for e, _w, _c in new]
                 seen |= {e for e, _w, _c in new}
                 fresh = [why for _e, why, created in new if created >= int(since)]   # forge stamps are whole seconds
-                if not fresh or open_line(key) is not None:
+                if not fresh or not shadow and line_for(key) is not None or open_line(key) is not None:
                     continue
                 p = next((x for x in st["proposals"] if not x.get("decided") and x.get("key") == key), None)
                 if p is None:
@@ -206,7 +213,7 @@ class LineConductor:
         if made:
             self.bump()
 
-    def line_conductor_decide(self, pid: str, decision: str) -> dict:
+    def line_conductor_decide(self, pid: str, decision: str, branch: str = "") -> dict:
         """POST /api/lines/conductor {proposal, decision}: accept starts the line from the issue (in a shadow
         project: records its plan); dismiss only closes the proposal."""
         if not features.on(lines.MODULE):
@@ -226,7 +233,7 @@ class LineConductor:
                 have = open_line(p["key"])
                 if have is not None:
                     raise lines.LineError("this issue already has an open line (%s) - dismiss the proposal" % have["title"])
-                line = self.line_start(p["project"], issue={"key": p["key"], "iid": p["iid"]})["id"]
+                line = self.line_start(p["project"], issue={"key": p["key"], "iid": p["iid"]}, branch=branch)["id"]
             now = time.time()
             with self._cond_lock:
                 st = load()

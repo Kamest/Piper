@@ -58,7 +58,8 @@ class RunBase(unittest.TestCase):
         self.addCleanup(self.m.sessions.clear)
         self.started, self.typed, self.resumed, self.stopped = [], [], [], []
         for name, fake in (("create", self.fake_create), ("stop", self.fake_stop), ("type_text", self.fake_type),
-                           ("continue_session", self.fake_continue), ("git_ci", self.fake_ci), ("create_mr", self.fake_mr)):
+                           ("continue_session", self.fake_continue), ("git_ci", self.fake_ci), ("create_mr", self.fake_mr),
+                           ("_line_mrs", self.fake_mrs)):
             p = mock.patch.object(self.m, name, side_effect=fake)
             setattr(self, "p_" + name, p.start())
             self.addCleanup(p.stop)
@@ -67,7 +68,7 @@ class RunBase(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.ci = {"status": "success"}
-        self.mrs = []
+        self.mrs, self.mr_state = [], "opened"
 
     # ---------------------------------------------------------------- the fakes
     def fake_create(self, key, task="", title="", origin="gui", agent=None, runtime=None, issue=None, **_kw):
@@ -100,11 +101,21 @@ class RunBase(unittest.TestCase):
         top = self.m._top(self.m.gui_project(key))
         head = git(top, "rev-parse", "HEAD")
         pipeline = {"id": self.ci.get("id", 11), "status": self.ci["status"], "sha": head, "web_url": "https://example.com/p/11"} if self.ci.get("status") else None
-        return {"project": key, "branch": gitops.current_branch(top), "pipeline": pipeline, "mr": self.mrs[-1] if self.mrs else None}
+        return {"project": key, "branch": gitops.current_branch(top), "pipeline": pipeline, "mr": next((m for m in reversed(self.mrs) if m.get("source") in (None, gitops.current_branch(top))), None)
+                if self.mr_state == "opened" else None}
+
+    def fake_mrs(self, run, branch):
+        """The forge's answer about the branch's merge requests, newest first. self.mr_state (opened | merged | closed) is
+        the state of those without one of their own."""
+        if isinstance(self.mr_state, Exception):
+            raise self.mr_state
+        return [dict({k: m.get(k) for k in ("iid", "web_url", "title")}, target_branch=m.get("target", "main"), state=m.get("state", self.mr_state))
+                for m in reversed(self.mrs) if m.get("source") in (None, branch)]
 
     def fake_mr(self, key, title, description, target, draft):
-        self.mrs.append({"iid": 7, "web_url": "https://example.com/mr/7", "title": title, "target": target, "draft": draft,
-                         "description": description})
+        iid = 7 + len(self.mrs)
+        self.mrs.append({"iid": iid, "web_url": "https://example.com/mr/%d" % iid, "title": title, "target": target, "draft": draft,
+                         "description": description, "source": gitops.current_branch(self.m._top(self.m.gui_project(key)))})
         return self.mrs[-1]
 
     # ---------------------------------------------------------------- helpers
@@ -313,6 +324,15 @@ class LineRunTest(RunBase):
         r = self.settle(rid)
         self.assertEqual((r["status"], r["mr"]["iid"], len(self.mrs)), ("done", 3, 1))
         self.p_create_mr.assert_not_called()
+
+    def test_an_open_merge_request_into_a_test_branch_is_not_taken_for_the_lines_own(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G7")
+        self.mrs.append({"iid": 3, "web_url": "https://example.com/mr/3", "title": "to test", "target": "test"})
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], [m["target"] for m in self.mrs], r["mr"]["iid"]), ("done", ["test", "main"], self.mrs[-1]["iid"]))
 
     def test_gate_decisions_are_checked(self):
         self.enroll()

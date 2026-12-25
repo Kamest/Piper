@@ -68,7 +68,7 @@ export function lineSub(run: LineRun): string {
     case 'paused': return `Paused at ${label} · you took it over`;
     case 'shadow': return 'Shadow · would start Intake and analysis';
     case 'stopped': return 'Stopped by you';
-    default: return run.mr?.iid ? `Done · merge request !${run.mr.iid}` : 'Done';
+    default: return run.mr?.iid ? `Done · merge request !${run.mr.iid}${run.mr.state === 'merged' || run.mr.state === 'closed' ? ' ' + run.mr.state : ''}` : 'Done';
   }
 }
 
@@ -78,6 +78,7 @@ export interface LineChip { label: string; cls?: string }
 export function lineChips(run: LineRun): LineChip[] {
   const out: LineChip[] = [{ label: run.source?.issue ? `#${run.source.issue.iid}` : 'free text' }];
   if (run.status === 'shadow') out.push({ label: 'nothing runs' });
+  if ((run.part ?? 1) > 1) out.push({ label: `part ${run.part}` });
   const ctx = run.gate?.ctx ?? {};
   if (run.status === 'gate' && ctx.ok === false) out.push({ label: 'failed', cls: 'bad' });
   else if (run.status === 'gate' && typeof ctx.findings === 'number' && ctx.findings > 0) out.push({ label: `${ctx.findings} ${ctx.findings === 1 ? 'finding' : 'findings'}`, cls: 'warn' });
@@ -121,6 +122,25 @@ export function railMeta(row: LineRailRow, mandatory: string[], sinceText: (ts: 
   return [who, ...facts, row.secs !== undefined ? dur(row.secs) : ''].filter(Boolean).join(' · ');
 }
 
+/** a line that is over and may get its next part (linelap.py) */
+export const canContinue = (run: { status: LineStatus }): boolean => run.status === 'done' || run.status === 'stopped';
+
+/** stopping a later part before any work was done in it: the line is finished as before, not stopped */
+export const closesPart = (run: { part?: number; at: string }): boolean => (run.part ?? 1) > 1 && (run.at === 'intake' || run.at === 'G1');
+
+/** the lines of one issue in a project: the open one, and the newest finished one to go on with */
+export function linesOfIssue(lines: LineRun[], project: string, issue: { gl: string; type: string; iid: number }): { open?: LineRun | undefined; over?: LineRun | undefined } {
+  const mine = lines.filter((r) => { const i = r.source?.issue; return r.project === project && !!i && i.gl === issue.gl && i.type === issue.type && i.iid === issue.iid; });
+  return { open: mine.find((r) => r.status !== 'shadow' && !canContinue(r)),
+    over: mine.filter((r) => r.status === 'done' || (r.status === 'stopped' && !!r.mr)).sort((a, b) => b.updated - a.updated)[0] };
+}
+
+/** a time in the timeline: the clock, with the day in front when it was not today */
+export function stamp(ts: number, now = Date.now()): string {
+  const d = new Date(ts * 1000);
+  return d.toDateString() === new Date(now).toDateString() ? clock(ts) : `${d.toLocaleDateString([], { day: 'numeric', month: 'numeric' })} ${clock(ts)}`;
+}
+
 export type RailItem = { loop: ''; rows: [LineRailRow] } | { loop: 'fix' | 'ci'; round: number; rows: LineRailRow[] };
 
 /** the rail with every fix round's rows boxed together */
@@ -131,6 +151,16 @@ export function railGroups(rail: LineRailRow[]): RailItem[] {
     if (r.loop && last && last.loop === r.loop && last.round === r.round) last.rows.push(r);
     else if (r.loop) out.push({ loop: r.loop, round: r.round ?? 1, rows: [r] });
     else out.push({ loop: '', rows: [r] });
+  }
+  return out;
+}
+
+/** the rail's parts, the last one is where the line is now; a line that was never continued has one */
+export function railParts(rail: LineRailRow[]): { label: string; since: number; rows: LineRailRow[] }[] {
+  const out: { label: string; since: number; rows: LineRailRow[] }[] = [{ label: 'Part 1', since: 0, rows: [] }];
+  for (const r of rail) {
+    if (r.kind === 'part') out.push({ label: r.label, since: r.since ?? 0, rows: [] });
+    else out[out.length - 1]!.rows.push(r);
   }
   return out;
 }
@@ -212,6 +242,7 @@ export function createLines(deps: LinesDeps) {
   let loadedAt = 0;
   let shown = false;
   let detailSig = '';
+  const openParts = new Set<string>();
   const drafts = new Map<string, Draft>();
 
   const mandatory = () => data?.mandatory ?? ['G1', 'G5', 'G7'];
@@ -326,11 +357,12 @@ export function createLines(deps: LinesDeps) {
   function conductorDetail(p: LineConductorProposal): void {
     const answer = async (decision: 'accept' | 'dismiss'): Promise<void> => {
       if (busy || !deps.on()) return;
+      const picked = branch.value();
       busy = true;
       draw(true);
       let line = '';
       try {
-        line = (await call<{ line?: string | null }>('POST', '/api/lines/conductor', { proposal: p.id, decision })).data?.line ?? '';
+        line = (await call<{ line?: string | null }>('POST', '/api/lines/conductor', { proposal: p.id, decision, branch: decision === 'accept' ? picked : '' })).data?.line ?? '';
       } catch (e) {
         deps.toast(`Conductor: ${errText(e)}`);
       }
@@ -341,6 +373,8 @@ export function createLines(deps: LinesDeps) {
       draw(true);
       deps.changed();
     };
+    const branch = branchField(() => p.project, p.iid);
+    branch.load();
     const accept = h('button', { class: 'primary', disabled: busy, title: p.shadow ? 'Shadow: the line only records its plan' : 'The line starts with step 1: it reads the issue and writes the brief you approve at G1',
       onclick: () => void answer('accept') }, 'Start the line');
     const dismiss = h('button', { disabled: busy, title: 'Nothing starts; the proposal is closed', onclick: () => void answer('dismiss') }, 'Dismiss');
@@ -359,7 +393,7 @@ export function createLines(deps: LinesDeps) {
           h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, `Issue #${p.iid} of ${showBidi(p.project)}: ${p.why.join(', ') || 'news'}.`)),
             h('div', { class: 'pwhy' }, p.shadow
               ? 'This project is in shadow: starting records what the line would do and starts nothing.'
-              : 'Nothing starts until you decide. The line replaces the inbox’s “analyze only” session for this issue: its first step reads the issue and writes the brief.')),
+              : 'Nothing starts until you decide. The line replaces the inbox’s “analyze only” session for this issue: its first step reads the issue and writes the brief.'), p.shadow ? null : branch.el),
           h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), dismiss, accept))));
   }
 
@@ -399,21 +433,28 @@ export function createLines(deps: LinesDeps) {
         h('span', { class: 'grow' }),
         h('div', { class: 'actions' },
           writer && deps.hasSession(writer) ? h('button', { class: 'small', title: 'the session that writes for this line', onclick: () => deps.select(writer) }, 'Session') : null,
+          canContinue(run) ? h('button', { class: 'small', disabled: busy, title: 'a change request or a further task: the same line goes on with its next part', onclick: () => continueDialog(run) }, 'Continue the line') : null,
           run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null,
-          open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, 'Stop the line') : null))));
+          open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, closesPart(run) ? 'Close this part' : 'Stop the line') : null))));
     const detail = h('div', { class: 'ln-detail' });
     if (run.status === 'stalled') detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`));
     if (run.status === 'queued' && run.wait) detail.append(h('p', { class: 'mut' }, `Waits: ${showBidi(run.wait)}`));
     if (run.status === 'shadow') detail.append(h('p', { class: 'mut' }, 'Shadow: the line only records what it would do. Nothing was started.'));
     for (const p of (run.proposals ?? []).filter((x) => !x.decided)) detail.append(proposalCard(run, p));
-    const rail = h('ol', { class: 'ln-rail', 'aria-label': 'line steps' });
-    for (const g of railGroups(run.rail ?? [])) {
-      if (!g.loop) { rail.append(step(run, g.rows[0])); continue; }
-      rail.append(h('li', { class: 'ln-loop' },
-        h('div', { class: 'prop-h' }, `${g.loop === 'ci' ? 'Pipeline fix' : 'Fix loop'} · round ${g.round}${g.round <= 2 ? ' of 2' : ''}`),
-        h('ol', { class: 'ln-rail' }, ...g.rows.map((r) => step(run, r)))));
-    }
-    detail.append(rail, h('div', { class: 'prop-h' }, 'Timeline'), timeline(run));
+    const parts = railParts(run.rail ?? []);
+    parts.forEach((p, i) => {
+      const head = `${p.label} · ${stamp(p.since || run.created)}`;
+      if (i === parts.length - 1) {
+        if (i) detail.append(h('div', { class: 'prop-h' }, head));
+        detail.append(railOf(run, p.rows));
+        return;
+      }
+      const key = `${run.id} ${p.label}`;   // an earlier part is folded: the open gate must not start screens below
+      const box = h('details', { open: openParts.has(key) }, h('summary', { class: 'mut small' }, `${head} · ${p.rows.length} steps and gates`), railOf(run, p.rows)) as HTMLDetailsElement;
+      box.addEventListener('toggle', () => { if (box.open) openParts.add(key); else openParts.delete(key); });
+      detail.append(box);
+    });
+    detail.append(h('div', { class: 'prop-h' }, 'Timeline'), timeline(run));
     mainEl.append(detail);
     detail.scrollTop = scrollTop;
     if (focus) {
@@ -421,6 +462,17 @@ export function createLines(deps: LinesDeps) {
       again?.focus();
       if (again instanceof HTMLTextAreaElement || again instanceof HTMLInputElement) again.setSelectionRange(again.value.length, again.value.length);
     }
+  }
+
+  function railOf(run: LineRun, rows: LineRailRow[]): HTMLElement {
+    const rail = h('ol', { class: 'ln-rail', 'aria-label': 'line steps' });
+    for (const g of railGroups(rows)) {
+      if (!g.loop) { rail.append(step(run, g.rows[0])); continue; }
+      rail.append(h('li', { class: 'ln-loop' },
+        h('div', { class: 'prop-h' }, `${g.loop === 'ci' ? 'Pipeline fix' : 'Fix loop'} · round ${g.round}${g.round <= 2 ? ' of 2' : ''}`),
+        h('ol', { class: 'ln-rail' }, ...g.rows.map((r) => step(run, r)))));
+    }
+    return rail;
   }
 
   function step(run: LineRun, r: LineRailRow): HTMLElement {
@@ -464,7 +516,9 @@ export function createLines(deps: LinesDeps) {
     if (g.gate === 'G7') scroll.append(field('title', 'Title'), field('target', 'Target branch'), field('description', 'Description', true));
     const note = h('textarea', { rows: '2', 'data-f': 'note', 'aria-label': 'Note to the agent', placeholder: 'What the agent should change' });
     note.value = d.note;
-    const stop = h('button', { title: 'Stop the line: its branch and session stay', onclick: () => stopDialog(run) }, 'Stop the line');
+    const stop = closesPart(run)
+      ? h('button', { title: 'Nothing has to change in the repository: the line is finished as before', onclick: () => stopDialog(run) }, 'Close this part')
+      : h('button', { title: 'Stop the line: its branch and session stay', onclick: () => stopDialog(run) }, 'Stop the line');
     const take = h('button', { title: 'Work in the session by hand; the line waits until you resume it', onclick: () => void decide(run, 'takeover') }, 'Take over');
     const cont = h('button', { title: ev ? 'Go on to the next step' : 'Waits for the host’s facts', onclick: () => void decide(run, 'continue') }, 'Continue');
     const ret = h('button', { title: 'Send the note to the agent and repeat the step', onclick: () => void decide(run, 'return') }, 'Return');
@@ -488,7 +542,8 @@ export function createLines(deps: LinesDeps) {
   function proposalCard(run: LineRun, p: LineProposal): HTMLElement {
     const can = !busy && p.can === true;
     const news = p.kind === 'issue';
-    const brief = news && run.at === 'G1';
+    const over = news && canContinue(run);
+    const brief = news && (run.at === 'G1' || over);
     const accept = h('button', { class: 'primary', disabled: !can, title: !can ? 'The line cannot take it now: decide it when the line waits at a gate'
       : brief ? 'The line writes the brief anew with it and asks you to approve it again' : 'The line works it in, runs the build and tests and asks you again before the push',
       onclick: () => void post(run, 'proposal', { proposal: p.id, decision: 'accept' }) }, news ? 'Hand it to the line' : 'Fix it');
@@ -498,6 +553,7 @@ export function createLines(deps: LinesDeps) {
       h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, showBidi(p.text)),
         p.url && /^https?:\/\//.test(p.url) ? h('a', { class: 'pe-link', href: p.url, target: '_blank', rel: 'noopener' }, 'Open on the forge ↗') : null),
         h('div', { class: 'pwhy' }, `Nothing happens until you decide. ${!news ? 'Fix it sends the line through fix, build and tests, and the push gate again.'
+          : over ? 'Hand it to the line: it goes on with its next part, from a new brief and every gate again.'
           : brief ? 'Hand it to the line: the brief is written anew and G1 asks again.'
             : 'Hand it to the line: it goes through fix, build and tests, review and the push gate again.'}`)),
       h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), dismiss, accept));
@@ -510,7 +566,7 @@ export function createLines(deps: LinesDeps) {
       const title = cut > 0 ? first.slice(0, cut) : first;
       const more = cut > 0 ? first.slice(cut + 2) : '';
       return h('div', { class: 'arow' + (t.kind === 'gate' ? ' risk-push' : t.kind === 'stalled' ? ' risk-prod' : '') },
-        h('span', { class: 'atime', title: new Date(t.ts * 1000).toLocaleString() }, clock(t.ts)),
+        h('span', { class: 'atime', title: new Date(t.ts * 1000).toLocaleString() }, stamp(t.ts)),
         h('span', { class: 'aicon' }, h('span', { class: 'adot' })),
         h('span', { class: 'atext' }, h('b', {}, title), more ? h('span', { class: 'mut' }, ` · ${more}`) : null,
           rest.length ? h('details', { class: 'ln-more' }, h('summary', { class: 'mut small' }, `${rest.length} more lines`), h('pre', { class: 'pe-diff' }, rest.join('\n'))) : null),
@@ -520,7 +576,7 @@ export function createLines(deps: LinesDeps) {
   }
 
   // ---------------------------------------------------------------- decisions
-  async function post(run: LineRun, op: 'resume' | 'stop' | 'gate' | 'proposal', body: Record<string, unknown> = {}): Promise<boolean> {
+  async function post(run: LineRun, op: 'resume' | 'stop' | 'gate' | 'proposal' | 'continue', body: Record<string, unknown> = {}): Promise<boolean> {
     if (busy || !deps.on()) return false;
     busy = true;
     draw(true);
@@ -547,7 +603,58 @@ export function createLines(deps: LinesDeps) {
     if (done) drafts.delete(`${run.id}:${g.id}`);
   }
 
+  /** the next part of a finished line: what is asked now, and where it will work */
+  function continueDialog(run: LineRun): void {
+    const issue = run.source?.issue;
+    const text = h('textarea', { rows: '4', placeholder: issue ? 'What should be done now (the issue is read again in any case)' : 'What should be done now, in your words', 'aria-label': 'what to do now' });
+    const go = h('button', { class: 'primary' }, 'Continue the line');
+    const send = async () => {
+      if (!issue && !text.value.trim()) { text.focus(); return; }
+      go.disabled = true;
+      if (await post(run, 'continue', { text: text.value })) deps.closeModal();
+      else go.disabled = false;
+    };
+    go.addEventListener('click', () => void send());
+    text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } });
+    deps.modal('Continue the line', h('div', { class: 'workdlg ln-start' }, h('div', { class: 'wk-pane' }, h('div', { class: 'wk-form' },
+      h('p', { class: 'mut' }, showBidi(run.title)),
+      h('div', { class: 'wk-task' }, h('div', { class: 'wk-tasklabel' }, h('label', { class: 'wk-label' }, 'What to do now')), text),
+      h('p', { class: 'mut small' }, `Part ${(run.part ?? 1) + 1} starts with a new brief and asks at every gate again. ${run.branch
+        ? 'The line goes on in its branch and its open merge request. Once that is merged into the target branch it takes a new branch from there; a merge into a test branch does not count.' : ''} A removed worktree is made again.`)))),
+      h('div', { class: 'row wk-foot' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), go));
+    text.focus();
+  }
+
+  /** the branches an issue already has: "" = a new one. Hidden while there is none. */
+  function branchField(project: () => string, iid: number): { el: HTMLElement; value: () => string; load: () => void } {
+    const pick = h('select', { 'aria-label': 'Branch' });
+    const box = h('div', {});
+    const field = h('div', { class: 'wk-task' }, h('div', { class: 'wk-tasklabel' }, h('label', { class: 'wk-label' }, 'Branch')), pick,
+      h('p', { class: 'mut small' }, 'This issue already has a branch. The line goes on there only when you choose it.'));
+    let asked = '';
+    const load = () => {
+      const key = asked = project();
+      clear(box);
+      clear(pick);
+      void call<{ branches: { name: string; date: string; where: string }[] }>('GET', `/api/lines/branches?project=${encodeURIComponent(key)}&iid=${iid}`).then((r) => {
+        const rows = r.data?.branches ?? [];
+        if (asked !== key || !rows.length) return;
+        pick.append(h('option', { value: '' }, 'a new branch from the target branch'),
+          ...rows.map((b) => h('option', { value: b.name }, `go on in ${showBidi(b.name)} · ${b.date.slice(0, 10)}${b.where === 'server' ? ' · only on the server' : ''}`)));
+        pick.value = '';
+        box.append(field);
+      }, () => { /* the line's first gate names such a branch too */ });
+    };
+    return { el: box, value: () => (box.firstChild ? pick.value : ''), load };
+  }
+
   function stopDialog(run: LineRun): void {
+    if (closesPart(run)) {
+      deps.modal('Close this part', h('p', {}, `Part ${run.part} of “${showBidi(run.title)}” ends without a change. The line is finished as before; nothing is pushed or deleted.`),
+        h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'),
+          h('button', { class: 'primary', onclick: () => { deps.closeModal(); void post(run, 'stop'); } }, 'Close this part')));
+      return;
+    }
     deps.modal('Stop the line', h('p', {}, `“${showBidi(run.title)}” ends at ${run.step?.label || run.at}. Its branch, worktree and sessions stay; nothing is pushed or deleted.`),
       h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'),
         h('button', { class: 'primary danger', onclick: () => { deps.closeModal(); void post(run, 'stop'); } }, 'Stop the line')));
@@ -563,7 +670,22 @@ export function createLines(deps: LinesDeps) {
     const issue = pre.issue && projects.some((p) => p.key === pre.project) ? pre.issue : undefined;
     const text = h('textarea', { rows: '4', placeholder: 'What should be done, in your words', 'aria-label': 'task' });
     const hint = h('p', { class: 'mut small' });
+    const branch = issue ? branchField(() => pick.value, issue.iid) : null;
+    const earlier = h('div', {});
     const say = () => {
+      branch?.load();
+      clear(earlier);
+      const had = issue ? linesOfIssue(data?.lines ?? [], pick.value, issue) : {};
+      const line = had.open ?? had.over;
+      if (line) {
+        earlier.append(h('div', { class: 'pwarn' }, had.open ? 'This issue already has an open line. ' : 'This issue has a finished line. A change request goes on there, with its brief and its branch. ',
+          h('button', { class: 'small', onclick: () => {
+            deps.closeModal();
+            sel = line.id;
+            draw(true);
+            if (!had.open) continueDialog(line);
+          } }, had.open ? 'Open it' : 'Continue it')));
+      }
       const p = projects.find((x) => x.key === pick.value);
       const off = p?.disabled_gates.length ? ` ${p.disabled_gates.join(', ')} ${p.disabled_gates.length === 1 ? 'is' : 'are'} switched off at level ${p.level}.` : '';
       hint.textContent = markBidi(p?.shadow_effective ? 'Shadow mode: the line only records what it would do; nothing starts.'
@@ -576,7 +698,7 @@ export function createLines(deps: LinesDeps) {
       if (!issue && !text.value.trim()) { text.focus(); return; }
       start.disabled = true;
       try {
-        const made = (await call<LineRun>('POST', '/api/lines', issue ? { project: pick.value, issue, title: issue.title } : { project: pick.value, text: text.value })).data;
+        const made = (await call<LineRun>('POST', '/api/lines', issue ? { project: pick.value, issue, title: issue.title, branch: branch?.value() ?? '' } : { project: pick.value, text: text.value })).data;
         deps.closeModal();
         if (made?.id) sel = made.id;
         await load();
@@ -596,14 +718,14 @@ export function createLines(deps: LinesDeps) {
         issue ? h('div', { class: 'wk-task' }, h('div', { class: 'wk-tasklabel' }, h('label', { class: 'wk-label' }, 'Issue')),
           h('input', { type: 'text', readonly: true, value: showBidi(`#${issue.iid} ${issue.title}`), 'aria-label': 'issue' }))
           : h('div', { class: 'wk-task' }, h('div', { class: 'wk-tasklabel' }, h('label', { class: 'wk-label' }, 'Task')), text),
-        hint)),
+        earlier, branch?.el ?? null, hint)),
       h('div', { class: 'row wk-foot' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), start)));
     (issue ? start : text).focus();
   }
 
   // ---------------------------------------------------------------- one project's settings
   function projectDialog(p: LineProject): void {
-    const v = { level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime, verify: p.verify,
+    const v = { level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime, verify: p.verify, target: p.target ?? '',
       model_intake: p.model_intake ?? '', model_write: p.model_write ?? '', model_review: p.model_review ?? '' };
     const field = (label: string, help: string, ctl: Node, cls = '') => h('div', { class: 'st-field ' + cls },
       h('div', { class: 'st-description' }, h('div', { class: 'st-label' }, label), h('div', { class: 'st-help mut small' }, help)), h('div', { class: 'st-ctl' }, ctl));
@@ -624,6 +746,7 @@ export function createLines(deps: LinesDeps) {
     };
     const gates = Object.entries(data?.gates ?? {}).filter(([id]) => /^G\d$/.test(id));
     const verify = h('input', { type: 'text', value: v.verify, placeholder: 'npm test', 'aria-label': 'build and test command' });
+    const target = h('input', { type: 'text', value: v.target, placeholder: 'the default branch', 'aria-label': 'target branch', autocapitalize: 'off', spellcheck: 'false' });
     const model = (key: 'model_intake' | 'model_write' | 'model_review', label: string, placeholder: string) => {
       const input = h('input', { type: 'text', value: v[key], placeholder, 'aria-label': label, autocapitalize: 'off', spellcheck: 'false' });
       input.addEventListener('input', () => { v[key] = input.value.trim(); });
@@ -633,6 +756,7 @@ export function createLines(deps: LinesDeps) {
     save.addEventListener('click', () => {
       save.disabled = true;
       v.verify = verify.value.trim();
+      v.target = target.value.trim();
       void call('POST', '/api/lines/project', { project: p.key, values: v }).then(async () => {
         deps.closeModal();
         await load();
@@ -652,6 +776,7 @@ export function createLines(deps: LinesDeps) {
       field('Shadow', 'The lines of this project only record their plan.', sw('Shadow', v.shadow, false, (on) => { v.shadow = on; }, ['on', 'off'])),
       field('Keep the session at a gate', 'Off: a session waiting at a gate is stopped after the timeout and resumed when you continue.', sw('Keep the session at a gate', v.hold, false, (on) => { v.hold = on; }, ['kept', 'stopped'])),
       field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', verify),
+      field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch.', target),
       field('Agent', 'Who writes: implementation and fixes.', choices('Agent', [['', 'Default'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; })),
       field('Review agent', 'Who reviews, in a fresh read-only session.', choices('Review agent', [['', 'The other one'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.review_agent, (x) => { v.review_agent = x; })),
       field('Model for the analysis', 'A model name or alias for the agent’s --model. Empty: opus with Claude, which uses more of the plan than a smaller model; Codex keeps its own. “inherit”: the agent’s own default.', model('model_intake', 'Model for the analysis', 'opus')),
