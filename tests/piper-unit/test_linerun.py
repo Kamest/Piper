@@ -897,16 +897,69 @@ class LineReviewedTest(RunBase):
         self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "G3"))
         self.assertIn("this result was not made again", json.dumps(r["gate"]["evidence"]))
 
-    def test_keys_typed_into_the_terminal_of_the_step_open_the_manual_gate(self):
+    def prompt(self, rid, text, human=True):
+        """The session's hook reports a sent prompt; `human` is the host's own verdict (sessions._note_submit)."""
+        s = self.m.sessions[lines.load_run(rid)["sessions"]["writer"]]
+        os.makedirs(s.cfg, exist_ok=True)
+        self.m._events(s)   # caught up: what follows is live, not a replay
+        with mock.patch.object(self.m, "_note_submit", return_value=human):
+            with open(os.path.join(s.cfg, "piper-events.jsonl"), "a") as f:
+                f.write(json.dumps({"ev": "UserPromptSubmit", "ts": time.time(), "prompt": text}) + "\n")
+            self.m._events(s)
+
+    def test_a_prompt_typed_into_the_terminal_of_the_step_opens_the_manual_gate(self):
         self.enroll()
         rid = self.start()
         self.to_gate(rid, "G1")
         self.decide(rid)
         self.assertEqual(self.settle(rid)["at"], "implement")
-        with mock.patch.object(self.m, "_last_key", return_value={"key_at": time.time() + 5, "enter_at": 0.0}):
+        self.prompt(rid, "change it as well")
+        self.agent(rid, files={"b.txt": "x\n"}, commit="work")
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "GM")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")   # asked once
+
+    def test_a_key_that_answers_the_agents_dialog_opens_no_manual_gate(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "implement")
+        with mock.patch.object(self.m, "_last_key", return_value={"key_at": time.time() + 5, "enter_at": time.time() + 5}):
+            self.prompt(rid, linerun.STEP_MARK + " (line x). Step: implement.")   # the line's text right after that key
+            self.prompt(rid, "automatic", human=False)
+            self.assertNotIn("typed", lines.load_run(rid))
             self.agent(rid, files={"b.txt": "x\n"}, commit="work")
-            r = self.settle(rid)
-        self.assertEqual(r["gate"]["gate"], "GM")
+            self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")
+
+    def test_a_prompt_typed_while_the_line_waits_at_a_gate_asks_before_the_next_step(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        self.prompt(rid, "one more change")
+        steps = len(lines.load_run(rid)["steps"])
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["gate"]["gate"], len(lines.load_run(rid)["steps"])), ("GM", steps))
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"]), ("queued", "verify"))
+        self.assertIn("busy", r["wait"])                           # the agent still works on that prompt
+        self.m.sessions[lines.load_run(rid)["sessions"]["writer"]].state = "waiting"
+        run = lines.load_run(rid)
+        run["tried"] = 0
+        lines.save_run(run)
+        self.assertEqual(self.settle(rid)["status"], "active")
+
+    def test_a_prompt_typed_at_the_push_gate_does_not_come_between_the_approval_and_the_push(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G5")
+        self.prompt(rid, "thanks")
+        self.assertIn("typed", lines.load_run(rid))
+        self.decide(rid)
+        self.assertNotEqual((self.settle(rid).get("gate") or {}).get("gate"), "GM")
+        self.assertTrue(lines.load_run(rid)["pushed"])
 
     def test_a_quiet_window_makes_a_step_typed_into_the_live_writer_wait_instead_of_stalling(self):
         self.enroll()

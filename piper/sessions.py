@@ -8709,6 +8709,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                             self.issue_from_prompt(s, str(e.get("prompt") or ""))
                         except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
                             print("piperd: issue link %s: %s" % (s.id, x), flush=True)
+                        try:
+                            self._line_human_prompt(s, str(e.get("prompt") or ""))
+                        except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
+                            print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     self.ts_prompt_event(s, e, e.get("_human"))   # 9.12 A: when the user worked on what
         if chunk:
             # a /login (or a refreshed token) serves the next start right away, not only after this

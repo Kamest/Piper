@@ -47,8 +47,9 @@ FINDING_RX = re.compile(r"^\s*[-*]\s*\[(critical|high|medium|low)\]\s*(.+)$", re
 NO_FINDINGS_RX = re.compile(r"^\W*no findings\W*$", re.I)
 EXIT_RX = re.compile(r"^\s*exit:\s*(-?\d+)\s*$", re.I)
 
+STEP_MARK = "You are running one step of a Piper line"
 STEP_SCOPE = (
-    "You are running one step of a Piper line (line {id}, step \"{label}\"). The scope of this step overrides your "
+    STEP_MARK + " (line {id}, step \"{label}\"). The scope of this step overrides your "
     "general instructions, project rules and habits for this session:\n"
     "- Do only what the step asks. Do not push. Do not create, change or merge merge requests or issues, do not "
     "comment on the forge, do not deploy, do not start other sessions and do not ask another agent for a review: "
@@ -213,6 +214,13 @@ class LineRunner:
         a step waits to be started by the next tick."""
         settings = self._line_settings(run)
         while True:
+            # typed into while the line waited: the gate "by hand" comes before the next step, not after it. The
+            # push and the merge request go on - their gate has just approved an exact commit, checked again there
+            if run.get("typed") and node in lines.NODES and lines.NODES[node][0] not in ("gate", "end") \
+                    and node not in ("push", "ci", "mr_draft", "mr"):
+                node, ctx = lines.GATE_MANUAL, {"trouble": True, "from": run.get("at") or node, "then": {"node": node, "ctx": ctx}}
+            if node in lines.EXTRA_GATES:
+                run.pop("typed", None)
             kind = lines.NODES.get(node, ("gate" if node in lines.EXTRA_GATES else "", ""))[0]
             if kind == "gate":
                 label = lines.GATES.get(node) or lines.EXTRA_GATES[node]
@@ -474,7 +482,7 @@ class LineRunner:
     def _line_scope(self, run: dict, step: dict) -> tuple[list[str], bool]:
         """Facts read on the host: what the step's session did beyond its scope, and whether the human typed into it."""
         sid, node, since = step["session"], step["node"], time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(step["started"]))
-        over, manual = [], False
+        over, manual = [], bool(run.get("typed"))   # a prompt of the human's since the last time they were asked
         # the line's own push (after G5) is audited for the writer's session too; the audit's clock has whole
         # seconds, so a step that starts in the same second must not read it as its own doing (a push the
         # agent makes in that second still shows as a changed branch on the server below)
@@ -488,13 +496,6 @@ class LineRunner:
                 over.append("pushed branch %s" % e.get("branch", ""))
             elif e.get("event") == "gui-send":
                 manual = True
-        if not manual:   # keys typed straight into the terminal (ptyhost's InputTracker; the line's own text never counts)
-            try:
-                s = self.sessions.get(sid)
-                k = self._last_key(s) if s is not None else None
-                manual = bool(k) and k["key_at"] > step["started"]
-            except Exception:   # noqa: BLE001 - no live PTY to ask: no signal
-                manual = False
         try:
             top = self._line_top(run)
             branch = run.get("branch") or ""
@@ -514,6 +515,22 @@ class LineRunner:
         except (gitops.GitError, KeyError, OSError, ValueError):
             over.append("the repository state could not be read")
         return sorted(set(over)), manual
+
+    def _line_human_prompt(self, s, prompt: str) -> None:
+        """The human sent a prompt in a session of a line - in the terminal or in the Composer, during a step or
+        while the line waits at a gate (sessions._events; UserPromptSubmit that piperd did not type). A key that
+        answers the agent's own dialog (trust, a permission) sends no prompt and changes nothing here."""
+        if STEP_MARK in prompt or prompt.strip() == "/compact":
+            return   # the line's own text, sent after such a key
+        hit = self.line_of_session(s.id)
+        if not hit or hit["status"] == "done":
+            return
+
+        def fn(run):
+            if run.get("typed"):
+                return False
+            run["typed"] = time.time()
+        self._line_update(hit["id"], fn)
 
     @staticmethod
     def _line_remote_head(top: str, branch: str) -> str:

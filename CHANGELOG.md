@@ -77,10 +77,12 @@ running sessions survive it.
   manual gate, and a take-over, keep what the step found: the findings reach G4 and the fix round runs. A findings
   file that is neither findings nor `No findings.` is trouble on G4 and is never skipped as "no findings";
   `[critical]` is read. Shadow mode switched on, or a project taken off the list, holds a line that already runs.
-  Keys typed straight into the terminal of a step's session open the manual gate, not only text sent from the
-  Composer. A Quiet window makes a step typed into the live writer wait instead of stalling the line. Scheduler:
-  the two free slots count every live session (as the inbox automation does), and a step that became ready later
-  no longer passes a line that waits for a place. Conductor: events older than the moment it was switched on stay
+  A prompt the human types into a line's session - in the terminal too, not only from the Composer - opens the manual
+  gate; one typed while the line waits at a gate opens it before the next step (the push and the merge request, whose
+  gate has just approved an exact commit, go on). A key that only answers the agent's own dialog opens nothing. A
+  Quiet window makes a step typed into the live writer wait instead of stalling the line. Scheduler: the two free
+  slots count every live session (as the inbox automation does), and a step that became ready later no longer
+  passes a line that waits for a place. Conductor: events older than the moment it was switched on stay
   with the inbox automation instead of being marked handled.
 - Lines: a line no longer waits for the slot its own idle session holds (that session is stopped and resumed when
   needed), and such a session of a waiting line gives way to a session you start, as one at a gate does. A line
