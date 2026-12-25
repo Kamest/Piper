@@ -92,7 +92,7 @@ export function createLead(deps: LeadDeps) {
     const name = (t.kind === 'line' || deps.hasSession(t.id)) ? h('button', { class: 'link ln-name', onclick: () => openRef({ kind: t.kind, ref: t.id }) }, showBidi(t.title)) : h('span', { class: 'ln-name' }, showBidi(t.title));
     return h('li', { class: `ln-step ${bad ? 'bad' : over ? 'done' : waits ? 'next' : ''}${t.state === 'gate' ? ' gate' : ''}` },
       h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, bad ? '✗' : over ? '✓' : waits ? '→' : '·'), name,
-      h('span', { class: 'ln-meta' }, [t.kind, t.issue ? `#${t.issue}` : '', taskWord(t), compactionWord(t.compactions), t.since ? ago(t.since) : ''].filter(Boolean).join(' · '), ' ',
+      h('span', { class: 'ln-meta' }, [t.kind, t.issue ? `#${t.issue}` : '', taskWord(t), t.kind === 'line' && t.compactions === null ? '' : compactionWord(t.compactions), t.since ? ago(t.since) : ''].filter(Boolean).join(' · '), ' ',
         h('button', { class: 'link small mut', disabled: busy, title: 'the work goes on, the lead no longer watches it', 'aria-label': showBidi(`Take ${t.title} from the lead`),
           onclick: () => void post('member', { project: p.project, kind: t.kind, id: t.id, on: false }) }, 'Take out')));
   }
@@ -138,7 +138,8 @@ export function createLead(deps: LeadDeps) {
     });
     const past = (p.history ?? []).filter((a) => a.outcome);
     const detail = h('div', { class: 'ln-detail' },
-      p.hold ? h('p', { class: 'pwarn' }, `The lead rests: ${showBidi(p.hold)}`) : null,
+      p.hold ? h('p', { class: 'pwarn' }, p.asks ? 'The lead’s own session waits for your answer in its terminal. ' : `The lead rests: ${showBidi(p.hold)}. `, p.asks && deps.hasSession(p.session)
+        ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null,
       ...p.advice.map((a) => card(p, a)),
       h('div', { class: 'prop-h' }, 'Led work'),
       p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))

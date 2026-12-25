@@ -379,7 +379,7 @@ def diff_events(prev: dict | None, cur: dict, now: float) -> list[dict]:
 
     ps, cs = prev.get("sessions") or {}, cur.get("sessions") or {}
     for sid, s in cs.items():
-        if s["hidden"] or s["kind"] == "prodcheck":
+        if s["hidden"] or s["kind"] in ("prodcheck", "lead"):
             continue
         subj = _subject_session(s)
         was = ps.get(sid)

@@ -1684,9 +1684,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             s.path, dirs = projects.workspace_roots(PROJECT_PATH)
             extra = WORKSPACE_MD % "\n".join("- " + d for d in [s.path, *dirs])
         argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.lead_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s),
-                                          add_dirs=dirs)
-        if s.kind == "lead":
-            argv += lead.LEAD_ARGS
+                                          add_dirs=dirs, options=lead.LEAD_ARGS if s.kind == "lead" else None)
         env.update(self._env_files(s))
         self._place_handoff(s)
         if s.task and not s.task_sent and argv[-1:] != [s.task]:
@@ -2163,7 +2161,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                "They also reach commands in worktrees. Use them without printing values, cookies or "
                "authorization headers. Other credentials remain unavailable.\n" % ", ".join(names)) if names else ""
         return (self._lang_md(s) + self.lead_md(s) + self.issue_md(s) + api + ("\n" + s.git_note + "\n" if s.git_note else "") +
-                "".join(extensions.call("session_md", self, s)) + self._hidden_md(s) + self._notes_md(s) + self._host_run_md(s))
+                "".join(extensions.call("session_md", self, s)) + ("" if s.kind == "lead" else self._hidden_md(s)) + self._notes_md(s) + self._host_run_md(s))
 
     def _host_run_md(self, s: Session) -> str:
         """host_run exists (piper-mcp --host-run, sessioncfg.host_run_flag): a project session, both modules on."""
@@ -2624,8 +2622,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             argv += prodcheck.claude_args(os.path.join(box, "piper", "mcp.json"))
         if s.kind == "lead":   # its three tools, no settings of the user's, no other MCP server
             argv += lead.LEAD_ARGS
-            if "--append-system-prompt" not in argv:   # the session's own CLAUDE.md is a user source: not read here
-                argv += ["--append-system-prompt", self._extra_md(s).strip()]
+            if "--settings" not in argv:   # the session's own settings and CLAUDE.md are user sources: not read here
+                argv += ["--settings", "%s/piper/settings.json" % self.box_in(s), "--append-system-prompt", self._extra_md(s).strip()]
         if self._unrestricted(s):   # opt-in: hole -u, no egress filter
             argv.insert(argv.index("--"), "-u")
         if s.opts.get("docker"):   # opt-in per session: the DinD sidecar (attest checks its mounts too)

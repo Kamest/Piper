@@ -60,6 +60,12 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual([x["level"] for x in derive([idle], now=1200.0)], ["waiting"])
         self.assertEqual(derive([snap(state="waiting", idle=True)], now=1200.0)[0]["actions"][0]["op"], "reply")
 
+    def test_a_projects_lead_makes_no_event(self):
+        def at(kind, state):
+            return {"sessions": {"x": snap(id="x", kind=kind, state=state, idle=state == "waiting")}, "inbox": {}, "ci": {}, "actions": {}}
+        for kind, n in (("project", 1), ("lead", 0)):
+            self.assertEqual(len(feed.diff_events(at(kind, "working"), at(kind, "waiting"), 2.0)), n, kind)
+
     def test_advisor_prodcheck_and_hidden_never_wait(self):
         rows = [snap(id="a", kind="advisor", state="waiting", idle=True), snap(id="p", kind="prodcheck", state="waiting"),
                 snap(id="h", state="waiting", hidden=True)]

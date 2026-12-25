@@ -1501,6 +1501,8 @@ export interface LeadProject {
   project: string;
   session: string;
   state: string;
+  /** its own session needs you: a permission, or Claude's trust question at the first start */
+  asks?: boolean;
   paused: boolean;
   /** why it rests although something waits for it ('' = it does not) */
   hold: string;

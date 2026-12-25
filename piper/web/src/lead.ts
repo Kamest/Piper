@@ -46,7 +46,7 @@ export const taskGlyph = (t: LeadTask): 'wait' | 'run' | 'stuck' | 'off' => (t.s
 export function leadGlyph(p: LeadProject): 'wait' | 'run' | 'idle' | 'stuck' | 'off' {
   if (p.paused) return 'off';
   if (p.state === 'error' || p.state === 'blocked') return 'stuck';
-  return p.advice.length ? 'wait' : p.state === 'working' ? 'run' : 'idle';
+  return p.asks || p.advice.length ? 'wait' : p.state === 'working' ? 'run' : 'idle';
 }
 
 export function leadSub(p: LeadProject): string {

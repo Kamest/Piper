@@ -628,7 +628,7 @@ export function createQueue(deps) {
         const scroller = el.querySelector('.q-scroll');
         if (scroller)
             scroller.scrollTop = top;
-        shownItems = [...sec.needs, ...sec.new, ...sec.interrupted, ...sec.led, ...(runningOpen ? sec.running : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
+        shownItems = [...sec.needs, ...sec.led, ...sec.new, ...sec.interrupted, ...(runningOpen ? sec.running : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
         if (inSearch) {
             const s = el.querySelector('.q-search');
             s?.focus();
@@ -673,16 +673,6 @@ export function createQueue(deps) {
             scroll.append(h('section', { class: 'q-sec needs yourturn' }, secHead('Your turn', turn.length, null, undefined, 'finished a turn or asks a question, the oldest first'), ...turn.map(item)));
         if (!sec.needs.length && !gone.length)
             scroll.append(h('section', { class: 'q-sec needs yourturn' }, secHead('Your turn', 0, null), h('p', { class: 'q-empty' }, emptyLine('needs', !!text))));
-        if (sec.new.length)
-            scroll.append(h('section', { class: 'q-sec' }, secHead('New', sec.new.length, null), ...sec.new.map(item)));
-        if (sec.interrupted.length) { // 9.141: until restored, removed or dismissed
-            const ids = new Set(sec.interrupted.map((x) => x.session));
-            const causes = deps.input().sessions.filter((x) => ids.has(x.id) && x.interrupted).map((x) => x.interrupted.cause);
-            const acts = h('span', { class: 'q-intr-acts' }, deps.restoreInterrupted ? h('button', { class: 'link small', 'data-intr': 'restore', title: 'pick the ones to restore',
-                onclick: () => deps.restoreInterrupted?.() }, 'Restore…') : null, deps.dismissInterrupted ? h('button', { class: 'link small mut', 'data-intr': 'dismiss', title: 'drop the marks - the sessions stay among the ended ones',
-                onclick: () => deps.dismissInterrupted?.() }, 'Dismiss') : null);
-            scroll.append(h('section', { class: 'q-sec interrupted' }, secHead(sectionTitle(causes), sec.interrupted.length, acts, undefined, 'a restart stopped them; Continue brings one back, Restore… several'), ...sec.interrupted.map(item)));
-        }
         if (sec.led.length) {
             const box = h('section', { class: 'q-sec led' }, secHead('Led projects', sec.led.filter((x) => x.led?.kind === 'lead').length, null, undefined, 'a lead watches the work under it and recommends the next step; you decide'));
             for (const lead of sec.led.filter((x) => x.led?.kind === 'lead')) {
@@ -692,6 +682,16 @@ export function createQueue(deps) {
                     box.append(h('div', { class: 'ld-kids', role: 'group', 'aria-label': `work led in ${lead.project}` }, ...kids.map(item)));
             }
             scroll.append(box);
+        }
+        if (sec.new.length)
+            scroll.append(h('section', { class: 'q-sec' }, secHead('New', sec.new.length, null), ...sec.new.map(item)));
+        if (sec.interrupted.length) { // 9.141: until restored, removed or dismissed
+            const ids = new Set(sec.interrupted.map((x) => x.session));
+            const causes = deps.input().sessions.filter((x) => ids.has(x.id) && x.interrupted).map((x) => x.interrupted.cause);
+            const acts = h('span', { class: 'q-intr-acts' }, deps.restoreInterrupted ? h('button', { class: 'link small', 'data-intr': 'restore', title: 'pick the ones to restore',
+                onclick: () => deps.restoreInterrupted?.() }, 'Restore…') : null, deps.dismissInterrupted ? h('button', { class: 'link small mut', 'data-intr': 'dismiss', title: 'drop the marks - the sessions stay among the ended ones',
+                onclick: () => deps.dismissInterrupted?.() }, 'Dismiss') : null);
+            scroll.append(h('section', { class: 'q-sec interrupted' }, secHead(sectionTitle(causes), sec.interrupted.length, acts, undefined, 'a restart stopped them; Continue brings one back, Restore… several'), ...sec.interrupted.map(item)));
         }
         {
             const idle = sec.running.filter((x) => x.glyph === 'idle').length;
@@ -703,7 +703,9 @@ export function createQueue(deps) {
                     render();
                 } }, [kbd('switch sessions (⌘1–9)'), hint].filter(Boolean).join(' · ')));
             if (runningOpen) {
-                if (!sec.running.length)
+                if (!sec.running.length && !text && sec.led.some((x) => x.led?.kind !== 'lead'))
+                    box.append(h('p', { class: 'q-empty' }, 'Nothing runs outside the led projects.'));
+                else if (!sec.running.length)
                     box.append(h('p', { class: 'q-empty' }, emptyLine('running', !!text, new Set(sec.needs.filter((x) => x.session && x.glyph !== 'stuck' && deps.canReply(x.session)).map((x) => x.session)).size)));
                 box.append(...sec.running.map(item));
             }

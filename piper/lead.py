@@ -49,7 +49,9 @@ RENEW_TURNS = 20         # a lead session this long is replaced; so is one that 
 HANDOVER_AT = 2          # compactions of a led session after which a handover is worth recommending
 PLAN_STOP = 90           # % of the plan limit from which the lead sleeps: what is left is for the work itself
 START_WAIT_S = 60
+ASK_WAIT_S = 15
 RETRY_S = 60
+FAIL_WAIT_MAX_S = 1800   # a lead whose session keeps ending by itself is started ever more rarely
 MAX_ADVICE = 400
 MAX_TEXT = 4000
 MAX_READ = 60000
@@ -63,7 +65,7 @@ VERDICTS = {
 WITH_TEXT = ("continue", "return", "answer")      # what the agent would be told
 BLOCKING = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NOT DONE"}
 TOOLS = ("lead_overview", "lead_read", "lead_recommend")
-LEAD_ARGS = ["--tools", "TodoWrite", "--strict-mcp-config", "--setting-sources=project",
+LEAD_ARGS = ["--tools", "TodoWrite", "--strict-mcp-config", "--setting-sources=project", "--permission-mode", "dontAsk", "--disable-slash-commands", "--no-chrome",
              "--allowedTools", ",".join("mcp__piper__" + t for t in TOOLS)]
 
 ROLE = """
@@ -125,7 +127,7 @@ def active() -> bool:
 
 def _blank() -> dict:
     return {"members": [], "session": None, "paused": False, "told": [], "say": [], "advice": [], "day": "", "wakes": 0, "turns": 0,
-            "hold": "", "retry_at": 0.0}
+            "hold": "", "retry_at": 0.0, "fails": 0, "sent": {"keys": [], "say": []}}
 
 
 def load() -> dict:
@@ -147,6 +149,7 @@ def load() -> dict:
         r["advice"] = [a for a in r["advice"] if isinstance(a, dict) and a.get("id") and a.get("key")]
         r["say"] = [t for t in r["say"] if isinstance(t, str)]
         r["told"] = [t for t in r["told"] if isinstance(t, str)]
+        r["sent"] = {k: [t for t in r["sent"].get(k) or [] if isinstance(t, str)] for k in ("keys", "say")}
         out[key] = r
     return out
 
@@ -311,6 +314,13 @@ class Lead:
         s = self.sessions.get(rec["session"] or "")
         return s if s is not None and not s.hidden and s.kind == "lead" else None
 
+    @staticmethod
+    def _lead_asks(s, now: float) -> bool:
+        """The lead session itself needs the human: a permission, or the trust / login prompt of its first Direct start
+        (Claude asks once per folder; Piper never answers that for them)."""
+        return s is not None and (s.state in ("trust", "attention") or
+                                  s.state == "starting" and s.runtime == "direct" and now - s.since > ASK_WAIT_S)
+
     def _lead_retire(self, rec: dict) -> None:
         """End the lead session; it leaves the lists, its tokens stay counted."""
         s = self._lead_session(rec)
@@ -331,6 +341,14 @@ class Lead:
         import sessions   # noqa: PLC0415
         s = self._lead_session(rec)
         if s is not None and s.state not in sessions.ACTIVE:
+            # it ended by itself (a failed start, a crash, a stop by hand): what it was told last nobody has judged
+            rec["fails"] += 1
+            rec["told"] = [k for k in rec["told"] if k not in rec["sent"]["keys"]]
+            rec["say"] = rec["sent"]["say"] + rec["say"]
+            rec["hold"] = "its session ended: %s" % (s.detail or s.state)[:160]
+            rec["retry_at"] = now + min(FAIL_WAIT_MAX_S, RETRY_S * 2 ** (rec["fails"] - 1))
+            rec["sent"] = {"keys": [], "say": []}
+            audit({"event": "lead-failed", "project": key, "session": s.id, "fails": rec["fails"]})
             self._lead_retire(rec)
             s = None
         if rec["paused"]:
@@ -345,15 +363,17 @@ class Lead:
         fresh = [x for x in subjects if x["key"] not in rec["told"] and x["key"] not in advised]
         ready = [x for x in fresh if now - x["since"] >= SETTLE_S]
         busy = s is not None and not (s.state == "waiting" and s.idle)
+        if s is not None and not busy:   # it got through what it was told
+            rec["sent"], rec["fails"] = {"keys": [], "say": []}, 0
         if s is not None and not busy and (s.compactions or rec["turns"] >= RENEW_TURNS):
             self._lead_retire(rec)
             s = None
-        if not ready and not rec["say"]:
-            rec["hold"] = "" if not busy else rec["hold"]
-            return
         if busy:
-            slow = s.state in ("spawning", "starting", "trust", "attention") and now - s.since > START_WAIT_S
-            rec["hold"] = "the lead's own session waits for an answer in its terminal" if slow else ""
+            rec["hold"] = ("its own session waits for your answer in its terminal" if self._lead_asks(s, now) else
+                           "its session is still starting" if now - s.since > START_WAIT_S and s.state not in ("working", "waiting") else "")
+            return
+        if not ready and not rec["say"]:
+            rec["hold"] = ""
             return
         if now < rec["retry_at"]:
             return
@@ -372,6 +392,7 @@ class Lead:
         except ValueError as e:
             rec["hold"], rec["retry_at"] = str(e)[:200], now + RETRY_S
             return
+        rec["sent"] = {"keys": [x["key"] for x in ready], "say": rec["say"]}
         rec.update(hold="", retry_at=0.0, say=[], told=rec["told"] + [x["key"] for x in ready], turns=rec["turns"] + 1, wakes=rec["wakes"] + 1)
         audit({"event": "lead-wake", "project": key, "session": s.id, "items": len(ready)})
 
@@ -668,7 +689,7 @@ class Lead:
         live = {x["key"] for x in self._lead_subjects(rec, time.time())} if rec["members"] else set()
         fields = ("id", "what", "kind", "ref", "title", "gate", "session", "verdict", "text", "reason", "at", "outcome", "decision", "decided")
         now_ = [{k: a.get(k) for k in fields} for a in rec["advice"] if not a.get("outcome") and a["key"] in live]
-        out = {"project": key, "session": s.id if s is not None else "", "state": s.state if s is not None else "", "paused": rec["paused"],
+        out = {"project": key, "session": s.id if s is not None else "", "state": s.state if s is not None else "", "asks": self._lead_asks(s, time.time()), "paused": rec["paused"],
                "hold": rec["hold"], "tasks": self._lead_tasks(rec), "advice": now_}
         if full:
             out.update(history=[{k: a.get(k) for k in fields} for a in rec["advice"][:-61:-1]], score=score(rec["advice"]),

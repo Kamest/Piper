@@ -9,6 +9,7 @@ from unittest import mock
 
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import common
+import directruntime
 import features
 import feed
 import lead
@@ -211,6 +212,43 @@ class WakeTest(LeadBase):
         with self.assertRaisesRegex(ValueError, "not the project's lead any more"):
             self.tool(old, "lead_overview")
 
+    def test_a_lead_that_ends_by_itself_says_why_and_its_work_is_judged_by_the_next_one(self):
+        self.enable()
+        self.led()
+        self.api("say", text="The export comes first")
+        self.m.lead_tick()
+        first, t = self.lead_session(), time.time()
+        first.state, first.pid, first.detail = "exited", None, "Claude ended unexpectedly (code 1)"
+        self.m.lead_tick(now=t)
+        self.assertEqual((len(self.leads), self.api()["hold"]), (1, "its session ended: Claude ended unexpectedly (code 1)"))
+        self.m.lead_tick(now=t + 61)
+        self.assertEqual(len(self.leads), 2)
+        self.assertEqual(self.leads[1].task, first.task)   # the same work and the user's words, nothing got lost
+        self.assertEqual(self.api()["hold"], "")
+        self.leads[1].state = "error"
+        self.m.lead_tick(now=t + 62)
+        self.m.lead_tick(now=t + 62 + 61)
+        self.assertEqual(len(self.leads), 2)               # ever more rarely
+        self.m.lead_tick(now=t + 62 + 121)
+        self.assertEqual(len(self.leads), 3)
+        self.lead_session()
+        self.m.lead_tick(now=t + 200)
+        self.assertEqual(lead.load()[KEY]["fails"], 0)
+
+    def test_the_first_start_that_asks_for_trust_says_so(self):
+        self.enable()
+        self.led()
+        self.m.lead_tick()
+        ld = self.lead_session()
+        ld.state, ld.idle, ld.runtime = "starting", False, "direct"
+        self.work()
+        self.api("say", text="hi")
+        self.m.lead_tick(now=ld.since + 5)
+        self.assertEqual((self.api()["hold"], self.api()["asks"]), ("", False))
+        ld.since -= 60
+        self.m.lead_tick()
+        self.assertEqual((self.api()["hold"], self.api()["asks"]), ("its own session waits for your answer in its terminal", True))
+
     def test_the_daily_limit_and_the_plan_limit_let_it_rest(self):
         self.enable(wakes_max=1)
         s = self.led()
@@ -295,6 +333,32 @@ class PowerTest(LeadBase):
         self.assertEqual(args[args.index("--tools") + 1], "TodoWrite")
         self.assertIn("--strict-mcp-config", args)
         self.assertIn("--setting-sources=project", args)
+        self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")   # what is not allowed is denied, not asked
+
+    def test_the_accounts_connectors_are_off_in_every_way_it_can_run(self):
+        import sessioncfg
+        import tempfile
+        for role, off in (("lead", True), ("session", None), ("advisor", None)):
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            sessioncfg.build_box(d, "/h/.claude", "/h/.piper", role)
+            with open(os.path.join(d, "piper", "settings.json")) as f:
+                self.assertEqual(json.load(f).get("disableClaudeAiConnectors"), off, role)
+        self.ld.runtime, self.ld.task, self.ld.task_sent = "direct", "[piper] To judge: x", False
+        with mock.patch.object(directruntime.shutil, "which", return_value="/bin/echo"):
+            argv, _env2 = directruntime.prepare(self.ld, "lead", self.m.lead_md(self.ld), options=lead.LEAD_ARGS)
+        self.assertEqual(argv[-2:], ["--", self.ld.task])
+        self.assertEqual([x for x in lead.LEAD_ARGS if x not in argv[:argv.index("--")]], [])   # after `--` they are only text
+        with mock.patch.object(directruntime, "prepare", side_effect=ValueError("seen")) as p:   # and a start really passes them
+            with self.assertRaisesRegex(ValueError, "seen"):
+                self.m._start_direct(self.ld)
+        self.assertEqual(p.call_args.kwargs["options"], lead.LEAD_ARGS)
+        for mode in ("host", "session"):
+            self.ld.runtime, self.ld.claude_mode = "hole", mode
+            argv = self.m._argv(self.ld, "/home/agent")
+            self.assertEqual((argv.count("--settings"), argv.count("--append-system-prompt")), (1, 1), mode)
+            self.assertTrue(argv[argv.index("--settings") + 1].endswith("/piper/settings.json"), argv)
+            self.assertIn("You are the lead of the project", argv[argv.index("--append-system-prompt") + 1])
 
     def test_it_reads_led_work_only_and_documents_only(self):
         with open(os.path.join(self.root, "plan.md"), "w") as f:
