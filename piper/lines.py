@@ -10,9 +10,12 @@ default line:
 
   intake > G1 > implement > G2 > verify > G3 > review > G4 > [fix > verify > G3 > review ...]
          > G5 > push > ci > G6 (red: fix > verify > G3 > G5 > push > ci, at most CI_ROUNDS)
-         > mr_draft > G7 > mr > done
+         > mr_draft > G7 > mr [> G8 > deploy] > done
 
-Gates G1 (the brief), G5 (push) and G7 (the merge request) are mandatory: no level, no project
+G8 and the merge into the test branch exist only for a project that names one (`deploy`, linedeploy.py); then the line
+asks there after every push whose work goes on to the merge request.
+
+Gates G1 (the brief), G5 (push), G7 (the merge request) and G8 (the test branch) are mandatory: no level, no project
 setting and no agent can switch them off. A gate that reports trouble (a failed or unverified
 build, exhausted rounds, a step that exceeded its scope, a manual change) is never skipped either.
 Levels per project: L0 shadow (only says what it would do), L1 every gate (the default after
@@ -45,7 +48,7 @@ STORE = "json:lines/config"   # settings.py: $PIPER_HOME/lines/config.json, crea
 
 LEVELS = ("L0", "L1", "L2", "L3")
 DEFAULT_LEVEL = "L1"
-MANDATORY_GATES = ("G1", "G5", "G7")       # never switched off, by anything
+MANDATORY_GATES = ("G1", "G5", "G7", "G8")       # never switched off, by anything
 SKIPPABLE_GATES = ("G2", "G3", "G4", "G6")
 GATES = {
     "G1": "Approve the brief",
@@ -55,6 +58,7 @@ GATES = {
     "G5": "Push the branch",
     "G6": "Pipeline failed",
     "G7": "Create the merge request",
+    "G8": "Merge into the test branch",
 }
 # gates the automaton raises by itself; never skippable
 GATE_SCOPE = "GX"    # a step did more than its scope
@@ -62,7 +66,7 @@ GATE_MANUAL = "GM"   # the human typed into the line's session
 EXTRA_GATES = {GATE_SCOPE: "A step exceeded its scope", GATE_MANUAL: "The state changed by hand"}
 FIX_ROUNDS = 2
 CI_ROUNDS = 2
-DECISIONS = ("continue", "return", "takeover", "stop")
+DECISIONS = ("continue", "return", "takeover", "stop", "finish")   # finish: the line is done without what the gate asks for
 
 # node id -> (kind, label). kind: agent | fixed | gate | end
 NODES: dict[str, tuple[str, str]] = {
@@ -82,10 +86,13 @@ NODES: dict[str, tuple[str, str]] = {
     "mr_draft": ("fixed", "Draft the merge request"),
     "G7": ("gate", GATES["G7"]),
     "mr": ("fixed", "Create the merge request"),
+    "G8": ("gate", GATES["G8"]),
+    "deploy": ("fixed", "Merge into the test branch"),
     "done": ("end", "Done"),
 }
 # the straight path, for the plan and the progress strip
 PATH = ("intake", "G1", "implement", "G2", "verify", "G3", "review", "G4", "G5", "push", "ci", "mr_draft", "G7", "mr")
+DEPLOY_PATH = ("G8", "deploy")   # after it, for a project with a test branch
 # line statuses. active: a step runs; gate: waits for the human; queued: waits for a slot / budget;
 # stalled: a step ended without a result (crash, limit, closed) - continue is offered, nothing restarts by itself;
 # paused: taken over by hand or the module went off; shadow: a plan only
@@ -97,9 +104,9 @@ ID_RX = re.compile(r"^l[0-9a-f]{10}$")
 PROJECT_RX = re.compile(r"^[^\x00-\x1f/\\][^\x00-\x1f]{0,200}$")
 
 DEFAULTS = {"projects": [], "project": {}, "shadow": False, "events": False, "conductor": False,
-            "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70, "gate_stop_min": 10}
+            "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70, "gate_stop_min": 45}
 PROJECT_DEFAULTS = {"level": DEFAULT_LEVEL, "shadow": False, "disabled_gates": [], "hold": False,
-                    "agent": "", "review_agent": "", "runtime": "", "verify": "", "target": "",
+                    "agent": "", "review_agent": "", "runtime": "", "verify": "", "target": "", "deploy": "",
                     "model_intake": "", "model_write": "", "model_review": ""}
 # a step's model: "" is the default below, INHERIT the agent's own choice. The writer session (implement, fix,
 # an agent-run verify) is one process, so its three steps share one model.
@@ -172,6 +179,8 @@ def normalise_project(raw) -> dict:
         out["verify"] = v.strip()
     if isinstance(raw.get("target"), str) and TARGET_RX.match(raw["target"]):
         out["target"] = raw["target"]
+    if isinstance(raw.get("deploy"), str) and TARGET_RX.match(raw["deploy"]) and raw["deploy"] != out["target"]:
+        out["deploy"] = raw["deploy"]
     for k in MODEL_KEYS:
         if isinstance(raw.get(k), str) and common.MODEL_RX.fullmatch(raw[k]):
             out[k] = raw[k]
@@ -204,6 +213,11 @@ def check_project(raw: dict) -> dict:
     t = raw.get("target", "")
     if not isinstance(t, str) or t and not TARGET_RX.match(t):
         raise LineError("the target branch must be a branch name (letters, digits and . _ / -), or empty")
+    d = raw.get("deploy", "")
+    if not isinstance(d, str) or d and not TARGET_RX.match(d):
+        raise LineError("the test branch must be a branch name (letters, digits and . _ / -), or empty")
+    if d and d == t:
+        raise LineError("the test branch must be another one than the target branch")
     for k in MODEL_KEYS:
         m = raw.get(k, "")
         if not isinstance(m, str) or (m and not common.MODEL_RX.fullmatch(m)):
@@ -285,7 +299,8 @@ def open_line(issue: dict | None, project: str) -> dict | None:
 def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
     """Why this gate is passed without the human ("" = it is shown). ctx: the facts of the step before it -
     {ok, host_verified, findings, round, trouble, stale}. Mandatory and extra gates and any trouble are never skipped."""
-    if gate not in SKIPPABLE_GATES or ctx.get("trouble") or ctx.get("stale"):   # stale: the work may have changed since
+    # stale: the work may have changed since; answered: the human talked to the agent during the step
+    if gate not in SKIPPABLE_GATES or ctx.get("trouble") or ctx.get("stale") or ctx.get("answered"):
         return ""
     level = settings.get("level", DEFAULT_LEVEL)
     disabled = gate in (settings.get("disabled_gates") or [])
@@ -306,10 +321,19 @@ def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
     return ""
 
 
+def end(run: dict) -> str:
+    """Where a line whose merge request exists goes: to the gate of the test branch when its project has one."""
+    return "G8" if run.get("deploy_to") else "done"
+
+
+def path(deploy: str) -> tuple:
+    return PATH + DEPLOY_PATH if deploy else PATH
+
+
 def past_ci(run: dict) -> str:
     """After the pipeline: the merge request's draft, or the end for a line whose merge request already exists
     (a fix its human accepted from an event, lineevents.py)."""
-    return "done" if run.get("mr") else "mr_draft"
+    return end(run) if run.get("mr") else "mr_draft"
 
 
 def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
@@ -323,7 +347,8 @@ def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
     if node == "intake":
         return "G1", {"ok": ok, "trouble": not ok}
     if node == "implement":
-        return "G2", {"ok": ok, "trouble": not ok}
+        same = bool(result.get("unchanged"))   # the agent says nothing has to change: the human's to confirm
+        return "G2", {"ok": ok, "trouble": not ok or same, **({"unchanged": True} if same else {})}
     if node == "verify":
         hv = bool(result.get("host_verified"))
         return "G3", {"ok": ok, "host_verified": hv, "trouble": not ok or not hv}
@@ -348,12 +373,14 @@ def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
         if run.get("mr"):
             run["loop"] = ""
             run.pop("event", None)
-            return "done", {}
+            return end(run), {}
         return "mr_draft", {"unverified": "pipeline"}   # no pipeline for the branch: said on G7, not hidden
     if node == "mr_draft":
         return "G7", {"ok": ok, "trouble": not ok}
     if node == "mr":
-        return ("done", {}) if ok else ("G7", {"ok": False, "trouble": True, "failed": True})
+        return (end(run), {}) if ok else ("G7", {"ok": False, "trouble": True, "failed": True})
+    if node == "deploy":
+        return ("done", {}) if ok else ("G8", {"ok": False, "trouble": True, "failed": True})
     raise LineError("no step %r" % node)
 
 
@@ -385,6 +412,8 @@ def _after_gate(run: dict, gate: str, ctx: dict) -> str:
         return past_ci(run) if ctx.get("exhausted") else "fix"
     if gate == "G7":
         return "mr"
+    if gate == "G8":
+        return "deploy"
     if gate in EXTRA_GATES:   # the human saw what happened: on from where the step would have gone
         then = ctx.get("then") or {}
         if then.get("node") in NODES or then.get("node") in GATES:
@@ -404,6 +433,15 @@ def return_target(gate: str, ctx: dict) -> str:
     return "implement" if gate == "G2" else "fix"
 
 
+def can_finish(run: dict, gate: dict | None) -> bool:
+    """May the line be done here, without the rest of its path: nothing was changed (G1, or G2 when the part has no
+    commit), or everything is on the forge and only the test branch is asked about (G8)."""
+    if run.get("status") != "gate" or not gate:
+        return False
+    g, ctx = gate.get("gate"), gate.get("ctx") or {}
+    return g in ("G1", "G8") or g == "G2" and bool(ctx.get("unchanged"))
+
+
 def strip(run: dict) -> list[dict]:
     """The line's progress for a strip: the straight path with each node's state -
     done | skipped | failed | now | todo - and the fix loop's round when one runs."""
@@ -418,11 +456,13 @@ def strip(run: dict) -> list[dict]:
             done[g["gate"]] = "skipped" if g.get("skipped") else "done"
     at, out = run.get("at"), []
     closed = run.get("status") in ("done",)
-    for node in PATH:
+    way = path(run.get("deploy_to") or "")
+    for node in way:
         kind, label = NODES[node]
-        state = "done" if closed else "now" if node == at else done.get(node, "todo")
+        # finished before its end (nothing to change, not merged into the test branch): what never ran is not done
+        state = ("done" if node in done else "skipped") if closed else "now" if node == at else done.get(node, "todo")
         out.append({"node": node, "kind": kind, "label": label, "state": state})
-    if at not in PATH and not closed:   # a fix round or a trouble gate: said next to the path, not hidden
+    if at not in way and not closed:   # a fix round or a trouble gate: said next to the path, not hidden
         kind, label = NODES.get(at) or ("gate", EXTRA_GATES.get(at, at))
         out.append({"node": at, "kind": kind, "label": label, "state": "now", "extra": True})
     return out
@@ -473,7 +513,7 @@ def rail(run: dict) -> list[dict]:
     if run.get("status") in ("active", "queued", "stalled", "paused") and at in NODES and NODES[at][0] != "end":
         out.append({"node": at, "kind": NODES[at][0], "label": NODES[at][1], "since": step.get("started"),
                     "state": "bad" if run.get("status") == "stalled" else "now", "agent": step.get("agent") or "",
-                    "waits": run.get("status") if run.get("status") != "active" else ""})
+                    "waits": run.get("status") if run.get("status") != "active" else "you" if (run.get("step") or {}).get("blocked") else ""})
     # the fix rounds: fix, then the build and its gate, boxed with their number
     loops, kind, n, prev = {"fix": 0, "ci": 0}, "", 0, ""
     for r in out:
@@ -490,18 +530,19 @@ def rail(run: dict) -> list[dict]:
         if r["kind"] == "gate" or r["node"] == "fix":
             prev = r["node"]
     todo = lambda nodes: [{"node": x, "kind": NODES[x][0], "label": NODES[x][1], "state": "todo"} for x in nodes]   # noqa: E731
+    way = path(run.get("deploy_to") or "")
     if run.get("status") == "shadow":
-        return todo(PATH)
+        return todo(way)
     if run.get("status") in ("done", "stopped"):
         return out
-    after = lambda x: list(PATH[PATH.index(x):])   # noqa: E731
+    after = lambda x: list(way[way.index(x):])   # noqa: E731
     if at == "fix":
         out += todo(["verify", "G3"] + after("G5" if run.get("loop") == "ci" else "review"))
     elif at == "G6":
         out += todo(after("mr_draft"))
     elif run.get("loop") == "ci" and at in ("verify", "G3"):
         out += todo((["G3"] if at == "verify" else []) + after("G5"))
-    elif at in PATH:
+    elif at in way:
         out += todo(after(at)[1:])
     return out
 
@@ -509,7 +550,7 @@ def rail(run: dict) -> list[dict]:
 def plan(settings: dict) -> list[dict]:
     """The straight path as the project's settings would run it: [{node, kind, label, gate: shown|skipped|mandatory}]."""
     out = []
-    for node in PATH:
+    for node in path(settings.get("deploy") or ""):
         kind, label = NODES[node]
         row = {"node": node, "kind": kind, "label": label}
         if kind == "gate":
@@ -595,9 +636,9 @@ def public(run: dict) -> dict:
     """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
-                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start")}
+                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to")}
     out["part"] = part(run)
-    out["history"] = [{k: h.get(k) for k in ("part", "status", "branch", "mr", "ended", "next")} for h in run.get("history") or []]
+    out["history"] = [{k: h.get(k) for k in ("part", "status", "branch", "mr", "ended", "next", "deployed")} for h in run.get("history") or []]
     import lineevents   # noqa: PLC0415 - it imports this module
     out["proposals"] = [dict({k: p.get(k) for k in ("id", "kind", "title", "text", "url", "opened", "decided", "decision")},
                              can=not p.get("decided") and lineevents.takes(run, p))
@@ -605,6 +646,8 @@ def public(run: dict) -> dict:
     out["strip"] = strip(run)
     out["rail"] = rail(run)
     out["current"] = run.get("step")
+    if run.get("deployed"):   # current: nothing was pushed since
+        out["deployed"] = dict(run["deployed"], current=run["deployed"].get("sha") == run.get("pushed_head"))
     src = run.get("source") or {}
     out["source"] = {k: src.get(k) for k in ("kind", "issue") if src.get(k) is not None}
     kind, label = NODES.get(run.get("at") or "", ("", ""))
@@ -612,7 +655,7 @@ def public(run: dict) -> dict:
     gate = next((g for g in reversed(run.get("gates") or []) if not g.get("decided")), None)
     out["waiting"] = "you" if run.get("status") in ("gate", "stalled", "paused") or (run.get("step") or {}).get("blocked") else \
         "a free slot" if run.get("status") == "queued" else "the agent" if kind == "agent" and run.get("status") == "active" else ""
-    out["gate"] = gate
+    out["gate"] = dict(gate, can_finish=can_finish(run, gate)) if gate else None
     return out
 
 
@@ -631,7 +674,7 @@ class Lines:
         import lineconductor   # noqa: PLC0415 - it imports this module
         cfg = config()
         return {"projects": cfg["projects"], "open": sum(1 for r in runs if r.get("status") in OPEN),
-                "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled")
+                "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled") or r.get("status") == "active" and (r.get("step") or {}).get("blocked")
                                or any(not p.get("decided") for p in r.get("proposals") or []))
                 + len(lineconductor.open_proposals()),
                 "shadow": cfg["shadow"]}
@@ -742,6 +785,8 @@ class Lines:
         shadow = is_shadow(cfg, project)
         settings = project_settings(cfg, project)
         run = new_run(project, title, source, shadow=shadow, now=now)
+        if settings["deploy"]:
+            run["deploy_to"] = settings["deploy"]
         if branch:
             if source["kind"] != "issue" or branch not in {b["name"] for b in self.line_branches(project, source["issue"]["iid"])["branches"]}:
                 raise LineError("%s is not a branch of this issue" % branch[:100])
@@ -782,7 +827,8 @@ class Lines:
         else:
             ok = it["gl"] in self._gl_projects(p)
         if not ok:
-            raise LineError("project %s is not mapped to %s" % (project, it["gl"]))
+            raise LineError("project %s is not mapped to %s: when that is where its issues are kept, add it to the "
+                            "project's issue projects (Settings > Projects)" % (project, it["gl"]))
         ref = inbox.session_issue(it)
         return {k: ref[k] for k in ("key", "gl", "type", "iid", "web_url", "forge") if k in ref}, ref["title"]
 

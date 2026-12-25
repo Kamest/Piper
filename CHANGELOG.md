@@ -142,6 +142,18 @@ running sessions survive it.
   separate instance with a real agent and a fake forge: a record of the previous version aged by 14 days, with its
   worktree removed, continued after each state of its merge request; headless screenshots at 1280 and 390 px. Not
   exercised: a real GitLab or GitHub.
+- Lines: what an ordinary week of issues needs (still off by default, in every preset). **A test branch**: a project may
+  name one (Settings › Lines › the project › "Test branch"); after the merge request a new gate G8, which no level or
+  setting passes, asks whether the forge is to merge the line's branch there too. It merges exactly the commit the gate
+  showed and keeps the branch, so a change request goes on in it; a conflict or a refusal comes back to the gate, and a
+  repository that deletes merged branches is refused. **An issue without a change** is no longer the error "no commit":
+  G2 says that nothing was changed and the line is finished there (or at G1). **An agent's question** in the middle of a
+  step is shown on the line and counted as waiting for you; the line no longer stalls after five minutes of silence,
+  your answer is not taken for work by hand, and the gate after that step always asks. **A target branch nobody set** is
+  said at G1, and when most of the merged merge requests went to another branch the line does not start until it is
+  set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
+  for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
+  `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
 
 ## 0.1.73 (2026-12-21)
 

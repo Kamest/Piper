@@ -246,10 +246,18 @@ GL_INITIAL = {
 }
 FAKE_GITLAB = r"""# e2e: a fake GitLab REST API behind gitlab._OPENER (no network). State: a JSON file the test edits;
 # every request is appended to a JSONL file (method, path, query, a sha256 of a multipart body).
-import hashlib, io, json, time, types, urllib.error, urllib.parse
+import hashlib, io, json, subprocess, time, types, urllib.error, urllib.parse
 
 def install(state_file, calls_file):
     import gitlab
+
+    def git(st, *a):   # state "remote": the bare repository behind the project, for a merge that really happens
+        p = subprocess.run(["git", "-c", "user.name=Forge", "-c", "user.email=forge@example.com", "-C", st["remote"], *a], capture_output=True, text=True)
+        return p.stdout.strip() if p.returncode == 0 else ""
+
+    def save(st):
+        with open(state_file, "w") as f:
+            json.dump(st, f)
 
     def reply(obj, status=200):
         r = io.BytesIO(json.dumps(obj).encode())
@@ -312,8 +320,28 @@ def install(state_file, calls_file):
             with open(state_file, "w") as f:
                 json.dump(st, f)
             return reply(mr, 201)
+        mr = next((x for x in st.get("mrs", []) if len(parts) in (2, 3) and parts[0] == "merge_requests" and str(x["iid"]) == parts[1]), None)
+        if mr and st.get("remote") and len(parts) == 2 and m == "GET":   # its state is checked after it was made, like GitLab
+            head, looks = git(st, "rev-parse", "refs/heads/" + mr["source_branch"]), mr.get("looks", 0)
+            mr["looks"] = looks + 1
+            save(st)
+            clean = git(st, "merge-tree", "--write-tree", "refs/heads/" + mr["target_branch"], head)
+            return reply(dict(mr, sha=mr.get("sha") or head, detailed_merge_status="not_open" if mr["state"] != "opened" else
+                              "checking" if not looks else "mergeable" if clean else "conflict"))
+        if mr and st.get("remote") and parts[2:] == ["merge"] and m == "PUT":
+            into, head = "refs/heads/" + mr["target_branch"], git(st, "rev-parse", "refs/heads/" + mr["source_branch"])
+            if (rec.get("body") or {}).get("sha") != head:
+                raise urllib.error.HTTPError(req.full_url, 409, "Conflict", {}, io.BytesIO(b'{"message":"SHA does not match HEAD of source branch"}'))
+            tree = git(st, "merge-tree", "--write-tree", into, head)
+            git(st, "update-ref", into, git(st, "commit-tree", tree, "-p", into, "-p", head, "-m", "Merge " + mr["source_branch"]))
+            mr.update(state="merged", sha=head)
+            save(st)
+            return reply(mr)
+        if parts == ["merge_requests"] and not q.get("source_branch"):   # the project's own list: what was merged
+            return reply([x for x in st.get("mrs", []) if q.get("state") in (None, "all", x.get("state"))][::-1])
         if parts == ["merge_requests"]:
-            rows = [x for x in st.get("mrs", []) if x.get("source_branch") == q.get("source_branch") and q.get("state") in (None, "all", x.get("state"))]
+            rows = [x for x in st.get("mrs", []) if x.get("source_branch") == q.get("source_branch") and q.get("state") in (None, "all", x.get("state"))
+                    and q.get("target_branch") in (None, x.get("target_branch"))]
             return reply(rows[::-1][:int(q.get("per_page") or 20)])   # the newest first, like GitLab
         if parts == ["milestones"]:
             return reply([])
@@ -3425,8 +3453,68 @@ def lines_e2e_body(pj, root):
     check("a project that is not mapped to the issue's forge project -> 409, no line", c == 409 and b"not mapped" in b, (c, b[:200]))
     c, j, b = post("/api/lines", {"project": pj, "issue": {"key": "grp/app#issue#999", "iid": 999}})
     check("an issue that is not in the inbox -> 409", c == 409 and b"not in the inbox" in b, (c, b[:200]))
-    post("/api/lines/%s/stop" % rid2)
+    lines_deploy_e2e(rid2, pj, root)
+    lines_no_change_e2e(pj)
     lines_conductor_e2e(pj)
+
+
+def lines_deploy_e2e(rid, pj, root) -> None:
+    """The issue's line goes on to the project's test branch (linedeploy.py): behind G8, by a merge on the forge, the
+    line's branch kept. On the way its writer asks a question in the middle of the step."""
+    bare = os.path.join(WORK, "remotes", pj.replace("/", "_") + ".git")
+    sh("git", "-C", bare, "update-ref", "refs/heads/test", "refs/heads/main", env=GIT_ENV)
+    gl_state(remote=bare)
+    c, j, b = post("/api/lines/project", {"project": pj, "values": {"verify": "make test", "deploy": "test"}})
+    check("deploy: the project's test branch is saved", c == 200, b[:300])
+    line_decide(rid)                                 # G1
+    r = line_wait(rid, lambda x: x.get("at") == "implement" and x.get("status") == "active" and (x.get("current") or {}).get("session"), 60)
+    sid = (r.get("current") or {}).get("session")
+    wait_state(sid, ("ready", "waiting", "working", "blocked"), 30)
+    if sess(sid).get("state") == "blocked":
+        post("/api/sessions/%s/approve" % sid)
+    wait(lambda: b"Piper line" in pty_log(sid), 30)
+    hook(sid, "SessionStart", session_id="11e00000-0000-4000-8000-0000000000aa")
+    hook(sid, "UserPromptSubmit", session_id="11e00000-0000-4000-8000-0000000000aa", prompt="step")
+    hook(sid, "Notification", session_id="11e00000-0000-4000-8000-0000000000aa", message="Claude needs your permission to use Bash")
+    r = line_wait(rid, lambda x: (x.get("current") or {}).get("ask"), 45)
+    check("ask: the line says that its agent waits for the human, and does not stall", r.get("status") == "active" and r.get("waiting") == "you"
+          and bool((r.get("current") or {}).get("ask")), (r.get("status"), r.get("stalled"), r.get("current"), sess(sid).get("state")))
+    r = line_play(rid, "G5")
+    check("ask: the step went on after it", r.get("at") == "G5" and not [g for g in r["gates"] if g["gate"] == "GM"], (r.get("status"), r.get("at"), r.get("stalled")))
+    head = git(line_top(rid), "rev-parse", "HEAD").strip()
+    gl_state(pipelines=[{"id": 80, "status": "success", "ref": r["branch"], "sha": head, "web_url": "https://%s/grp/app/-/pipelines/80" % GL_HOST}])
+    r = line_play(rid, "G8")
+    merged = lambda: gl_calls(lambda c_: c_["m"] == "PUT" and c_["path"].endswith("/merge"))   # noqa: E731
+    n = len(merged())
+    texts = [row["text"] for bx in ((r.get("gate") or {}).get("evidence") or {}).get("boxes", []) for row in bx["rows"]]
+    check("G8 opens after the merge request and shows what goes where", r.get("at") == "G8" and bool(r.get("mr")) and "%s → test" % r["branch"] in texts
+          and "1 commit(s) are new for test" in texts, (r.get("status"), r.get("at"), r.get("stalled"), texts))
+    on_test = lambda: sh("git", "-C", bare, "log", "--format=%H", "refs/heads/test", env=GIT_ENV).split()   # noqa: E731
+    check("nothing is on the test branch before G8", head not in on_test(), on_test())
+    line_decide(rid)
+    r = line_wait(rid, lambda x: x.get("status") in ("done", "gate", "stalled"), 60)
+    check("G8 Continue merges that commit into the test branch and the line is done", r.get("status") == "done" and head in on_test()
+          and (r.get("deployed") or {}).get("to") == "test" and len(merged()) == n + 1, (r.get("status"), r.get("at"), (r.get("gate") or {}).get("ctx")))
+    check("the line's branch stays and the forge was told so", bool(sh("git", "-C", bare, "branch", "--list", r["branch"], env=GIT_ENV).strip())
+          and merged()[-1]["body"] == {"sha": head, "should_remove_source_branch": False}, merged()[-1:])
+    post("/api/lines/project", {"project": pj, "values": {"verify": "make test", "deploy": ""}})
+
+
+def lines_no_change_e2e(pj) -> None:
+    """A task that needs no change: no error, and the line is finished without a push."""
+    c, j, b = post("/api/lines", {"project": pj, "text": "Tell the client how the export is switched on"})
+    rid = j["id"]
+    line_play(rid, "G1")
+    line_decide(rid)
+    line_wait(rid, lambda x: x.get("at") == "implement" and x.get("status") == "active", 60)
+    line_agent(rid, report="Nothing has to change.")
+    r = line_wait(rid, lambda x: x.get("status") in ("gate", "stalled"), 60)
+    check("no change: G2 asks and does not call it a failure", r.get("at") == "G2" and r["gate"]["ctx"].get("ok") is True
+          and r["gate"]["ctx"].get("unchanged") is True and r["gate"].get("can_finish") is True, (r.get("status"), r.get("at"), r.get("stalled"), r.get("gate")))
+    c, j, b = line_decide(rid)
+    check("no change: there is nothing to go on with -> 409", c == 409, (c, b[:200]))
+    c, j, b = line_decide(rid, "finish")
+    check("no change: the line is finished without a push", c == 200 and j.get("status") == "done" and not j.get("mr"), (c, b[:300]))
 
 
 def lines_conductor_e2e(pj) -> None:

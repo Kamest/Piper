@@ -575,13 +575,13 @@ REGISTRY: list[Section] = [
     ], group="vcs"),
     Section("lines", "Lines", "A line takes one task from an issue to a merge request in fixed steps and stops at a "
             "gate after each of them. Only the projects listed here have lines; with none listed nothing runs. "
-            "The brief, the push and the merge request always wait for you. Levels and gates per project are set "
+            "The brief, the push, the merge request and a merge into a test branch always wait for you. Levels and gates per project are set "
             "in the Lines view, by you only: a session can neither read nor propose anything here.", [
         Field("projects", "Projects with lines", "list", store=lines.STORE, default=[], apply="now",
               help="Project keys, one per line. A project not listed here is never touched by Lines."),
         Field("shadow", "Shadow mode for every project", "bool", store=lines.STORE, default=False, apply="now",
               help="Lines only record what they would do: no session starts, nothing is pushed or sent."),
-        Field("gate_stop_min", "Stop a waiting session after (min)", "int", store=lines.STORE, default=10, min=1,
+        Field("gate_stop_min", "Stop a waiting session after (min)", "int", store=lines.STORE, default=45, min=1,
               max=1440, apply="now",
               help="A line's session that waits at a gate is stopped after this long, so it holds no slot; the "
                    "line continues the conversation after your decision."),

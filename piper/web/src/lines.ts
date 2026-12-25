@@ -14,11 +14,15 @@ import type { LineConductorProposal, LineProject, LineProposal, LineRailRow, Lin
 export type LineSection = 'needs' | 'running' | 'shadow' | 'done';
 
 /** where a line sits in the list: what waits for the human first, what only records, what is over last */
-export function lineSection(status: LineStatus, proposals: { decided?: number }[] = []): LineSection {
-  if (status === 'gate' || status === 'stalled' || status === 'paused' || proposals.some((p) => !p.decided)) return 'needs';
+export function lineSection(status: LineStatus, proposals: { decided?: number }[] = [], asks = false): LineSection {
+  if ((status === 'active' && asks) || status === 'gate' || status === 'stalled' || status === 'paused' || proposals.some((p) => !p.decided)) return 'needs';
   if (status === 'active' || status === 'queued') return 'running';
   return status === 'shadow' ? 'shadow' : 'done';
 }
+
+/** the running step's session waits for the human: a question, a permission, or its start */
+export const lineAsks = (run: { status: LineStatus; current?: { blocked?: boolean } | null }): boolean => run.status === 'active' && !!run.current?.blocked;
+const sectionOf = (run: LineRun): LineSection => lineSection(run.status, run.proposals, lineAsks(run));
 
 export const SECTIONS: { id: LineSection; cls: string; title: string; hint: string }[] = [
   { id: 'needs', cls: 'needs blocked', title: 'Waits for you', hint: 'a gate is open, or the line stopped' },
@@ -36,8 +40,8 @@ export function conductorSub(p: { project: string; why: string[]; shadow?: boole
 }
 
 /** the state dot of a line (the queue's glyph classes) */
-export function lineGlyph(status: LineStatus, proposals: { decided?: number }[] = []): string {
-  return status === 'gate' || status === 'paused' || proposals.some((p) => !p.decided) ? 'wait' : status === 'stalled' ? 'stuck' : status === 'active' ? 'run'
+export function lineGlyph(status: LineStatus, proposals: { decided?: number }[] = [], asks = false): string {
+  return (status === 'active' && asks) || status === 'gate' || status === 'paused' || proposals.some((p) => !p.decided) ? 'wait' : status === 'stalled' ? 'stuck' : status === 'active' ? 'run'
     : status === 'done' || status === 'stopped' ? 'idle' : 'off';
 }
 
@@ -52,8 +56,8 @@ export function dur(secs: number): string {
 }
 
 const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
-const DECIDED: Record<string, string> = { continue: 'continued by you', return: 'returned by you', takeover: 'taken over by you', stop: 'stopped by you' };
-const WAITS: Record<string, string> = { queued: 'waits for a free slot', stalled: 'stalled', paused: 'paused' };
+const DECIDED: Record<string, string> = { continue: 'continued by you', return: 'returned by you', takeover: 'taken over by you', stop: 'stopped by you', finish: 'finished by you' };
+const WAITS: Record<string, string> = { queued: 'waits for a free slot', you: 'waits for you', stalled: 'stalled', paused: 'paused' };
 
 /** the list row's second line */
 export function lineSub(run: LineRun): string {
@@ -62,13 +66,14 @@ export function lineSub(run: LineRun): string {
   if (asks && run.status !== 'gate') return `Proposal · ${asks.title} · waits for you`;
   switch (run.status) {
     case 'gate': return `${run.at} ${label} · waits for you`;
-    case 'active': return `${label} · ${run.step?.kind === 'agent' ? 'the agent is working' : 'running'}`;
+    case 'active': return lineAsks(run) ? `${label} · the agent waits for you` : `${label} · ${run.step?.kind === 'agent' ? 'the agent is working' : 'running'}`;
     case 'queued': return `${label} · waits: ${run.wait || 'a free slot'}`;
     case 'stalled': return `Stalled at ${label}${run.stalled ? ': ' + run.stalled : ''}`;
     case 'paused': return `Paused at ${label} · you took it over`;
     case 'shadow': return 'Shadow · would start Intake and analysis';
     case 'stopped': return 'Stopped by you';
-    default: return run.mr?.iid ? `Done · merge request !${run.mr.iid}${run.mr.state === 'merged' || run.mr.state === 'closed' ? ' ' + run.mr.state : ''}` : 'Done';
+    default: return ['Done', run.mr?.iid ? `merge request !${run.mr.iid}${run.mr.state === 'merged' || run.mr.state === 'closed' ? ' ' + run.mr.state : ''}` : '',
+      run.deployed ? `${run.deployed.current === false ? 'an older state is on' : 'on'} ${run.deployed.to}` : ''].filter(Boolean).join(' · ');
   }
 }
 
@@ -173,7 +178,9 @@ export function gateWhy(run: LineRun, mandatory: string[]): string {
   if (g.gate === 'GX') return 'Asks because a step did more than its scope allows.';
   if (g.gate === 'GM') return 'Asks because the state changed by hand during a step.';
   if (g.ctx.exhausted) return 'Asks because the fix rounds are used up.';
+  if (g.ctx.unchanged) return 'Asks because the step changed nothing.';
   if (g.ctx.ok === false) return 'Asks because the step failed.';
+  if (g.ctx.answered) return 'Asks because you answered the agent during the step.';
   if (g.ctx.host_verified === false) return 'Asks because the result is reported by the agent only.';
   return 'Asks at this project’s level.';
 }
@@ -184,7 +191,7 @@ export function gateCan(run: LineRun, note: string, busy: boolean): { cont: bool
   return { cont: open && !!run.gate?.evidence, ret: open && !!note.trim() && !['GX', 'GM'].includes(run.gate?.gate ?? ''), other: open };
 }
 
-const STRIP_SHORT: Record<string, string> = { intake: 'Analysis', implement: 'Implementation', verify: 'Build', review: 'Review', fix: 'Fix', push: 'Push', ci: 'Pipeline', mr_draft: 'MR draft', mr: 'Merge request' };
+const STRIP_SHORT: Record<string, string> = { intake: 'Analysis', implement: 'Implementation', verify: 'Build', review: 'Review', fix: 'Fix', push: 'Push', ci: 'Pipeline', mr_draft: 'MR draft', mr: 'Merge request', deploy: 'Test branch' };
 const STRIP_CLASS: Record<string, string> = { done: 'done', skipped: 'skipped', failed: 'bad', now: 'next', todo: '' };
 
 /** the line's steps in the session header, where an ordinary session shows its issue workflow */
@@ -245,7 +252,7 @@ export function createLines(deps: LinesDeps) {
   const openParts = new Set<string>();
   const drafts = new Map<string, Draft>();
 
-  const mandatory = () => data?.mandatory ?? ['G1', 'G5', 'G7'];
+  const mandatory = () => data?.mandatory ?? ['G1', 'G5', 'G7', 'G8'];
   const runs = () => (data?.lines ?? []).filter((r) => !project || r.project === project);
   const current = () => data?.lines.find((r) => r.id === sel) ?? null;
   const proposals = () => (data?.conductor ?? []).filter((p) => !project || p.project === project);
@@ -280,7 +287,7 @@ export function createLines(deps: LinesDeps) {
   function pickFirst(): string {
     const list = runs();
     for (const s of SECTIONS) {
-      const hit = list.find((r) => lineSection(r.status, r.proposals) === s.id);
+      const hit = list.find((r) => sectionOf(r) === s.id);
       if (hit) return hit.id;
     }
     return '';
@@ -291,7 +298,7 @@ export function createLines(deps: LinesDeps) {
     clear(listEl);
     const list = runs();
     const pills = (data?.projects ?? []).map((p) => {
-      const n = (data?.lines ?? []).filter((r) => r.project === p.key && lineSection(r.status, r.proposals) === 'needs').length;
+      const n = (data?.lines ?? []).filter((r) => r.project === p.key && sectionOf(r) === 'needs').length;
       return h('button', { class: 'pill' + (project === p.key ? ' on' : ''), title: `only the lines of ${showBidi(p.key)} - click again for all`,
         onclick: () => { project = project === p.key ? '' : p.key; if (!runs().some((r) => r.id === sel) && !proposals().some((x) => conductorSel(x.id) === sel)) sel = pickFirst(); draw(true); } },
         markBidi(p.key), ' ', h('span', { class: 'count' + (n ? ' wait' : '') }, String(n)));
@@ -319,7 +326,7 @@ export function createLines(deps: LinesDeps) {
         ...asks.map(proposalRow)));
     }
     for (const s of SECTIONS) {
-      const rows = list.filter((r) => lineSection(r.status, r.proposals) === s.id);
+      const rows = list.filter((r) => sectionOf(r) === s.id);
       if (!rows.length) continue;
       scroll.append(h('section', { class: `q-sec ${s.cls}` },
         h('div', { class: 'q-sechead' }, h('div', { class: 'q-heading' }, h('span', { class: 'q-sectitle' }, s.title), h('span', { class: 'q-count' }, String(rows.length))),
@@ -330,7 +337,7 @@ export function createLines(deps: LinesDeps) {
   }
 
   function row(run: LineRun): HTMLElement {
-    const glyph = lineGlyph(run.status, run.proposals);
+    const glyph = lineGlyph(run.status, run.proposals, lineAsks(run));
     const pick = () => { sel = run.id; draw(true); };
     return h('div', { class: `qi g-${glyph}${run.id === sel ? ' sel' : ''}`, tabindex: '0', role: 'button', 'data-line': run.id,
       onclick: pick, onkeydown: (ev: Event) => { const e = ev as KeyboardEvent; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } } },
@@ -417,10 +424,11 @@ export function createLines(deps: LinesDeps) {
     const src = run.source?.issue;
     const settings = data?.projects.find((p) => p.key === run.project);
     const open = lineSection(run.status) !== 'done' && run.status !== 'shadow';
-    const state = run.status === 'gate' ? `gate ${run.at}` : run.status;
+    const asks = lineAsks(run);
+    const state = run.status === 'gate' ? `gate ${run.at}` : asks ? 'waits for you' : run.status;
     mainEl.append(h('header', { class: 'head detail one', 'data-state': run.status === 'gate' ? 'waiting' : run.status },
       h('div', { class: 'dh-top' },
-        h('span', { class: `st ${lineGlyph(run.status, run.proposals)}`, role: 'img', 'aria-label': run.status }),
+        h('span', { class: `st ${lineGlyph(run.status, run.proposals, lineAsks(run))}`, role: 'img', 'aria-label': asks ? 'waits for you' : run.status }),
         h('div', { class: 'title session-identity', title: `${showBidi(run.project)} · ${showBidi(run.title)}` },
           h('span', { class: 'session-project' }, showBidi(run.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'),
           h('span', { class: 'session-label' }, showBidi(run.title))),
@@ -428,7 +436,8 @@ export function createLines(deps: LinesDeps) {
           src?.web_url && /^https?:\/\//.test(src.web_url) ? h('a', { class: 'chip link', href: src.web_url, target: '_blank', rel: 'noopener' }, `#${src.iid} ↗`) : null,
           run.branch ? h('span', { class: 'chip dh-branch', title: 'the branch and worktree of this line' }, showBidi(run.branch)) : null,
           settings ? h('button', { class: 'chip', title: 'level, gates and agents of this project', onclick: () => projectDialog(settings) }, `level ${settings.level}`) : null,
-          h('span', { class: 'chip' + (lineSection(run.status, run.proposals) === 'needs' ? ' warn' : '') }, state),
+          h('span', { class: 'chip' + (sectionOf(run) === 'needs' ? ' warn' : '') }, state),
+          run.deployed?.mr?.web_url && /^https?:\/\//.test(run.deployed.mr.web_url) ? h('a', { class: 'chip link', href: run.deployed.mr.web_url, target: '_blank', rel: 'noopener', title: 'merged into the test branch by the line' }, `on ${showBidi(run.deployed.to)} ↗`) : null,
           run.mr?.web_url && /^https?:\/\//.test(run.mr.web_url) ? h('a', { class: 'chip link', href: run.mr.web_url, target: '_blank', rel: 'noopener' }, `merge request !${run.mr.iid} ↗`) : null),
         h('span', { class: 'grow' }),
         h('div', { class: 'actions' },
@@ -438,6 +447,7 @@ export function createLines(deps: LinesDeps) {
           open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, closesPart(run) ? 'Close this part' : 'Stop the line') : null))));
     const detail = h('div', { class: 'ln-detail' });
     if (run.status === 'stalled') detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`));
+    if (asks) detail.append(askCard(run));
     if (run.status === 'queued' && run.wait) detail.append(h('p', { class: 'mut' }, `Waits: ${showBidi(run.wait)}`));
     if (run.status === 'shadow') detail.append(h('p', { class: 'mut' }, 'Shadow: the line only records what it would do. Nothing was started.'));
     for (const p of (run.proposals ?? []).filter((x) => !x.decided)) detail.append(proposalCard(run, p));
@@ -462,6 +472,19 @@ export function createLines(deps: LinesDeps) {
       again?.focus();
       if (again instanceof HTMLTextAreaElement || again instanceof HTMLInputElement) again.setSelectionRange(again.value.length, again.value.length);
     }
+  }
+
+  /** the agent stopped in the middle of a step: what it waits for, and where the answer goes */
+  function askCard(run: LineRun): HTMLElement {
+    const id = String(run.current?.session ?? '');
+    const ask = run.current?.ask ?? '';
+    const again = h('button', { disabled: busy, title: 'the step starts anew from its beginning, without your answer', onclick: () => void post(run, 'resume') }, 'Run the step again');
+    const answer = h('button', { class: 'primary', disabled: !id || !deps.hasSession(id), title: 'open the session of this step', onclick: () => deps.select(id) }, ask ? 'Answer in the session' : 'Open the session');
+    return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `The agent waits for you: ${run.step?.label ?? ''}` },
+      h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `${run.step?.label ?? 'The step'} · the agent waits for you`)),
+      h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, ask ? showBidi(ask) : 'The session waits for your approval before it starts.')),
+        h('div', { class: 'pwhy' }, ask ? 'The step goes on after your answer; the gate after it then always asks.' : 'The step goes on once the session starts.')),
+      h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), ask ? again : null, answer));
   }
 
   function railOf(run: LineRun, rows: LineRailRow[]): HTMLElement {
@@ -521,11 +544,15 @@ export function createLines(deps: LinesDeps) {
       : h('button', { title: 'Stop the line: its branch and session stay', onclick: () => stopDialog(run) }, 'Stop the line');
     const take = h('button', { title: 'Work in the session by hand; the line waits until you resume it', onclick: () => void decide(run, 'takeover') }, 'Take over');
     const cont = h('button', { title: ev ? 'Go on to the next step' : 'Waits for the host’s facts', onclick: () => void decide(run, 'continue') }, 'Continue');
+    const finish = g.can_finish && !closesPart(run)
+      ? h('button', { title: g.gate === 'G8' ? 'The line is done; nothing is merged into the test branch' : 'Nothing has to change in the repository: the line is done without a push and a merge request',
+        onclick: () => void decide(run, 'finish') }, g.gate === 'G8' ? 'Finish without it' : 'Finish without a change') : null;
+    const same = g.gate === 'G2' && g.ctx.unchanged === true;   // nothing to build or push: Continue leads nowhere
     const ret = h('button', { title: 'Send the note to the agent and repeat the step', onclick: () => void decide(run, 'return') }, 'Return');
-    (trouble ? ret : cont).classList.add('primary');
+    (same && finish ? finish : trouble ? ret : cont).classList.add('primary');
     const sync = () => {
       const can = gateCan(run, note.value, busy);
-      cont.disabled = !can.cont; ret.disabled = !can.ret; stop.disabled = take.disabled = !can.other;
+      cont.disabled = !can.cont || same; if (finish) finish.disabled = !can.other; ret.disabled = !can.ret; stop.disabled = take.disabled = !can.other;
     };
     note.addEventListener('input', () => { d.note = note.value; sync(); });
     sync();
@@ -535,7 +562,7 @@ export function createLines(deps: LinesDeps) {
       h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Gate ${g.gate} · ${label}`), loop ? h('span', { class: 'mut' }, loop) : null,
         h('span', { class: 'grow' }), g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : trouble ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null),
       scroll,
-      h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, cont, ret));
+      h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, finish, cont, ret));
   }
 
   /** an event's proposal (lineevents.py): what happened, and the two answers; nothing moves before one */
@@ -594,7 +621,7 @@ export function createLines(deps: LinesDeps) {
     return ok;
   }
 
-  async function decide(run: LineRun, decision: 'continue' | 'return' | 'takeover'): Promise<void> {
+  async function decide(run: LineRun, decision: 'continue' | 'return' | 'takeover' | 'finish'): Promise<void> {
     const g = run.gate;
     if (!g) return;
     const d = draftOf(run);
@@ -689,7 +716,7 @@ export function createLines(deps: LinesDeps) {
       const p = projects.find((x) => x.key === pick.value);
       const off = p?.disabled_gates.length ? ` ${p.disabled_gates.join(', ')} ${p.disabled_gates.length === 1 ? 'is' : 'are'} switched off at level ${p.level}.` : '';
       hint.textContent = markBidi(p?.shadow_effective ? 'Shadow mode: the line only records what it would do; nothing starts.'
-        : `Starts with Intake and analysis. G1, G5 and G7 always ask.${off}`);
+        : `Starts with Intake and analysis. G1, G5${p?.deploy ? ', G7 and G8' : ' and G7'} always ask.${off}`);
     };
     pick.addEventListener('change', say);
     say();
@@ -725,7 +752,7 @@ export function createLines(deps: LinesDeps) {
 
   // ---------------------------------------------------------------- one project's settings
   function projectDialog(p: LineProject): void {
-    const v = { level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime, verify: p.verify, target: p.target ?? '',
+    const v = { level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime, verify: p.verify, target: p.target ?? '', deploy: p.deploy ?? '',
       model_intake: p.model_intake ?? '', model_write: p.model_write ?? '', model_review: p.model_review ?? '' };
     const field = (label: string, help: string, ctl: Node, cls = '') => h('div', { class: 'st-field ' + cls },
       h('div', { class: 'st-description' }, h('div', { class: 'st-label' }, label), h('div', { class: 'st-help mut small' }, help)), h('div', { class: 'st-ctl' }, ctl));
@@ -747,6 +774,7 @@ export function createLines(deps: LinesDeps) {
     const gates = Object.entries(data?.gates ?? {}).filter(([id]) => /^G\d$/.test(id));
     const verify = h('input', { type: 'text', value: v.verify, placeholder: 'npm test', 'aria-label': 'build and test command' });
     const target = h('input', { type: 'text', value: v.target, placeholder: 'the default branch', 'aria-label': 'target branch', autocapitalize: 'off', spellcheck: 'false' });
+    const deploy = h('input', { type: 'text', value: v.deploy, placeholder: 'none', 'aria-label': 'test branch', autocapitalize: 'off', spellcheck: 'false' });
     const model = (key: 'model_intake' | 'model_write' | 'model_review', label: string, placeholder: string) => {
       const input = h('input', { type: 'text', value: v[key], placeholder, 'aria-label': label, autocapitalize: 'off', spellcheck: 'false' });
       input.addEventListener('input', () => { v[key] = input.value.trim(); });
@@ -757,6 +785,7 @@ export function createLines(deps: LinesDeps) {
       save.disabled = true;
       v.verify = verify.value.trim();
       v.target = target.value.trim();
+      v.deploy = deploy.value.trim();
       void call('POST', '/api/lines/project', { project: p.key, values: v }).then(async () => {
         deps.closeModal();
         await load();
@@ -776,7 +805,8 @@ export function createLines(deps: LinesDeps) {
       field('Shadow', 'The lines of this project only record their plan.', sw('Shadow', v.shadow, false, (on) => { v.shadow = on; }, ['on', 'off'])),
       field('Keep the session at a gate', 'Off: a session waiting at a gate is stopped after the timeout and resumed when you continue.', sw('Keep the session at a gate', v.hold, false, (on) => { v.hold = on; }, ['kept', 'stopped'])),
       field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', verify),
-      field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch.', target),
+      field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch, unless most merged merge requests went elsewhere - then the line waits until you set it.', target),
+      field('Test branch', 'After the merge request, G8 asks whether to merge the line’s branch into this one too, for a test by the client. The line’s branch stays; the deployment is up to the project’s pipeline. Empty: no such step.', deploy),
       field('Agent', 'Who writes: implementation and fixes.', choices('Agent', [['', 'Default'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; })),
       field('Review agent', 'Who reviews, in a fresh read-only session.', choices('Review agent', [['', 'The other one'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.review_agent, (x) => { v.review_agent = x; })),
       field('Model for the analysis', 'A model name or alias for the agent’s --model. Empty: opus with Claude, which uses more of the plan than a smaller model; Codex keeps its own. “inherit”: the agent’s own default.', model('model_intake', 'Model for the analysis', 'opus')),

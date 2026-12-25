@@ -411,13 +411,6 @@ class LineRunTest(RunBase):
         self.assertEqual(code, 200, body)
         r = self.settle(rid)
         self.assertEqual((r["status"], len(self.started)), ("active", 2))
-        # an agent that sits at its prompt without reporting is not waited for forever
-        s = self.started[1]
-        s.state, s.idle, s.since = "waiting", True, time.time() - linerun.IDLE_STALL_S - 5
-        run = lines.load_run(rid)
-        run["step"]["started"] -= linerun.IDLE_STALL_S + 5
-        lines.save_run(run)
-        self.assertEqual(self.settle(rid)["status"], "stalled")
 
     def test_a_line_from_an_inbox_item_takes_the_issue_the_host_read_and_binds_its_sessions(self):
         self.enroll()
@@ -441,6 +434,7 @@ class LineRunTest(RunBase):
             scope.return_value = ["acme/other"]                     # the project's sessions could not read the issue
             code, _h, body = post("/api/lines", {"project": KEY, "issue": ask}, token=self.gui)
             self.assertEqual((code, b"not mapped to acme/shop" in body, len(lines.load_runs())), (409, True, n), body)
+            self.assertIn(b"issue projects (Settings > Projects)", body)   # and what to do about it
 
     def test_a_session_whose_start_waits_for_the_human_holds_the_step_and_does_not_stall_it(self):
         self.enroll()
@@ -1213,7 +1207,7 @@ class LineCompletionTest(RunBase):
         s.state, s.idle, s.since = "waiting", True, time.time()
         now = time.time()
         full = {"status": "ok", "session": {"percent": 100, "resets_at": 60 * (now // 60) + 6000}}
-        with mock.patch.object(linerun, "IDLE_STALL_S", -1), mock.patch.object(linesched, "limit_summary", return_value=full):
+        with mock.patch.object(linerun, "ASK_IDLE_S", -1), mock.patch.object(linesched, "limit_summary", return_value=full):
             self.tick(rid)
             full["session"]["resets_at"] += 30.2                        # the source's clock is not exact
             self.tick(rid)

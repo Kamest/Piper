@@ -86,7 +86,7 @@ as a state machine of `agent`, `fixed` and gate steps. The automaton is pure; th
 line under `$PIPER_HOME/lines/runs/`, audits what happens to it and copies its timeline into the Feed while that runs.
 Configuration lives in `$PIPER_HOME/lines/config.json`, outside every project and sandbox, written only through the
 full GUI token: the module switch and every Lines setting are in `settings.AGENT_DENY`, and per-project levels and
-gates have their own route rather than a settings field. Gates G1, G5 and G7 are not configurable. With the module
+gates have their own route rather than a settings field. Gates G1, G5, G7 and G8 are not configurable. With the module
 off, or on without an enrolled project, no thread, file or `/api/state` field of Lines exists; off, its routes are 404.
 
 The runner (`linerun.py`, a second Manager mixin) is the only writer of a line's record. Its thread `piper-lines`
@@ -110,8 +110,19 @@ value for that and for the merge request (project setting, `LINE_MR_TARGET`, def
 target ends a branch - one into a test branch does not. What cannot be settled (the forge does not answer, diverged
 branches, uncommitted files) stalls the line with the reason; nothing is guessed, merged by force or deleted.
 
+The test branch and the target (`linedeploy.py`, a mixin of the runner). A project that names a test branch (`deploy`,
+off by default) gets gate G8 and one fixed step after the merge request: the forge merges exactly the commit the gate
+showed into that branch through a merge request (`merge_into` of the forge client), never into the target, the default
+branch, a main line or a protected one, and the line's branch stays. The pipeline the merge starts is not the line's. A
+target nobody set is the default branch only when the forge's last merged merge requests do not say otherwise.
+
+An agent that stops in the middle of a step (a dialog, or the end of its turn without `report_result`) does not end
+the step: the line shows that it waits for the human (`step.ask`), and what the human sends in that time is an answer,
+not work by hand - the gate after the step then always asks. A step that found nothing to change is a result, and the
+human finishes the line at G2 (`lines.can_finish`).
+
 Events (`lineevents.py`, the sub-switch `events`, off by default) watch only lines whose branch is on the forge
-and that no step works on: one waiting at G7, or a finished one until its merge request is merged or closed, for 90
+and that no step works on: one waiting at G7 or G8, or a finished one until its merge request is merged or closed, for 90
 days at most (hourly after the first week). The line worker asks the forge for
 the branch's pipeline and for the ids of the merge request's notes; a red pipeline or new notes become a proposal
 in the line's record and a row in Needs you. A proposal starts nothing. Accepting one sends the line into the

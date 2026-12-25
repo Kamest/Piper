@@ -69,6 +69,7 @@ import issuestate
 import lineconductor
 import lineevents
 import linesched
+import linedeploy
 import linelap
 import linerun
 import lines
@@ -930,7 +931,7 @@ class Session:
                 self.storage_dirty = False
 
 
-class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
+class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
               feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.

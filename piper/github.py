@@ -671,6 +671,57 @@ def branch_mrs(gh: GitHub, repo: str, branch: str, allowed: list[str]) -> list[d
             for r in rows]
 
 
+def merged_targets(gh: GitHub, repo: str, allowed: list[str]) -> list[str]:
+    """The base branches of the merged ones among the repository's 50 newest closed pull requests."""
+    repo = _scoped(repo, allowed)
+    rows = _list(gh._req("GET", "/repos/%s/pulls" % repo, {"state": "closed", "sort": "updated", "direction": "desc",
+                                                           "per_page": 50}) or [], "pulls")
+    return [r["base"]["ref"] for r in rows if r.get("merged_at") and isinstance((r.get("base") or {}).get("ref"), str)]
+
+
+def merge_into(gh: GitHub, repo: str, allowed: list[str], source: str, target: str, sha: str, title: str,
+               description: str, wait) -> dict:
+    """gitlab.merge_into for a pull request. GitHub deletes the head branch by the repository's setting only, so with
+    that on nothing is merged here."""
+    repo = _scoped(repo, allowed)
+    if _dict(gh._req("GET", "/repos/%s" % repo), "repository").get("delete_branch_on_merge") is not False:
+        raise GitHubError(409, "this repository deletes a branch when its pull request is merged, or does not say that it "
+                               "keeps it - the line's branch is still needed")
+    rows = _list(gh._req("GET", "/repos/%s/pulls" % repo, {"head": "%s:%s" % (repo.split("/")[0], source), "base": target,
+                                                           "state": "all", "sort": "created", "direction": "desc",
+                                                           "per_page": 50}) or [], "pulls")
+    head = lambda r: (r.get("head") or {}).get("sha")   # noqa: E731
+    done = next((r for r in rows if r.get("merged_at") and head(r) == sha), None)
+    if done:
+        return dict(_mr_row(done), state="merged", already=True)
+    pr = next((r for r in rows if r.get("state") == "open"), None)
+    if pr is None:
+        pr = _dict(gh._req("POST", "/repos/%s/pulls" % repo, body={"head": source, "base": target, "title": title[:256],
+                                                                   "body": description}), "pull request")
+    one = "/repos/%s/pulls/%d" % (repo, int(pr["number"]))
+    name = "pull request #%s (%s)" % (pr["number"], pr.get("html_url") or "")
+    while True:
+        pr = _dict(gh._req("GET", one), "pull request")
+        if pr.get("merged_at") and head(pr) == sha:
+            return dict(_mr_row(pr), state="merged", already=True)
+        if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != target:
+            raise GitHubError(409, "%s is %s, into %s" % (name, pr.get("state"), (pr.get("base") or {}).get("ref")))
+        if head(pr) == sha and pr.get("mergeable") is not None:
+            break
+        if not wait():
+            raise GitHubError(409, "%s cannot be merged yet: GitHub %s" % (
+                name, "still checks it" if head(pr) == sha else "shows another commit of the branch"))
+    if not pr["mergeable"]:
+        raise GitHubError(409, "%s cannot be merged: conflict" % name)
+    try:
+        got = _dict(gh._req("PUT", one + "/merge", body={"sha": sha, "merge_method": "merge"}), "merge")
+    except GitHubError as e:
+        raise GitHubError(e.status, "%s was not merged: %s" % (name, e)) from None
+    if got.get("merged") is not True:
+        raise GitHubError(409, "%s was not merged: %s" % (name, got.get("message") or "no reason given"))
+    return dict(_mr_row(pr), state="merged")
+
+
 def default_branch(gh: GitHub, repo: str, allowed: list[str]) -> str | None:
     repo = _scoped(repo, allowed)
     return (gh._req("GET", "/repos/%s" % repo) or {}).get("default_branch") or None

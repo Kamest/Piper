@@ -22,6 +22,7 @@ import common
 import digest
 import extensions
 import features
+import feed
 import gitlab
 import gitops
 import linelap
@@ -33,9 +34,10 @@ RETRY_S = 15.0          # a step that found no free slot asks again
 CI_EVERY = 20.0
 CI_NO_PIPELINE_S = 180  # no pipeline for the pushed branch after this long: unverified, said on G7
 CI_MAX_S = 3600
-IDLE_STALL_S = 300      # an agent step whose session sits at its prompt this long without report_result
+ASK_DIALOG_S = 20       # an agent's own dialog (a question, a permission) is open this long: the line says that it waits
+ASK_IDLE_S = 60         # the agent stopped without report_result this long: it asked in its text, or gave up
 HANDOFF_DIR = ".piper-line"    # in the line's worktree, kept out of git (info/exclude): brief, findings, verify, status
-CHIPS_OK = {"OK", "MERGED", "BRANCH", "COMMIT", "PUSH", "NEW BRANCH", "TITLE", "DRAFT", "ROUND"}
+CHIPS_OK = {"OK", "MERGED", "BRANCH", "COMMIT", "PUSH", "NEW BRANCH", "TITLE", "DRAFT", "ROUND", "DEPLOYED"}
 CHIPS_BAD = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NEEDS YOU", "NOT DONE"}
 STATUS_FILE = "status.md"      # what an agent says about each requirement of the brief
 STATUS_STEPS = ("implement", "fix", "review")
@@ -84,7 +86,8 @@ TEMPLATES = {
         "when there are any). The Summary becomes the merge request's description: only the task and its solution. Change no other file and make no commit."),
     "implement": (
         "Step: implementation. Implement the approved brief {dir}/brief.md on the current branch ({branch}). "
-        "Commit your work in small commits. Do not run a review and do not push. " + STATUS_ASK),
+        "Commit your work in small commits. When nothing in the repository has to change, change nothing and say so in "
+        "report_result. Do not run a review and do not push. " + STATUS_ASK),
     "verify": (
         "Step: build and tests. Run exactly this command in the project root and nothing else:\n\n    {command}\n\n"
         "Fix nothing. Write {dir}/verify.txt: the first line `exit: <the command's exit code>`, then the last 60 "
@@ -291,16 +294,25 @@ class LineRunner:
     def _line_settings(self, run: dict) -> dict:
         return lines.project_settings(lines.config(), run["project"])
 
+    def _line_deploy_to(self, run: dict, settings: dict | None = None) -> None:
+        """The project's test branch as it is set now: it decides whether the line's path has G8 (lines.end)."""
+        to = (settings or self._line_settings(run)).get("deploy") or ""
+        if to:
+            run["deploy_to"] = to
+        else:
+            run.pop("deploy_to", None)
+
     # ------------------------------------------------------------ entering a node
     def _line_enter(self, run: dict, node: str, ctx: dict, now: float) -> None:
         """Move a line (in memory) to `node`: skipped gates are recorded and passed, a shown gate opens,
         a step waits to be started by the next tick."""
         settings = self._line_settings(run)
+        self._line_deploy_to(run, settings)
         while True:
             # typed into while the line waited: the gate "by hand" comes before the next step, not after it. The
             # push and the merge request go on - their gate has just approved an exact commit, checked again there
             if run.get("typed") and node in lines.NODES and lines.NODES[node][0] not in ("gate", "end") \
-                    and node not in ("push", "ci", "mr_draft", "mr"):
+                    and node not in ("push", "ci", "mr_draft", "mr", "deploy"):
                 node, ctx = lines.GATE_MANUAL, {"trouble": True, "from": run.get("at") or node, "then": {"node": node, "ctx": ctx}}
             if node in lines.EXTRA_GATES:
                 run.pop("typed", None)
@@ -569,7 +581,7 @@ class LineRunner:
                 continue
             if e.get("event") == "tool" and e.get("ok") and e.get("tool") in SCOPE_TOOLS:
                 over.append("called %s" % e["tool"])
-            elif e.get("event") == "gui-send":
+            elif e.get("event") == "gui-send" and not self._line_answers(step, str(e.get("ts") or "")):
                 manual = True
         try:
             top = self._line_top(run)
@@ -594,11 +606,30 @@ class LineRunner:
         return sorted(set(over)), manual
 
     @staticmethod
+    def _line_answers(step: dict, when) -> bool:
+        """Something the human sent at `when` (a time, or the audit's text of one, in whole seconds) answers the agent:
+        it had stopped, or its dialog was open, and the step had no result."""
+        for a in step.get("asks") or []:
+            since, until = a["from"] - 1, (a.get("to") or time.time()) + 1
+            if isinstance(when, str):
+                since, until = (time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(x)) for x in (since, until))
+            if since <= when <= until:
+                return True
+        return False
+
+    @staticmethod
     def _line_hand_push(branch: str, head: str, since: str) -> bool:
         """The human's own Push button put this very commit on the branch since the line last knew the server's, from
         whichever session's view."""
         return any(e.get("event") == "git-push" and e.get("by") == "gui" and e.get("branch") == branch and e.get("head") == head
                    and str(e.get("ts") or "") >= since for e in common.audit_tail(20000))
+
+    @staticmethod
+    def _line_answered(run: dict, step: dict, now: float) -> None:
+        if not step.get("answered"):
+            lines.note(run, "answered", "You answered the agent during %s" % lines.NODES[step["node"]][1], now,
+                       node=step["node"], session=step.get("session"))
+        step["answered"] = now
 
     def _line_human_prompt(self, s, prompt: str, ts=None, live: bool = False, human: bool | None = True) -> None:
         """The human sent a prompt in a session of a line - in the terminal or in the Composer, during a step or
@@ -623,6 +654,11 @@ class LineRunner:
                 return False
             run["heard"] = max(heard, when)   # also one that does not count: the next replay must not weigh it again
             if human is False or key is not None and key["key_at"] <= heard:
+                return
+            step = run.get("step") or {}
+            if run.get("status") == "active" and step.get("session") == s.id and step.get("result") is None \
+                    and self._line_answers(step, when or now):
+                self._line_answered(run, step, now)   # what the agent waited for: no gate of its own, the step's gate says it
                 return
             if run.get("status") != "done" and not run.get("typed"):
                 run["typed"] = now
@@ -654,26 +690,51 @@ class LineRunner:
         s = self.sessions.get(step.get("session") or "")
         if step.get("result") is None:
             held = s is not None and s.state == "blocked"   # its start waits for the human (preflight findings)
-            if held != bool(step.get("blocked")):
-                def mark(r):
-                    cur = r.get("step") or {}
-                    if r.get("status") != "active" or cur.get("session") != step.get("session"):
-                        return False
-                    cur["blocked"] = held
-                    if held:
-                        lines.note(r, "blocked", "The session of %s waits for you before it starts: %s" % (
-                            lines.NODES[node][1], scrub(getattr(s, "detail", "") or "look at the session")[:200]), time.time(),
-                            node=node, session=s.id)
-                self._line_update(rid, mark)
-            if held:
-                return
-            if s is None or s.state not in _active():
+            if s is None or not held and s.state not in _active():
                 self._line_stall(rid, node, "the session %s" % ("is gone" if s is None else "ended (%s) without report_result" % s.state))
-            elif s.state == "waiting" and getattr(s, "idle", False) and time.time() - max(s.since or 0, step["started"]) > IDLE_STALL_S:
-                self._line_idle(run, step, s)
+                return
+            quiet = s.state == "waiting" and bool(getattr(s, "idle", False))
+            stopped = quiet or s.state == "attention"
+            for_s = time.time() - max(s.since or 0, step["started"])
+            if quiet and for_s > ASK_IDLE_S and self._line_limited(run, step, s):
+                return
+            ask = "" if not stopped or for_s <= (ASK_IDLE_S if quiet else ASK_DIALOG_S) else \
+                "the agent stopped without a result - it may wait for your answer" if quiet else \
+                scrub(common.no_bidi(getattr(s, "detail", "") or "it asks something"))[:200]
+            # its question, or any dialog the line said it waits at: closing it sends no prompt, and is an answer too
+            dialog = s.state == "attention" and (getattr(s, "detail", "") == feed.QUESTION_DETAIL or bool(ask))
+            asks = step.get("asks") or []
+            if stopped == bool(asks and not asks[-1].get("to")) and (held or bool(ask)) == bool(step.get("blocked")) \
+                    and not (dialog and not asks[-1].get("dialog")):
+                return
+
+            def mark(r):
+                cur, now = r.get("step") or {}, time.time()
+                if r.get("status") != "active" or cur.get("session") != step.get("session") or cur.get("result") is not None:
+                    return False
+                mine = cur.setdefault("asks", [])   # since when the agent waits: what the human sends then is an answer
+                if stopped and not (mine and not mine[-1].get("to")):
+                    mine.append({"from": min(now, max(s.since or now, cur["started"]))})
+                    del mine[:-20]
+                elif not stopped and mine and not mine[-1].get("to"):
+                    mine[-1]["to"] = now
+                    if mine[-1].get("dialog"):
+                        self._line_answered(r, cur, now)
+                if dialog:
+                    mine[-1]["dialog"] = True
+                was, cur["blocked"] = bool(cur.get("blocked")), held or bool(ask)
+                cur["ask"] = ask
+                if cur["blocked"] and not was:
+                    lines.note(r, "blocked", "The session of %s waits for you%s" % (lines.NODES[node][1], ": " + ask if ask else
+                               " before it starts: %s" % scrub(getattr(s, "detail", "") or "look at the session")[:200]), now,
+                               node=node, session=s.id)
+            self._line_update(rid, mark)
             return
         over, manual = self._line_scope(run, step)
         result: dict = {"ok": True, "summary": step["result"]["summary"], "scope": over, "manual": manual and not over}
+        last = (step.get("asks") or [{}])[-1]
+        if step.get("answered") or last.get("dialog") and not last.get("to"):   # answered and reported between two looks
+            result["answered"] = True
         if run.get("branch"):
             try:
                 result["remote_head"] = self._line_remote_head(self._line_top(run), run["branch"]) or None
@@ -710,8 +771,11 @@ class LineRunner:
                 top = self._line_top(run)
                 head = gitops._git(top, "rev-parse", "HEAD").strip()
                 result["commits"] = len(gitops.subjects(top, run["base"])) if run.get("base") else 0
-                if head == step.get("head"):
-                    result.update(ok=False, error="the step made no commit")
+                left = [f["path"] for f in gitops.status(top)["files"] if not f["path"].startswith(HANDOFF_DIR + "/")]
+                if node == "implement" and not result["commits"] and not left:
+                    result["unchanged"] = True   # not a failure by itself: some tasks need no change here
+                elif head == step.get("head"):
+                    result.update(ok=False, error="the step made no commit" + (": %d changed file(s) are not committed" % len(left) if left else ""))
             except (gitops.GitError, KeyError, OSError):
                 result.update(ok=False, error="the repository state could not be read")
         extra = {"tokens": self._line_tokens(s, step), "reported": self._line_reported(run, step)}
@@ -725,19 +789,19 @@ class LineRunner:
                 pass
         self._line_step_done(rid, node, result, extra)
 
-    def _line_idle(self, run: dict, step: dict, s) -> None:
+    def _line_limited(self, run: dict, step: dict, s) -> bool:
         """The step's agent sits at its prompt and never reported. A used-up plan limit is the one reason that
-        passes by itself: the line waits for the reset and then asks the human to run the step again (Resume)."""
+        passes by itself: the line waits for the reset and then asks the human to run the step again (Resume).
+        False: that is not the reason."""
         import linesched   # noqa: PLC0415 - it reads the optional usage modules
         window, reset = linesched.budget_hold(linesched.limit_summary(s.agent), 100, time.time())
         rid, node, name = run["id"], step["node"], linesched.NAMES.get(s.agent, s.agent)
         if not window:
-            self._line_stall(rid, node, "the %s plan limit was used up and has reset - Resume runs the step again" % name
-                             if step.get("limit") else
-                             "the agent sits at its prompt for %d min without report_result" % (IDLE_STALL_S // 60))
-            return
+            if step.get("limit"):
+                self._line_stall(rid, node, "the %s plan limit was used up and has reset - Resume runs the step again" % name)
+            return bool(step.get("limit"))
         if abs((step.get("limit") or 0) - reset) < 60:   # the source's fractions differ from read to read
-            return
+            return True
 
         def fn(r):
             cur = r.get("step") or {}
@@ -747,6 +811,7 @@ class LineRunner:
             lines.note(r, "limit", "The %s plan limit (%s window) is used up: the line asks you to run the step again after its reset at %s" % (
                 name, window, time.strftime("%Y-%m-%d %H:%M", time.localtime(reset))), time.time(), node=node, session=s.id)
         self._line_update(rid, fn)
+        return True
 
     def _line_tokens(self, s, step: dict) -> dict | None:
         """D9: what the step's session used while the step ran, from its transcript; None = not known."""
@@ -798,13 +863,17 @@ class LineRunner:
                 run.pop("event", None)   # worked in and reviewed: a fix returned before that gets the news again, a later one its findings
             if node == "mr" and result.get("ok"):
                 run["mr"] = result.get("mr")
+            if node == "deploy" and result.get("ok"):
+                run["deployed"] = result.get("deployed")
+                lines.note(run, "deployed", "%s is in %s: the line is done until somebody answers from the test" % (run.get("branch"), result["deployed"]["to"]), now)
+            self._line_deploy_to(run)
             if node == "mr_draft" and result.get("ok"):
                 run["mr_draft"] = result.get("draft")
             lines.note(run, "step-done", "%s %s%s" % (lines.NODES[node][1], "finished" if result.get("ok") else "failed",
                                                       ": " + result["error"] if result.get("error") else ""), now, node=node)
             audit({"event": "line-step-done", "line": rid, "node": node, "ok": bool(result.get("ok")),
                    "scope": len(result.get("scope") or []), "manual": bool(result.get("manual"))})
-            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits")
+            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits", "answered")
             nxt, ctx = lines.after_step(run, node, result)
             if nxt in lines.EXTRA_GATES:   # where the step led, with what it found: Continue at the extra gate goes there
                 then, tctx = lines.after_step(run, node, dict(result, scope=None, manual=False))
@@ -836,7 +905,7 @@ class LineRunner:
         try:
             run = lines.load_run(rid)
             fn = {"verify": self._line_do_verify, "push": self._line_do_push, "mr_draft": self._line_do_mr_draft,
-                  "mr": self._line_do_mr}[node]
+                  "mr": self._line_do_mr, "deploy": self._line_do_deploy}[node]
             result = fn(run, mode) if node == "verify" else fn(run)
         except Exception as e:  # noqa: BLE001 - a fixed step always ends with a result the gate can show
             result = {"ok": False, "error": scrub("%s" % e)[:500] or type(e).__name__}
@@ -1048,7 +1117,7 @@ class LineRunner:
     def _line_evidence(self, run: dict, gate: dict) -> dict:
         """What the gate's card shows, read on the host. What could not be read is said, not left out."""
         import evidence   # noqa: PLC0415
-        g, ctx, boxes, text, pin = gate["gate"], gate.get("ctx") or {}, [], "", None
+        g, ctx, boxes, text, pin, pin_deploy = gate["gate"], gate.get("ctx") or {}, [], "", None, None
         chip = lambda ok: ["OK"] if ok else ["FAILED"]   # noqa: E731
         try:
             top = self._line_top(run)
@@ -1128,6 +1197,22 @@ class LineRunner:
                 rows.append({"text": ctx["error"], "chips": ["ERROR"]})
             boxes.append(evidence.box("Merge request", rows=rows))
             text = d.get("description") or ""
+        if g == "G8" and top:
+            try:
+                rows, pin_deploy = self._line_deploy_evidence(run, self._top(self.gui_project(run["project"])))
+            except (gitops.GitError, OSError, ValueError, KeyError) as e:
+                rows = [{"text": "could not be read: %s" % scrub(str(e))[:200], "chips": ["ERROR"]}]
+            if (run.get("mr") or {}).get("iid"):
+                rows.append({"text": "The line's own merge request is !%s; this is another one" % run["mr"]["iid"], "chips": []})
+            if ctx.get("error"):
+                rows.append({"text": ctx["error"], "chips": ["ERROR"]})
+            boxes.append(evidence.box("Test branch", rows=rows))
+        if g == "G2" and ctx.get("unchanged"):
+            boxes.insert(0, evidence.box("Nothing was changed", rows=[
+                {"text": "The agent made no commit and left no changed file: finish the line without a change when that is right, or return it with a note", "chips": ["NO CHANGE"]}]))
+        if ctx.get("answered"):
+            boxes.insert(0, evidence.box("You answered the agent", rows=[
+                {"text": "The agent stopped during this step and you answered it: what you told it is in its session, not here", "chips": ["ANSWERED"]}]))
         boxes.append(_requirements_box(run, g))
         if ctx.get("stale") and g in ("G3", "G4", "G6"):
             boxes.insert(0, evidence.box("Result from before the last gate", rows=[
@@ -1148,12 +1233,13 @@ class LineRunner:
                 if r.get("chips") and "chip_tone" not in r:
                     r["chip_tone"] = "ok" if set(r["chips"]) <= CHIPS_OK else "bad" if set(r["chips"]) & CHIPS_BAD else "warn"
         last = next((s for s in reversed(run["steps"]) if s.get("kind") == "agent"), None)
-        return {"boxes": boxes, "text": text, "collected": time.time(), "push": pin,
+        return {"boxes": boxes, "text": text, "collected": time.time(), "push": pin, "deploy": pin_deploy,
                 "summary": ((last or {}).get("result") or {}).get("summary", "") if g in ("G1", "G2", "G4", lines.GATE_SCOPE) else ""}
 
     # ------------------------------------------------------------ the human's decisions (the GUI token)
     def line_decide(self, rid: str, gate_id: str, decision: str, note: str = "", values: dict | None = None) -> dict:
-        """POST /api/lines/<id>/gate: Continue, Return with a note, Take over, Stop - at the line's open gate."""
+        """POST /api/lines/<id>/gate: Continue, Return with a note, Take over, Stop - at the line's open gate; Finish where the line may
+        be done without the rest of its path (lines.can_finish)."""
         if not features.on(lines.MODULE):
             raise lines.LineError("Lines are switched off (Settings > Features)")
         if decision not in lines.DECISIONS:
@@ -1175,6 +1261,15 @@ class LineRunner:
             if decision == "continue" and gate.get("evidence") is None:
                 err.append("the gate's evidence is still being collected - look at it first")
                 return False
+            if decision == "finish" and not lines.can_finish(run, gate):
+                err.append("the line cannot be finished at this gate")
+                return False
+            if decision == "continue" and g == "G2" and ctx.get("unchanged"):
+                err.append("nothing was changed, there is nothing to build or push: finish the line without a change, return it, or take it over")
+                return False
+            if decision == "continue" and g == "G8" and not (gate["evidence"] or {}).get("deploy"):
+                err.append("there is nothing to merge into the test branch, see the gate")
+                return False
             if decision == "continue" and g == "G7" and isinstance(values, dict):
                 d = dict(run.get("mr_draft") or {})
                 for k, cap in (("title", 255), ("target", 200), ("description", 20000)):
@@ -1183,6 +1278,7 @@ class LineRunner:
                 run["mr_draft"] = d
             gate.update(decided=now, decision=decision, note_chars=len(note))
             label = lines.GATES.get(g) or lines.EXTRA_GATES[g]
+            self._line_deploy_to(run)
             if decision == "continue":
                 lines.note(run, "decision", "You continued at %s %s" % (g, label), now, gate=g)
                 then = (ctx.get("then") or {}) if g in lines.EXTRA_GATES else {}
@@ -1201,6 +1297,8 @@ class LineRunner:
                 # after the hand-made change the line comes back to what this gate asked, with what it showed
                 run["taken_then"] = ctx.get("then") if g in lines.EXTRA_GATES else {"node": g, "ctx": {k: v for k, v in ctx.items() if k != "then"}}
                 lines.note(run, "decision", "You took the line over at %s %s: it waits, its session stays" % (g, label), now, gate=g)
+            elif decision == "finish":
+                linelap.finish(run, g, now)
             else:
                 _close_proposals(run, now)
                 if linelap.nothing_to_do(run, now):
@@ -1218,12 +1316,14 @@ class LineRunner:
         return lines.public(run)
 
     def line_resume(self, rid: str) -> dict:
-        """POST /api/lines/<id>/resume: a stalled step is tried again; a line paused by the module going off
+        """POST /api/lines/<id>/resume: a stalled step is tried again, also one whose agent stopped and waits for the
+        human; a line paused by the module going off
         returns to where it was; a line taken over opens the gate "the state changed by hand"."""
         if not features.on(lines.MODULE):
             raise lines.LineError("Lines are switched off (Settings > Features)")
         now = time.time()
         err: list[str] = []
+        old: list = []
         head = ""
         try:   # what you pushed while the line was yours is known, not a step's doing
             was = lines.load_run(rid)
@@ -1237,6 +1337,11 @@ class LineRunner:
             if st == "stalled":
                 run["status"], run["step"], run["wait"] = "queued", None, ""
                 run.pop("stalled", None)
+                lines.note(run, "resumed", "You let the step %s run again" % lines.NODES[run["at"]][1], now)
+            elif st == "active" and (run.get("step") or {}).get("ask"):
+                if run["at"] in READ_ONLY_STEPS:   # it gets a new session: the old one is no orphan
+                    old.append(run["step"].get("session"))
+                run["status"], run["step"], run["wait"] = "queued", None, ""
                 lines.note(run, "resumed", "You let the step %s run again" % lines.NODES[run["at"]][1], now)
             elif st == "paused" and run.get("paused_from") == "takeover":
                 run.pop("paused_from", None)
@@ -1258,6 +1363,11 @@ class LineRunner:
         if run is None:
             lines.load_run(rid)
             raise lines.LineError(err[0] if err else "the line did not change")
+        for sid in old:
+            try:
+                self.stop(sid)
+            except (ValueError, KeyError):
+                pass
         self._lines_wake()
         return lines.public(run)
 

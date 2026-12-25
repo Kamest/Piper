@@ -124,7 +124,7 @@ class LinesOffTest(LinesBase):
         _env.set_modules(self, lines=True)
         sec = next(s for s in settings.describe()["sections"] if s["id"] == "lines")
         self.assertEqual({f["key"]: f["value"] for f in sec["fields"]},
-                         {"projects": [], "shadow": False, "gate_stop_min": 10, "events": False, "conductor": False,
+                         {"projects": [], "shadow": False, "gate_stop_min": 45, "events": False, "conductor": False,
                           "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70})   # every sub-switch off
         self.assertFalse(os.path.exists(lines.DIR))   # reading Settings creates no file
 

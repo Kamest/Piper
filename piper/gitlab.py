@@ -1431,6 +1431,63 @@ def branch_mrs(gl: GitLab, project: str, branch: str, allowed_projects: list[str
     return [_scrub_obj(_pick(r, MR_ROW_KEYS)) for r in rows]
 
 
+def merged_targets(gl: GitLab, project: str, allowed_projects: list[str]) -> list[str]:
+    """The target branches of the project's 50 newest merged merge requests, one entry for each of them."""
+    pid = _scoped(project, allowed_projects)
+    rows = _list(gl._req("GET", "/projects/%s/merge_requests" % pid,
+                         {"state": "merged", "order_by": "updated_at", "sort": "desc", "per_page": 50}) or [], "merge_requests")
+    return [r["target_branch"] for r in rows if isinstance(r, dict) and isinstance(r.get("target_branch"), str)]
+
+
+MERGE_CHECKING = ("checking", "unchecked", "preparing", "approvals_syncing", "ci_still_running")
+
+
+def merge_into(gl: GitLab, project: str, allowed_projects: list[str], source: str, target: str, sha: str, title: str,
+               description: str, wait) -> dict:
+    """Merge the commit `sha` of `source` into `target` through a merge request, which is made when there is none; the
+    source branch stays. wait() sleeps between two looks and is False when the time is up. Run again after an
+    interruption it finds the merge done. Raises with the forge's reason; the merge request then stays open."""
+    pid = _scoped(project, allowed_projects)
+    path = "/projects/%s/merge_requests" % pid
+    rows = _list(gl._req("GET", path, {"source_branch": source, "target_branch": target, "order_by": "created_at",
+                                       "sort": "desc", "per_page": 50}) or [], "merge_requests")
+    done = next((r for r in rows if r.get("state") == "merged" and r.get("sha") == sha), None)
+    if done:
+        return dict(_pick(done, MR_ROW_KEYS), already=True)
+    mr = next((r for r in rows if r.get("state") == "opened"), None)
+    if mr is None:
+        mr = _dict(gl._req("POST", path, body={"source_branch": source, "target_branch": target, "title": title[:255],
+                                               "description": description, "remove_source_branch": False}), "merge request")
+    one = "%s/%d" % (path, _iid(mr.get("iid")))
+    name = "merge request !%s (%s)" % (mr["iid"], mr.get("web_url") or "")
+    while True:
+        mr = _dict(gl._req("GET", one), "merge request")
+        if mr.get("target_branch") != target or mr.get("source_branch") != source:
+            raise GitLabError(409, "%s goes from %s to %s now" % (name, mr.get("source_branch"), mr.get("target_branch")))
+        if mr.get("state") == "merged" and mr.get("sha") == sha:
+            return dict(_pick(mr, MR_ROW_KEYS), already=True)
+        if mr.get("state") not in ("opened", "locked"):
+            raise GitLabError(409, "%s is %s" % (name, mr.get("state")))
+        status = mr.get("detailed_merge_status") or {"can_be_merged": "mergeable", "cannot_be_merged": "conflict"}.get(
+            str(mr.get("merge_status")), "checking")
+        if mr.get("state") == "opened" and mr.get("sha") == sha and status not in MERGE_CHECKING:
+            break
+        if not wait():
+            raise GitLabError(409, "%s cannot be merged yet: %s" % (
+                name, "GitLab shows another commit of the branch" if mr.get("sha") != sha else status.replace("_", " ")))
+    if status != "mergeable":
+        raise GitLabError(409, "%s cannot be merged: %s" % (name, status.replace("_", " ")))
+    if mr.get("force_remove_source_branch"):   # somebody's open one: the merge would delete the line's branch
+        gl._req("PUT", one, body={"remove_source_branch": False})
+    try:
+        mr = _dict(gl._req("PUT", one + "/merge", body={"sha": sha, "should_remove_source_branch": False}), "merge request")
+    except GitLabError as e:
+        raise GitLabError(e.status, "%s was not merged: %s" % (name, e)) from None
+    if mr.get("state") != "merged":
+        raise GitLabError(409, "%s is %s after the merge" % (name, mr.get("state")))
+    return _pick(mr, MR_ROW_KEYS)
+
+
 def default_branch(gl: GitLab, project: str, allowed_projects: list[str]) -> str | None:
     pid = _scoped(project, allowed_projects)
     return (gl._req("GET", "/projects/%s" % pid) or {}).get("default_branch") or None

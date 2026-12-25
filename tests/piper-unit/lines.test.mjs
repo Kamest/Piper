@@ -44,7 +44,7 @@ const gate = { id: 'g3', gate: 'G3', ctx: { ok: false, trouble: true, host_verif
 const LIST = { lines: [{ ...base, status: 'gate', at: 'G3', gate, step: { node: 'G3', kind: 'gate', label: 'Build and tests' },
   rail: [{ node: 'verify', kind: 'fixed', label: 'Build and tests', state: 'bad', exit: 1, secs: 192 }, { node: 'G3', kind: 'gate', label: 'Build and tests', state: 'now', id: 'g3', since: 150 }] }],
   projects: [{ key: 'acme/shop', level: 'L2', shadow: false, disabled_gates: ['G2'], hold: false, agent: '', review_agent: '', runtime: '', verify: '', shadow_effective: false }],
-  shadow: false, gates: { G1: 'Approve the brief', G3: 'Build and tests' }, mandatory: ['G1', 'G5', 'G7'], skippable: ['G2', 'G3', 'G4', 'G6'], levels: ['L0', 'L1', 'L2', 'L3'] };
+  shadow: false, gates: { G1: 'Approve the brief', G3: 'Build and tests' }, mandatory: ['G1', 'G5', 'G7', 'G8'], skippable: ['G2', 'G3', 'G4', 'G6'], levels: ['L0', 'L1', 'L2', 'L3'] };
 
 test('a line sits in one list section by its status, with the queue\'s state dot', () => {
   const sec = Object.fromEntries(['gate', 'stalled', 'paused', 'active', 'queued', 'shadow', 'done', 'stopped'].map(s => [s, L.lineSection(s)]));
@@ -197,4 +197,20 @@ test("a conductor's proposal has its own selection key and says why", () => {
   assert.equal(L.conductorSub(p), 'acme/shop · assigned, new comment');
   assert.equal(L.conductorSub({ ...p, shadow: true }, false), 'assigned, new comment · shadow');
   assert.equal(L.conductorSub({ project: 'acme/shop', why: [] }), 'acme/shop · news in the issue');
+});
+
+test('an agent that stopped in the middle of a step puts its line among what waits for the human', () => {
+  const run = { ...base, step: { node: 'implement', kind: 'agent', label: 'Implementation' }, current: { session: 's1', blocked: true, ask: 'Claude has a question' } };
+  assert.equal(L.lineAsks(run), true);
+  assert.equal(L.lineAsks({ ...run, current: { session: 's1', blocked: false, ask: '' } }), false);
+  assert.equal(L.lineAsks({ ...run, status: 'gate' }), false);
+  assert.deepEqual([L.lineSection('active', [], true), L.lineSection('active'), L.lineGlyph('active', [], true)], ['needs', 'running', 'wait']);
+  assert.equal(L.lineSub(run), 'Implementation · the agent waits for you');
+});
+
+test('a finished line says what is on the test branch, and whether it is the newest state', () => {
+  const run = { ...base, status: 'done', mr: { iid: 7 }, deployed: { to: 'test', at: 1, sha: 'a', current: true } };
+  assert.equal(L.lineSub(run), 'Done · merge request !7 · on test');
+  assert.equal(L.lineSub({ ...run, mr: null, deployed: { ...run.deployed, current: false } }), 'Done · an older state is on test');
+  assert.equal(L.lineSub({ ...base, status: 'done' }), 'Done');
 });

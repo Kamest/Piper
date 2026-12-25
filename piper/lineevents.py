@@ -7,7 +7,7 @@ G5. News of the issue of a finished line opens the line's next part (linelap.py)
 The forge's text never reaches a prompt: the handoff file names the pipeline or the merge request and the
 agent reads it with its own, scoped forge tools.
 
-Off: no request to a forge, no thread and no field anywhere. On: the lines watched are those waiting at G7 and the
+Off: no request to a forge, no thread and no field anywhere. On: the lines watched are those waiting at G7 or G8 and the
 finished ones whose merge request is still open, for WATCH_S at most; each is asked once per EVERY seconds by the line
 worker (no thread of its own), after the first week (FRESH_S) once per SLOW seconds.
 """
@@ -37,8 +37,8 @@ PROPOSAL_DECISIONS = ("accept", "dismiss")
 
 
 def watched(run: dict, now: float) -> bool:
-    """A line whose branch is on the forge and which no step is working on: at G7, or done not long ago."""
-    if run.get("status") == "gate" and run.get("at") == "G7":
+    """A line whose branch is on the forge and which no step is working on: at G7 or G8, or done not long ago."""
+    if run.get("status") == "gate" and run.get("at") in ("G7", "G8"):
         return True
     if not lines.finished(run) or not run.get("mr") or run["mr"].get("state") in ("merged", "closed"):
         return False
@@ -61,7 +61,7 @@ def takes(run: dict, p: dict) -> bool:
         return True
     if run.get("status") != "gate":
         return False
-    return run.get("at") in lines.GATES if p.get("kind") == "issue" else run.get("at") == "G7"
+    return run.get("at") in lines.GATES if p.get("kind") == "issue" else run.get("at") in ("G7", "G8")
 
 
 def add(run: dict, kind: str, text: str, url: str, events: list, now: float) -> dict:

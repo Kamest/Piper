@@ -27,7 +27,6 @@ import unicodedata
 import common
 import extensions
 import features
-import github
 import gitlab
 import gitops
 import lines
@@ -88,13 +87,13 @@ def next_part(run: dict, now: float, reopen: dict) -> None:
     works is found out by the worker."""
     hist = run.setdefault("history", [])
     hist.append({"part": lines.part(run), "status": run.get("status"), "branch": run.get("branch") or "", "base": run.get("base") or "",
-                 "mr": run.get("mr"), "brief": run.get("brief") or "", "approved": approved(run),
+                 "mr": run.get("mr"), "brief": run.get("brief") or "", "approved": approved(run), "deployed": run.get("deployed"),
                  "ended": lines.ended(run) or now, "next": now})
     del hist[:-MAX_HISTORY]
     run["part"], run["part_at"] = lines.part(run) + 1, now
     run["rounds"], run["loop"], run["step"], run["heard"] = {"fix": 0, "ci": 0}, "", None, now
     for k in ("pending_note", "typed", "stalled", "wait", "tried", "waits_since", "event", "requirements", "req_status", "brief",
-              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended"):
+              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended", "deployed"):
         run.pop(k, None)
     run["sessions"].pop("writer", None)   # a fresh writer: the files carry what matters, not a weeks-old conversation
     run["reopen"] = reopen
@@ -120,6 +119,17 @@ def nothing_to_do(run: dict, now: float) -> bool:
     run.pop("reopen", None)
     lines.note(run, "done", "You closed part %d: nothing was changed. The line is finished as before." % lines.part(run), now)
     return True
+
+
+def finish(run: dict, gate: str, now: float) -> None:
+    """The human's "it ends here" at a gate that allows it (lines.can_finish): done, without the rest of the path."""
+    if gate != "G8" and nothing_to_do(run, now):
+        return
+    run["status"], run["at"], run["step"], run["ended"], run["loop"] = "done", "done", None, now, ""
+    if not run.get("mr") and run.get("history") and run["history"][-1].get("mr"):
+        run["mr"] = run["history"][-1]["mr"]
+    lines.note(run, "done", "You finished the line without merging into %s" % (run.get("deploy_to") or "a test branch") if gate == "G8" else
+               "You finished the line without a change: nothing in the repository had to change", now)
 
 
 class LineParts:
@@ -186,32 +196,25 @@ class LineParts:
         return sorted(found.values(), key=lambda b: b["date"], reverse=True)[:20]
 
     # ------------------------------------------------------------ facts
-    def _line_target(self, run: dict, top: str) -> str:
-        """The branch the line's work is for - it starts there and its merge request goes there: the project's
-        setting, else an extension's answer, else the repository's default branch."""
+    def _line_target_named(self, run: dict, top: str) -> str:
+        """The target somebody named: the project's setting, else an extension's answer; "" = nobody did."""
         target = self._line_settings(run).get("target") or ""
         if not target:
             for f in extensions.items("LINE_MR_TARGET"):
                 if callable(f):
                     target = f(self, dict(lines.public(run), top=top)) or target
-        return target or self.mr_draft(run["project"])["target"]
+        return target
+
+    def _line_target(self, run: dict, top: str) -> str:
+        """The branch the line's work is for - it starts there and its merge request goes there: the one somebody
+        named, else the repository's default branch."""
+        return self._line_target_named(run, top) or self.mr_draft(run["project"])["target"]
 
     def _line_mrs(self, run: dict, branch: str) -> list[dict]:
         """The branch's merge requests, newest first: {iid, web_url, title, target_branch, state: opened|merged|closed}.
         None of them: also a project without a forge. Raises when the forge cannot say."""
-        p = self.gui_project(run["project"])
-        glp, allowed = self._gl_pick(p)
-        if glp:
-            tok = gitlab.token()
-            if not tok:
-                raise ValueError("piperd has no GitLab token")
-            return gitlab.branch_mrs(gitlab.GitLab(self.gitlab_host(), tok, opener=self.gitlab_opener), glp, branch, allowed)
-        gh, entry, gh_allowed = self._gh_pick(p)
-        if not entry:
-            return []
-        if gh is None:
-            raise ValueError("piperd has no GitHub login")
-        return github.branch_mrs(gh, github.split(entry)[1], branch, gh_allowed)
+        f = self._line_forge(run)   # linedeploy.py
+        return f[0].branch_mrs(f[1], f[2], branch, f[3]) if f else []
 
     def _line_fetch(self, top: str) -> str:
         """Ask the server for its branches; "" or why what is known here may be old."""
@@ -228,13 +231,16 @@ class LineParts:
         remote = gitops.branch_remote(top, "HEAD")
         if not remote:
             return "", [{"text": "Starts from what the project's checkout has now: the repository has no server", "chips": ["UNVERIFIED"]}]
-        target = self._line_target(run, top)
+        target, about = self._line_target_named(run, top), []
+        if not target:
+            target = self._line_target(run, top)
+            about = [self._line_default_target(run, target)]   # linedeploy.py: raises when it is another one
         ref = "%s/%s" % (remote, target)
         if not gitops.ref_exists(top, "refs/remotes/" + ref):
             if self._line_settings(run).get("target"):
                 raise ValueError("the target branch %s of this project's Lines settings is not on the server" % target)
-            return "", [{"text": "Starts from what the project's checkout has now: %s is not known here" % ref, "chips": ["UNVERIFIED"]}]
-        rows = [{"text": "Starts from %s (%s)" % (ref, gitops._git(top, "rev-parse", "--short", "refs/remotes/" + ref).strip()), "chips": ["BRANCH"]}]
+            return "", [{"text": "Starts from what the project's checkout has now: %s is not known here" % ref, "chips": ["UNVERIFIED"]}] + about
+        rows = [{"text": "Starts from %s (%s)" % (ref, gitops._git(top, "rev-parse", "--short", "refs/remotes/" + ref).strip()), "chips": ["BRANCH"]}] + about
         if stale:
             rows.append({"text": "The server did not answer, %s may be old: %s" % (ref, stale), "chips": ["UNVERIFIED"]})
         if gitops.ref_exists(top, "refs/heads/" + target) and (n := count(top, "refs/remotes/%s..refs/heads/%s" % (ref, target))):
@@ -469,6 +475,8 @@ class LineParts:
                 rows.append({"text": "The server did not answer, what is known of it may be old: %s" % stale, "chips": ["UNVERIFIED"]})
             if mr and mr["state"] == "closed":
                 rows.append({"text": "Merge request !%s was closed without a merge: this part makes a new one" % mr["iid"], "chips": ["CLOSED"]})
+            if re_["kind"] == "adopt" and not self._line_target_named(run, top):
+                rows.append(self._line_default_target(run, self._line_target(run, top)))
             for m in others[:5]:   # a deployment to a test branch, say: it is not where the line's work ends
                 rows.append({"text": "Merge request !%s into %s is %s; the line's work is for another branch" % (
                     m.get("iid"), m.get("target_branch") or "?", m.get("state")), "chips": ["BRANCH"]})

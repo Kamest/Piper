@@ -1492,7 +1492,7 @@ export interface LineRailRow {
   why?: string;
   decision?: string;
   since?: number | null;
-  /** the running row of a line that does not run: queued | stalled | paused */
+  /** the running row of a line that does not run: queued | stalled | paused | you (its session asks) */
   waits?: string;
   loop?: 'fix' | 'ci';
   round?: number;
@@ -1505,6 +1505,8 @@ export interface LineGate {
   opened: number;
   /** null: the host is still reading the facts - Continue waits for them */
   evidence?: { boxes: import('./evidence.js').Evidence[]; text: string; summary: string; collected: number } | null;
+  /** the line may be done here without the rest of its path (nothing changed, or not into the test branch) */
+  can_finish?: boolean;
 }
 
 export interface LineRun {
@@ -1527,13 +1529,18 @@ export interface LineRun {
   mr_draft?: { title?: string; target?: string; source?: string; description?: string } | null;
   source: { kind?: string; issue?: { gl: string; iid: number; type: string; web_url: string } };
   step: { node: string; kind: string; label: string };
+  /** the running step; blocked: its session waits for the human, ask: with what (absent: before its start) */
+  current?: { session?: string | null; blocked?: boolean; ask?: string } | null;
+  /** the project's test branch, when it has one; what of the line is in it, current: nothing was pushed since */
+  deploy_to?: string;
+  deployed?: { to: string; at: number; sha: string; mr?: { iid?: number; web_url?: string } | null; current?: boolean };
   gate: LineGate | null;
   waiting: string;
   rail: LineRailRow[];
   proposals?: LineProposal[];
   /** which part runs, or ran last: 1, one more each time the line was continued; the earlier ones */
   part?: number;
-  history?: { part: number; status: string; branch: string; mr?: { iid?: number; web_url?: string; state?: string } | null; ended?: number; next?: number }[];
+  history?: { part: number; status: string; branch: string; mr?: { iid?: number; web_url?: string; state?: string } | null; ended?: number; next?: number; deployed?: { to: string; at: number } | null }[];
 }
 
 /** what happened on the forge to a line that already pushed; it changes nothing until decided */
@@ -1561,6 +1568,7 @@ export interface LineProject {
   runtime: string;
   verify: string;
   target?: string;
+  deploy?: string;
   model_intake?: string;
   model_write?: string;
   model_review?: string;
