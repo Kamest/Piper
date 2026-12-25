@@ -160,6 +160,16 @@ export function lineStrip(strip) {
         return h('li', { class: `fstep ${STRIP_CLASS[st.state] ?? ''}`, title: `${st.kind === 'gate' ? st.node + ' ' : ''}${st.label}: ${st.state}` }, mark + label);
     }));
 }
+/** the same steps as one bar for the context panel, where an ordinary session shows its workflow (board.ts flowBar) */
+export function lineBar(strip) {
+    const bar = h('ol', { class: 'fbar', 'aria-label': 'line steps' }, ...strip.map((st) => h('li', { class: STRIP_CLASS[st.state] ?? '', title: `${st.label}: ${st.state}`, 'aria-label': `${st.label}: ${st.state}` })));
+    const over = strip.filter((x) => x.state === 'done' || x.state === 'skipped').length;
+    const at = strip.find((x) => x.state === 'now' || x.state === 'failed');
+    const words = h('p', { class: 'fwords' }, `${over} of ${strip.length} passed`);
+    if (at)
+        words.append(at.state === 'failed' ? ' · failed: ' : ' · now: ', h('b', {}, at.kind === 'gate' ? `${at.node} ${at.label}` : at.label));
+    return h('div', { class: 'fbox' }, bar, words);
+}
 const errText = (e) => String(e instanceof Error ? e.message : e);
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 export function createLines(deps) {

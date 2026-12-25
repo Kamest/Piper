@@ -159,6 +159,17 @@ export function lineStrip(strip: LineStripStep[]): HTMLElement {
   }));
 }
 
+/** the same steps as one bar for the context panel, where an ordinary session shows its workflow (board.ts flowBar) */
+export function lineBar(strip: LineStripStep[]): HTMLElement {
+  const bar = h('ol', { class: 'fbar', 'aria-label': 'line steps' }, ...strip.map((st) =>
+    h('li', { class: STRIP_CLASS[st.state] ?? '', title: `${st.label}: ${st.state}`, 'aria-label': `${st.label}: ${st.state}` })));
+  const over = strip.filter((x) => x.state === 'done' || x.state === 'skipped').length;
+  const at = strip.find((x) => x.state === 'now' || x.state === 'failed');
+  const words = h('p', { class: 'fwords' }, `${over} of ${strip.length} passed`);
+  if (at) words.append(at.state === 'failed' ? ' · failed: ' : ' · now: ', h('b', {}, at.kind === 'gate' ? `${at.node} ${at.label}` : at.label));
+  return h('div', { class: 'fbox' }, bar, words);
+}
+
 export interface LineStart { project?: string; issue?: { key?: string; gl: string; type: string; iid: number; web_url: string; title: string } }
 
 export interface LinesDeps {

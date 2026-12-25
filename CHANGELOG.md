@@ -87,6 +87,9 @@ running sessions survive it.
   whose project was the only one on the list and was taken off still takes its running step's report and stays in
   Needs you. A build or review result from before a take-over or a scope gate is marked as not made again and its
   gate is never skipped (`test_linesched.py`, `test_linerun.py`).
+- Lines: the context panel of a line's session shows the steps of the line (section "Line", with "Open") instead of
+  the guessed issue workflow, which stood at "0 of 6" beside a line at its third gate (`lines.test.mjs`; checked in
+  a headless browser at 1440 and 390 px).
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

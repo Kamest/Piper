@@ -2,6 +2,7 @@
 import './_sandbox.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 class Text { constructor(data) { this.data = data; } get textContent() { return this.data; } remove() { this.parent?.drop(this); } }
 class Element {
@@ -105,6 +106,15 @@ test('the session header strip marks a failed step and names gates by their id',
   const strip = L.lineStrip([{ node: 'intake', kind: 'agent', label: 'Intake and analysis', state: 'done' }, { node: 'G1', kind: 'gate', label: 'Approve the brief', state: 'skipped' },
     { node: 'verify', kind: 'fixed', label: 'Build and tests', state: 'failed' }, { node: 'G3', kind: 'gate', label: 'Build and tests', state: 'now' }]);
   assert.deepEqual(strip.children.map(c => [c.className.trim(), c.textContent]), [['fstep done', '✓ Analysis'], ['fstep skipped', 'G1'], ['fstep bad', '✗ Build'], ['fstep next', 'G3']]);
+});
+
+test('the context panel shows a line\'s session the steps of the line as one bar', () => {
+  const bar = L.lineBar([{ node: 'intake', kind: 'agent', label: 'Intake and analysis', state: 'done' }, { node: 'G2', kind: 'gate', label: 'Look at the change', state: 'skipped' },
+    { node: 'G3', kind: 'gate', label: 'Build and tests', state: 'now' }, { node: 'push', kind: 'fixed', label: 'Push', state: 'todo' }]);
+  assert.deepEqual(cls(bar, 'fbar')[0].children.map(c => c.className), ['done', 'skipped', 'next', '']);
+  assert.equal(cls(bar, 'fwords')[0].textContent, '2 of 4 passed · now: G3 Build and tests');
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  assert.match(main, /if \(flow && !line\) sec\.body\.append\(flowBar\(flow\)\)/, 'never both bars');
 });
 
 test('evidence: the host names a chip\'s colour, and a log is plain text under the facts', () => {

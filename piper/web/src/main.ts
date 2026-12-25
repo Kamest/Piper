@@ -49,7 +49,7 @@ import { LayerStack } from './layers.js';
 import { branchNameProblem, shortDir, worktreeLabel, worktreeNameProblem } from './gitwindow.js';
 import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
-import { createLines, lineStrip } from './lines.js';
+import { createLines, lineBar, lineStrip } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -3387,7 +3387,15 @@ function workSections(s: Session): HTMLElement[] {
   const flow = on('workflow') && card?.flow ? sessionFlow(card.flow, s) : null;
   const ist = card?.istate ?? null;
   const close = closeBox(s);
-  const withIssue = (issue || flow) && on(issue ? issueForge(issue) : 'gitlab');
+  const line = on('lines') && card?.line?.strip ? card.line : null;   // a line's session: the line's steps, not a second guess
+  if (line?.strip) {
+    const sec = fold('line', 'Line');
+    sec.actions.append(h('button', { class: 'mini', title: `open the line “${line.title}”`, onclick: () => openLine(line.id) }, 'Open'));
+    sec.body.append(lineBar(line.strip));
+    sec.auto(true);
+    out.push(sec.el);
+  }
+  const withIssue = (issue || (flow && !line)) && on(issue ? issueForge(issue) : 'gitlab');
   if (withIssue) {
     const ref = issue ? `${issue.type === 'mr' ? (issueForge(issue) === 'github' ? 'PR ' : 'MR ') : 'Issue '}${issueRef(issue)}` : 'Workflow';
     const sec = fold('issue', issue ? h('span', { title: issue.title }, ref) : ref);
@@ -3397,7 +3405,7 @@ function workSections(s: Session): HTMLElement[] {
       // the header of the detail shows the session title: the issue title only when it says more
       if (!s.title.includes(issue.title)) sec.body.append(h('p', { class: 'wk-issue' }, issue.title));
     }
-    if (flow) sec.body.append(flowBar(flow));
+    if (flow && !line) sec.body.append(flowBar(flow));
     if (close) sec.body.append(close);
     if (flow?.draft && !flow.draft.sent) {
       sec.body.append(h('button', { class: 'cdraft', title: flow.draft.path, onclick: () => inbox.openDraft(s.id, issue) }, '✎ Comment draft ready - review and send'));
