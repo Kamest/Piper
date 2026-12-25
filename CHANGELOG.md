@@ -16,6 +16,10 @@ running sessions survive it.
   A line shows what it works with and lets it be changed between steps (`POST /api/lines/<id>/setup`); another agent or
   sandbox starts a new writer session. The sandbox and its options are also a project's defaults, and the empty view
   leads to the first line. Only the GUI token can choose them; an accepted proposal works as its project is set.
+- **Lines: what real lines in Hole and in Direct found.** A step that reports without the file it should leave (the brief,
+  the findings, the build's result) is asked for it once instead of ending with nothing. A Direct session that stops at
+  the CLI's login or trust question says that the line waits for you; it looked like work. The empty view no longer
+  stays at "Loading…".
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and

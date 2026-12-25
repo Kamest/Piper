@@ -906,12 +906,13 @@ export function createLines(deps: LinesDeps) {
       if (!to) { hint.textContent = 'This issue belongs to no project that has lines.'; return; }
       if (to !== pick.value) { pick.value = to; changed(); }
       const mine = ++refSeq;
-      const gl = ref.forge === 'github' ? `gh:${ref.path.toLowerCase()}` : ref.path;
       hint.textContent = markBidi(`Reading #${ref.iid}…`);
-      void api.issue(to, ref.iid, gl).then((r) => {
-        if (mine !== refSeq || !r.data || text.value.trim() !== typed) return;
+      void api.issues(to, typed).then((r) => {   // an address asks for that one issue, in one request
+        if (mine !== refSeq || text.value.trim() !== typed) return;
+        const it = r.data?.issues.find((x) => x.iid === ref.iid);
+        if (!it) { hint.textContent = markBidi(`#${ref.iid} was not found`); return; }
         text.value = '';
-        setIssue({ gl, type: 'issue', iid: ref.iid, web_url: r.data.web_url ?? '', title: r.data.title });
+        setIssue({ gl: r.data?.projects?.[0] ?? '', type: 'issue', iid: it.iid, web_url: it.web_url ?? '', title: it.title });
       }, (e: unknown) => { if (mine === refSeq) hint.textContent = markBidi(`#${ref.iid} could not be read: ${errText(e)}`); });
     };
     const changed = () => {

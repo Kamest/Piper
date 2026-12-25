@@ -5016,6 +5016,28 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return gitlab.call(gl, "gitlab_issue", {"project": gl_project or self._issue_default(p, allowed), "iid": iid},
                            allowed, self.project_hidden(p), scrub=False)   # the human's picker (L1)
 
+    def issue_head(self, key: str, iid: int, gl_project: str = "") -> dict:
+        """One issue's title, address and the forge project as the inbox names it (`gl`), in one request: what a
+        line is bound to. The scope is issue()'s."""
+        p = self.gui_project(key)
+        self._trusted_origin(p["path"], refresh=True)
+        pick = self._gh_issues_pick(p, gl_project)
+        if pick:
+            gh, entry, allowed = pick
+            rows = github.call(gh, "github_issues", {"repo": entry, "number": iid, "state": "all"}, allowed, self.project_hidden(p), scrub=False)["issues"]
+            gl = "gh:" + entry.lower()
+        else:
+            if not features.on("gitlab"):
+                raise ValueError("GitLab module is off (Settings -> Features)")
+            allowed = self._gl_projects(p)
+            gl = next((a for a in allowed if a.casefold() == gl_project.casefold()), gl_project) or self._issue_default(p, allowed)
+            rows = gitlab.call(gitlab.GitLab(self.gitlab_host(), gitlab.token()), "gitlab_issues",
+                               {"project": gl, "iid": iid, "state": "all", "page": 1}, allowed, self.project_hidden(p), scrub=False)["issues"]
+        row = next((r for r in rows if r.get("iid", r.get("number")) == iid), None)
+        if row is None:
+            raise ValueError("%s has no issue #%d" % (gl, iid))
+        return {"gl": gl, "title": row.get("title"), "web_url": row.get("web_url")}
+
     def _fork_unwritten(self, s: Session) -> bool:
         """A fork keeps its copied context until the native child has readable history."""
         if not s.fork_pending:

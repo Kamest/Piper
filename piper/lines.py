@@ -897,10 +897,10 @@ class Lines:
         if ref["type"] != "issue" or ref["iid"] < 1:
             raise LineError("choose an issue")
         try:
-            got = self.issue(project, ref["iid"], ref["gl"])
+            got = self.issue_head(project, ref["iid"], ref["gl"])
         except Exception as e:  # noqa: BLE001 - a forge refusal, no login, an unmapped project: the reason is the answer
             raise LineError("issue #%d could not be read: %s" % (ref["iid"], str(e)[:300])) from None
-        gl = ref["gl"]
+        gl = got["gl"]
         out = {"key": "%s#issue#%d" % (gl, ref["iid"]), "gl": gl, "type": "issue", "iid": ref["iid"], "web_url": str(got.get("web_url") or "")[:500]}
         if gl.startswith("gh:"):
             out["forge"] = "github"
