@@ -82,6 +82,11 @@ running sessions survive it.
   the two free slots count every live session (as the inbox automation does), and a step that became ready later
   no longer passes a line that waits for a place. Conductor: events older than the moment it was switched on stay
   with the inbox automation instead of being marked handled.
+- Lines: a line no longer waits for the slot its own idle session holds (that session is stopped and resumed when
+  needed), and such a session of a waiting line gives way to a session you start, as one at a gate does. A line
+  whose project was the only one on the list and was taken off still takes its running step's report and stays in
+  Needs you. A build or review result from before a take-over or a scope gate is marked as not made again and its
+  gate is never skipped (`test_linesched.py`, `test_linerun.py`).
 - Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
   image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
   fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.

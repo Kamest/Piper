@@ -191,8 +191,9 @@ def enrolled() -> list[str]:
 
 
 def active() -> bool:
-    """The module is on AND a project is enrolled: only then anything of Lines exists."""
-    return bool(enrolled())
+    """The module is on AND a project is enrolled or a line is still open (its project was taken off the list
+    meanwhile: the line waits, but its running step may report and its rows stay). Only then Lines exists."""
+    return features.on(MODULE) and (bool(config()["projects"]) or any(r.get("status") in OPEN for r in load_runs()))
 
 
 def project_settings(cfg: dict, project: str) -> dict:
@@ -221,8 +222,8 @@ def note(run: dict, kind: str, text: str, now: float, **extra) -> None:
 
 def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
     """Why this gate is passed without the human ("" = it is shown). ctx: the facts of the step before it -
-    {ok, host_verified, findings, round, trouble}. Mandatory and extra gates and any trouble are never skipped."""
-    if gate not in SKIPPABLE_GATES or ctx.get("trouble"):
+    {ok, host_verified, findings, round, trouble, stale}. Mandatory and extra gates and any trouble are never skipped."""
+    if gate not in SKIPPABLE_GATES or ctx.get("trouble") or ctx.get("stale"):   # stale: the work may have changed since
         return ""
     level = settings.get("level", DEFAULT_LEVEL)
     disabled = gate in (settings.get("disabled_gates") or [])

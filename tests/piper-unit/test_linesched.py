@@ -1,6 +1,7 @@
 """Lines, the scheduler (linesched.py): with the switch on an agent step of a line waits for a place in the queue,
 for two free session slots and for the plan limit, and says why; a session the human starts is never asked; with
 the switch off a step starts as it did before."""
+import threading
 import time
 import unittest
 from unittest import mock
@@ -118,8 +119,8 @@ class LineSchedTest(RunBase):
         rid = self.start()
         self.to_gate(rid, "G2")                                      # the writer's session lives and waits
         writer = self.started[1]
-        mine = self.foreign(2)
-        with mock.patch.object(self.m, "max_sessions", return_value=4):   # 2 of mine + the writer: 1 slot is free
+        mine = self.foreign(3)
+        with mock.patch.object(self.m, "max_sessions", return_value=4):   # 3 of mine + the writer: no slot is free
             self.decide(rid)
             r = self.settle(rid)
             self.assertEqual((r["status"], r["at"], self.typed[-1][0]), ("active", "verify", writer.id))   # typed: no slot needed
@@ -130,11 +131,34 @@ class LineSchedTest(RunBase):
             r = self.settle(rid)                                     # the review needs a session of its own
             self.assertEqual((r["status"], r["at"], len(self.started)), ("queued", "review", n))
             self.assertEqual(r["wait"], "fewer than 2 free session slots (Settings > Sessions)")
-            self.m._check_limit()                                    # the free slot is the human's: their start passes
+            self.m._check_limit()                                    # a start of the human passes: the idle writer gives way
+            for t in threading.enumerate():
+                if t.name == "piper-line-step":
+                    t.join(20)
+            self.assertIn(writer.id, self.stopped)
+            self.assertEqual(self.again(rid)["status"], "queued")    # 1 slot is free: it stays the human's
             mine[0].state = "exited"
             r = self.again(rid)
             self.assertEqual((r["status"], r["at"], len(self.started)), ("active", "review", n + 1))
             self.m._check_limit()                                    # and one slot is still left for the human
+
+    def test_a_line_never_waits_for_the_slot_its_own_idle_writer_holds(self):
+        self.enroll(scheduler=True)
+        rid = self.start()
+        self.to_gate(rid, "G3")
+        writer = self.started[1]
+        with mock.patch.object(self.m, "max_sessions", return_value=2):   # nobody else runs: only the idle writer
+            self.decide(rid)
+            r = self.settle(rid)
+            self.assertEqual((r["status"], r["wait"]), ("queued", "its own idle session is stopped to free a session slot"))
+            self.assertIn(writer.id, self.stopped)
+            r = self.again(rid)
+            self.assertEqual((r["status"], r["at"]), ("active", "review"))
+            self.agent(rid, handoff={"findings.md": "- [high] rows are lost\n"})
+            self.assertEqual(self.settle(rid)["gate"]["gate"], "G4")
+            self.decide(rid)
+            r = self.settle(rid)                                     # the writer's conversation goes on
+            self.assertEqual((r["status"], r["at"], self.resumed[-1][0]), ("active", "fix", writer.id))
 
     def test_a_plan_limit_over_the_threshold_holds_the_step_until_its_reset_and_names_the_time(self):
         self.enroll(scheduler=True)

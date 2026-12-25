@@ -1,13 +1,14 @@
 """Lines, the scheduler (Settings > Lines > `scheduler`, off by default): when an agent step of a line may start.
 
 It only ever makes a line's step WAIT, and the line says why (its `wait`, shown in the Lines view and once in its
-timeline). Nothing here is asked when the human starts a session, and nothing is stopped or started by it:
+timeline). Nothing here is asked when the human starts a session, and no session but the line's own is touched:
 
   queue    at most `scheduler_max` (2) agent steps of lines run at once; the line that waits longest goes first,
            and a step that became ready later does not pass a line that already waits for a place
   slots    a step that needs a session of its own (a fresh or a resumed one) starts only while 2 slots under
            Settings > Sessions > "Concurrent sessions at most" are free (every live session counts, as for the
-           inbox automation), so one stays for the human - a step typed into the line's live session needs none
+           inbox automation), so one stays for the human; the line's own idle session is stopped first when it
+           is what takes the slot - a step typed into the line's live session needs none
   budget   no agent step starts while the plan limit of the step's agent (limits.py for Claude, codexlimits.py for
            Codex) is at or over `scheduler_budget` (70 %) in a window that has not reset yet: the line waits for
            the reset and names its time. A limit that is not known - the usage module off, no login, an error, no
@@ -101,7 +102,15 @@ class LineScheduler:
         if not lines.config()["scheduler"]:
             return ""
         import sessions   # noqa: PLC0415 - sessions imports this module
-        used = sum(1 for s in list(self.sessions.values()) if s.state in sessions.ACTIVE)   # as the inbox automation counts
-        if self.max_sessions() - used < 2:
-            return "fewer than 2 free session slots (Settings > Sessions)"
-        return ""
+        live = [s for s in list(self.sessions.values()) if s.state in sessions.ACTIVE]   # as the inbox automation counts
+        free = self.max_sessions() - len(live)
+        if free >= 2:
+            return ""
+        # the line's own session that only waits for this step to be over must not be what the step waits for
+        own = set(run["sessions"].get("all") or []) | {run["sessions"].get("writer")}
+        idle = [s for s in live if s.id in own and s.state == "waiting" and getattr(s, "idle", False)]
+        if idle and free + len(idle) >= 2:
+            for s in idle[:2 - free]:
+                self._line_release(run["id"], "", s, "to free a slot for the next step")
+            return "its own idle session is stopped to free a session slot"
+        return "fewer than 2 free session slots (Settings > Sessions)"

@@ -865,6 +865,38 @@ class LineReviewedTest(RunBase):
         lines.save_run(run)
         self.assertEqual(self.settle(rid)["status"], "active")     # back on the list: it goes on
 
+    def test_the_only_project_taken_off_the_list_lets_the_running_step_report_and_keeps_the_line_in_sight(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        common.write_json(lines.CONFIG_FILE, {"projects": [], "project": {}})
+        self.agent(rid, handoff={"brief.md": "# Summary\nx\n"})     # report_result is still taken
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "G1")
+        self.assertEqual([a["subject"]["key"] for a in self.m.lines_queue(time.time())], [rid])
+        self.assertIsNotNone(self.m.lines_summary())
+        self.decide(rid)
+        self.assertIn("not enrolled", self.settle(rid)["wait"])
+        code, _h, body = post("/api/lines/%s/stop" % rid, {}, token=self.gui)
+        self.assertEqual(code, 200, body)
+        self.assertFalse(lines.active())                           # nothing open, nothing enrolled: Lines is gone
+        self.assertIsNone(self.m.lines_summary())
+
+    def test_a_green_build_from_before_a_take_over_is_never_skipped_on(self):
+        self.enroll()
+        rid = self.start()
+        with mock.patch.object(self.m, "_line_verify_mode", return_value="host"), \
+                mock.patch.object(self.m, "_line_do_verify", return_value={"ok": True, "host_verified": True, "what": "isolated build", "exit": 0}):
+            self.to_gate(rid, "G3")
+        self.decide(rid, "takeover")
+        self.enroll({"level": "L3"})                               # G3 with a green host build would be skipped now
+        code, _h, body = post("/api/lines/%s/resume" % rid, {}, token=self.gui)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "GM")
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "G3"))
+        self.assertIn("this result was not made again", json.dumps(r["gate"]["evidence"]))
+
     def test_keys_typed_into_the_terminal_of_the_step_open_the_manual_gate(self):
         self.enroll()
         rid = self.start()

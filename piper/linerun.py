@@ -813,10 +813,11 @@ class LineRunner:
             return
 
         def fn(r):
-            g = next((x for x in r["gates"] if x["id"] == gid), None)
-            if g is None:
-                return False
-            g["stopped"] = time.time()
+            if gid:   # "": a line that waits for its next step, no gate is open
+                g = next((x for x in r["gates"] if x["id"] == gid), None)
+                if g is None:
+                    return False
+                g["stopped"] = time.time()
             lines.note(r, "released", "The writer session was stopped %s; it holds no slot and resumes when the line goes on" % why,
                        time.time(), session=s.id)
         self._line_update(rid, fn)
@@ -824,7 +825,7 @@ class LineRunner:
 
     def _lines_yield(self, running: list, limit: int) -> bool:
         """_check_limit of a start that is not a line's own, called at the limit: True lets it pass. Sessions of
-        lines that only wait at a gate do not count and are stopped right away - a line never makes a start of
+        lines that only wait (at a gate, or for their next step) do not count and are stopped right away - a line never makes a start of
         the human's fail. Takes no lock (the caller may hold the Manager's)."""
         if getattr(self._line_own, "on", False) or not lines.active():
             return False
@@ -832,12 +833,15 @@ class LineRunner:
         going.intersection_update({x.id for x in running})   # still stopping: they take no slot any more
         held = []
         for r in lines.load_runs():
-            if r.get("status") != "gate":
-                continue
-            gate = next((g for g in reversed(r["gates"]) if not g.get("decided")), None)
             s = self.sessions.get(r["sessions"].get("writer") or "")
-            if gate is not None and s is not None and s in running and s.state in ("waiting", "attention", "ready") and s.id not in going:
-                held.append((r["id"], gate["id"], s))
+            if s is None or s not in running or s.id in going:
+                continue
+            if r.get("status") == "gate":
+                gate = next((g for g in reversed(r["gates"]) if not g.get("decided")), None)
+                if gate is not None and s.state in ("waiting", "attention", "ready"):
+                    held.append((r["id"], gate["id"], s))
+            elif r.get("status") == "queued" and r.get("wait") and s.state == "waiting" and getattr(s, "idle", False):
+                held.append((r["id"], "", s))   # its next step waits (a slot, the queue, the plan limit): the session is idle
         need = len(running) - len(going) - limit + 1
         if need <= 0:
             return True
@@ -928,6 +932,9 @@ class LineRunner:
                 rows.append({"text": ctx["error"], "chips": ["ERROR"]})
             boxes.append(evidence.box("Merge request", rows=rows))
             text = d.get("description") or ""
+        if ctx.get("stale") and g in ("G3", "G4", "G6"):
+            boxes.insert(0, evidence.box("Result from before the last gate", rows=[
+                {"text": "The work may have changed since (by hand, or beyond the step's scope): this result was not made again", "chips": ["UNVERIFIED"]}]))
         if g == lines.GATE_SCOPE:
             boxes.insert(0, evidence.box("Beyond the step's scope", rows=[{"text": x, "chips": ["SCOPE"]} for x in ctx.get("scope") or []]))
         if g == lines.GATE_MANUAL:
@@ -982,7 +989,10 @@ class LineRunner:
             if decision == "continue":
                 lines.note(run, "decision", "You continued at %s %s" % (g, label), now, gate=g)
                 then = (ctx.get("then") or {}) if g in lines.EXTRA_GATES else {}
-                self._line_enter(run, lines.after_gate(run, g, "continue", ctx), dict(then.get("ctx") or {}), now)
+                nctx = dict(then.get("ctx") or {})
+                if nctx:   # a result from before what this gate stopped for: shown as such, never skipped on
+                    nctx["stale"] = True
+                self._line_enter(run, lines.after_gate(run, g, "continue", ctx), nctx, now)
             elif decision == "return":
                 target = lines.return_target(g, ctx)
                 run["returns"] = run.get("returns", 0) + 1
