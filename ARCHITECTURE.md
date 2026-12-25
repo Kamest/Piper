@@ -89,6 +89,9 @@ full GUI token: the module switch and every Lines setting are in `settings.AGENT
 gates have their own route rather than a settings field. Gates G1, G5, G7 and G8 are not configurable. With the module
 off, or on without an enrolled project, no thread, file or `/api/state` field of Lines exists; off, its routes are 404.
 
+What a line works with (agents, runtime, Hole options, target) is the project's setting overlaid by the line's own
+`setup` (`lines.run_settings`), which only the GUI route writes; levels and gates are never part of it.
+
 The runner (`linerun.py`, a second Manager mixin) is the only writer of a line's record. Its thread `piper-lines`
 exists only while a line is queued, active or at a gate. An agent step is an ordinary session (`origin` `line`) in
 the line's own worktree `<project>@line-<id>`; what the step produced is read from the handoff directory

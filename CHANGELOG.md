@@ -8,6 +8,14 @@ running sessions survive it.
 
 - **Lines: a project's settings can be reached to the end.** The dialog cut its form off at the window's height, so the
   branches, the models and Save could not be reached. It scrolls now, Save stays in sight and the branches come before the gates.
+- **Lines: Start a line offers what New session does.** The issue comes from the same list (search, `#number`, a pasted
+  address, also of another project with lines), the text next to it is what the human adds, and the agent, the review
+  agent, Hole or Direct, the Hole options and the target branch are chosen for that line, prefilled from the project.
+  The host reads a picked issue itself, so its title and address never come from the browser, and refuses at the start
+  what cannot run (an agent switched off or not installed, Hole options in Direct, Direct under Strict security).
+  A line shows what it works with and lets it be changed between steps (`POST /api/lines/<id>/setup`); another agent or
+  sandbox starts a new writer session. The sandbox and its options are also a project's defaults, and the empty view
+  leads to the first line. Only the GUI token can choose them; an accepted proposal works as its project is set.
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and

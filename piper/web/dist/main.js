@@ -27,6 +27,7 @@ import { showMobilePushWelcome } from './mobilesettings.js';
 import { hasHttpEnvDraft } from './httpview.js';
 import { classBadge, createDbView, dbApi, dbCard } from './dbview.js';
 import { createDbSection } from './dbsection.js';
+import { issueList } from './issuepick.js';
 import { blockGroupKey, startupStatus, startupElapsed, attachLabel, deniedDomain, exitReason, issueTask, plural, protectedText, showBidi, markBidi } from './text.js';
 import { changeMark, createGitPanel, projectRel } from './gitpanel.js';
 import { createTurnReview } from './turnreview.js';
@@ -64,7 +65,7 @@ import { besideOnly, DB_HERE, dragSplit, FILES_PANE, fitFr, GRID_DB_MAX, GRID_MA
 import { filesKeymapFor, filterShortcuts, keyChips, keyGate, shownShortcuts } from './shortcuts.js';
 import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, layoutReduce, LEGACY_KEYS, migrateLayout, persisted, queueShown as layQueueShown, stripShown, FOLD_VIEWS, QUEUE_VIEWS, overviewElsewhere } from './layout.js';
 import { openPalette } from './palette.js';
-import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, missingIssueTracker, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource } from './startwork.js';
+import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows } from './inspector.js';
 import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder } from './queue.js';
 import { NavHistory } from './navhistory.js';
@@ -3962,7 +3963,10 @@ function leadEntry(s) {
         title: led ? 'the session goes on; the lead no longer watches it' : 'the lead reads its conversation and recommends the next step; it sends nothing by itself' };
 }
 /** Lines: its view, and the way from a queue row, a session's chip or the inbox to one line */
-const linesView = createLines({ on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
+const linesView = createLines({ projects: () => state.projects, forge: () => ({ any: on('gitlab') || on('github'), github: on('github') }), codex: () => on('codex'), phone: () => phoneShell(),
+    defaultRuntime: () => localState.default_runtime ?? 'hole', modalOver,
+    startOpt: (k) => ({ label: k === 'docker' ? 'Docker' : START_OPT_TEXT[k].label, hint: START_OPT_TEXT[k].hint, enforced: !!localState.start_opts_enforced?.includes(k) }),
+    on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
     openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); },
     advice: (id) => on('lead') ? adviceFor(state.lead, 'line', id) : undefined,
     led: (project, id) => { const p = on('lead') ? leadOf(state.lead, project) : undefined; return p ? isLed(p, 'line', id) : null; },
@@ -6420,128 +6424,46 @@ function sessionPane(fromIssue, prefill, pick) {
         }
         issuesOf = chosen;
         const project = chosen;
-        const details = new Map();
-        const detail = (it) => {
-            if (!details.has(it.iid))
-                details.set(it.iid, api.issue(project, it.iid, glProject).then((r) => r.data));
-            return details.get(it.iid);
-        };
-        const si = h('input', { type: 'search', placeholder: 'Search issues, #number or URL…', autocomplete: 'off', 'aria-label': 'Search issues' });
-        si.value = issueSearch;
-        issueSearch = '';
-        const rows = h('div', { class: 'plist' });
-        const note = h('p', { class: 'mut small' });
-        issueBox.replaceChildren(si, rows, note);
-        let items = [];
-        let glProject;
-        let at = -1;
-        let seq = 0;
-        let typing = 0;
-        const mark = () => rows.querySelectorAll('.pitem').forEach((b, i) => b.classList.toggle('cursor', i === at));
-        const preview = (it) => {
-            const body = h('div', { class: 'ipreview' }, h('p', { class: 'mut' }, 'Loading issue…'));
-            modalOver(`#${it.iid} ${it.title}`, body, button('Back', closeModal));
-            void detail(it).then((d) => {
-                if (!d)
-                    return;
-                const meta = [d.author && `author ${d.author}`, d.assignees?.length && `assigned to ${d.assignees.join(', ')}`,
-                    d.labels?.length && d.labels.join(', '), d.updated_at && `updated ${d.updated_at.slice(0, 10)}`].filter(Boolean).join(' · ');
-                clear(body);
-                if (d.web_url)
-                    body.append(h('a', { href: d.web_url, target: '_blank', rel: 'noopener' }, d.forge === 'github' ? 'GitHub ↗' : 'GitLab ↗'));
-                if (meta)
-                    body.append(h('p', { class: 'mut small' }, meta));
-                body.append(h('div', { class: 'body' }, d.description?.trim() || '(no description)'), ...(d.notes ?? []).map((n) => h('div', { class: 'inote' }, h('p', { class: 'mut small' }, `${n.author ?? '?'} · ${n.created_at?.slice(0, 10) ?? ''}`), h('div', { class: 'body' }, n.body))));
-            }).catch((e) => body.replaceChildren(h('p', { class: 'bad' }, String(e instanceof Error ? e.message : e))));
-        };
-        const chooseIssue = (i) => {
-            const it = items[i];
-            if (!it)
-                return;
-            const replaceTask = !task.value.trim() || task.value === attachedTask || !!parseForgeUrl(task.value, on('github'));
-            attachedTask = issueTask(it, glProject);
-            attachedTitle = title = `#${it.iid} ${it.title}`.slice(0, 200);
-            const initialTask = attachedTask;
-            if (replaceTask)
-                task.value = attachedTask;
-            refTitle = false;
-            refUrl = '';
-            ++refSeq;
-            resumeId = glProject ? resumableFor(glProject, it.iid)?.id ?? '' : '';
-            syncAttachment();
-            void detail(it).then((d) => {
-                const last = d?.notes?.at(-1)?.id;
-                if (!last || chosen !== project || attachedTask !== initialTask)
-                    return;
-                attachedTask = issueTask(it, glProject, last);
-                if (task.value === initialTask)
-                    task.value = attachedTask;
-            }).catch(() => { });
-            setIssues(false);
-        };
-        const load = async () => {
-            const mine = ++seq;
-            rows.classList.add('busy');
-            if (!items.length)
-                rows.replaceChildren(h('p', { class: 'mut small' }, 'Loading issues…'));
-            try {
-                const d = (await api.issues(project, si.value.trim())).data;
-                if (mine !== seq || project !== chosen)
-                    return;
-                items = d?.issues ?? [];
-                glProject = d?.projects?.[0];
-                at = -1;
-                clear(rows);
-                items.forEach((it, i) => rows.append(h('div', { class: 'wk-issue-row' }, h('button', { class: 'pitem', type: 'button', onclick: () => chooseIssue(i) }, h('span', { class: 'wk-iid' }, `#${it.iid}`), h('span', { class: 'name' }, it.title), it.mine?.length ? h('span', { class: 'mut small' }, it.mine.includes('assigned') ? 'assigned to me' : 'mention') : null), h('button', { class: 'icon wk-issue-preview', type: 'button', title: 'Description and comments', 'aria-label': `Preview issue #${it.iid}`, onclick: () => preview(it) }, h('i', { class: 'fi fi-file', 'aria-hidden': 'true' })))));
-                if (!items.length)
-                    rows.append(h('p', { class: 'mut small' }, si.value.trim() ? 'No matching issue.' : 'No open issues.'));
-                note.textContent = phoneShell() ? '' : kbd('↑↓ select · ⏎ choose', 'Ctrl'); // no arrow keys on a phone
-            }
-            catch (e) {
-                if (mine !== seq || project !== chosen)
-                    return;
-                if (e instanceof ApiError && missingIssueTracker(e.status, e.message)) {
-                    unmapped.add(project);
-                    rows.replaceChildren(h('p', { class: 'mut small' }, 'No issue tracker linked to this project.'));
-                }
-                else
-                    rows.replaceChildren(h('p', { class: 'bad' }, String(e instanceof Error ? e.message : e)));
-            }
-            finally {
-                if (mine === seq)
-                    rows.classList.remove('busy');
-            }
-        };
-        si.addEventListener('input', () => {
-            clearTimeout(typing);
-            // an issue URL of another project: its project, with the URL as the search there
-            const ref = parseForgeUrl(si.value, on('github'));
-            const other = ref ? refSwitch(ref, projects, project, picked) : '';
-            if (other) {
-                issueSearch = si.value;
+        const list = issueList({ project, search: issueSearch, phone: phoneShell(), current: () => project === chosen,
+            unmapped: () => unmapped.add(project),
+            over: (heading, body) => modalOver(heading, body, button('Back', closeModal)),
+            moved: (text) => {
+                // an issue URL of another project: its project, with the URL as the search there
+                const ref = parseForgeUrl(text, on('github'));
+                const other = ref ? refSwitch(ref, projects, project, picked) : '';
+                if (!other)
+                    return false;
+                issueSearch = text;
                 chooseProject(other, true);
                 openIssues();
                 issueSearch = '';
-                return;
-            }
-            typing = window.setTimeout(() => void load(), 300);
-        });
-        si.addEventListener('keydown', (e) => {
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                if (!items.length)
-                    return;
-                at = Math.max(0, Math.min(items.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)));
-                mark();
-                rows.querySelectorAll('.pitem')[at]?.scrollIntoView({ block: 'nearest' });
-            }
-            else if (e.key === 'Enter') {
-                e.preventDefault();
-                chooseIssue(Math.max(0, at));
-            }
-        });
-        void load();
-        si.focus();
+                return true;
+            },
+            choose: (it, glProject, detail) => {
+                const replaceTask = !task.value.trim() || task.value === attachedTask || !!parseForgeUrl(task.value, on('github'));
+                attachedTask = issueTask(it, glProject);
+                attachedTitle = title = `#${it.iid} ${it.title}`.slice(0, 200);
+                const initialTask = attachedTask;
+                if (replaceTask)
+                    task.value = attachedTask;
+                refTitle = false;
+                refUrl = '';
+                ++refSeq;
+                resumeId = glProject ? resumableFor(glProject, it.iid)?.id ?? '' : '';
+                syncAttachment();
+                void detail().then((d) => {
+                    const last = d?.notes?.at(-1)?.id;
+                    if (!last || chosen !== project || attachedTask !== initialTask)
+                        return;
+                    attachedTask = issueTask(it, glProject, last);
+                    if (task.value === initialTask)
+                        task.value = attachedTask;
+                }).catch(() => { });
+                setIssues(false);
+            } });
+        issueSearch = '';
+        issueBox.replaceChildren(...list.nodes);
+        list.focus();
     }
     function launch() {
         opts.load(chosen);
@@ -8554,7 +8476,7 @@ function commands() {
     go({ label: 'Token usage', hint: 'per day and project', run: () => setView('usage'), module: 'usage' });
     go({ label: 'Lines', hint: 'tasks in fixed steps with gates', run: () => setView('lines'), module: 'lines' });
     if (on('lines'))
-        cmds.push({ label: 'Lines: start a line', hint: 'from a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
+        cmds.push({ label: 'Lines: start a line', hint: 'from an issue or a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
     go({ label: 'Timesheet', hint: 'time by issue and day', run: () => setView('timesheet'), module: 'timesheet' });
     { // Notes (module notes); the phone has the same screen (board 07)
         go({ label: 'Notes', hint: 'your own notes and stashed files on this computer', run: () => setView('notes'), module: 'notes' });

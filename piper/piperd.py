@@ -1178,13 +1178,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.line_get(parts[2]))
             elif body is not None and len(parts) == 2:
                 self._json(200, MANAGER.line_start(str(body.get("project") or ""), body.get("text") or "",
-                                                   body.get("issue"), str(body.get("title") or ""), str(body.get("branch") or "")))
+                                                   body.get("issue"), str(body.get("title") or ""), str(body.get("branch") or ""),
+                                                   body.get("setup")))
             elif body is not None and parts[2:] == ["project"]:
                 values = body.get("values")
                 self._json(200, MANAGER.line_project_set(str(body.get("project") or ""), values if isinstance(values, dict) else {}))
             elif body is not None and parts[2:] == ["conductor"]:
                 self._json(200, MANAGER.line_conductor_decide(str(body.get("proposal") or ""), str(body.get("decision") or ""),
                                                               str(body.get("branch") or "")))
+            elif body is not None and len(parts) == 4 and parts[3] == "setup":
+                self._json(200, MANAGER.line_setup_set(parts[2], body.get("setup")))
             elif body is not None and len(parts) == 4 and parts[3] == "continue":
                 self._json(200, MANAGER.line_continue(parts[2], body.get("text") or ""))
             elif body is not None and len(parts) == 4 and parts[3] == "gate":

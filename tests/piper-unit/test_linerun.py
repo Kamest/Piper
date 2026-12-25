@@ -76,6 +76,7 @@ class RunBase(unittest.TestCase):
         s = sessions.Session(project=key, path=self.m.gui_project(key)["path"], state="working", title=title,
                              origin=origin, agent=agent or "claude")
         s.pid, s.task, s.issue = os.getpid(), task, issue
+        s.asked = {"runtime": runtime, "opts": _kw.get("opts")}
         self.m.sessions[s.id] = s
         self.started.append(s)
         return s
@@ -175,7 +176,10 @@ class RunBase(unittest.TestCase):
             git(top, "commit", "-q", "-m", commit)
         s.state, s.idle = "waiting", True
         if report:
-            return self.m.handoff_tool(s, "report_result", {"summary": report})
+            got = self.m.handoff_tool(s, "report_result", {"summary": report})
+            if not got.get("reported"):                              # asked once for the step's file; it says so again
+                got = self.m.handoff_tool(s, "report_result", {"summary": report})
+            return got
         return None
 
     def decide(self, rid, decision="continue", note="", values=None, code=200) -> dict:
@@ -829,6 +833,58 @@ class LinePartsTest(unittest.TestCase):
 
 class LineReviewedTest(RunBase):
     """What the independent review of the branch found (each a state the line read wrongly)."""
+
+    def test_a_direct_session_that_waits_at_the_trust_question_waits_for_you(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        s.runtime, s.state, s.since, s.detail = "direct", "starting", time.time(), "direct session: answer login/trust prompts in the terminal"
+        self.assertFalse(self.tick(rid)["current"].get("blocked"))          # an ordinary start
+        with mock.patch.object(linerun, "START_HELD_S", -1):
+            r = self.tick(rid)
+            self.assertTrue(r["current"]["blocked"])
+            self.assertIn("login/trust prompts", r["timeline"][-1]["text"])
+            s.state = "working"
+            self.assertFalse(self.tick(rid)["current"].get("blocked"))
+
+    def test_a_step_that_left_no_file_is_asked_for_it_once(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        got = self.m.handoff_tool(s, "report_result", {"summary": "placeholder"})   # what a small model did in a real line
+        self.assertFalse(got["reported"])
+        self.assertIn("brief.md is missing or empty", got["note"])
+        self.assertEqual(self.settle(rid)["status"], "active")
+        self.agent(rid, handoff={"brief.md": "# Summary\nx\n"})
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "G1")
+        rid = self.start("Another task")
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.m.handoff_tool(s, "report_result", {"summary": "x"})
+        self.assertTrue(self.m.handoff_tool(s, "report_result", {"summary": "The issue cannot be read"})["reported"])   # it may give up
+        self.assertIn("missing", json.dumps(self.settle(rid)["gate"]["evidence"]))
+
+    def test_another_sandbox_starts_a_new_writer_and_the_push_before_it_still_works(self):
+        self.enroll(project={"runtime": "hole", "opts": ["docker"]})
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        first = lines.load_run(rid)["sessions"]["writer"]
+        self.assertEqual(self.m.sessions[first].asked, {"runtime": "hole", "opts": {"docker": True}})
+        code, _h, body = post("/api/lines/%s/setup" % rid, {"setup": {"runtime": "direct", "opts": []}}, token=self.gui)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(lines.load_run(rid)["sessions"]["writer"], first)   # G5 pushes through it
+        self.decide(rid, "return", "again")
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"]), ("active", "implement"), r)
+        second = lines.load_run(rid)["sessions"]["writer"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.m.sessions[second].asked, {"runtime": "direct", "opts": {}})
+        self.assertIn(first, self.stopped)                          # one writer in the worktree
+        self.assertNotIn("fresh_writer", lines.load_run(rid))
+        code, _h, body = post("/api/lines/%s/setup" % rid, {"setup": {"runtime": "hole"}}, token=self.gui)
+        self.assertEqual(code, 409, body)                           # a step is running
 
     def test_a_push_by_the_agent_after_the_lines_own_push_opens_the_scope_gate(self):
         self.enroll()

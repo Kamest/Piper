@@ -29,6 +29,9 @@ class LineLapTest(RunBase):
         super().setUp()
         self.other = self.root + "-colleague"      # somebody else's clone: what happens on the server meanwhile
         self.addCleanup(shutil.rmtree, self.other, True)
+        forge = mock.patch.object(self.m, "issue", side_effect=lambda key, iid, gl="": {"iid": iid, "title": ISSUE["title"], "web_url": ISSUE["web_url"]})
+        forge.start()                              # a picked issue is read on the host
+        self.addCleanup(forge.stop)
 
     # ---------------------------------------------------------------- helpers
     def colleague(self, branch, name, text="theirs\n", new=False):

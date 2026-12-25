@@ -224,3 +224,24 @@ test('the project dialog scrolls, keeps Save in sight and asks for the branches 
   const at = ["field('Level'", "field('Target branch'", "field('Test branch'", "'Gates'", 'ln-save'].map((x) => form.indexOf(x));
   assert.ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), String(at));
 });
+
+test('Start a line takes the project defaults and says in words where a line works', () => {
+  const p = { key: 'acme/shop', agent: 'codex', review_agent: 'codex', runtime: '', opts: ['docker'] };
+  assert.deepEqual(L.lineSetup(p, 'hole', true), { agent: 'codex', review_agent: 'codex', runtime: 'hole', opts: ['docker'] });
+  assert.deepEqual(L.lineSetup(p, 'direct', false), { agent: 'claude', review_agent: '', runtime: 'direct', opts: [] });
+  assert.equal(L.setupText({ agent: 'claude', runtime: 'hole', opts: ['docker'] }, () => 'Docker'), 'Claude · Hole + Docker');
+  assert.equal(L.setupText({ agent: 'codex', runtime: 'direct', opts: ['docker'] }, () => 'Docker'), 'Codex · Direct');
+});
+
+test('every setting of a project has a control in its dialog', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  const py = readFileSync(new URL('../../piper/lines.py', import.meta.url), 'utf8');
+  const keys = [...py.slice(py.indexOf('PROJECT_DEFAULTS = {'), py.indexOf('HOLE_OPTS =')).matchAll(/"([a-z_]+)":/g)].map((m) => m[1]);
+  assert.ok(keys.includes('opts') && keys.length >= 14, String(keys));
+  const dialog = src.slice(src.indexOf('function projectDialog'), src.indexOf('function draw(force'));
+  for (const k of keys) assert.match(dialog, new RegExp(k.startsWith('model_') ? `'${k}'` : `v\\.${k}\\b`), k);
+});
+
+test('both start dialogs share one issue list', () => {
+  for (const f of ['main.ts', 'lines.ts']) assert.match(readFileSync(new URL(`../../piper/web/src/${f}`, import.meta.url), 'utf8'), /issueList\(\{ project/);
+});

@@ -35,6 +35,7 @@ CI_EVERY = 20.0
 CI_NO_PIPELINE_S = 180  # no pipeline for the pushed branch after this long: unverified, said on G7
 CI_MAX_S = 3600
 ASK_DIALOG_S = 20       # an agent's own dialog (a question, a permission) is open this long: the line says that it waits
+START_HELD_S = 20   # a Direct session that has not started by then asks something in its terminal
 ASK_IDLE_S = 60         # the agent stopped without report_result this long: it asked in its text, or gave up
 HANDOFF_DIR = ".piper-line"    # in the line's worktree, kept out of git (info/exclude): brief, findings, verify, status
 CHIPS_OK = {"OK", "MERGED", "BRANCH", "COMMIT", "PUSH", "NEW BRANCH", "TITLE", "DRAFT", "ROUND", "DEPLOYED"}
@@ -44,6 +45,7 @@ STATUS_STEPS = ("implement", "fix", "review")
 MAX_REQUIREMENTS = 40
 MAX_FILE = 64 << 10
 MAX_SUMMARY = 8000
+STEP_FILES = {"intake": "brief.md", "review": "findings.md", "verify": "verify.txt"}   # what these steps leave for the next one
 WRITER_STEPS = ("implement", "fix", "verify")   # one writer session per line
 READ_ONLY_STEPS = ("intake", "review")
 # tools a step's session never needs: a successful call is a step that did more than its scope
@@ -292,7 +294,7 @@ class LineRunner:
         return run
 
     def _line_settings(self, run: dict) -> dict:
-        return lines.project_settings(lines.config(), run["project"])
+        return lines.run_settings(lines.config(), run)
 
     def _line_deploy_to(self, run: dict, settings: dict | None = None) -> None:
         """The project's test branch as it is set now: it decides whether the line's path has G8 (lines.end)."""
@@ -411,6 +413,8 @@ class LineRunner:
             step = {"node": node, "kind": "fixed" if node != "ci" else "poll", "started": time.time(), "session": None,
                     "mode": mode}
 
+        old: list = []
+
         def fn(r):
             if r.get("status") != "queued" or r.get("at") != node:
                 return False
@@ -421,6 +425,8 @@ class LineRunner:
                 if step["session"] not in r["sessions"]["all"]:
                     r["sessions"]["all"].append(step["session"])
                 if node in WRITER_STEPS:
+                    if r.pop("fresh_writer", None):   # another agent or sandbox was chosen (lines.line_setup_set)
+                        old.append(r["sessions"].get("writer"))
                     r["sessions"]["writer"] = step["session"]
             lines.note(r, "step", "%s started%s" % (lines.NODES[node][1], " (%s)" % step["how"] if step.get("how") else ""),
                        step["started"], node=node, session=step["session"])
@@ -435,6 +441,13 @@ class LineRunner:
                 self.stop(step["session"])   # the line was stopped meanwhile: its new session is no orphan
             except (ValueError, KeyError):
                 pass
+        for x in filter(None, old):
+            s = self.sessions.get(x)
+            if moved is not None and s is not None and x != step["session"] and s.state in ("waiting", "ready"):
+                try:
+                    self.stop(x)   # one writer in the worktree; its conversation stays
+                except (ValueError, KeyError):
+                    pass
         if moved is not None and step["kind"] == "fixed":
             threading.Thread(target=self._line_fixed, args=(rid, node, step["started"], mode), name="piper-line-step",
                              daemon=True).start()
@@ -492,7 +505,7 @@ class LineRunner:
         model = lines.step_model(settings, node, agent)
         self._line_own.on = True
         try:
-            if node in WRITER_STEPS and node != "implement" or (node == "implement" and run["sessions"].get("writer")):
+            if not run.get("fresh_writer") and (node in WRITER_STEPS and node != "implement" or (node == "implement" and run["sessions"].get("writer"))):
                 sid = run["sessions"].get("writer")
                 s = self.sessions.get(sid or "")
                 if s is not None and s.state in ("waiting", "attention", "ready") and getattr(s, "idle", True):
@@ -530,9 +543,12 @@ class LineRunner:
             src = run.get("source") or {}
             if (why := self._line_sched_slot(run)):
                 raise _Wait(why)
+            runtime, opts = settings.get("runtime") or None, None
+            if settings["opts"] or "opts" in (run.get("setup") or {}):   # chosen for this line; else as any automation's session
+                opts = {k: True for k in settings["opts"]}
             try:
                 s = self.create(run["worktree"], task=prompt, title=("%s · %s" % (lines.NODES[node][1], run["title"]))[:200],
-                                origin="line", agent=agent, runtime=settings.get("runtime") or None, _model=model,
+                                origin="line", agent=agent, runtime=runtime, opts=opts, _model=model,
                                 issue=dict(src["issue"], title=run["title"]) if src.get("kind") == "issue" and src["issue"].get("key") else None)
             except ValueError as e:
                 if _is_limit(e):
@@ -551,7 +567,7 @@ class LineRunner:
         if not lines.active():
             return None
         summary = str(args.get("summary") or "").strip()
-        hit = {}
+        hit, missing = {}, ""
 
         def fn(run):
             step = run.get("step") or {}
@@ -559,13 +575,22 @@ class LineRunner:
                 return False
             if not summary or len(summary) > MAX_SUMMARY:
                 raise ValueError("summary must be 1..%d characters" % MAX_SUMMARY)
+            if missing and not step.get("asked_file"):   # once: a step that cannot go on may say so the second time
+                step["asked_file"] = True
+                hit["missing"] = missing
+                return None
             step["result"] = {"summary": "\n".join(scrub(x) for x in common.no_bidi(summary).splitlines()), "at": time.time()}
             hit["line"] = run["id"]
         for r in lines.load_runs():
             if (r.get("step") or {}).get("session") == s.id and r.get("status") == "active":
+                name = STEP_FILES.get(r["step"].get("node"))
+                missing = name if name and not (self._line_file(r, name) or "").strip() else ""
                 self._line_update(r["id"], fn)
         if not hit:
             return None
+        if hit.get("missing"):
+            return {"reported": False, "note": "%s/%s is missing or empty. Write it now and call report_result again. If you cannot, "
+                    "call it again and say why." % (HANDOFF_DIR, hit["missing"])}
         audit({"event": "line-report", "line": hit["line"], "session": s.id})
         return {"reported": True, "line": hit["line"], "note": "The line goes on from here. Stop now; do not start another step."}
 
@@ -706,7 +731,9 @@ class LineRunner:
             return
         s = self.sessions.get(step.get("session") or "")
         if step.get("result") is None:
-            held = s is not None and s.state == "blocked"   # its start waits for the human (preflight findings)
+            # its start waits for the human: preflight findings, or in Direct the CLI's own login or trust question
+            held = s is not None and (s.state == "blocked" or s.state == "starting" and s.runtime == "direct"
+                                      and time.time() - max(s.since or 0, step["started"]) > START_HELD_S)
             if s is None or not held and s.state not in _active():
                 self._line_stall(rid, node, "the session %s" % ("is gone" if s is None else "ended (%s) without report_result" % s.state))
                 return

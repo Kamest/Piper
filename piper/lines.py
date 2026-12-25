@@ -106,8 +106,11 @@ PROJECT_RX = re.compile(r"^[^\x00-\x1f/\\][^\x00-\x1f]{0,200}$")
 DEFAULTS = {"projects": [], "project": {}, "shadow": False, "events": False, "conductor": False,
             "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70, "gate_stop_min": 45}
 PROJECT_DEFAULTS = {"level": DEFAULT_LEVEL, "shadow": False, "disabled_gates": [], "hold": False,
-                    "agent": "", "review_agent": "", "runtime": "", "verify": "", "target": "", "deploy": "",
+                    "agent": "", "review_agent": "", "runtime": "", "opts": [], "verify": "", "target": "", "deploy": "",
                     "model_intake": "", "model_write": "", "model_review": ""}
+HOLE_OPTS = ("docker", "unrestricted", "idea")   # sessions.START_OPTS: what a line's Hole sessions start with
+# what one line may have otherwise than its project (run["setup"]): chosen by the human in Start a line, never by a proposal
+SETUP_KEYS = ("agent", "review_agent", "runtime", "opts", "target")
 # a step's model: "" is the default below, INHERIT the agent's own choice. The writer session (implement, fix,
 # an agent-run verify) is one process, so its three steps share one model.
 MODEL_KEYS = ("model_intake", "model_write", "model_review")
@@ -174,6 +177,8 @@ def normalise_project(raw) -> dict:
             out[k] = raw[k]
     if raw.get("runtime") in ("hole", "direct"):
         out["runtime"] = raw["runtime"]
+    if isinstance(raw.get("opts"), list) and out["runtime"] != "direct":
+        out["opts"] = [k for k in HOLE_OPTS if k in raw["opts"]]
     v = raw.get("verify")
     if isinstance(v, str) and len(v) <= 500 and v.isprintable():
         out["verify"] = v.strip()
@@ -207,6 +212,11 @@ def check_project(raw: dict) -> dict:
             raise LineError("%s must be claude or codex" % k)
     if raw.get("runtime", "") not in ("", "hole", "direct"):
         raise LineError("runtime must be hole or direct")
+    o = raw.get("opts", [])
+    if not isinstance(o, list) or any(k not in HOLE_OPTS for k in o):
+        raise LineError("opts must be a list of %s" % ", ".join(HOLE_OPTS))
+    if o and raw.get("runtime") == "direct":
+        raise LineError("Docker, the unfiltered network and IntelliJ MCP are options of Hole; Direct has none")
     v = raw.get("verify", "")
     if not isinstance(v, str) or len(v) > 500 or not v.isprintable():
         raise LineError("the verify command must be one printable line of at most 500 characters")
@@ -245,6 +255,17 @@ def active() -> bool:
 
 def project_settings(cfg: dict, project: str) -> dict:
     return dict(PROJECT_DEFAULTS, **cfg["project"].get(project, {}))
+
+
+def run_settings(cfg: dict, run: dict) -> dict:
+    """The settings one line works with: its project's, and over them what the human chose when starting it."""
+    out = project_settings(cfg, run["project"])
+    out.update({k: v for k, v in (run.get("setup") or {}).items() if k in SETUP_KEYS})
+    if out["runtime"] == "direct":
+        out["opts"] = []
+    if out["deploy"] == out["target"]:   # the merge request goes there already
+        out["deploy"] = ""
+    return out
 
 
 def is_shadow(cfg: dict, project: str) -> bool:
@@ -638,6 +659,9 @@ def public(run: dict) -> dict:
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
                                    "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to")}
     out["part"] = part(run)
+    s = run_settings(config(), run)
+    out["setup"] = {"agent": s["agent"] or "claude", "review_agent": s["review_agent"], "opts": s["opts"], "target": s["target"], "deploy": s["deploy"],
+                    "runtime": s["runtime"] or os.environ.get("PIPER_DEFAULT_RUNTIME", "hole"), "own": sorted(run.get("setup") or {})}
     out["history"] = [{k: h.get(k) for k in ("part", "status", "branch", "mr", "ended", "next", "deployed")} for h in run.get("history") or []]
     import lineevents   # noqa: PLC0415 - it imports this module
     out["proposals"] = [dict({k: p.get(k) for k in ("id", "kind", "title", "text", "url", "opened", "decided", "decision")},
@@ -754,9 +778,12 @@ class Lines:
         self.bump()
 
     # ------------------------------------------------------------ starting a line
-    def line_start(self, project: str, text: str = "", issue: dict | None = None, title: str = "", branch: str = "") -> dict:
+    def line_start(self, project: str, text: str = "", issue: dict | None = None, title: str = "", branch: str = "",
+                   setup: dict | None = None) -> dict:
         """POST /api/lines: a new line for a task of an enrolled project. In shadow it only records its plan.
-        branch: one the issue already has (linelap.line_branches) - the line goes on there."""
+        text: the task, or with an issue what the human adds to it.
+        branch: one the issue already has (linelap.line_branches) - the line goes on there.
+        setup: SETUP_KEYS of this line - the GUI's dialog only, for all its sessions."""
         if not features.on(MODULE):
             raise LineError("Lines are switched off (Settings > Features)")
         cfg = config()
@@ -774,7 +801,10 @@ class Lines:
                                                  "web_url": str(issue.get("web_url") or "")[:500]}}
             if issue.get("key"):   # an inbox item: what the host read from the forge, not what the caller says
                 source["issue"], title = self._line_inbox_issue(project, issue["key"])
-            title = title or str(issue.get("title") or "") or "#%d" % issue["iid"]
+            else:   # the dialog's list or a pasted address
+                source["issue"], title = self._line_picked_issue(project, source["issue"])
+            if text.strip():
+                source["text"] = text.strip()
         elif text.strip():
             source = {"kind": "text", "text": text.strip()}
             title = title or text.strip().splitlines()[0]
@@ -785,6 +815,11 @@ class Lines:
         shadow = is_shadow(cfg, project)
         settings = project_settings(cfg, project)
         run = new_run(project, title, source, shadow=shadow, now=now)
+        if setup:
+            run["setup"] = self._line_setup(setup)
+            settings = run_settings(cfg, run)
+        if not shadow:
+            self._line_can_start(settings)
         if settings["deploy"]:
             run["deploy_to"] = settings["deploy"]
         if branch:
@@ -807,6 +842,69 @@ class Lines:
         self.bump()
         self._lines_wake()
         return public(run)
+
+    @staticmethod
+    def _line_setup(raw: dict) -> dict:
+        """What the human chose for this one line, checked as the project's own settings are."""
+        if not isinstance(raw, dict) or set(raw) - set(SETUP_KEYS):
+            raise LineError("unknown setting of a line")
+        checked = check_project(dict(raw))
+        return {k: checked[k] for k in raw}
+
+    def line_setup_set(self, rid: str, raw: dict) -> dict:
+        """POST /api/lines/<id>/setup: who writes and reviews this line and where its sessions run, from the next
+        step on. Not while a step works. Another agent or sandbox needs a new writer session; the handoff files
+        carry the work, the old session stays."""
+        new = self._line_setup(raw)
+        if "target" in new:
+            raise LineError("the target branch of a line is chosen when it starts, and once more at G7")
+        self._line_can_start(run_settings(config(), dict(load_run(rid), setup=dict(load_run(rid).get("setup") or {}, **new))))
+
+        def fn(run):
+            if run.get("status") == "active":
+                raise LineError("a step is running: change it when the step ends")
+            was = run_settings(config(), run)
+            run["setup"] = dict(run.get("setup") or {}, **new)
+            now = run_settings(config(), run)
+            dflt = {"agent": "claude", "runtime": os.environ.get("PIPER_DEFAULT_RUNTIME", "hole")}
+            if any((was[k] or dflt.get(k)) != (now[k] or dflt.get(k)) for k in ("agent", "runtime", "opts")):
+                run["fresh_writer"] = True   # the old one stays on record until then: the push goes through it
+            note(run, "setup", "You changed how the line works: %s, %s%s" % (
+                (now["agent"] or "claude").capitalize(), (now["runtime"] or "the default sandbox").capitalize(),
+                " with " + ", ".join(now["opts"]) if now["opts"] else ""), time.time())
+        run = self._line_update(rid, fn)
+        if run is None:
+            raise KeyError(rid)
+        audit({"event": "line-setup", "line": rid, "project": run["project"], "changed": sorted(new)})
+        return public(run)
+
+    def _line_can_start(self, settings: dict) -> None:
+        """What would only stall the first step, said at the start instead."""
+        avail = features.session_agents()
+        for k in ("agent", "review_agent"):
+            a = settings.get(k) or ("claude" if k == "agent" else "")
+            if a == "codex" and not features.on("codex"):
+                raise LineError("Codex is switched off (Settings > Features)")
+            if a and avail is not None and not avail.get(a):
+                raise LineError("%s is not installed on this computer" % a.capitalize())
+        runtime = settings.get("runtime") or os.environ.get("PIPER_DEFAULT_RUNTIME", "hole")
+        if runtime == "direct" and getattr(self, "policy", {}).get("security_strict"):
+            raise LineError("Strict security blocks Direct: choose Hole (Settings > Security)")
+
+    def _line_picked_issue(self, project: str, ref: dict) -> tuple[dict, str]:
+        """An issue chosen in the dialog, read on the host from a forge project this checkout is mapped to: its
+        title and address come from there, not from the caller. The key is the one the inbox gives the same issue."""
+        if ref["type"] != "issue" or ref["iid"] < 1:
+            raise LineError("choose an issue")
+        try:
+            got = self.issue(project, ref["iid"], ref["gl"])
+        except Exception as e:  # noqa: BLE001 - a forge refusal, no login, an unmapped project: the reason is the answer
+            raise LineError("issue #%d could not be read: %s" % (ref["iid"], str(e)[:300])) from None
+        gl = ref["gl"]
+        out = {"key": "%s#issue#%d" % (gl, ref["iid"]), "gl": gl, "type": "issue", "iid": ref["iid"], "web_url": str(got.get("web_url") or "")[:500]}
+        if gl.startswith("gh:"):
+            out["forge"] = "github"
+        return out, str(got.get("title") or "") or "#%d" % ref["iid"]
 
     def _line_inbox_issue(self, project: str, key) -> tuple[dict, str]:
         """The issue of an inbox item for a line of `project`: read on the host, and only where the project's

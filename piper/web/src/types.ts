@@ -1570,6 +1570,8 @@ export interface LineGate {
 }
 
 export interface LineRun {
+  /** what the line works with; `own`: the keys chosen for this line, the rest is the project's */
+  setup?: { agent: string; review_agent: string; runtime: 'hole' | 'direct'; opts: (keyof StartOpts)[]; target: string; deploy: string; own: string[] };
   id: string;
   project: string;
   title: string;
@@ -1626,6 +1628,8 @@ export interface LineProject {
   agent: string;
   review_agent: string;
   runtime: string;
+  /** what its Hole sessions start with */
+  opts?: (keyof StartOpts)[];
   verify: string;
   target?: string;
   deploy?: string;

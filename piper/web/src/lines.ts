@@ -4,13 +4,16 @@
 // view only reads GET /api/lines and posts the human's decisions. Nothing here asks piperd while
 // the module is off.
 
-import { call } from './api.js';
+import { api, call } from './api.js';
+import { kbd } from './clipkeys.js';
 import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
+import { issueList } from './issuepick.js';
 import { atGate, verdictWord } from './lead.js';
+import { parseForgeUrl, projectForRef } from './startwork.js';
 import { markBidi, showBidi } from './text.js';
-import type { LeadAdvice, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary } from './types.js';
+import type { LeadAdvice, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary, Project, StartOpts } from './types.js';
 
 export type LineSection = 'needs' | 'running' | 'shadow' | 'done';
 
@@ -217,7 +220,30 @@ export function lineBar(strip: LineStripStep[]): HTMLElement {
 
 export interface LineStart { project?: string; issue?: { key?: string; gl: string; type: string; iid: number; web_url: string; title: string } }
 
+type Setup = { agent: string; review_agent: string; runtime: 'hole' | 'direct'; opts: (keyof StartOpts)[] };
+const HOLE_OPTS: (keyof StartOpts)[] = ['docker', 'unrestricted', 'idea'];
+
+/** what a new line of the project works with until the human says otherwise */
+export function lineSetup(p: LineProject | undefined, fallback: 'hole' | 'direct', codex: boolean): Setup {
+  const runtime = p?.runtime === 'direct' || p?.runtime === 'hole' ? p.runtime : fallback;
+  const agent = (a: string | undefined) => a === 'codex' && !codex ? '' : a ?? '';
+  return { agent: agent(p?.agent) || 'claude', review_agent: agent(p?.review_agent), runtime, opts: runtime === 'direct' ? [] : [...(p?.opts ?? [])] };
+}
+
+/** "Claude · Hole + Docker" */
+export function setupText(s: Pick<Setup, 'agent' | 'runtime' | 'opts'>, label: (k: keyof StartOpts) => string): string {
+  return `${AGENT[s.agent] ?? s.agent} · ${s.runtime === 'direct' ? 'Direct' : ['Hole', ...s.opts.map(label)].join(' + ')}`;
+}
+
 export interface LinesDeps {
+  /** what the New session dialog knows too: the checkouts, the forges, the sandbox options */
+  projects(): Project[];
+  forge(): { any: boolean; github: boolean };
+  codex(): boolean;
+  phone(): boolean;
+  defaultRuntime(): 'hole' | 'direct';
+  startOpt(key: keyof StartOpts): { label: string; hint: string; enforced: boolean };
+  modalOver(title: string, ...content: (Node | null)[]): void;
   /** the module is on; false = no request leaves this view */
   on(): boolean;
   toast(text: string): void;
@@ -312,8 +338,8 @@ export function createLines(deps: LinesDeps) {
     const head = h('div', { class: 'q-head' },
       h('div', { class: 'q-title' }, h('h2', {}, 'Lines'), h('span', { class: 'grow' }),
         h('button', { class: 'ghost', title: picked ? `level, gates and agents of ${showBidi(picked.key)}` : 'the projects that have lines',
-          onclick: () => { if (picked) projectDialog(picked); else deps.openSettings(); } }, picked ? 'Project' : 'Settings'),
-        h('button', { class: 'ghost q-new', title: 'start a line from a text', disabled: !data?.projects.length, onclick: () => startDialog({ project }) }, '+ Line')),
+          onclick: () => { if (picked) projectDialog(picked); else projectsDialog(); } }, picked ? 'Project' : 'Projects'),
+        h('button', { class: 'ghost q-new', title: 'start a line from an issue or a text', disabled: !data?.projects.length, onclick: () => startDialog({ project }) }, '+ Line')),
       pills.length > 1 || project ? h('div', { class: 'row left' }, ...pills) : null);
     const scroll = h('div', { class: 'q-scroll' });
     if (error) scroll.append(h('p', { class: 'q-empty bad' }, `Lines could not be read: ${error}`));
@@ -321,7 +347,7 @@ export function createLines(deps: LinesDeps) {
       scroll.append(h('p', { class: 'q-empty' }, 'No project has lines yet. '),
         h('p', { class: 'q-empty' }, h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Choose the projects')));
     } else if (data && !list.length && !proposals().length) {
-      scroll.append(h('p', { class: 'q-empty' }, 'No line yet. + Line starts one from a text; the inbox starts one from an issue.'));
+      scroll.append(h('p', { class: 'q-empty' }, 'No line yet.'));
     }
     const asks = proposals();
     if (asks.length) {
@@ -423,7 +449,7 @@ export function createLines(deps: LinesDeps) {
     clear(mainEl);
     if (ask) { conductorDetail(ask); return; }
     if (!run) {
-      mainEl.append(h('div', { class: 'ln-detail' }, h('p', { class: 'mut' }, data ? 'Choose a line on the left.' : error ? '' : 'Loading…')));
+      mainEl.append(data && !data.lines.length ? firstLine() : h('div', { class: 'ln-detail' }, h('p', { class: 'mut' }, data ? 'Choose a line on the left.' : error ? '' : 'Loading…')));
       return;
     }
     const writer = run.sessions?.writer ?? '';
@@ -443,6 +469,8 @@ export function createLines(deps: LinesDeps) {
           src?.web_url && /^https?:\/\//.test(src.web_url) ? h('a', { class: 'chip link', href: src.web_url, target: '_blank', rel: 'noopener' }, `#${src.iid} ↗`) : null,
           run.branch ? h('span', { class: 'chip dh-branch', title: 'the branch and worktree of this line' }, showBidi(run.branch)) : null,
           settings ? h('button', { class: 'chip', title: 'level, gates and agents of this project', onclick: () => projectDialog(settings) }, `level ${settings.level}`) : null,
+          run.setup && run.status !== 'shadow' ? h('button', { class: 'chip ln-setup', title: `who works on this line and where${run.setup.review_agent ? `; review by ${AGENT[run.setup.review_agent] ?? run.setup.review_agent}` : ''} - click to change it`,
+            onclick: () => setupDialog(run) }, setupText(run.setup, (k) => deps.startOpt(k).label)) : null,
           h('span', { class: 'chip' + (sectionOf(run) === 'needs' ? ' warn' : '') }, state),
           run.deployed?.mr?.web_url && /^https?:\/\//.test(run.deployed.mr.web_url) ? h('a', { class: 'chip link', href: run.deployed.mr.web_url, target: '_blank', rel: 'noopener', title: 'merged into the test branch by the line' }, `on ${showBidi(run.deployed.to)} ↗`) : null,
           run.mr?.web_url && /^https?:\/\//.test(run.mr.web_url) ? h('a', { class: 'chip link', href: run.mr.web_url, target: '_blank', rel: 'noopener' }, `merge request !${run.mr.iid} ↗`) : null),
@@ -621,7 +649,7 @@ export function createLines(deps: LinesDeps) {
   }
 
   // ---------------------------------------------------------------- decisions
-  async function post(run: LineRun, op: 'resume' | 'stop' | 'gate' | 'proposal' | 'continue', body: Record<string, unknown> = {}): Promise<boolean> {
+  async function post(run: LineRun, op: 'resume' | 'stop' | 'gate' | 'proposal' | 'continue' | 'setup', body: Record<string, unknown> = {}): Promise<boolean> {
     if (busy || !deps.on()) return false;
     busy = true;
     draw(true);
@@ -706,19 +734,102 @@ export function createLines(deps: LinesDeps) {
   }
 
   // ---------------------------------------------------------------- starting a line
+  /** the agent, the sandbox and its options, as in New session */
+  function setupControls(first: Setup): { agent: HTMLElement; review: HTMLElement; sandbox: HTMLElement; value(): Setup; set(v: Setup): void } {
+    let v = first;
+    const seg = <T extends string>(name: string, cls: string, items: [T, string][], get: () => T, set: (x: T) => void) => {
+      const el = h('div', { class: `${cls} seg`, role: 'radiogroup', 'aria-label': name });
+      const buttons = items.map(([id, text]) => h('button', { type: 'button', role: 'radio', disabled: id === 'codex' && !deps.codex(), onclick: () => { set(id); draw(); } }, text));
+      el.append(...buttons);
+      el.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const to = buttons.filter((b) => !b.disabled);
+        const next = to[(to.indexOf(document.activeElement as HTMLButtonElement) + (e.key === 'ArrowRight' ? 1 : to.length - 1)) % to.length];
+        next?.click();
+        next?.focus();
+      });
+      const paint = () => buttons.forEach((b, i) => { const on = items[i]![0] === get(); b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
+      return { el, paint };
+    };
+    const agent = seg('Agent', 'wk-agent', [['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; });
+    const runtime = seg<'hole' | 'direct'>('Sandbox', 'wk-runtime', [['hole', 'Hole'], ['direct', 'Direct']], () => v.runtime, (x) => { v.runtime = x; });
+    const review = h('select', { 'aria-label': 'Review agent' }, h('option', { value: '' }, 'The other agent'), h('option', { value: 'claude' }, 'Claude'), h('option', { value: 'codex', disabled: !deps.codex() }, 'Codex'));
+    review.addEventListener('change', () => { v.review_agent = review.value; });
+    const boxes = HOLE_OPTS.map((k) => {
+      const o = deps.startOpt(k);
+      const input = h('input', { type: 'checkbox', disabled: o.enforced });
+      input.addEventListener('change', () => { v.opts = HOLE_OPTS.filter((x) => x === k ? input.checked : v.opts.includes(x)); });
+      return { k, input, enforced: o.enforced, el: h('label', { class: 'so-choice', title: o.enforced ? 'Enabled globally' : o.hint }, input, o.label) };
+    });
+    const choices = h('div', { class: 'so-choices' }, ...boxes.map((b) => b.el));
+    const native = h('p', { class: 'mut small so-native' }, h('i', { class: 'fi fi-shield-off', 'aria-hidden': 'true' }),
+      h('span', {}, 'No sandbox: the agents run in your account with your own git login. The gates still ask, but only in Hole do the agents have no login to push with.'));
+    const sandbox = h('div', { class: 'startopts ln-sandbox' }, h('span', { class: 'wk-label' }, 'Sandbox'), h('div', { class: 'so-line' }, runtime.el, choices, native));
+    const draw = () => {
+      agent.paint();
+      runtime.paint();
+      review.value = v.review_agent;
+      for (const b of boxes) b.input.checked = b.enforced || v.opts.includes(b.k);
+      choices.classList.toggle('hidden', v.runtime === 'direct');
+      native.classList.toggle('hidden', v.runtime !== 'direct');
+    };
+    draw();
+    return { agent: h('div', { class: 'wk-agent-field' }, h('div', { class: 'wk-agent-heading' }, h('span', { class: 'wk-label' }, 'Agent')), agent.el),
+      review: h('div', { class: 'wk-agent-field' }, h('div', { class: 'wk-agent-heading' }, h('span', { class: 'wk-label' }, 'Review')), review), sandbox,
+      value: () => ({ ...v, opts: v.runtime === 'direct' ? [] : [...v.opts] }), set: (x) => { v = x; draw(); } };
+  }
+
+  const defaultsOf = (key: string) => lineSetup(data?.projects.find((p) => p.key === key), deps.defaultRuntime(), deps.codex());
+
+  /** another agent or sandbox for a line that is on its way */
+  function setupDialog(run: LineRun): void {
+    const now = run.setup!;
+    const working = run.status === 'active';
+    const c = setupControls({ agent: now.agent, review_agent: now.review_agent, runtime: now.runtime, opts: [...now.opts] });
+    const save = h('button', { class: 'primary', disabled: working }, 'Save');
+    save.addEventListener('click', () => {
+      save.disabled = true;
+      void post(run, 'setup', { setup: c.value() }).then((ok) => { if (ok) deps.closeModal(); else save.disabled = false; });
+    });
+    deps.modal('Agent and sandbox', h('div', { class: 'workdlg ln-start' }, h('div', { class: 'wk-pane' }, h('div', { class: 'wk-form' },
+      h('p', { class: 'mut' }, showBidi(run.title)), h('div', { class: 'wk-project-row' }, c.agent, c.review), c.sandbox,
+      h('p', { class: 'mut small' }, working ? 'A step is running. Change this when it ends.'
+        : 'Applies from the next step. Another agent or sandbox starts a new session; the brief and the results of the earlier steps go on with it.'))),
+      h('div', { class: 'row wk-foot' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
+  }
+
   function startDialog(pre: LineStart = {}): void {
     if (!deps.on()) return;
     const projects = data?.projects ?? [];
     if (!projects.length) { deps.toast('No project has lines: choose them in Settings › Lines'); deps.openSettings(); return; }
+    const forge = deps.forge();
     const pick = h('select', { 'aria-label': 'Project' }, ...projects.map((p) => h('option', { value: p.key }, showBidi(p.key))));
-    pick.value = projects.some((p) => p.key === pre.project) ? String(pre.project) : projects[0]!.key;
-    const issue = pre.issue && projects.some((p) => p.key === pre.project) ? pre.issue : undefined;
-    const text = h('textarea', { rows: '4', placeholder: 'What should be done, in your words', 'aria-label': 'task' });
+    pick.value = projects.some((p) => p.key === pre.project) ? String(pre.project) : projects.some((p) => p.key === project) ? project : projects[0]!.key;
+    let issue = pre.issue && projects.some((p) => p.key === pre.project) ? pre.issue : undefined;
+    let branch: ReturnType<typeof branchField> | null = null;
+    let listOf = '';      // the project whose issues the list shows
+    let picking = false;
+    let search = '';
+    let refSeq = 0;
+    const text = h('textarea', { rows: '4', 'aria-label': 'task' });
+    const chip = h('div', { class: 'wk-ref hidden' });
+    const list = h('div', { class: 'issues hidden' });
+    const toggle = h('button', { class: 'ghost small wk-issuelink', type: 'button', onclick: () => showIssues(!picking) });
+    const branchBox = h('div', { class: 'ln-branch' });
     const hint = h('p', { class: 'mut small' });
-    const branch = issue ? branchField(() => pick.value, issue.iid) : null;
     const earlier = h('div', {});
+    const target = h('input', { type: 'text', 'aria-label': 'target branch', autocapitalize: 'off', spellcheck: 'false', autocomplete: 'off' });
+    const lead = h('input', { type: 'checkbox', checked: true });
+    const leadBox = h('label', { class: 'so-choice' }, lead, 'Put it under the project’s lead: it recommends at the gates, you decide');
+    const remember = h('input', { type: 'checkbox' });
+    const c = setupControls(defaultsOf(pick.value));
+    const proj = () => projects.find((x) => x.key === pick.value);
+    const tracker = () => forge.any && deps.projects().find((p) => p.key === pick.value)?.issue_tracker !== false;
+    const start = h('button', { class: 'primary wk-start', type: 'button' }, 'Start the line', h('kbd', {}, kbd('⌘⏎', 'Ctrl')));
+
     const say = () => {
-      branch?.load();
+      const p = proj();
       clear(earlier);
       const had = issue ? linesOfIssue(data?.lines ?? [], pick.value, issue) : {};
       const line = had.open ?? had.over;
@@ -731,21 +842,103 @@ export function createLines(deps: LinesDeps) {
             if (!had.open) continueDialog(line);
           } }, had.open ? 'Open it' : 'Continue it')));
       }
-      const p = projects.find((x) => x.key === pick.value);
+      chip.classList.toggle('hidden', !issue);
+      if (issue) {
+        chip.replaceChildren(h('span', { class: 'chip wk-refchip', title: showBidi(issue.title) }, h('b', {}, `#${issue.iid}`), ' ' + showBidi(issue.title)),
+          h('button', { class: 'link small wk-unref', type: 'button', 'aria-label': 'Remove issue', onclick: () => { setIssue(undefined); text.focus(); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' })));
+      }
+      text.placeholder = issue ? 'What the issue does not say (optional)…' : tracker() ? 'Describe the task or paste an issue URL…' : 'What should be done, in your words…';
+      text.classList.toggle('hidden', picking);
+      list.classList.toggle('hidden', !picking);
+      toggle.disabled = !tracker() && !picking;
+      toggle.replaceChildren(picking ? 'Back to task' : !tracker() ? 'No issue tracker linked' : issue ? 'Choose another issue' : 'Choose issue');
+      toggle.classList.toggle('hidden', !forge.any);
+      target.placeholder = markBidi(p?.target || 'the default branch');
+      leadBox.classList.toggle('hidden', !!p?.shadow_effective || (deps.led?.(pick.value, '') ?? null) === null);
       const off = p?.disabled_gates.length ? ` ${p.disabled_gates.join(', ')} ${p.disabled_gates.length === 1 ? 'is' : 'are'} switched off at level ${p.level}.` : '';
       hint.textContent = markBidi(p?.shadow_effective ? 'Shadow mode: the line only records what it would do; nothing starts.'
-        : `Starts with Intake and analysis. G1, G5${p?.deploy ? ', G7 and G8' : ' and G7'} always ask.${off}`);
+        : `Starts with Intake and analysis and stops at G1 with a brief for you. G1, G5${p?.deploy ? ', G7 and G8' : ' and G7'} always ask.${off}`);
     };
-    pick.addEventListener('change', say);
-    say();
-    const start = h('button', { class: 'primary wk-start' }, 'Start the line');
+    const setIssue = (to: LineStart['issue']) => {
+      ++refSeq;
+      issue = to;
+      clear(branchBox);
+      branch = to ? branchField(() => pick.value, to.iid) : null;
+      if (branch) { branchBox.append(branch.el); branch.load(); }
+      say();
+    };
+    const showIssues = (on: boolean) => {
+      picking = on && tracker();
+      say();
+      if (!picking) { text.focus(); return; }
+      if (listOf === pick.value && !search && list.firstChild) { list.querySelector('input')?.focus(); return; }
+      const key = listOf = pick.value;
+      const rows = issueList({ project: key, search, phone: deps.phone(), current: () => key === pick.value && list.isConnected,
+        over: (heading, body) => deps.modalOver(heading, body, h('button', { onclick: () => deps.closeModal() }, 'Back')),
+        moved: (typed) => elsewhere(typed),
+        choose: (it, gl) => {
+          picking = false;
+          setIssue({ gl: gl ?? '', type: 'issue', iid: it.iid, web_url: it.web_url ?? '', title: it.title });
+          text.focus();
+        } });
+      search = '';
+      list.replaceChildren(...rows.nodes);
+      rows.focus();
+    };
+    /** an address of another project that has lines: go there and look for it */
+    const elsewhere = (typed: string): boolean => {
+      const ref = parseForgeUrl(typed, forge.github);
+      if (!ref || ref.kind !== 'issue') return false;
+      const to = projectForRef(ref, deps.projects().filter((p) => projects.some((x) => x.key === p.key)));
+      if (!to || to === pick.value) return false;
+      pick.value = to;
+      changed();
+      search = typed;
+      showIssues(true);
+      return true;
+    };
+    /** a pasted address is the issue, not the task's text */
+    const pasted = () => {
+      const typed = text.value.trim();
+      const ref = parseForgeUrl(typed, forge.github);
+      if (!ref || ref.kind !== 'issue' || /\s/.test(typed)) return;
+      const to = projectForRef(ref, deps.projects().filter((p) => projects.some((x) => x.key === p.key)));
+      if (!to) { hint.textContent = 'This issue belongs to no project that has lines.'; return; }
+      if (to !== pick.value) { pick.value = to; changed(); }
+      const mine = ++refSeq;
+      const gl = ref.forge === 'github' ? `gh:${ref.path.toLowerCase()}` : ref.path;
+      hint.textContent = markBidi(`Reading #${ref.iid}…`);
+      void api.issue(to, ref.iid, gl).then((r) => {
+        if (mine !== refSeq || !r.data || text.value.trim() !== typed) return;
+        text.value = '';
+        setIssue({ gl, type: 'issue', iid: ref.iid, web_url: r.data.web_url ?? '', title: r.data.title });
+      }, (e: unknown) => { if (mine === refSeq) hint.textContent = markBidi(`#${ref.iid} could not be read: ${errText(e)}`); });
+    };
+    const changed = () => {
+      c.set(defaultsOf(pick.value));
+      target.value = '';
+      picking = false;
+      setIssue(undefined);
+    };
+    pick.addEventListener('change', () => { const was = picking; changed(); if (was) showIssues(true); });
+    text.addEventListener('input', pasted);
+
     const go = async () => {
+      if (start.disabled) return;
+      if (picking && !issue) { list.querySelector('input')?.focus(); return; }
       if (!issue && !text.value.trim()) { text.focus(); return; }
+      if (!issue && parseForgeUrl(text.value.trim(), forge.github)) { deps.toast('The issue is not read yet'); return; }
       start.disabled = true;
+      const setup = { ...c.value(), ...(target.value.trim() ? { target: target.value.trim() } : {}) };
+      const key = pick.value;
+      const p = proj()!;
       try {
-        const made = (await call<LineRun>('POST', '/api/lines', issue ? { project: pick.value, issue, title: issue.title, branch: branch?.value() ?? '' } : { project: pick.value, text: text.value })).data;
+        const made = (await call<LineRun>('POST', '/api/lines', { project: key, text: text.value, setup,
+          ...(issue ? { issue, title: issue.title, branch: branch?.value() ?? '' } : {}) })).data;
+        if (made?.id && lead.checked && !leadBox.classList.contains('hidden')) await deps.lead?.(key, made.id, true);
+        if (remember.checked) await call('POST', '/api/lines/project', { project: key, values: { ...projectValues(p), ...c.value() } }).catch((e: unknown) => deps.toast(`The line started; the choice was not remembered: ${errText(e)}`));
         deps.closeModal();
-        if (made?.id) sel = made.id;
+        if (made?.id) { sel = made.id; if (project && project !== key) project = key; }
         await load();
         draw(true);
         deps.changed();
@@ -755,23 +948,53 @@ export function createLines(deps: LinesDeps) {
       }
     };
     start.addEventListener('click', () => void go());
-    text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void go(); } });
-    deps.modal('Start a line', h('div', { class: 'workdlg ln-start' },
+    const root = h('div', { class: 'workdlg ln-start' },
       h('div', { class: 'wk-pane' }, h('div', { class: 'wk-form' },
-        h('div', { class: 'wk-project-field' }, h('label', { class: 'wk-label' }, 'Project'), pick,
-          h('div', { class: 'wk-project-path mut small' }, 'Only projects listed in Settings › Lines.')),
-        issue ? h('div', { class: 'wk-task' }, h('div', { class: 'wk-tasklabel' }, h('label', { class: 'wk-label' }, 'Issue')),
-          h('input', { type: 'text', readonly: true, value: showBidi(`#${issue.iid} ${issue.title}`), 'aria-label': 'issue' }))
-          : h('div', { class: 'wk-task' }, h('div', { class: 'wk-tasklabel' }, h('label', { class: 'wk-label' }, 'Task')), text),
-        earlier, branch?.el ?? null, hint)),
-      h('div', { class: 'row wk-foot' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), start)));
-    (issue ? start : text).focus();
+        h('div', { class: 'wk-project-row' }, h('div', { class: 'wk-project-field' }, h('label', { class: 'wk-label' }, 'Project'), pick), c.agent, c.review),
+        h('div', { class: 'wk-task' }, h('div', { class: 'wk-tasklabel' }, h('label', { class: 'wk-label' }, 'Task'), toggle), chip, text, list),
+        earlier, branchBox, c.sandbox,
+        h('div', { class: 'wk-task' }, h('label', { class: 'wk-label' }, 'Target branch'), target,
+          h('p', { class: 'mut small' }, 'The line starts from it and its merge request goes there.')),
+        leadBox, hint)),
+      h('div', { class: 'row wk-foot' }, h('label', { class: 'so-remember small', title: 'The agents, the sandbox and its options become this project’s default for lines' }, remember, h('span', {}, 'Remember', h('span', { class: 'so-rem-long' }, ' for this project'))),
+        h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), start));
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void go(); }
+      else if (e.key === 'Escape' && picking) { e.preventDefault(); e.stopPropagation(); showIssues(false); }
+      else if (e.altKey && e.code === 'Digit2' && tracker()) { e.preventDefault(); showIssues(!picking); }
+    });
+    deps.modal('Start a line', root);
+    setIssue(issue);
+    if (issue) start.focus();
+    else if (tracker()) showIssues(true);
+    else text.focus();
+  }
+
+  /** no line yet: what a line is, and each project's way in */
+  function firstLine(): HTMLElement {
+    const ps = data?.projects ?? [];
+    return h('div', { class: 'empty hub ln-first' }, h('h1', {}, ps.length ? 'Start your first line' : 'No project has lines yet'),
+      h('p', {}, 'A line takes one issue through analysis, implementation, tests and review to a merge request. It stops at the gates and waits for your decision.'),
+      ps.length ? h('div', { class: 'ln-ways' }, ...ps.map(projectRow)) : h('div', { class: 'hub-start' }, h('button', { class: 'primary', onclick: () => deps.openSettings() }, 'Choose the projects')),
+      ps.length ? h('div', { class: 'hub-links' }, h('button', { class: 'link small', onclick: () => deps.openSettings() }, 'Add or remove projects…')) : null);
+  }
+  function projectRow(p: LineProject): HTMLElement {
+    const facts = [`level ${p.level}`, setupText(lineSetup(p, deps.defaultRuntime(), deps.codex()), (k) => deps.startOpt(k).label),
+      `merge request to ${p.target || 'the default branch'}`, p.deploy ? `test on ${p.deploy}` : 'no test branch'];
+    return h('div', { class: 'ln-way' }, h('div', { class: 'grow' }, h('b', {}, showBidi(p.key)), h('div', { class: 'mut small' }, showBidi(facts.join(' · ')))),
+      h('button', { class: 'small', onclick: () => projectDialog(p) }, 'Settings'),
+      h('button', { class: 'small primary', onclick: () => { deps.closeModal(); startDialog({ project: p.key }); } }, 'Start a line'));
+  }
+  function projectsDialog(): void {
+    deps.modal('Projects with lines', h('div', { class: 'ln-ways' }, ...(data?.projects ?? []).map(projectRow)),
+      h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => { deps.closeModal(); deps.openSettings(); } }, 'Add or remove projects…'), h('button', { onclick: () => deps.closeModal() }, 'Close')));
   }
 
   // ---------------------------------------------------------------- one project's settings
+  const projectValues = (p: LineProject) => ({ level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime,
+    opts: [...(p.opts ?? [])], verify: p.verify, target: p.target ?? '', deploy: p.deploy ?? '', model_intake: p.model_intake ?? '', model_write: p.model_write ?? '', model_review: p.model_review ?? '' });
   function projectDialog(p: LineProject): void {
-    const v = { level: p.level, shadow: p.shadow, disabled_gates: [...p.disabled_gates], hold: p.hold, agent: p.agent, review_agent: p.review_agent, runtime: p.runtime, verify: p.verify, target: p.target ?? '', deploy: p.deploy ?? '',
-      model_intake: p.model_intake ?? '', model_write: p.model_write ?? '', model_review: p.model_review ?? '' };
+    const v = projectValues(p);
     const field = (label: string, help: string, ctl: Node, cls = '') => h('div', { class: 'st-field ' + cls },
       h('div', { class: 'st-description' }, h('div', { class: 'st-label' }, label), h('div', { class: 'st-help mut small' }, help)), h('div', { class: 'st-ctl' }, ctl));
     const choices = (name: string, opts: [string, string][], get: () => string, set: (x: string) => void) => {
@@ -798,6 +1021,15 @@ export function createLines(deps: LinesDeps) {
       input.addEventListener('input', () => { v[key] = input.value.trim(); });
       return input;
     };
+    const optBox = h('div', { class: 'so-choices' });
+    const holeOpts = () => optBox.replaceChildren(...HOLE_OPTS.map((k) => {
+      const o = deps.startOpt(k);
+      const input = h('input', { type: 'checkbox', disabled: o.enforced || v.runtime === 'direct' });
+      input.checked = o.enforced || v.opts.includes(k);
+      input.addEventListener('change', () => { v.opts = HOLE_OPTS.filter((x) => x === k ? input.checked : v.opts.includes(x)); });
+      return h('label', { class: 'so-choice', title: o.enforced ? 'Enabled globally' : o.hint }, input, o.label);
+    }));
+    holeOpts();
     const save = h('button', { class: 'primary' }, 'Save');
     save.addEventListener('click', () => {
       save.disabled = true;
@@ -827,6 +1059,9 @@ export function createLines(deps: LinesDeps) {
       field('Keep the session at a gate', 'Off: a session waiting at a gate is stopped after the timeout and resumed when you continue.', sw('Keep the session at a gate', v.hold, false, (on) => { v.hold = on; }, ['kept', 'stopped'])),
       field('Agent', 'Who writes: implementation and fixes.', choices('Agent', [['', 'Default'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; })),
       field('Review agent', 'Who reviews, in a fresh read-only session.', choices('Review agent', [['', 'The other one'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.review_agent, (x) => { v.review_agent = x; })),
+      field('Sandbox', 'Where the line’s sessions run. In Hole the agents have no login to push with. Direct runs them in your account with your own git login. Start a line can choose otherwise for one line.',
+        choices('Sandbox', [['', `Default (${deps.defaultRuntime() === 'direct' ? 'Direct' : 'Hole'})`], ['hole', 'Hole'], ['direct', 'Direct']], () => v.runtime, (x) => { v.runtime = x; if (x === 'direct') v.opts = []; holeOpts(); })),
+      field('Hole options', 'What the line’s Hole sessions start with, as in New session.', optBox),
       field('Model for the analysis', 'A model name or alias for the agent’s --model. Empty: opus with Claude, which uses more of the plan than a smaller model; Codex keeps its own. “inherit”: the agent’s own default.', model('model_intake', 'Model for the analysis', 'opus')),
       field('Model for the implementation', 'Implementation, fixes and an agent-run build share one session and so one model. Empty: the agent’s own default. A change counts from the session’s next start.', model('model_write', 'Model for the implementation', 'the agent’s own')),
       field('Model for the review', 'As for the analysis. A name that belongs to the other agent is not used.', model('model_review', 'Model for the review', 'opus')),

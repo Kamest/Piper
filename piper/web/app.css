@@ -5812,3 +5812,15 @@ button.ln-name { justify-self: start; }
 .settings.ln-project { display: block; overflow-y: auto; }
 .ln-project .sc-switchline { display: flex; align-items: center; gap: 10px; }
 .ln-project > .ln-save { position: sticky; bottom: 0; padding-top: 12px; background: var(--card); border-top: 1px solid var(--line); }
+/* Lines › Start a line: New session's controls; the empty view and Projects list each project's way in */
+.ln-start .ln-sandbox { margin: 0; }
+.ln-start .ln-sandbox > .wk-label { margin-bottom: 8px; }
+.ln-start .ln-branch:not(:has(select)) { display: none; }
+.ln-start .wk-project-field > select, .ln-start .wk-agent-field > select { width: 100%; height: 32px; }
+.ln-start .hidden { display: none; }
+.ln-ways { display: flex; flex-direction: column; width: 100%; text-align: left; }
+.ln-way { display: flex; align-items: center; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.ln-way:first-child { border-top: 0; }
+.ln-way > .grow { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .ln-start .wk-project-row { flex-direction: column; } .ln-way { flex-wrap: wrap; } .ln-way > .grow { flex-basis: 100%; } }
+.ln-start .wk-form > div:empty { display: none; }
