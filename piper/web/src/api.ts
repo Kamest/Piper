@@ -258,8 +258,8 @@ export const api = {
     call<{ deleted?: boolean; unmerged?: string[]; branch?: string }>('POST', '/api/git/branch', { project, ...body }),
   gitRemote: (project: string, action: 'fetch' | 'pull', mode: 'ff-only' | 'merge' = 'ff-only', pushTarget = false) =>
     call<GitPullResult>('POST', `/api/git/${action}`, { project, mode, push_target: pushTarget }),
-  gitWorktree: (project: string, body: { action: 'add' | 'remove'; name: string; branch?: string; new?: boolean; start?: string }) =>
-    call<{ path?: string; branch?: string; key?: string; warning?: string }>('POST', '/api/git/worktree', { project, ...body }),
+  gitWorktree: (project: string, body: { action: 'add' | 'remove'; name: string; branch?: string; new?: boolean; start?: string; force?: boolean }) =>
+    call<{ path?: string; branch?: string; key?: string; warning?: string; removed?: string; ignored?: string[]; ignored_count?: number }>('POST', '/api/git/worktree', { project, ...body }),
   ci: (project: string) => call<CiState>('GET', `/api/git/ci?${q({ project })}`),
   mrDraft: (project: string, target = '') => call<MrDraft>('GET', `/api/git/mr-draft?${q({ project, target })}`),
   createMr: (project: string, title: string, description: string, target: string, draft: boolean) =>

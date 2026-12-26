@@ -154,6 +154,10 @@ running sessions survive it.
   set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+- Git window: removing a worktree deleted the files git ignores there (`.env`, local settings) without a word, because
+  `git worktree remove` does. Piper now lists them, single files before whole folders, and removes the worktree only
+  after a second confirmation; `POST /api/git/worktree` answers `{removed: "", ignored}` until it gets `force: true`.
+  Uncommitted changes still make it refuse. Verified by `test_gitwindow.py`.
 
 ## 0.1.73 (2026-12-21)
 
