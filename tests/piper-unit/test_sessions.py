@@ -4243,6 +4243,32 @@ class SessionsTest(unittest.TestCase):
                 self.assertNotIn("repeat this exact call", error)
                 self.assertEqual((late(), executed), ([], []))              # ... but nothing waits for a late Allow
 
+    def test_github_review_threads_are_checked_before_their_cards(self):
+        """A reply is a comment card, resolving a pull request card (as for GitLab); a thread of another pull
+        request or repository is refused before any card."""
+        import features
+        import github
+        s = self._live()
+        found = {"path": "a.py", "line": 4, "isResolved": False, "isOutdated": False, "viewerCanReply": True,
+                 "viewerCanResolve": True, "comments": {"nodes": [{"fullDatabaseId": "31", "body": "nit", "author": {"login": "bob"}}]}}
+        asked, executed, pull = [], [], {"number": 9, "repository": {"nameWithOwner": "acme/shop"}}
+        with mock.patch.object(features, "on", return_value=True), mock.patch.object(github, "token", return_value="t"), \
+                mock.patch.object(self.m, "gh_scope", lambda sess: ["acme/shop"]), \
+                mock.patch.object(github.GitHub, "graphql", lambda gh, q, v: {"node": dict(found, pullRequest=pull)}), \
+                mock.patch.object(github.GitHub, "_open", lambda *a, **k: self.fail("network")), \
+                mock.patch.object(github, "execute", lambda gh, p: executed.append(p["tool"]) or {}), \
+                mock.patch.object(self.m, "ask", lambda kind, sess, summary, payload, **k: asked.append((kind, summary)) or True):
+            for tool, args, kind in (("github_comment", {"body": "Fixed."}, "github_comment"), ("github_resolve", {}, "github_pr_write")):
+                out = self._tool(s, tool, dict(args, number=9, thread_id="PRRT_a"))
+                self.assertTrue(out["ok"], out)
+                self.assertEqual((asked[-1][0], executed[-1]), (kind, tool))
+                self.assertIn("a.py:4", asked[-1][1])
+                self.assertFalse(self._tool(s, tool, dict(args, number=8, thread_id="PRRT_a"))["ok"])
+                self.assertFalse(self._tool(s, tool, dict(args, number=9, thread_id="PRRT_a", repo="other/shop"))["ok"])
+            pull = {"number": 9, "repository": {"nameWithOwner": "other/shop"}}
+            self.assertFalse(self._tool(s, "github_resolve", {"number": 9, "thread_id": "PRRT_a"})["ok"])
+        self.assertEqual((len(asked), len(executed)), (2, 2))
+
     def test_host_box_is_rebuilt_without_following_planted_links(self):
         box = os.path.join(_env.ROOT, "hostbox-%d" % os.getpid(), "piper")
         victim = os.path.join(_env.ROOT, "victim-%d" % os.getpid())

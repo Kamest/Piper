@@ -158,7 +158,9 @@ GITHUB = [   # W23: only with --github (the module on); every call goes through 
     tool("github_issues", "List issues of the repository (pull requests left out); `next_page` says there are more.",
          dict(REPO, state=dict(S, description="open (default) | closed | all"), search=S, labels=GH_LABELS,
               per_page=I, page=I)),
-    tool("github_pr", "GitHub pull request with its conversation, review comments (path, line, in_reply_to) and reviews.",
+    tool("github_pr", "GitHub pull request with its conversation, review comments (path, line, in_reply_to), reviews and "
+         "review_threads: thread_id, path, line, resolved, outdated, resolved_by and the comments in order (reply with "
+         "github_comment, resolve with github_resolve).",
          dict(REPO, **NUM), ["number"]),
     tool("github_prs", "List pull requests of the repository.", dict(REPO, state=dict(S, description="open | closed | all"), per_page=I)),
     tool("github_pr_files", "Changed files of a pull request with their diff (files matching the isolation policy are withheld).",
@@ -174,9 +176,15 @@ GITHUB = [   # W23: only with --github (the module on); every call goes through 
          "pull requests) for the repositories of this session: key, reasons, new comments. Read-only; read an item "
          "with github_issue / github_pr.",
          {"only_new": {"type": "boolean", "description": "only items with news the user has not seen"}}),
-    tool("github_comment", "Comment on an issue or pull request, or with comment_id replace the body of an existing "
-         "comment. Write it for the client: brief, formal, no colleague names." + CONFIRM,
-         dict(REPO, kind={"type": "string", "enum": ["issue", "pr"]}, body=S, comment_id=I, **NUM), ["number", "body"]),
+    tool("github_comment", "Comment on an issue or pull request, or with thread_id a reply in that review thread, "
+         "or with comment_id replace the body of an existing conversation comment. "
+         "Write it for the client: brief, formal, no colleague names." + CONFIRM,
+         dict(REPO, kind={"type": "string", "enum": ["issue", "pr"]}, body=S, comment_id=I,
+              thread_id=dict(S, description="reply in this review thread of the pull request (from review_threads)"), **NUM),
+         ["number", "body"]),
+    tool("github_resolve", "Resolve (or with resolved=false reopen) a review thread of a pull request." + CONFIRM,
+         dict(REPO, thread_id=dict(S, description="from review_threads of github_pr"), resolved={"type": "boolean"}, **NUM),
+         ["number", "thread_id"]),
     tool("github_issue_create", "Create a GitHub issue. Write it for the client: clear, no colleague names." + CONFIRM,
          dict(REPO, title=S, description=S, labels=GH_LABELS, assignees={"type": "array", "items": S},
               milestone=dict(S, description="milestone title")), ["title"]),
@@ -519,8 +527,8 @@ CONFIRMED = {"gitlab_upload_file", "gitlab_comment", "gitlab_resolve", "gitlab_i
              "gitlab_issue", "gitlab_issues", "gitlab_milestones", "gitlab_mr", "gitlab_mrs", "gitlab_mr_changes",
              "gitlab_pipelines", "gitlab_pipeline_jobs", "gitlab_job_log", "gitlab_upload",
              # W23: the carded GitHub tools
-             "github_job_log", "github_comment", "github_issue_create", "github_issue_update", "github_pr_create",
-             "github_pr_update", "host_run", "delegate_session"} | \
+             "github_job_log", "github_comment", "github_resolve", "github_issue_create", "github_issue_update",
+             "github_pr_create", "github_pr_update", "host_run", "delegate_session"} | \
     {t["name"] for t in NOTES} | \
     {t["name"] for t in DB}   # notes_*: a session's first call waits for its card; any db_* may wait for a card (test/prod read, another project, a tunnel sign-in)   # a card each; git_run may then take minutes (fetch, rebase)
 

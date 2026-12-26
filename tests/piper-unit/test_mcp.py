@@ -147,7 +147,7 @@ class McpTest(unittest.TestCase):
         names = lambda r: {t["name"] for t in r[0]["result"]["tools"]}
         self.assertFalse({n for n in names(self.run_mcp("session", [lst])) if n.startswith("github_")})
         on = names(self.run_mcp("session", [lst], extra=["--github"]))
-        self.assertLessEqual({"github_issue", "github_pr", "github_inbox", "github_comment", "github_pr_create"}, on)
+        self.assertLessEqual({"github_issue", "github_pr", "github_inbox", "github_comment", "github_resolve", "github_pr_create"}, on)
         self.assertIn("github_issue", names(self.run_mcp("advisor", [lst], extra=["--github"])))
         self.assertFalse({n for n in names(self.run_mcp("prodcheck", [lst], extra=["--github"])) if n.startswith("github_")})
 

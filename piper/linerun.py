@@ -48,8 +48,8 @@ WRITER_STEPS = ("implement", "fix", "verify")   # one writer session per line
 READ_ONLY_STEPS = ("intake", "review")
 # tools a step's session never needs: a successful call is a step that did more than its scope
 SCOPE_TOOLS = {"git_push", "gitlab_comment", "gitlab_mr_create", "gitlab_mr_update", "gitlab_mr_merge",
-               "gitlab_issue_create", "gitlab_issue_update", "gitlab_job_play", "github_comment", "github_pr_create",
-               "github_pr_update", "github_pr_merge", "github_issue_create", "github_issue_update",
+               "gitlab_issue_create", "gitlab_issue_update", "gitlab_job_play", "github_comment", "github_resolve",
+               "github_pr_create", "github_pr_update", "github_pr_merge", "github_issue_create", "github_issue_update",
                "propose_session", "delegate_session"}
 FINDING_RX = re.compile(r"^\s*[-*]\s*\[(critical|high|medium|low)\]\s*(.+)$", re.I)
 NO_FINDINGS_RX = re.compile(r"^\W*no findings\W*$", re.I)
