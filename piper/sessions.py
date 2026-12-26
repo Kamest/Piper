@@ -1677,8 +1677,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.kind == "workspace":   # the folders as they are now; a project added since the last start is included
             s.path, dirs = projects.workspace_roots(PROJECT_PATH)
             extra = WORKSPACE_MD % "\n".join("- " + d for d in [s.path, *dirs])
-        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s) + self._tracks_md(s),
-                                          add_dirs=dirs)
+        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.issue_md(s) +
+                                          self._notes_md(s) + self._host_run_md(s) + self._tracks_md(s), add_dirs=dirs)
         env.update(self._env_files(s))
         self._place_handoff(s)
         if s.task and not s.task_sent and argv[-1:] != [s.task]:
@@ -2153,8 +2153,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                "They also reach commands in worktrees. Use them without printing values, cookies or "
                "authorization headers. Other credentials remain unavailable.\n" % ", ".join(names)) if names else ""
         return (self._lang_md(s) + self.issue_md(s) + api + ("\n" + s.git_note + "\n" if s.git_note else "") +
-                "".join(extensions.call("session_md", self, s)) + self._hidden_md(s) + self._notes_md(s) + self._host_run_md(s) +
-                self._tracks_md(s))
+                "".join(extensions.call("session_md", self, s)) + self._hidden_md(s) + self._notes_md(s) +
+                self._host_run_md(s) + self._tracks_md(s))
 
     def _host_run_md(self, s: Session) -> str:
         """host_run exists (piper-mcp --host-run, sessioncfg.host_run_flag): a project session, both modules on."""
@@ -2209,7 +2209,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
         op, out = tracks.agent(self._tracks_repo(s), s.id, args)
         if op != "read":
-            audit({"event": "track", "session": s.id, "op": op, "id": out["id"]})   # never the text
+            try:
+                audit({"event": "track", "session": s.id, "op": op, "id": out["id"]})   # never the text
+            except OSError as e:   # the event is stored: the agent must not hear that it failed
+                print("piperd: tracks: audit write failed (%s)" % type(e).__name__, flush=True)
         return out
 
     def _hidden_md(self, s: Session) -> str:

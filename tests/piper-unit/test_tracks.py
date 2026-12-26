@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import unittest
 from unittest import mock
@@ -32,6 +33,8 @@ VALID = [
     event("track.closed", {"outcome": "done", "note": "merged"}, track="t1"),
     event("point.opened", QUESTION, track="t1", session="s1"),
     event("point.opened", {"point": "q2", "kind": "action", "title": "Rotate the key", "context": "It expires."}, by="scribe"),
+    event("point.opened", {"point": "q3", "kind": "review", "title": "Which draft?", "context": "All are ready.",
+                           "options": [{"id": i, "text": "draft " + i} for i in "abcde"]}),
     event("point.message", {"point": "q1", "text": "The order's.\nAlways.", "option": "a"}, by="human"),
     event("point.state", {"point": "q1", "state": "delivered"}, by="host"),
     event("point.state", {"point": "q1", "state": "withdrawn", "note": "not a question"}, by="human"),
@@ -95,9 +98,11 @@ class Schema:
         return sum(self.ok(v, sub) for sub in arg) == 1
 
 
-ODD = [None, True, False, 0, -1, 2, 1.5, "", " ", "\n", "x", "a\nb", "a\n", "a\tb", "a\x1b[2Jb", "x" * 160, "x" * 161, "x" * 300,
-       "x" * 301, "x" * 2001, "x" * 4001, [], [1], {}, {"id": "a"}, "t1", "t0", "t1\n", "q1", "q01", "a", "f", "agent", "host", "human",
-       "scribe", "root", "open", "answered", "resolved", "done", "2026-12-26T10:00:00Z", "2026-12-26"]
+ODD = [None, True, False, 0, -1, 2, 1.5, "", " ", "\n", "x", "a\nb", "a\n", "a\tb", "a\x1b[2Jb",
+       *("x" * n for limit in (40, 80, 160, 300, 2000, 4000) for n in (limit, limit + 1)),   # each limit from both sides
+       [], [1], {}, {"id": "a"}, "t1", "t0", "t1\n", "t9999999", "t10000000", "q1", "q01", "q9999999", "q10000000", "a", "f",
+       "agent", "host", "human", "scribe", "root", "open", "answered", "resolved", "done", "2026-12-26T10:00:00Z",
+       "2026-12-26"]
 
 
 def paths(v, at=()):
@@ -165,7 +170,7 @@ class FormatTest(unittest.TestCase):
                 (event("track.opened", {"title": "secret-value" * 40}, track="t1"), "data.title: at most 160 characters"),
                 (event("point.opened", {k: v for k, v in QUESTION.items() if k != "context"}), "data.context: missing"),
                 (event("point.opened", dict(QUESTION, options=[{"id": "a", "text": "x"}])), "data.options"),
-                (event("point.opened", dict(QUESTION, answer="yes")), "data: unknown field"),
+                (event("point.opened", dict(QUESTION, **{"secret-value": "yes"})), "data: unknown field"),
                 (event("point.message", {"point": "q1", "text": "yes"}, by="agent"), "by")):
             with self.subTest(want=want), self.assertRaises(tracks.TrackError) as cm:
                 tracks.check(ev)
@@ -343,11 +348,38 @@ class LogTest(unittest.TestCase):
 
     def test_an_unwritable_state_file_loses_nothing(self):
         self.ask("one")
-        with mock.patch.object(tracks.common, "write_json", side_effect=OSError(28, "No space left on device")):
-            self.ask("two")
+        for error in (OSError(28, "No space left on device"),
+                      UnicodeEncodeError("latin-1", "\u20ac", 0, 1, "ordinal not in range(256)")):   # the locale's encoding
+            with self.subTest(error=error), mock.patch.object(tracks.common, "write_json", side_effect=error):
+                self.assertEqual(self.ask(type(error).__name__)["type"], "point.opened")
         self.assertEqual(self.snapshot()["state"]["seq"], 1)   # behind the log: only the rest is read
-        self.assertEqual(tracks.load(REPO)["seq"], 2)
+        self.assertEqual(tracks.load(REPO)["seq"], 3)
         self.assertEqual(tracks.load(REPO), self.recomputed())
+
+    def test_the_first_event_puts_the_folders_of_the_log_on_the_disk_too(self):
+        synced, real = [], os.fsync
+
+        def fsync(fd):
+            synced.append(os.fstat(fd).st_ino)
+            real(fd)
+        with mock.patch.object(tracks.os, "fsync", side_effect=fsync):
+            self.ask("one")
+            log = os.stat(self.log).st_ino
+            self.assertEqual(synced, [log, *(os.stat(d).st_ino for d in (self.dir, tracks.DIR, common.PIPER_HOME))])
+            synced.clear()
+            self.ask("two")
+            self.assertEqual(synced, [log])
+
+    def test_a_folder_that_cannot_be_synced_does_not_report_a_stored_event_as_failed(self):
+        real = os.fsync
+
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(22, "Invalid argument")
+            real(fd)
+        with mock.patch.object(tracks.os, "fsync", side_effect=fsync):
+            self.assertEqual(self.ask("one")["seq"], 1)
+        self.assertEqual(tracks.load(REPO)["seq"], 1)
 
     def test_a_state_that_does_not_belong_to_the_log_is_computed_again(self):
         self.ask("one")
@@ -367,11 +399,16 @@ class LogTest(unittest.TestCase):
         self.ask("one")
         self.ask("two")
         one, two = self.lines()
-        self.put(self.log, one + b"\n\xff{oops\n" + json.dumps(dict(json.loads(two), by="root")).encode() + b"\n" + two + b"\n")
+        self.put(self.log, b"\n".join([one, b"\xff{oops", json.dumps(dict(json.loads(two), by="root")).encode(),
+                                       b"[" * 100000, two, b""]))
         state = tracks.load(REPO)
         self.assertEqual(sorted(state["points"]), ["q1", "q2"])
-        self.assertEqual([d["line"] for d in state["damaged"]], [2, 3])
+        self.assertEqual([d["line"] for d in state["damaged"]], [2, 3, 4])
         self.assertIn("by", state["damaged"][1]["error"])
+        self.assertEqual(self.ask("three")["seq"], 3)   # a damaged log takes the next event
+        state = tracks.load(REPO)
+        self.assertEqual((sorted(state["points"]), [d["line"] for d in state["damaged"]]), (["q1", "q2", "q3"], [2, 3, 4]))
+        self.assertEqual(state, self.recomputed())
 
     def test_concurrent_writers_lose_nothing(self):
         errors = []

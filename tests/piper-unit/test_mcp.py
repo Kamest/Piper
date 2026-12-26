@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import _env  # noqa: F401
+import tracks
 
 MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "piper", "sandbox", "piper-mcp.py")
 
@@ -87,9 +88,11 @@ class McpTest(unittest.TestCase):
                 tools = {t["name"]: t for t in self.run_mcp(role, [lst], extra=extra)[0]["result"]["tools"]}
                 self.assertEqual("track" in tools, listed)
                 if listed:
-                    schema = tools["track"]["inputSchema"]
-                    self.assertEqual(schema["properties"]["op"]["enum"], ["open", "ask", "close", "read"])
-                    self.assertFalse({"project", "repo", "session", "by", "at", "seq", "origin", "answer"} & set(schema["properties"]))
+                    props = tools["track"]["inputSchema"]["properties"]   # a copy by hand of what the daemon takes
+                    self.assertEqual(set(props), {"op"} | {a for need, may in tracks.OPS.values() for a in need + may})
+                    for name, values in (("op", tracks.OPS), ("kind", tracks.KINDS), ("outcome", tracks.OUTCOMES)):
+                        self.assertEqual(props[name]["enum"], list(values))
+                    self.assertFalse({"project", "repo", "session", "by", "at", "seq", "origin", "answer"} & set(props))
 
     def test_session_creation_tools_offer_runtime_without_hole_to_direct_escalation(self):
         for role, name in (("session", "propose_session"), ("advisor", "spawn_session")):

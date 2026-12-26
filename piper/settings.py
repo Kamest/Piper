@@ -611,7 +611,8 @@ REGISTRY: list[Section] = [
         Field("skip", "Projects without tracks", "list", store=tracks.STORE, default=[], apply="now",
               help="Project keys, one per line; the worktrees of a project belong to it. A running session of a project "
                    "added here can no longer record anything; what it recorded stays."),
-    ], validate=lambda v: ({"skip": e} if (e := lines.check_setting_projects(v.get("skip"))) else {}),
+    ], validate=lambda v: ({"skip": e} if (e := lines.check_setting_projects(   # a key in the list may be gone: renamed
+        [k for k in v.get("skip") or [] if k not in (tracks.skipped() or [])])) else {}),
             group="vcs", module="tracks"),
     # ---------------------------------------------------------------- Tools
     Section("databases", "Databases", "The DB client: sessions use db_* tools, you the Database view. Connections "
@@ -1213,10 +1214,11 @@ AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "hos
               ("notes", "dir"),   # where the notes live: the human's choice, never an agent's proposal
               ("sandbox", "env_files"),
               ("interface", "core_auto_update"),
+              # Tracks: what a session records about itself - only the human switches it, and where
+              ("features", "tracks"), ("tracks", "skip"),
               # Lines: the switch, the project list and every sub-switch are the human's (gates, levels and the
               # shadow mode decide what runs without a card) - a session can neither see nor propose them
               ("features", "lines"),
-              ("features", "tracks"), ("tracks", "skip"),   # what a session records about itself: only the human switches it, and where
               *((("lines", k)) for k in ("projects", "shadow", "gate_stop_min", "events", "conductor", "scheduler",
                                                     "scheduler_max", "scheduler_budget"))}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
 
@@ -1453,6 +1455,7 @@ def update(sid: str, values: dict, confirm: list | None = None, reset: list | No
             else:
                 data = doc(f)
                 if f.type == "projects":
+                    tracks.follow_renames({r["orig_key"]: r["key"] for r in nv if r.get("orig_key")})
                     _write_projects(data, nv)
                 elif f.key in reset:
                     _unset(data, f.jpath())

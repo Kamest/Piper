@@ -12,6 +12,7 @@ run time; test_tracks.py compares it with `check`).
 A track is one piece of work: a title and the track it was found in. A point is a question for the human:
 
   open > answered (point.message, only the human) > delivered (the host) > resolved (the agent took it over)
+  open > answered > resolved (taken over before it was delivered)
   open > withdrawn (the agent no longer asks, or the human says it is no question)
 
 The core here is pure: `check` says whether an event is well formed, `apply` what it does to the state. Only
@@ -93,6 +94,15 @@ def enabled(project: str) -> bool:
     return skip is not None and project.partition("@")[0] not in skip
 
 
+def follow_renames(renames: dict) -> None:
+    """A left-out project stays left out under its new key ({old key: new key}). The old key stays in the list:
+    sessions that run still carry it. Without a list, or with a damaged one (off everywhere), nothing is written."""
+    skip = skipped() or []
+    new = [key for old, key in renames.items() if old in skip and key not in skip]
+    if new:
+        common.write_json(CONFIG_FILE, dict(common.read_json(CONFIG_FILE, {}), skip=skip + new))
+
+
 # ------------------------------------------------------------------ the format of an event
 def _matching(rx, what: str, limit: int = 0):
     def test(v, at: str) -> None:
@@ -138,7 +148,7 @@ def _fields(v, spec: dict, optional: tuple, at: str) -> None:
     """`v` is an object with exactly the fields of `spec`, each one well formed."""
     if not isinstance(v, dict):
         raise TrackError("%s must be an object" % at)
-    if set(v) - set(spec):   # an unknown name is the writer's text: counted, not repeated
+    if set(v) - set(spec):   # an unknown name is the writer's text and not repeated
         raise TrackError("%s: unknown field (known: %s)" % (at, ", ".join(spec)))
     prefix = "" if at == "the event" else at + "."
     for k, test in spec.items():
@@ -366,6 +376,19 @@ def _append(fd: int, line: bytes, size: int) -> None:
         raise
 
 
+def _sync_folders(repo: str) -> None:
+    """The directory entries of a new log on the disk too. The event is stored already: an error is not the caller's."""
+    for folder in (os.path.join(DIR, repo), DIR, os.path.dirname(DIR)):
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            print("piperd: tracks: a folder could not be synced (%s)" % type(e).__name__, flush=True)
+
+
 def record(repo: str, by: str, make, *, session: str = "", now: float | None = None) -> dict | None:
     """Append one event. `make(state)` returns (type, track or "", data), or None to write nothing; it runs under
     the log's lock, so an id or a decision taken from the state still holds when the event is written. The event
@@ -389,11 +412,13 @@ def record(repo: str, by: str, make, *, session: str = "", now: float | None = N
         if by == "agent" and len(log) + len(line) > LOG_MAX:
             raise TrackError("the log of this repository is full (%d MiB); tell the user" % (LOG_MAX >> 20))
         _append(fd, line, len(log))
+        if not log:
+            _sync_folders(repo)
         log += line
         try:
             common.write_json(_file(repo, "state.json"), {"v": STATE_V, "offset": len(log), "state": state,
                                                           "sha": hashlib.sha256(log).hexdigest()})
-        except OSError as e:   # the next reader computes it from the log
+        except (OSError, ValueError) as e:   # ValueError: a text the locale cannot encode. The next reader computes it
             print("piperd: tracks: the state could not be stored (%s)" % type(e).__name__, flush=True)
         return event
     finally:
@@ -410,7 +435,7 @@ OPS = {   # op -> (required, optional) arguments; anything else is refused, not 
 }
 OPEN_MAX = 50   # open tracks, and open questions, of one session
 READ_MAX = 20   # questions `read` gives in full
-REST_MAX = 50   # ... and those it only names
+REST_MAX = 50   # questions it only names, and open tracks
 AWAITED = ("open", "answered", "delivered")   # a question that is not over yet
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 MD = """
@@ -421,19 +446,21 @@ MD = """
 """
 
 
-def _clean(args: dict, key: str, limit: int, *, one_line: bool = True) -> str:
+def _clean(v, name: str, limit: int, *, one_line: bool = True) -> str:
     """A text of the agent as it is stored: bounded, hidden characters made visible, secrets out."""
-    v = args[key]
     if not isinstance(v, str):
-        raise TrackError("%s: must be a text" % key)
+        raise TrackError("%s: must be a text" % name)
     if len(v) <= limit:
         v = common.show_bidi(v.replace("\r\n", "\n"))
         v = common.scrub(CONTROL.sub(lambda m: "[U+%04X]" % ord(m.group()), v))
+        joined = one_line and "\n" in v
         v = " ".join(v.split()) if one_line else v.strip()
+        if joined:   # one line now, they can show a secret that none of them did
+            v = common.scrub(v)
     if len(v) > limit:   # as sent, or by the marks put in for hidden characters
-        raise TrackError("%s: at most %d characters, not %d" % (key, limit, len(v)))
+        raise TrackError("%s: at most %d characters, not %d" % (name, limit, len(v)))
     if not v:
-        raise TrackError("%s: must not be empty" % key)
+        raise TrackError("%s: must not be empty" % name)
     return v
 
 
@@ -462,7 +489,7 @@ def _room(rows: list[dict], what: str) -> None:
 
 
 def _open_track(repo: str, session: str, args: dict) -> dict:
-    data = {"title": _clean(args, "title", LINE_MAX)}
+    data = {"title": _clean(args["title"], "title", LINE_MAX)}
     if "parent" in args:
         _track(args["parent"], "parent")
         data["parent"] = args["parent"]
@@ -482,34 +509,37 @@ def _open_track(repo: str, session: str, args: dict) -> dict:
 
 def _question(args: dict) -> dict:
     """The `data` of point.opened from the agent's arguments, still without its id."""
-    data = {"kind": args.get("kind", KINDS[0]), "title": _clean(args, "title", LINE_MAX),
-            "context": _clean(args, "context", CONTEXT_MAX, one_line=False)}
+    data = {"kind": args.get("kind", KINDS[0]), "title": _clean(args["title"], "title", LINE_MAX),
+            "context": _clean(args["context"], "context", CONTEXT_MAX, one_line=False)}
     if "options" in args:
         options = args["options"]
         if not isinstance(options, list) or not 2 <= len(options) <= len(OPTION_IDS):
             raise TrackError("options: must be a list of 2 to %d texts" % len(OPTION_IDS))
-        data["options"] = [{"id": letter, "text": _clean({"options": text}, "options", OPTION_MAX)}
+        data["options"] = [{"id": letter, "text": _clean(text, "options", OPTION_MAX)}
                            for letter, text in zip(OPTION_IDS, options)]
-    for k in ("recommend", "blocking"):
-        if k in args:
-            data[k] = args[k]
+    if "recommend" in args:
+        data["recommend"] = args["recommend"]
+    if "blocking" in args:
+        _flag(args["blocking"], "blocking")   # before _ask compares it: 1 == True
+        data["blocking"] = args["blocking"]
     if "meanwhile" in args:
-        data["meanwhile"] = _clean(args, "meanwhile", LINE_MAX)
+        data["meanwhile"] = _clean(args["meanwhile"], "meanwhile", LINE_MAX)
     return data
 
 
 def _ask(repo: str, session: str, args: dict) -> dict:
     data, track = _question(args), args.get("track", "")
-    if track:
+    if "track" in args:
         _track(track, "track")
+    # as the state has it, so that a corrected question is a new one and not taken for a repeated call
+    asked = {"options": [], "recommend": "", "blocking": False, "meanwhile": "", **data, "track": track}
     out = {}
 
     def make(state):
         mine = _own_open(state["points"], session)
-        asked = (data["title"], data["context"], track)
-        same = next((p for p in mine if (p["title"], p["context"], p["track"]) == asked), None)
+        same = next((p for p in mine if all(p[k] == v for k, v in asked.items())), None)
         out["id"] = same["id"] if same else next_id(state, "q")
-        if same:
+        if same:   # a call repeated after a timeout
             return None
         _room(mine, "questions")
         return "point.opened", track, dict(data, point=out["id"])
@@ -517,26 +547,33 @@ def _ask(repo: str, session: str, args: dict) -> dict:
     return dict(out, state="open", next="The question is stored. Go on with what does not depend on the answer.")
 
 
+def _answer(point: dict) -> dict:
+    """{"answer": ...} for an answered question, else {}."""
+    last = point["answers"][-1] if point["answers"] else None
+    return {"answer": {k: last[k] for k in ("text", "option") if last[k]}} if last else {}
+
+
 def _close(repo: str, session: str, args: dict) -> dict:
-    """A track with its outcome, or a question: withdrawn while it is open, resolved once it was answered. Only what
-    this session opened: another one must not make a question to the user disappear."""
+    """A track with its outcome, or a question: withdrawn while it is open, resolved once it was answered - then with
+    the answer, which the agent may not have read yet. Only what this session opened: another one must not make a
+    question to the user disappear."""
     ident = args["id"]
-    point = isinstance(ident, str) and bool(POINT_RX.fullmatch(ident))
-    if not point:
+    is_point = isinstance(ident, str) and bool(POINT_RX.fullmatch(ident))
+    if not is_point:
         _matching(TRACK_RX, "the id of a track (t1) or a question (q1)")(ident, "id")
     elif "outcome" in args:
         raise TrackError("outcome: only a track has one; say it in the note")
-    note = {"note": _clean(args, "note", LINE_MAX)} if "note" in args else {}
+    note = {"note": _clean(args["note"], "note", LINE_MAX)} if "note" in args else {}
     out = {"id": ident}
 
     def make(state):
-        row = _known(state["points" if point else "tracks"], ident, "question" if point else "track")
+        row = _known(state["points" if is_point else "tracks"], ident, "question" if is_point else "track")
         if row["session"] != session:
             raise TrackError("%s belongs to another session: leave it to that session or to the user" % ident)
-        if not point:
+        if not is_point:
             out.update(state="closed", outcome=args.get("outcome", OUTCOMES[0]))
             return "track.closed", ident, dict(note, outcome=out["outcome"])
-        out["state"] = "withdrawn" if row["state"] == "open" else "resolved"
+        out.update(_answer(row), state="withdrawn" if row["state"] == "open" else "resolved")
         return "point.state", "", dict(note, point=ident, state=out["state"])
     record(repo, "agent", make, session=session)
     return out
@@ -546,10 +583,7 @@ def _in_full(point: dict) -> dict:
     """A question as its session reads it back, without the fields that are empty."""
     out = {k: point[k] for k in ("id", "state", "title", "context", "track", "options", "recommend", "blocking", "meanwhile")
            if point[k]}
-    if point["answers"]:
-        last = point["answers"][-1]
-        out["answer"] = {k: last[k] for k in ("text", "option") if last[k]}
-    return out
+    return dict(out, **_answer(point))
 
 
 def _overview(repo: str, session: str) -> dict:

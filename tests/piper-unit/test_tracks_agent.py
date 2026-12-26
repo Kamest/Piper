@@ -5,9 +5,11 @@ import os
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import common
+import directruntime
 import features
 import piperd
 import settings
@@ -140,6 +142,48 @@ class LeftOutProjectsTest(TrackToolBase):
         self.assertIn("unknown project", cm.exception.errors["skip"])
         self.assertEqual(tracks.skipped(), [])
 
+    def rename(self, keys):
+        """Settings > Projects with some keys changed: {old: new}."""
+        with open(common.PROJECTS_FILE, encoding="utf-8") as f:
+            saved = f.read()
+
+        def back():
+            with open(common.PROJECTS_FILE, "w", encoding="utf-8") as f:
+                f.write(saved)
+        self.addCleanup(back)
+        sec, field = next((s, f) for s in settings.REGISTRY for f in s.fields if f.type == "projects")
+        rows = settings._projects_rows(settings._load(common.PROJECTS_FILE))
+        settings.update(sec.id, {field.key: [dict(r, key=keys.get(r["key"], r["key"])) for r in rows]})
+
+    def test_a_renamed_project_stays_left_out(self):
+        settings.update("tracks", {"skip": ["team-x/trackshop"]})
+        self.rename({"team-x/trackshop": "team-x/renamed"})
+        self.assertFalse(tracks.enabled("team-x/renamed"))
+        self.assertFalse(tracks.enabled("team-x/renamed@feat"))
+        self.assertFalse(tracks.enabled("team-x/trackshop"))   # a session that still runs under the old key
+        self.assertTrue(tracks.enabled("team-x/trackblog"))
+        settings.update("tracks", {"skip": [*tracks.skipped(), "team-x/trackblog"]})   # the old key does not block a save
+        self.assertFalse(tracks.enabled("team-x/trackblog"))
+        with self.assertRaises(settings.SettingsError) as cm:
+            settings.update("tracks", {"skip": [*tracks.skipped(), "team-x/nope"]})
+        self.assertEqual(cm.exception.errors["skip"], "unknown project: team-x/nope")
+
+    def test_two_projects_that_swap_their_keys_leave_nothing_recorded_that_was_left_out(self):
+        settings.update("tracks", {"skip": ["team-x/trackshop"]})
+        self.rename({"team-x/trackshop": "team-x/trackblog", "team-x/trackblog": "team-x/trackshop"})
+        self.assertFalse(tracks.enabled("team-x/trackblog"))
+        self.assertFalse(tracks.enabled("team-x/trackshop"))
+
+    def test_a_rename_neither_creates_nor_repairs_the_list(self):
+        self.rename({"team-x/trackshop": "team-x/renamed"})
+        self.assertFalse(os.path.exists(tracks.DIR))
+        os.makedirs(tracks.DIR)
+        with open(tracks.CONFIG_FILE, "w") as f:
+            f.write("{")
+        self.rename({"team-x/renamed": "team-x/trackshop"})
+        with open(tracks.CONFIG_FILE) as f:
+            self.assertEqual(f.read(), "{")
+
     def test_a_damaged_list_switches_every_project_off(self):
         os.makedirs(tracks.DIR)
         for text in ("{", "[]", '{"skip": "team-x/trackshop"}', '{"skip": [7]}', '{"skip": null}'):
@@ -147,6 +191,20 @@ class LeftOutProjectsTest(TrackToolBase):
                 with open(tracks.CONFIG_FILE, "w") as f:
                     f.write(text)
                 self.assertFalse(tracks.enabled("team-x/trackblog"))
+        os.unlink(tracks.CONFIG_FILE)
+        os.mkdir(tracks.CONFIG_FILE)   # there, but unreadable
+        self.assertFalse(tracks.enabled("team-x/trackblog"))
+
+    def test_settings_show_a_damaged_list_and_never_replace_it(self):
+        os.makedirs(tracks.DIR)
+        with open(tracks.CONFIG_FILE, "w") as f:
+            f.write("{")
+        sec = next(s for s in settings.describe()["sections"] if s["id"] == "tracks")
+        self.assertIn("not valid JSON", sec["error"])
+        with self.assertRaises(settings.SettingsError):
+            settings.update("tracks", {"skip": []})
+        with open(tracks.CONFIG_FILE) as f:
+            self.assertEqual(f.read(), "{")
 
     def test_the_section_shows_only_with_the_module_on_and_never_to_an_agent(self):
         sec = next(s for s in settings.describe()["sections"] if s["id"] == "tracks")
@@ -159,6 +217,63 @@ class LeftOutProjectsTest(TrackToolBase):
             settings.agent_preview("tracks", {"skip": ["team-x/trackshop"]})
         _env.set_modules(self, tracks=False)
         self.assertNotIn("tracks", [s["id"] for s in settings.describe()["sections"]])
+
+
+class LaunchTest(TrackToolBase):
+    """Every way a session starts hands the tool and its instruction over, unless its project is left out."""
+
+    def start(self, agent, runtime, project="team-x/trackshop", **policy):
+        """Manager._start up to the spawn: (session, the arguments of the agent)."""
+        s = self.sessions.Session(project=project, path=self.roots["trackshop"], runtime=runtime, agent=agent)
+        self.addCleanup(shutil.rmtree, s.dir, True)
+        m, pty = self.m, mock.Mock()
+        pty.call.return_value = {"ok": True, "pid": 1, "sessions": []}
+        with mock.patch.dict(m.policy, policy), mock.patch.object(m, "pty", pty), \
+                mock.patch.object(directruntime.shutil, "which", return_value="/usr/bin/fake-agent"), \
+                mock.patch.object(m, "_base_settings", return_value=({}, [])), mock.patch.object(m, "_collect_logins"), \
+                mock.patch.object(m, "_preflight", return_value={"ok": True, "coverage": [], "settings": {}, "effective": {},
+                                                                 "blocks": []}):
+            if runtime == "direct":
+                m._start(s)
+                return s, pty.call.call_args_list[0].kwargs["argv"]
+            with mock.patch.object(m, "_argv", side_effect=RuntimeError("stop before spawning")):
+                m._start(s)
+            self.assertIn("stop before spawning", s.detail)
+            with mock.patch.object(m, "_hole_profile", return_value=""):
+                return s, m._argv(s, _env.HOME)
+
+    def flags(self, s, argv) -> dict:
+        """place -> whether piper-mcp gets --tracks there."""
+        out = {"argv": any("--tracks" in a for a in argv)} if s.host_codex else {}
+        for place, folder in (("box", s.box), ("cfg", s.cfg)):
+            doc = common.read_json(os.path.join(folder, "piper", "mcp.json"), None)
+            if doc:
+                out[place] = "--tracks" in doc["mcpServers"]["piper"]["args"]
+        config = os.path.join(s.codex_dir, "config.toml")
+        if os.path.exists(config):
+            with open(config, encoding="utf-8") as f:
+                out["codex"] = "--tracks" in f.read()
+        return out
+
+    def test_every_way_of_starting_gives_the_tool_except_in_a_left_out_project(self):
+        host, own = {"claude_dir": "host", "codex_dir": "host"}, {"claude_dir": "session", "codex_dir": "session"}
+        for left_out in (False, True):
+            settings.update("tracks", {"skip": ["team-x/trackshop"] if left_out else []})
+            for agent, policy, places in (
+                    ("claude", dict(host, codex_in_claude=False), {"box"}),
+                    ("claude", dict(own, codex_in_claude=False), {"box", "cfg"}),
+                    ("claude", dict(own, codex_in_claude=True), {"box", "cfg", "codex"}),
+                    ("codex", dict(own, codex_in_claude=False), {"box", "codex"}),
+                    ("codex", dict(host, codex_in_claude=False), {"box", "argv"})):
+                with self.subTest(agent=agent, policy=policy, left_out=left_out):
+                    got = self.flags(*self.start(agent, "hole", **policy))
+                    self.assertEqual(got, dict.fromkeys(places, not left_out))
+            for agent, places in (("claude", {"box"}), ("codex", {"box", "argv"})):
+                for project in ("team-x/trackshop", "team-x/trackshop@feat"):
+                    with self.subTest(agent=agent, project=project, left_out=left_out):
+                        s, argv = self.start(agent, "direct", project)
+                        self.assertEqual(self.flags(s, argv), dict.fromkeys(places, not left_out))
+                        self.assertEqual("`track`" in "".join(argv), not left_out)
 
 
 class ScopeTest(TrackToolBase):
@@ -186,7 +301,9 @@ class ScopeTest(TrackToolBase):
         self.assertEqual(self.m._tracks_repo(other), self.m._tracks_repo(self.s))
         self.assertEqual(self.track({"op": "read"}, other)["other_questions"],
                          [{"id": mine, "title": ASK["title"], "state": "open", "yours": False}])
-        self.assertIn("another session", self.refused({"op": "close", "id": mine}, other))
+        track = self.track({"op": "open", "title": "Invoices"})["id"]
+        for ident in (mine, track):
+            self.assertIn("another session", self.refused({"op": "close", "id": ident}, other))
 
     def test_a_link_planted_in_place_of_a_worktree_leads_nowhere(self):
         wts = os.path.join(self.roots["trackshop"], ".claude", "worktrees")
@@ -258,7 +375,8 @@ class OperationTest(TrackToolBase):
             seen = self.track({"op": "read"})["questions"]
             self.assertEqual([(q["id"], q["state"], q["answer"]) for q in seen],
                              [(qid, "answered", {"text": "The second one.", "option": "b"})])
-        self.assertEqual(self.track({"op": "close", "id": qid}), {"id": qid, "state": "resolved"})
+        self.assertEqual(self.track({"op": "close", "id": qid}),   # the answer may be news to it
+                         {"id": qid, "state": "resolved", "answer": {"text": "The second one.", "option": "b"}})
         self.assertEqual(self.track({"op": "read"})["questions"], [])
         self.assertIn("cannot become", self.refused({"op": "close", "id": qid}))
 
@@ -275,6 +393,30 @@ class OperationTest(TrackToolBase):
         self.assertEqual(self.track({"op": "open", "title": "x"}), self.track({"op": "open", "title": "x"}))
         self.assertEqual(self.state()["seq"], 2)
 
+    def test_a_corrected_question_is_a_new_one(self):
+        full = dict(ASK, options=["one", "two"], recommend="a", blocking=True, meanwhile="the export")
+        self.assertEqual(self.track(full), self.track(dict(full, kind="decision")))   # the default, sent or not
+        for change in ({"options": ["one", "three"]}, {"recommend": "b"}, {"blocking": False}, {"meanwhile": "the tests"},
+                       {"kind": "review"}):
+            with self.subTest(change=change):
+                before = self.state()["seq"]
+                ident = self.track(dict(full, **change))["id"]
+                self.assertEqual(self.state()["seq"], before + 1)
+                q = self.state()["points"][ident]
+                self.assertEqual([o["text"] for o in q["options"]] if "options" in change else q[next(iter(change))],
+                                 next(iter(change.values())))
+        seq = self.state()["seq"]
+        for bad in ({"kind": "other"}, {"recommend": "e"}, {"blocking": 1}):
+            with self.subTest(bad=bad):
+                self.refused(dict(full, **bad))
+        self.assertEqual(self.state()["seq"], seq)
+
+    def test_a_stored_event_is_reported_as_stored_when_the_audit_log_cannot_be_written(self):
+        with mock.patch.object(self.sessions, "audit", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.track(ASK)["id"], "q1")
+            self.assertEqual(self.track({"op": "close", "id": "q1"}), {"id": "q1", "state": "withdrawn"})
+        self.assertEqual(self.state()["points"]["q1"]["state"], "withdrawn")
+
     def test_a_session_has_a_limit_of_open_questions(self):
         for n in range(tracks.OPEN_MAX):
             self.track(dict(ASK, title="question %d" % n))
@@ -284,6 +426,52 @@ class OperationTest(TrackToolBase):
                          (tracks.READ_MAX, tracks.OPEN_MAX - tracks.READ_MAX))
         self.track({"op": "close", "id": "q1"})
         self.track(dict(ASK, title="one more"))
+
+    def test_a_full_log_takes_nothing_more_from_a_session_but_still_from_the_human_and_the_host(self):
+        self.track(ASK)
+        path = tracks._file(self.m._tracks_repo(self.s), "log.jsonl")
+
+        def log():
+            with open(path, "rb") as f:
+                return f.read()
+        before = log()
+        with mock.patch.object(tracks, "LOG_MAX", len(before)):
+            for args in (dict(ASK, title="another"), {"op": "close", "id": "q1"}):
+                self.assertIn("full", self.refused(args))
+            self.assertEqual(log(), before)
+            self.move("point.message", {"point": "q1", "text": "The first one."}, "human")
+            self.move("point.state", {"point": "q1", "state": "delivered"}, "host")
+        self.assertEqual(self.state()["points"]["q1"]["state"], "delivered")
+
+    def test_read_puts_answered_questions_first_and_keeps_an_answer_to_its_session(self):
+        for n in range(tracks.READ_MAX + 1):
+            last = self.track(dict(ASK, title="question %d" % n))["id"]
+        self.move("point.message", {"point": last, "text": "planted-answer-qz"}, "human")
+        seen = self.track({"op": "read"})
+        self.assertEqual((seen["questions"][0]["id"], seen["questions"][0]["answer"]), (last, {"text": "planted-answer-qz"}))
+        other = self.track({"op": "read"}, self.session())
+        self.assertEqual((other["questions"], len(other["other_questions"])), ([], tracks.READ_MAX))
+        self.assertNotIn(last, [q["id"] for q in other["other_questions"]])
+        self.assertNotIn("planted-answer", json.dumps(other))
+
+    def test_read_names_open_tracks_its_own_first_and_counts_what_it_leaves_out(self):
+        other = self.session()
+        for n in range(4):
+            self.track({"op": "open", "title": "track %d" % n}, other)
+        for n in range(5):
+            self.track(dict(ASK, title="question %d" % n), other)
+        self.track({"op": "open", "title": "mine"})
+        self.track({"op": "close", "id": "t1"}, other)
+        with mock.patch.object(tracks, "REST_MAX", 3):
+            seen = self.track({"op": "read"})
+        self.assertEqual([(t["id"], t["yours"]) for t in seen["tracks"]], [("t5", True), ("t2", False), ("t3", False)])
+        self.assertEqual([q["id"] for q in seen["other_questions"]], ["q1", "q2", "q3"])
+        self.assertEqual(seen["not_listed"], 1 + 2)   # a track and two questions
+
+    def test_an_optional_argument_sent_empty_counts_as_not_sent(self):
+        self.track(dict(ASK, options=[], track="", recommend=None, meanwhile=""))
+        q = self.state()["points"]["q1"]
+        self.assertEqual((q["options"], q["track"], q["recommend"], q["meanwhile"]), ([], "", "", ""))
 
 
 class TextTest(TrackToolBase):
@@ -300,12 +488,32 @@ class TextTest(TrackToolBase):
         self.assertEqual(raw.count("\n"), 1)
         self.assertNotIn(token, raw)
 
+    def test_every_text_of_the_agent_is_cleaned(self):
+        token = "glpat-" + "y" * 20
+        text, stored = "the \u202e export %s" % token, "the [U+202E] export glpat-[scrubbed]"
+        self.track({"op": "open", "title": text})
+        self.track(dict(ASK, meanwhile=text))
+        self.track({"op": "close", "id": "q1", "note": text})
+        self.track({"op": "close", "id": "t1", "note": text})
+        state = self.state()
+        track, question = state["tracks"]["t1"], state["points"]["q1"]
+        self.assertEqual([track["title"], track["note"], question["meanwhile"], question["note"]], [stored] * 4)
+        with open(tracks._file(self.m._tracks_repo(self.s), "log.jsonl"), encoding="utf-8") as f:
+            self.assertNotIn(token, f.read())
+
+    def test_a_secret_split_over_two_lines_is_removed_when_they_are_joined(self):
+        self.track({"op": "open", "title": "Import"})
+        self.track({"op": "close", "id": "t1", "note": "mysql -u root \\\n -pS3cretPw"})
+        self.assertEqual(self.state()["tracks"]["t1"]["note"], "mysql -u root \\ -p[scrubbed]")
+        with open(tracks._file(self.m._tracks_repo(self.s), "log.jsonl"), encoding="utf-8") as f:
+            self.assertNotIn("S3cretPw", f.read())
+
     def test_too_long_or_of_another_type_is_refused_and_not_cut(self):
         for bad in ({"title": "x" * 161}, {"title": "\x00" * 100}, {"context": "x" * 2001}, {"title": 7}, {"context": ["x"]},
                     {"options": ["one"]}, {"options": ["x"] * 6}, {"options": "ab"}, {"options": ["x", "y" * 301]},
                     {"options": ["x", {"id": "a"}]}, {"options": ["x", " "]}, {"meanwhile": "x" * 161}, {"blocking": "yes"},
                     {"kind": "other"}, {"recommend": "a"}, {"options": ["x", "y"], "recommend": "c"}, {"track": "t7"},
-                    {"track": ["t1"]}):
+                    {"track": ["t1"]}, {"track": 0}, {"track": False}, {"track": {}}):
             with self.subTest(bad=str(bad)[:60]):
                 self.refused(dict(ASK, **bad))
         self.assertEqual(self.state()["seq"], 0)

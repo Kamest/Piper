@@ -154,8 +154,8 @@ a file lock; `state.json` is computed from it and discarded when its version or 
 `track` (`piper-mcp --tracks`): the repository comes from the host's record of the session's checkout, so its worktrees
 share one log and another repository is out of reach; the number, origin, time, author and session of an event come from
 the host; an answer can be written only as the human. A session closes only what it opened. It works in every
-project except those left out in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's start and on
-every call. The switch and the list are in `settings.AGENT_DENY`. Not built yet: the view, answering,
+project except those left out in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's
+start and on every call. The switch and the list are in `settings.AGENT_DENY`. Not built yet: the view, answering,
 delivery and finding questions nobody reported.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
