@@ -1,0 +1,370 @@
+"""Tracks: the work of a repository's sessions and the questions they wait on, so that none is lost.
+
+$PIPER_HOME/tracks/<repository>/log.jsonl is the record: one event a line, only ever appended, written only by
+piperd. state.json next to it is the state computed from the log, a cache: with another version or a hash that
+does not fit the log it is ignored and computed again. tracks.schema.json documents a line (nothing reads it at
+run time; test_tracks.py compares it with `check`).
+
+A track is one piece of work: a title and the track it was found in. A point is a question for the human:
+
+  open > answered (point.message, only the human) > delivered (the host) > resolved (the agent took it over)
+  open > withdrawn (the agent no longer asks, or the human says it is no question)
+
+The core here is pure: `check` says whether an event is well formed, `apply` what it does to the state. Only
+`record` writes; it alone gives an event its seq, origin and time, and the caller - never the text of an agent -
+its author and session.
+"""
+from __future__ import annotations
+
+import copy
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import time
+
+import common
+
+DIR = os.path.join(common.PIPER_HOME, "tracks")
+ORIGIN_FILE = os.path.join(DIR, "origin")   # this home's random name in its events
+V = 1         # the format of a line
+STATE_V = 1   # how the state is computed: raise it whenever `apply` gives another result for the same log
+
+REPO_RX = re.compile(r"[0-9a-f]{24}")
+ORIGIN_RX = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+SESSION_RX = re.compile(r"[A-Za-z0-9_-]{1,80}")
+TIME_RX = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+TRACK_RX = re.compile(r"t[1-9][0-9]{0,6}")
+POINT_RX = re.compile(r"q[1-9][0-9]{0,6}")
+OPTION_IDS = "abcde"
+OPTION_RX = re.compile(r"[a-e]")
+# not blank, no control characters; a text may have line breaks and tabs
+LINE_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x1f\x7f-\x9f]+")
+TEXT_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x08\x0b-\x1f\x7f-\x9f]+")
+LINE_MAX, OPTION_MAX, CONTEXT_MAX, ANSWER_MAX = 160, 300, 2000, 4000
+LOG_MAX = 16 << 20   # a session writes no further than this; the human and the host still do
+DAMAGED_MAX = 20     # damaged lines the state names
+
+OUTCOMES = ("done", "parked", "dropped")
+KINDS = ("decision", "action", "review")
+# (from, to) -> who may do it; "answered" comes only from a point.message
+MOVES = {
+    ("open", "answered"): ("human",),
+    ("open", "withdrawn"): ("agent", "human"),
+    ("answered", "delivered"): ("host",),
+    ("answered", "resolved"): ("agent",),
+    ("delivered", "resolved"): ("agent",),
+}
+
+
+class TrackError(ValueError):
+    pass
+
+
+# ------------------------------------------------------------------ the format of an event
+def _matching(rx, what: str, limit: int = 0):
+    def test(v, at: str) -> None:
+        if not isinstance(v, str):
+            raise TrackError("%s: must be %s" % (at, what))
+        if limit and len(v) > limit:
+            raise TrackError("%s: at most %d characters, not %d" % (at, limit, len(v)))
+        if not rx.fullmatch(v):
+            raise TrackError("%s: must be %s" % (at, what))
+    return test
+
+
+def _one_of(values):
+    def test(v, at: str) -> None:
+        if not isinstance(v, str) or v not in values:
+            raise TrackError("%s: must be one of %s" % (at, ", ".join(values)))
+    return test
+
+
+def _flag(v, at: str) -> None:
+    if not isinstance(v, bool):
+        raise TrackError("%s: must be true or false" % at)
+
+
+def _options(v, at: str) -> None:
+    if not isinstance(v, list) or not 2 <= len(v) <= len(OPTION_IDS):
+        raise TrackError("%s: must be a list of 2 to %d options" % (at, len(OPTION_IDS)))
+    for n, o in enumerate(v):
+        _fields(o, {"id": _option, "text": _matching(LINE_RX, "one line of text", OPTION_MAX)}, (), "%s[%d]" % (at, n))
+
+
+def _version(v, at: str) -> None:
+    if type(v) is not int or v != V:
+        raise TrackError("%s: this Piper reads version %d" % (at, V))
+
+
+def _seq(v, at: str) -> None:
+    if type(v) is not int or v < 1:
+        raise TrackError("%s: must be a whole number from 1" % at)
+
+
+def _fields(v, spec: dict, optional: tuple, at: str) -> None:
+    """`v` is an object with exactly the fields of `spec`, each one well formed."""
+    if not isinstance(v, dict):
+        raise TrackError("%s must be an object" % at)
+    if set(v) - set(spec):   # an unknown name is the writer's text: counted, not repeated
+        raise TrackError("%s: unknown field (known: %s)" % (at, ", ".join(spec)))
+    prefix = "" if at == "the event" else at + "."
+    for k, test in spec.items():
+        if k in v:
+            test(v[k], prefix + k)
+        elif k not in optional:
+            raise TrackError("%s%s: missing" % (prefix, k))
+
+
+_track, _point = _matching(TRACK_RX, "a track id (t1)"), _matching(POINT_RX, "a question id (q1)")
+_option = _matching(OPTION_RX, "the letter of an option")
+_line = _matching(LINE_RX, "one line of text", LINE_MAX)
+
+# type -> (who may write it, the fields of `data`, which of them are optional)
+EVENTS = {
+    "track.opened": (("agent", "human"), {"title": _line, "parent": _track}, ("parent",)),
+    "track.closed": (("agent", "human"), {"outcome": _one_of(OUTCOMES), "note": _line}, ("note",)),
+    "point.opened": (("agent", "host", "scribe"),
+                     {"point": _point, "kind": _one_of(KINDS), "title": _line,
+                      "context": _matching(TEXT_RX, "a text", CONTEXT_MAX), "options": _options, "recommend": _option,
+                      "blocking": _flag, "meanwhile": _line},
+                     ("options", "recommend", "blocking", "meanwhile")),
+    "point.message": (("human",), {"point": _point, "text": _matching(TEXT_RX, "a text", ANSWER_MAX), "option": _option},
+                      ("option",)),
+    "point.state": (("agent", "host", "human"),
+                    {"point": _point, "state": _one_of(("delivered", "resolved", "withdrawn")), "note": _line}, ("note",)),
+}
+
+
+def check(event) -> None:
+    """Raises TrackError with the field that is wrong. Never repeats a value: it is somebody else's text."""
+    if not isinstance(event, dict):
+        raise TrackError("the event must be an object")
+    kind = event.get("type")
+    _one_of(EVENTS)(kind, "type")
+    writers, spec, optional = EVENTS[kind]
+    _fields(event, {"v": _version, "origin": _matching(ORIGIN_RX, "the name of a Piper home"), "seq": _seq,
+                    "at": _matching(TIME_RX, "a UTC time"), "by": _one_of(writers), "type": _one_of((kind,)),
+                    "session": _matching(SESSION_RX, "a session id"), "track": _track,
+                    "data": lambda v, at: _fields(v, spec, optional, at)},
+            ("session",) if kind.startswith("track.") else ("session", "track"), "the event")
+
+
+# ------------------------------------------------------------------ the state (pure)
+def empty() -> dict:
+    """lines: how many the log has; last: the highest track and point number given out."""
+    return {"origin": "", "seq": 0, "lines": 0, "last": {"t": 0, "q": 0}, "tracks": {}, "points": {}, "damaged": []}
+
+
+def next_id(state: dict, letter: str) -> str:
+    return "%s%d" % (letter, state["last"][letter] + 1)
+
+
+def by_age(rows: dict) -> list[dict]:
+    """The tracks or points of a state, the oldest first (the file sorts q10 before q2)."""
+    return sorted(rows.values(), key=lambda r: int(r["id"][1:]))
+
+
+def _known(rows: dict, ident: str, what: str) -> dict:
+    if ident not in rows:
+        raise TrackError("there is no %s %s" % (what, ident))
+    return rows[ident]
+
+
+def _free(rows: dict, ident: str) -> None:
+    if ident in rows:
+        raise TrackError("%s exists already" % ident)
+
+
+def _movable(point: dict, to: str, by: str) -> None:
+    if by not in MOVES.get((point["state"], to), ()):
+        raise TrackError("%s is %s: it cannot become %s this way" % (point["id"], point["state"], to))
+
+
+def _has_option(options: list, ident: str) -> None:
+    if ident and ident not in [o["id"] for o in options]:
+        raise TrackError("there is no option %s" % ident)
+
+
+def _fold(state: dict, event: dict) -> None:
+    """`event` into `state`, in place. Everything that can be refused is refused before the first change."""
+    check(event)
+    if state["origin"] and event["origin"] != state["origin"]:
+        raise TrackError("origin: the event belongs to another log")
+    if event["seq"] <= state["seq"]:
+        return   # read twice
+    kind, data, by, at = event["type"], event["data"], event["by"], event["at"]
+    tracks, points = state["tracks"], state["points"]
+    made = {"by": by, "session": event.get("session", ""), "opened": at}
+    if kind == "track.opened":
+        ident, parent = event["track"], data.get("parent", "")
+        _free(tracks, ident)
+        if parent:
+            _known(tracks, parent, "track")
+        tracks[ident] = dict(made, id=ident, title=data["title"], parent=parent, state="open")
+        state["last"]["t"] = max(state["last"]["t"], int(ident[1:]))
+    elif kind == "track.closed":
+        track = _known(tracks, event["track"], "track")
+        if track["state"] != "open":
+            raise TrackError("%s is closed already" % track["id"])
+        track.update(state="closed", outcome=data["outcome"], note=data.get("note", ""), changed=at)
+    elif kind == "point.opened":
+        ident, track, options = data["point"], event.get("track", ""), data.get("options", [])
+        _free(points, ident)
+        if track:
+            _known(tracks, track, "track")
+        if len({o["id"] for o in options}) != len(options):
+            raise TrackError("data.options: every option needs its own letter")
+        _has_option(options, data.get("recommend", ""))
+        points[ident] = dict(made, id=ident, track=track, kind=data["kind"], title=data["title"], context=data["context"],
+                             options=copy.deepcopy(options), recommend=data.get("recommend", ""),
+                             blocking=data.get("blocking", False), meanwhile=data.get("meanwhile", ""), state="open",
+                             note="", changed=at, answers=[])
+        state["last"]["q"] = max(state["last"]["q"], int(ident[1:]))
+    else:
+        point = _known(points, data["point"], "question")
+        to = "answered" if kind == "point.message" else data["state"]
+        _movable(point, to, by)
+        if kind == "point.message":
+            _has_option(point["options"], data.get("option", ""))
+            point["answers"].append({"text": data["text"], "option": data.get("option", ""), "at": at})
+        point.update(state=to, changed=at, note=data.get("note", ""))
+    state["origin"], state["seq"] = event["origin"], event["seq"]
+
+
+def apply(state: dict, event: dict) -> dict:
+    """The state after the event; the given one is not touched. TrackError when the event does not fit."""
+    out = copy.deepcopy(state)
+    _fold(out, event)
+    return out
+
+
+# ------------------------------------------------------------------ the log
+def repo_id(identity: str) -> str:
+    """The directory name for a repository. `identity` is the host's own record of it, never a session's word."""
+    return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:24]
+
+
+def _file(repo: str, name: str) -> str:
+    if not isinstance(repo, str) or not REPO_RX.fullmatch(repo):
+        raise TrackError("not a repository id")
+    return os.path.join(DIR, repo, name)
+
+
+def _snapshot(repo: str) -> dict:
+    """state.json as it is; {} when it is missing, unreadable or of another version."""
+    try:
+        with open(_file(repo, "state.json"), encoding="utf-8") as f:
+            snap = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(snap, dict) or snap.get("v") != STATE_V or type(snap.get("offset")) is not int or \
+            not isinstance(snap.get("state"), dict) or set(snap["state"]) != set(empty()):
+        return {}
+    return snap
+
+
+def _replay(state: dict, lines: list[bytes]) -> None:
+    for raw in lines:
+        state["lines"] += 1
+        try:
+            _fold(state, json.loads(raw.decode("utf-8")))
+        except (ValueError, RecursionError) as e:   # never written by `record`: a hand edit or a broken disk
+            if len(state["damaged"]) < DAMAGED_MAX:
+                state["damaged"].append({"line": state["lines"], "error": str(e)[:200]})
+
+
+def _read(repo: str) -> tuple[dict, bytes]:
+    """The state and the whole lines of the log. What follows the last line break was cut by a crash; nobody was
+    told that it is stored."""
+    snap = _snapshot(repo)   # before the log: it is never ahead of what is read next
+    try:
+        with open(_file(repo, "log.jsonl"), "rb") as f:
+            log = f.read()
+    except FileNotFoundError:
+        return empty(), b""
+    log = log[:log.rfind(b"\n") + 1]
+    state, start = empty(), 0
+    if snap and 0 <= snap["offset"] <= len(log) and hashlib.sha256(log[:snap["offset"]]).hexdigest() == snap.get("sha"):
+        state, start = snap["state"], snap["offset"]
+    _replay(state, log[start:].split(b"\n")[:-1])
+    return state, log
+
+
+def load(repo: str) -> dict:
+    """The current state of a repository; the empty one without a log. Writes nothing."""
+    return _read(repo)[0]
+
+
+def _locked(path: str, flags: int = 0) -> int:
+    """The file, created when missing, open under an exclusive lock that closing it releases."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | flags, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _origin() -> str:
+    """This Piper home's name in its events: random, so it says nothing about the machine or its user."""
+    fd = _locked(ORIGIN_FILE)
+    try:
+        name = os.read(fd, 64).decode("ascii", "replace").strip()
+        if not ORIGIN_RX.fullmatch(name):
+            name = "m-" + secrets.token_hex(6)
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            common._write_all(fd, name.encode() + b"\n")
+        return name
+    finally:
+        os.close(fd)
+
+
+def _append(fd: int, line: bytes, size: int) -> None:
+    """The line after the first `size` bytes, on the disk when this returns: all of it or nothing."""
+    if os.fstat(fd).st_size != size:   # the rest of a line cut by a crash
+        os.ftruncate(fd, size)
+    try:
+        common._write_all(fd, line)
+        os.fsync(fd)
+    except OSError:
+        os.ftruncate(fd, size)
+        raise
+
+
+def record(repo: str, by: str, make, *, session: str = "", now: float | None = None) -> dict | None:
+    """Append one event. `make(state)` returns (type, track or "", data), or None to write nothing; it runs under
+    the log's lock, so an id or a decision taken from the state still holds when the event is written. The event
+    is returned once it is on the disk."""
+    path = _file(repo, "log.jsonl")
+    for folder in (DIR, os.path.dirname(path)):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd = _locked(path, os.O_APPEND)
+    try:
+        state, log = _read(repo)
+        made = make(state)
+        if made is None:
+            return None
+        kind, track, data = made
+        event = {"v": V, "origin": state["origin"] or _origin(), "seq": state["seq"] + 1,
+                 "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "by": by, "type": kind, "data": data,
+                 **({"session": session} if session else {}), **({"track": track} if track else {})}
+        _fold(state, event)
+        state["lines"] += 1
+        line = json.dumps(event, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n"
+        if by == "agent" and len(log) + len(line) > LOG_MAX:
+            raise TrackError("the log of this repository is full (%d MiB); tell the user" % (LOG_MAX >> 20))
+        _append(fd, line, len(log))
+        log += line
+        try:
+            common.write_json(_file(repo, "state.json"), {"v": STATE_V, "offset": len(log), "state": state,
+                                                          "sha": hashlib.sha256(log).hexdigest()})
+        except OSError as e:   # the next reader computes it from the log
+            print("piperd: tracks: the state could not be stored (%s)" % type(e).__name__, flush=True)
+        return event
+    finally:
+        os.close(fd)
