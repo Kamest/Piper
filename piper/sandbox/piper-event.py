@@ -17,6 +17,9 @@ As PostToolUse (Claude: Edit|Write|MultiEdit|NotebookEdit; Codex: every tool) it
 file's PATH only - tool_input.file_path / notebook_path, or the `*** Add|Update|Delete File:` /
 `*** Move to:` names of an apply_patch - never the content, the patch or the tool's answer
 (the GUI re-reads the open file).
+
+As TrackAnswers (Claude, after every tool; only with the module `tracks`) it hands over the user's answers that piperd
+left in piper-mailbox/answers next to the events file, and logs nothing.
 """
 import hashlib
 import json
@@ -154,6 +157,37 @@ def quiet_checkpoint(data):
     return 0
 
 
+ANSWERS_MAX = 8000   # characters in one go: Claude Code cuts what a hook adds at 10,000
+
+
+def track_answers(data):
+    """The user's answers into the running turn. Hooks of parallel tools and piperd race for each one: the rename
+    to .taken has one winner, and tells piperd that the answer was handed over."""
+    events = sys.argv[2] if len(sys.argv) > 2 else ""
+    if not events or not isinstance(data, dict) or data.get("agent_id"):   # a subagent did not ask
+        return 0
+    folder = os.path.join(os.path.dirname(events), "piper-mailbox", "answers")
+    try:
+        names = [n for n in os.listdir(folder) if re.fullmatch(r"q[0-9]{1,7}\.json", n)]
+    except OSError:
+        return 0
+    told = []
+    for name in sorted(names, key=lambda n: int(n[1:-5])):
+        path = os.path.join(folder, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = json.load(f)["text"]
+            if told and sum(map(len, told)) + len(text) > ANSWERS_MAX:
+                break   # with the next tool
+            os.rename(path, path[:-len("json")] + "taken")
+        except (OSError, ValueError, KeyError, TypeError):   # taken by another one, or not piperd's file
+            continue
+        told.append(text)
+    if told:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n\n".join(told)}}))
+    return 0
+
+
 def main():
     ev = sys.argv[1] if len(sys.argv) > 1 else "unknown"
     try:
@@ -162,6 +196,8 @@ def main():
         data = {}
     if ev == "QuietCheckpoint":
         return quiet_checkpoint(data)
+    if ev == "TrackAnswers":
+        return track_answers(data)
     if ev == "PreToolUse":
         return pre_tool_use(data)
     rec = {"ev": ev, "ts": time.time()}

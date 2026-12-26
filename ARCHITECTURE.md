@@ -155,8 +155,11 @@ a file lock; `state.json` is computed from it and discarded when its version or 
 share one log and another repository is out of reach; the number, origin, time, author and session of an event come from
 the host; an answer can be written only as the human. A session closes only what it opened. It works in every
 project except those left out in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's
-start and on every call. The switch and the list are in `settings.AGENT_DENY`. Not built yet: the view, answering,
-delivery and finding questions nobody reported.
+start and on every call. The switch and the list are in `settings.AGENT_DENY`. `Manager._deliver_answers` (poll loop)
+hands an answer to the session that asked: as a file in `piper-mailbox/answers/`, which the hook `piper-event.py
+TrackAnswers` claims by renaming it, or at the prompt, after piperd removed that file; `delivered` is recorded only
+then, so a crash repeats an answer rather than losing it. Not built yet: the view, answering in the GUI and finding
+questions nobody reported.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

@@ -848,6 +848,10 @@ class Session:
         self.hook_problems: list[str] = []   # guard.hook_problems of this start (diagnostics only)
         self.agent_log: threading.Thread | None = None   # _capture_agent_log of this start
         self.handoff_sending = False
+        self.answers: dict[str, str] | None = None   # tracks: the user's answers to hand over; None = ask the log
+        self.answers_offered: set[str] = set()       # ... those lying in the box for the agent's hook
+        self.answers_next = 0.0                      # ... not looked at before (monotonic)
+        self.answers_lock = threading.Lock()         # taken before turn_action_lock and lock
         self.hold = ""            # 9.12: automatic text waits for the human's half-written prompt
         self.hold_try = 0.0       # the last check of it (the poll loop retries every 2 s)
         for name in ("submit_at", "clear_at"):
@@ -2208,12 +2212,148 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if not self._tracks_on(s):   # also left out while the session runs
             raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
         op, out = tracks.agent(self._tracks_repo(s), s.id, args)
-        if op != "read":
-            try:
-                audit({"event": "track", "session": s.id, "op": op, "id": out["id"]})   # never the text
-            except OSError as e:   # the event is stored: the agent must not hear that it failed
-                print("piperd: tracks: audit write failed (%s)" % type(e).__name__, flush=True)
+        if op == "read":
+            told = [q["id"] for q in out["questions"] if "answer" in q]
+        else:
+            told = [out["id"]] if "answer" in out else []
+            self._tracks_audit("track", s.id, out["id"], op=op)
+        if told:
+            with s.answers_lock:   # it has them now: no hook and no prompt brings them again
+                self._drop_answers(s, told)
         return out
+
+    @staticmethod
+    def _tracks_audit(event: str, session: str, ident: str, **more) -> None:
+        """Never the text. The event of the log is stored already: nobody may hear that it failed."""
+        try:
+            audit({"event": event, "session": session, "id": ident, **more})
+        except OSError as e:
+            print("piperd: tracks: audit write failed (%s)" % type(e).__name__, flush=True)
+
+    def track_answer(self, repo: str, ident: str, text: str = "", option: str = "") -> dict:
+        """The human answers a question; the session that asked gets it from the poll loop, or once it runs again."""
+        if not features.on(tracks.MODULE):
+            raise ValueError("the Tracks module is off (Settings › Features)")
+        point = tracks.answer(repo, ident, text, option)
+        self._tracks_audit("track-answer", point["session"], ident)
+        s = self.sessions.get(point["session"])
+        if s is not None:
+            with s.answers_lock:
+                s.answers, s.answers_next = None, 0.0
+        return {"id": ident, "state": "answered", "session": point["session"]}
+
+    ANSWERS_MAX = 8000   # characters typed in one go
+    ANSWERS_RETRY_S = 2.0
+
+    def _deliver_answers(self, s: Session) -> None:
+        """Hand the user's answers to the session that asked, each one once. A working Claude gets it from its hook
+        after the next tool: the text lies in the box as q1.json, and the hook that renames it to q1.taken has it. At
+        the prompt it is typed, after its file was removed here - who removes or renames the file delivers. An answer
+        counts as delivered only then, so one that a crash cut short comes again. Poll loop only."""
+        if s.state not in ("ready", "working", "waiting", "attention"):
+            s.answers = None   # the next start builds a new box
+            return
+        if s.answers == {} or time.monotonic() < s.answers_next:
+            return
+        with s.answers_lock:
+            s.answers_next = time.monotonic() + self.ANSWERS_RETRY_S   # unless something is under way (below)
+            try:
+                if not self._tracks_on(s):
+                    if s.answers:
+                        self._withdraw_answers(s)
+                    s.answers = None
+                    return
+                self._deliver_answers_locked(s)
+            except (OSError, ValueError, PtyHostError) as e:
+                print("piperd: tracks: answers for %s wait (%s)" % (s.id, type(e).__name__), flush=True)
+                s.answers_next = time.monotonic() + 30
+
+    def _deliver_answers_locked(self, s: Session) -> None:
+        try:
+            repo = self._tracks_repo(s)
+        except ValueError:   # no trusted repository: `track` refuses there too, so nothing was ever asked
+            s.answers = {}
+            return
+        try:
+            names = common.safe_listdir(s.box, s.names["mailbox"] + "/answers")
+        except OSError:
+            names = None   # a session without the hook (Codex, or started before it existed): only at its prompt
+        if s.answers is None:
+            s.answers = tracks.undelivered(repo, s.id)
+            s.answers_offered = {n[:-5] for n in names or [] if n.endswith(".json")}
+            self._drop_answers(s, [i for i in s.answers_offered if i not in s.answers])   # left by a crash
+        taken = [i for i in s.answers if i + ".taken" in (names or [])]
+        if taken:   # a hint from the sandbox: `delivered` takes only this session's answered questions
+            self._answers_told(s, repo, taken, "hook")
+        if not s.answers:
+            return
+        if self.quiet.blocked(s.id):
+            self._withdraw_answers(s)
+        elif self._answers_typable(s):
+            self._type_answers(s, repo)
+        elif s.agent == "claude" and names is not None:
+            for ident in [i for i in s.answers if i not in s.answers_offered]:
+                common.safe_write(s.box, self._answer_file(s, ident), json.dumps({"text": s.answers[ident]}).encode())
+                s.answers_offered.add(ident)
+            s.answers_next = 0.0   # the hook may take it any moment
+
+    @staticmethod
+    def _answer_file(s: Session, ident: str, end: str = "json") -> str:
+        return "%s/answers/%s.%s" % (s.names["mailbox"], ident, end)
+
+    def _answers_typable(self, s: Session) -> bool:
+        return not (s.handoff_sending or s.compact_wait or self._dialog_up(s) or self._turn_running(s)
+                    ) and self._istate_at_prompt(s) and self.auto_type_ok(s)
+
+    def _claim_answer(self, s: Session, ident: str) -> bool:
+        """Take an answer back from the hook; False when the hook was faster (its .taken is seen next time)."""
+        if ident not in s.answers_offered:
+            return True
+        s.answers_offered.discard(ident)
+        try:
+            common.safe_unlink(s.box, self._answer_file(s, ident))
+            return True
+        except FileNotFoundError:
+            return False
+
+    def _withdraw_answers(self, s: Session) -> None:
+        for ident in list(s.answers_offered):
+            self._claim_answer(s, ident)
+
+    def _type_answers(self, s: Session, repo: str) -> None:
+        told: list[str] = []
+        for ident, text in s.answers.items():
+            if told and sum(len(s.answers[i]) for i in told) + len(text) > self.ANSWERS_MAX:
+                break
+            if self._claim_answer(s, ident):
+                told.append(ident)
+        text = "\n\n".join(s.answers[i] for i in told)
+        # type_text, not send(): the prompt quotes the agent's own title, so it must not count as typed by the human
+        # (an issue number in it would become the session's)
+        if not told or not self.type_text(s, text, idle_only=True):
+            return   # offered again, or tried again at the prompt
+        self._answers_told(s, repo, told, "prompt")
+        try:   # a line that waits for the human has heard from them
+            self._line_human_prompt(s, text, time.time(), live=True)
+        except Exception as e:  # noqa: BLE001 - the answer is delivered
+            print("piperd: line of %s: %s" % (s.id, e), flush=True)
+
+    def _answers_told(self, s: Session, repo: str, idents: list[str], way: str) -> None:
+        """Handed over: forgotten here first, so that a log that cannot be written does not repeat it every poll."""
+        self._drop_answers(s, idents)
+        for ident in tracks.delivered(repo, s.id, idents):
+            self._tracks_audit("track-delivered", s.id, ident, way=way)
+
+    def _drop_answers(self, s: Session, idents: list[str]) -> None:
+        for ident in idents:
+            if s.answers:
+                s.answers.pop(ident, None)
+            s.answers_offered.discard(ident)
+            for end in ("json", "taken"):
+                try:
+                    common.safe_unlink(s.box, self._answer_file(s, ident, end))
+                except OSError:
+                    pass
 
     def _hidden_md(self, s: Session) -> str:
         """Which of the project's files this sandbox cannot see (the effective hole excludes): the agent otherwise
@@ -7753,6 +7893,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     if s.revert_note and not s.turn_busy and self._istate_at_prompt(s):
                         self.send(s.id, s.revert_note, idle_only=True)
                     self._desktop_notify(s)
+                    self._deliver_answers(s)
                     if s.kind == "advisor":
                         self._chat_flush(s)   # 9.14: queued chat messages, same thread as the handoff line
                     if s.hold and time.time() - s.hold_try > 2:

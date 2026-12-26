@@ -63,7 +63,7 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) ->
     for ev, entries in settings["hooks"].items():
         for entry in entries:
             for hook in entry["hooks"]:
-                action = "QuietCheckpoint" if "QuietCheckpoint" in hook["command"] else "PostToolUse" if ev == "PostToolUse" else ev
+                action = next((a for a in ("QuietCheckpoint", "TrackAnswers") if a in hook["command"]), ev)
                 hook["command"] = shlex.join([sys.executable, os.path.join(s.box, "piper", "piper-event.py"),
                                                action, os.path.join(s.box, s.names["events"])])
     common.write_json(settings_path, settings)

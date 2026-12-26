@@ -2,7 +2,7 @@
 
 Module `tracks` (features.py): off by default and in no preset. Off = nothing: no thread, no file, no field of
 /api/state, no route, no tool. On, the sessions of every project get the tool `track`, except the projects listed in
-Settings > Tracks. There is no view and no answering yet.
+Settings > Tracks. There is no view yet, and no way to answer from the GUI.
 
 $PIPER_HOME/tracks/<repository>/log.jsonl is the record: one event a line, only ever appended, written only by
 piperd. state.json next to it is the state computed from the log, a cache: with another version or a hash that
@@ -14,6 +14,9 @@ A track is one piece of work: a title and the track it was found in. A point is 
   open > answered (point.message, only the human) > delivered (the host) > resolved (the agent took it over)
   open > answered > resolved (taken over before it was delivered)
   open > withdrawn (the agent no longer asks, or the human says it is no question)
+
+An answer goes to the session that asked (sessions._deliver_answers): during its work through a hook, at its prompt
+through the terminal, or with `read`. delivered = it was handed over; only the agent's `close` says it was taken over.
 
 The core here is pure: `check` says whether an event is well formed, `apply` what it does to the state. Only
 `record` writes; it alone gives an event its seq, origin and time, and the caller - never the text of an agent -
@@ -440,9 +443,10 @@ AWAITED = ("open", "answered", "delivered")   # a question that is not over yet
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 MD = """
 - `track` keeps your questions for the user, so that none is lost in a long conversation. Need a decision? Call op `ask`
-  with a title and a context that is clear without this conversation. It returns at once: go on with what does not
-  depend on the answer, and still write the question in your reply. After a compaction, op `read` lists what is open.
-  Side work worth following: op `open`. Finished work, or a question you no longer have: op `close`.
+  with a title and a context that is clear without this conversation, go on with what does not depend on the answer, and
+  still write the question in your reply. The answer comes to you by itself; once you have taken it over, op `close`.
+  After a compaction, op `read` lists what is open. Side work worth following: op `open`. Finished work, or a question
+  you no longer have: op `close`.
 """
 
 
@@ -544,7 +548,8 @@ def _ask(repo: str, session: str, args: dict) -> dict:
         _room(mine, "questions")
         return "point.opened", track, dict(data, point=out["id"])
     record(repo, "agent", make, session=session)
-    return dict(out, state="open", next="The question is stored. Go on with what does not depend on the answer.")
+    return dict(out, state="open", next="The question is stored and the answer will come to you by itself. Go on with "
+                                        "what does not depend on it.")
 
 
 def _answer(point: dict) -> dict:
@@ -579,6 +584,50 @@ def _close(repo: str, session: str, args: dict) -> dict:
     return out
 
 
+def answer(repo: str, ident: str, text: str = "", option: str = "") -> dict:
+    """The human's answer: a text, an option, or both. Returns the answered question."""
+    out = {}
+
+    def make(state):
+        point = _known(state["points"], ident, "question")
+        said = text.replace("\r\n", "\n").strip() or \
+            next((o["text"] for o in point["options"] if o["id"] == option), "")
+        out.update(point)
+        return "point.message", "", dict({"point": ident, "text": said}, **({"option": option} if option else {}))
+    record(repo, "human", make)
+    return dict(out, state="answered")
+
+
+def _as_told(point: dict) -> str:
+    """An answer as the agent gets it unasked: it may come long after the question, so it names it."""
+    last, ident = point["answers"][-1], point["id"]
+    picked = next((o["text"] for o in point["options"] if o["id"] == last["option"]), "")
+    return "\n".join(['[piper] The user answered your question %s "%s":' % (ident, point["title"]),
+                      *(["Option %s: %s" % (last["option"], picked)] if picked else []),
+                      *([last["text"]] if last["text"] != picked else []),
+                      "Once you have taken it over, call track with op=close and id=%s." % ident])
+
+
+def undelivered(repo: str, session: str) -> dict[str, str]:
+    """{question: the text for the agent} of the session's answers nobody handed over yet, the oldest question first."""
+    return {p["id"]: _as_told(p) for p in by_age(load(repo)["points"])
+            if p["session"] == session and p["state"] == "answered"}
+
+
+def delivered(repo: str, session: str, idents) -> list[str]:
+    """The answers were handed over. Returns those this is news for: one can be read or closed at the same moment."""
+    done = []
+    for ident in idents:
+        def make(state, ident=ident):
+            point = state["points"].get(ident)
+            if not point or point["session"] != session or point["state"] != "answered":
+                return None
+            return "point.state", "", {"point": ident, "state": "delivered"}
+        if record(repo, "host", make):
+            done.append(ident)
+    return done
+
+
 def _in_full(point: dict) -> dict:
     """A question as its session reads it back, without the fields that are empty."""
     out = {k: point[k] for k in ("id", "state", "title", "context", "track", "options", "recommend", "blocking", "meanwhile")
@@ -607,5 +656,7 @@ def agent(repo: str, session: str, args: dict) -> tuple[str, dict]:
     """One call of `track`: (op, what the agent gets). `repo` and `session` come from the host."""
     op, given = _arguments(args)
     if op == "read":
-        return op, _overview(repo, session)
+        out = _overview(repo, session)
+        delivered(repo, session, [q["id"] for q in out["questions"] if q["state"] == "answered"])
+        return op, out
     return op, {"open": _open_track, "ask": _ask, "close": _close}[op](repo, session, given)

@@ -242,6 +242,19 @@ class LaunchTest(TrackToolBase):
             with mock.patch.object(m, "_hole_profile", return_value=""):
                 return s, m._argv(s, _env.HOME)
 
+    def hooks(self, s) -> dict:
+        """place -> how many hooks there bring the user's answers, and whether each one names the box's own files."""
+        out = {}
+        for place, path in (("box", os.path.join(s.box, "piper", "settings.json")), ("cfg", os.path.join(s.cfg, "settings.json"))):
+            doc = common.read_json(path, None)
+            if doc:
+                found = [(e.get("matcher"), h["command"]) for e in doc["hooks"]["PostToolUse"] for h in e["hooks"]]
+                self.assertEqual(sum("PostToolUse" in c for _, c in found), 1, place)   # the edit hook stays as it was
+                answers = [(m, c) for m, c in found if "TrackAnswers" in c]
+                self.assertTrue(all(m is None and "piper-events.jsonl" in c for m, c in answers), place)
+                out[place] = len(answers)
+        return out
+
     def flags(self, s, argv) -> dict:
         """place -> whether piper-mcp gets --tracks there."""
         out = {"argv": any("--tracks" in a for a in argv)} if s.host_codex else {}
@@ -266,14 +279,18 @@ class LaunchTest(TrackToolBase):
                     ("codex", dict(own, codex_in_claude=False), {"box", "codex"}),
                     ("codex", dict(host, codex_in_claude=False), {"box", "argv"})):
                 with self.subTest(agent=agent, policy=policy, left_out=left_out):
-                    got = self.flags(*self.start(agent, "hole", **policy))
-                    self.assertEqual(got, dict.fromkeys(places, not left_out))
+                    s, argv = self.start(agent, "hole", **policy)
+                    self.assertEqual(self.flags(s, argv), dict.fromkeys(places, not left_out))
+                    if agent == "claude":
+                        self.assertEqual(self.hooks(s), dict.fromkeys(places - {"codex"}, int(not left_out)))
             for agent, places in (("claude", {"box"}), ("codex", {"box", "argv"})):
                 for project in ("team-x/trackshop", "team-x/trackshop@feat"):
                     with self.subTest(agent=agent, project=project, left_out=left_out):
                         s, argv = self.start(agent, "direct", project)
                         self.assertEqual(self.flags(s, argv), dict.fromkeys(places, not left_out))
                         self.assertEqual("`track`" in "".join(argv), not left_out)
+                        if agent == "claude":
+                            self.assertEqual(self.hooks(s), {"box": int(not left_out)})
 
 
 class ScopeTest(TrackToolBase):
@@ -371,10 +388,10 @@ class OperationTest(TrackToolBase):
         gone = self.track(dict(ASK, title="No longer needed"))["id"]
         self.assertEqual(self.track({"op": "close", "id": gone, "note": "found it"}), {"id": gone, "state": "withdrawn"})
         self.move("point.message", {"point": qid, "text": "The second one.", "option": "b"}, "human")
-        for _ in range(2):   # reading changes nothing
+        for state in ("answered", "delivered"):   # the first read hands it over; it stays readable until it is closed
             seen = self.track({"op": "read"})["questions"]
             self.assertEqual([(q["id"], q["state"], q["answer"]) for q in seen],
-                             [(qid, "answered", {"text": "The second one.", "option": "b"})])
+                             [(qid, state, {"text": "The second one.", "option": "b"})])
         self.assertEqual(self.track({"op": "close", "id": qid}),   # the answer may be news to it
                          {"id": qid, "state": "resolved", "answer": {"text": "The second one.", "option": "b"}})
         self.assertEqual(self.track({"op": "read"})["questions"], [])

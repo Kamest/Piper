@@ -65,6 +65,11 @@ def edit_hook(in_home: str) -> str:
     return "python3 %s/piper/piper-event.py PostToolUse %s/piper-events.jsonl" % (in_home, in_home)
 
 
+def answers_hook(in_home: str) -> str:
+    """The PostToolUse hook of every tool that brings the user's answers (module `tracks`)."""
+    return "python3 %s/piper/piper-event.py TrackAnswers %s/piper-events.jsonl" % (in_home, in_home)
+
+
 CLAUDE_MD_BLOCK = """
 <!-- Piper: added by piperd for this session only -->
 ## Orchestrated hole session
@@ -732,7 +737,8 @@ def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea
               role=role, extra_md=extra_md, idea=idea, guard_git=guard_git, tracks=tracks)
     rewrite_host_paths(os.path.join(cfg_dir, "settings.json"), os.path.join(common.REAL_HOME, ".claude"),
                        container_home.rstrip("/") + "/.claude")
-    _settings_hooks(os.path.join(cfg_dir, "settings.json"), container_home.rstrip("/") + "/.claude", guard_git)
+    _settings_hooks(os.path.join(cfg_dir, "settings.json"), container_home.rstrip("/") + "/.claude", guard_git,
+                    answers=bool(tracks_flag(role, tracks)))
     md = os.path.join(cfg_dir, "CLAUDE.md")
     text = ""
     if os.path.exists(md):
@@ -794,6 +800,9 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     s["hooks"].setdefault("PreToolUse", []).append({"hooks": [{"type": "command", "command":
         "python3 %s/piper/piper-event.py QuietCheckpoint %s/piper-events.jsonl" % (box_in, box_in)}]})
     s["hooks"]["PostToolUse"] = [{"matcher": EDIT_MATCHER, "hooks": [{"type": "command", "command": edit_hook(box_in)}]}]
+    if tracks_flag(role, tracks):
+        os.makedirs(os.path.join(box_dir, "piper-mailbox", "answers"), exist_ok=True)
+        s["hooks"]["PostToolUse"].append({"hooks": [{"type": "command", "command": answers_hook(box_in)}]})
     with open(os.path.join(piper, "settings.json"), "w") as f:
         json.dump(s, f, indent=1)
     with open(os.path.join(piper, "system-prompt.md"), "w") as f:
@@ -810,7 +819,7 @@ def _write_private(path: str, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def _settings_hooks(path: str, in_home: str, guard_git: bool = True) -> None:
+def _settings_hooks(path: str, in_home: str, guard_git: bool = True, answers: bool = False) -> None:
     try:
         with open(path) as f:
             s = json.load(f)
@@ -843,6 +852,8 @@ def _settings_hooks(path: str, in_home: str, guard_git: bool = True) -> None:
     post = entries("PostToolUse")
     if not has(post, edit_hook(in_home)):
         post.append({"matcher": EDIT_MATCHER, "hooks": [{"type": "command", "command": edit_hook(in_home)}]})
+    if answers and not has(post, answers_hook(in_home)):
+        post.append({"hooks": [{"type": "command", "command": answers_hook(in_home)}]})
     perms = s.get("permissions") if isinstance(s.get("permissions"), dict) else {}
     ask = perms.get("ask") if isinstance(perms.get("ask"), list) else []
     perms = dict(perms, ask=ask + ([d for d in GIT_ASK if d not in ask] if guard_git else []))
