@@ -72,8 +72,7 @@ MODULES: list[tuple[str, str, str]] = [
                                         "sandbox - a red card for every command, and only after Piper's own tools (git, "
                                         "databases, HTTP) could not do it. Needs Host shells."),
     ("lines", "Lines", "One task from an issue to a merge request in fixed steps with gates. Only for projects in Settings › Lines."),
-    ("tracks", "Tracks", "Sessions record the questions they have for you, with their context. Projects can be left "
-                         "out in Settings › Tracks. In development: nothing shows or answers them in Piper yet."),
+    ("tracks", "Tracks", "Sessions record their questions for you. In development: nothing shows or answers them yet."),
 ] + extensions.items("MODULES")   # an extension's modules
 IDS = [m[0] for m in MODULES]
 # Settings › Features in two groups (D10): what Piper itself does, and what talks to a service or your host

@@ -33,9 +33,10 @@ class TrackToolBase(unittest.TestCase):
         cls.roots = {}
         for name in ("trackshop", "trackblog"):
             root = cls.roots[name] = os.path.realpath(_env.make_project(name, {"README.md": "x\n"}))
-            git(root, "init", "-q", "-b", "main")
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "init")
+            if not os.path.exists(os.path.join(root, ".git")):   # the classes of this module share the projects
+                git(root, "init", "-q", "-b", "main")
+                git(root, "add", "-A")
+                git(root, "commit", "-q", "-m", "init")
             _env.register("team-x/" + name, root)
             assert cls.m.repo_top(root, record="start") == root
 
