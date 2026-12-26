@@ -147,6 +147,15 @@ the step's agent from the cached numbers of `limits.py` / `codexlimits.py` (`sch
 holds nothing) and a Quiet window. It is never on the path of a session the human starts. Off: it answers before
 reading anything.
 
+Tracks (module `tracks`, `tracks.py`, off by default and in no preset) keep the questions of a repository's sessions
+and the work they belong to. `$PIPER_HOME/tracks/<repository>/log.jsonl` is append-only and written only by piperd, under
+a file lock; `state.json` is computed from it and discarded when its version or hash does not fit. The checks and
+`apply(state, event)` are pure, and `tracks.schema.json` documents a line. Sessions reach it only through the MCP tool
+`track` (`piper-mcp --tracks`): the repository comes from the host's record of the session's checkout, so its worktrees
+share one log and another repository is out of reach; the number, origin, time, author and session of an event come from
+the host; an answer can be written only as the human. A session closes only what it opened. The switch is in
+`settings.AGENT_DENY`. Not built yet: the view, answering, delivery and finding questions nobody reported.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the

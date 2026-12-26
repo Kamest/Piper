@@ -314,6 +314,21 @@ class FeaturesTest(unittest.TestCase):
         features.save({"lines": False})
         self.assertFalse(features.save(preset_name="all")["modules"]["lines"])
 
+    def test_tracks_are_off_for_a_new_home_an_existing_one_and_every_preset(self):
+        for kw in ({}, {"policy": True}, {"session": True}):
+            self.assertFalse(self.fresh(**kw)["modules"]["tracks"], kw)
+        for preset in ("basic", "dev", "all"):
+            self.assertFalse(features.preset(preset)["tracks"], preset)
+            with open(features.FILE, "w") as f:   # a home from before Tracks
+                json.dump({"base": preset, "onboarded": True, "modules": {"gitlab": True}, "v": 2}, f)
+            features._CACHE.clear()
+            self.assertFalse(features.on("tracks"), preset)
+        features.save({"tracks": True})
+        for preset in ("basic", "dev", "all"):
+            self.assertTrue(features.save(preset_name=preset)["modules"]["tracks"])
+        features.save({"tracks": False})
+        self.assertFalse(features.save(preset_name="all")["modules"]["tracks"])
+
     def test_9_44_composer_is_off_until_switched_on(self):
         """9.44: the Composer is a module in no preset - a new home, an existing one, Everything: off; its own switch."""
         for kw in ({}, {"policy": True}):

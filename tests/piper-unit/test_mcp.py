@@ -79,6 +79,18 @@ class McpTest(unittest.TestCase):
         spec.loader.exec_module(mod)
         self.assertLessEqual(want, mod.CONFIRMED)
 
+    def test_the_track_tool_only_with_the_module_flag_in_a_project_session(self):
+        lst = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        for role, extra, listed in (("session", ["--tracks"], True), ("session", [], False), ("advisor", ["--tracks"], False),
+                                    ("workspace", ["--tracks"], False), ("prodcheck", ["--tracks"], False)):
+            with self.subTest(role=role, extra=extra):
+                tools = {t["name"]: t for t in self.run_mcp(role, [lst], extra=extra)[0]["result"]["tools"]}
+                self.assertEqual("track" in tools, listed)
+                if listed:
+                    schema = tools["track"]["inputSchema"]
+                    self.assertEqual(schema["properties"]["op"]["enum"], ["open", "ask", "close", "read"])
+                    self.assertFalse({"project", "repo", "session", "by", "at", "seq", "origin", "answer"} & set(schema["properties"]))
+
     def test_session_creation_tools_offer_runtime_without_hole_to_direct_escalation(self):
         for role, name in (("session", "propose_session"), ("advisor", "spawn_session")):
             with self.subTest(role=role):

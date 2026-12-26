@@ -1,5 +1,8 @@
 """Tracks: the work of a repository's sessions and the questions they wait on, so that none is lost.
 
+Module `tracks` (features.py): off by default and in no preset. Off = nothing: no thread, no file, no field of
+/api/state, no route, no tool. On, a project session gets the tool `track`; there is no view and no answering yet.
+
 $PIPER_HOME/tracks/<repository>/log.jsonl is the record: one event a line, only ever appended, written only by
 piperd. state.json next to it is the state computed from the log, a cache: with another version or a hash that
 does not fit the log it is ignored and computed again. tracks.schema.json documents a line (nothing reads it at
@@ -368,3 +371,181 @@ def record(repo: str, by: str, make, *, session: str = "", now: float | None = N
         return event
     finally:
         os.close(fd)
+
+
+# ------------------------------------------------------------------ the tool `track` of a session
+MODULE = "tracks"
+TOOL = "track"
+OPS = {   # op -> (required, optional) arguments; anything else is refused, not ignored
+    "open": (("title",), ("parent",)),
+    "ask": (("title", "context"), ("track", "kind", "options", "recommend", "blocking", "meanwhile")),
+    "close": (("id",), ("outcome", "note")),
+    "read": ((), ()),
+}
+OPEN_MAX = 50   # open tracks, and open questions, of one session
+READ_MAX = 20   # questions `read` gives in full
+REST_MAX = 50   # ... and those it only names
+AWAITED = ("open", "answered", "delivered")   # a question that is not over yet
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+MD = """
+- `track` keeps your questions for the user, so that none is lost in a long conversation. Need a decision? Call op `ask`
+  with a title and a context that is clear without this conversation. It returns at once: go on with what does not
+  depend on the answer, and still write the question in your reply. After a compaction, op `read` lists what is open.
+  Side work worth following: op `open`. Finished work, or a question you no longer have: op `close`.
+"""
+
+
+def _clean(args: dict, key: str, limit: int, *, one_line: bool = True) -> str:
+    """A text of the agent as it is stored: bounded, hidden characters made visible, secrets out."""
+    v = args[key]
+    if not isinstance(v, str):
+        raise TrackError("%s: must be a text" % key)
+    if len(v) <= limit:
+        v = common.show_bidi(v.replace("\r\n", "\n"))
+        v = common.scrub(CONTROL.sub(lambda m: "[U+%04X]" % ord(m.group()), v))
+        v = " ".join(v.split()) if one_line else v.strip()
+    if len(v) > limit:   # as sent, or by the marks put in for hidden characters
+        raise TrackError("%s: at most %d characters, not %d" % (key, limit, len(v)))
+    if not v:
+        raise TrackError("%s: must not be empty" % key)
+    return v
+
+
+def _arguments(args: dict) -> tuple[str, dict]:
+    """The op and its arguments; one sent as null or empty counts as not sent."""
+    given = {k: v for k, v in args.items() if v not in (None, "", [])}
+    op = given.pop("op", None)
+    if not isinstance(op, str) or op not in OPS:
+        raise TrackError("op: must be one of %s" % ", ".join(OPS))
+    required, optional = OPS[op]
+    if set(given) - set(required + optional):
+        raise TrackError("track %s takes only: %s" % (op, ", ".join(required + optional) or "no arguments"))
+    for k in required:
+        if k not in given:
+            raise TrackError("track %s needs %s" % (op, k))
+    return op, given
+
+
+def _own_open(rows: dict, session: str) -> list[dict]:
+    return [r for r in by_age(rows) if r["session"] == session and r["state"] == "open"]
+
+
+def _room(rows: list[dict], what: str) -> None:
+    if len(rows) >= OPEN_MAX:
+        raise TrackError("this session has %d open %s already: close some first" % (len(rows), what))
+
+
+def _open_track(repo: str, session: str, args: dict) -> dict:
+    data = {"title": _clean(args, "title", LINE_MAX)}
+    if "parent" in args:
+        _track(args["parent"], "parent")
+        data["parent"] = args["parent"]
+    out = {}
+
+    def make(state):
+        mine = _own_open(state["tracks"], session)
+        same = next((t for t in mine if t["title"] == data["title"] and t["parent"] == data.get("parent", "")), None)
+        out["id"] = same["id"] if same else next_id(state, "t")
+        if same:   # a call repeated after a timeout
+            return None
+        _room(mine, "tracks")
+        return "track.opened", out["id"], data
+    record(repo, "agent", make, session=session)
+    return dict(out, state="open")
+
+
+def _question(args: dict) -> dict:
+    """The `data` of point.opened from the agent's arguments, still without its id."""
+    data = {"kind": args.get("kind", KINDS[0]), "title": _clean(args, "title", LINE_MAX),
+            "context": _clean(args, "context", CONTEXT_MAX, one_line=False)}
+    if "options" in args:
+        options = args["options"]
+        if not isinstance(options, list) or not 2 <= len(options) <= len(OPTION_IDS):
+            raise TrackError("options: must be a list of 2 to %d texts" % len(OPTION_IDS))
+        data["options"] = [{"id": letter, "text": _clean({"options": text}, "options", OPTION_MAX)}
+                           for letter, text in zip(OPTION_IDS, options)]
+    for k in ("recommend", "blocking"):
+        if k in args:
+            data[k] = args[k]
+    if "meanwhile" in args:
+        data["meanwhile"] = _clean(args, "meanwhile", LINE_MAX)
+    return data
+
+
+def _ask(repo: str, session: str, args: dict) -> dict:
+    data, track = _question(args), args.get("track", "")
+    if track:
+        _track(track, "track")
+    out = {}
+
+    def make(state):
+        mine = _own_open(state["points"], session)
+        asked = (data["title"], data["context"], track)
+        same = next((p for p in mine if (p["title"], p["context"], p["track"]) == asked), None)
+        out["id"] = same["id"] if same else next_id(state, "q")
+        if same:
+            return None
+        _room(mine, "questions")
+        return "point.opened", track, dict(data, point=out["id"])
+    record(repo, "agent", make, session=session)
+    return dict(out, state="open", next="The question is stored. Go on with what does not depend on the answer.")
+
+
+def _close(repo: str, session: str, args: dict) -> dict:
+    """A track with its outcome, or a question: withdrawn while it is open, resolved once it was answered. Only what
+    this session opened: another one must not make a question to the user disappear."""
+    ident = args["id"]
+    point = isinstance(ident, str) and bool(POINT_RX.fullmatch(ident))
+    if not point:
+        _matching(TRACK_RX, "the id of a track (t1) or a question (q1)")(ident, "id")
+    elif "outcome" in args:
+        raise TrackError("outcome: only a track has one; say it in the note")
+    note = {"note": _clean(args, "note", LINE_MAX)} if "note" in args else {}
+    out = {"id": ident}
+
+    def make(state):
+        row = _known(state["points" if point else "tracks"], ident, "question" if point else "track")
+        if row["session"] != session:
+            raise TrackError("%s belongs to another session: leave it to that session or to the user" % ident)
+        if not point:
+            out.update(state="closed", outcome=args.get("outcome", OUTCOMES[0]))
+            return "track.closed", ident, dict(note, outcome=out["outcome"])
+        out["state"] = "withdrawn" if row["state"] == "open" else "resolved"
+        return "point.state", "", dict(note, point=ident, state=out["state"])
+    record(repo, "agent", make, session=session)
+    return out
+
+
+def _in_full(point: dict) -> dict:
+    """A question as its session reads it back, without the fields that are empty."""
+    out = {k: point[k] for k in ("id", "state", "title", "context", "track", "options", "recommend", "blocking", "meanwhile")
+           if point[k]}
+    if point["answers"]:
+        last = point["answers"][-1]
+        out["answer"] = {k: last[k] for k in ("text", "option") if last[k]}
+    return out
+
+
+def _overview(repo: str, session: str) -> dict:
+    state = load(repo)
+    awaited = [p for p in by_age(state["points"]) if p["state"] in AWAITED]
+    mine = [p for p in awaited if p["session"] == session]
+    mine.sort(key=lambda p: p["state"] == "open")   # the answered ones first
+    others = [p for p in awaited if p["session"] != session and p["state"] == "open"]
+    rest = mine[READ_MAX:] + others
+    tracks = [t for t in by_age(state["tracks"]) if t["state"] == "open"]
+    tracks.sort(key=lambda t: t["session"] != session)
+    return {"questions": [_in_full(p) for p in mine[:READ_MAX]],
+            "other_questions": [{"id": p["id"], "title": p["title"], "state": p["state"], "yours": p["session"] == session}
+                                for p in rest[:REST_MAX]],
+            "tracks": [dict({"id": t["id"], "title": t["title"], "yours": t["session"] == session},
+                            **({"parent": t["parent"]} if t["parent"] else {})) for t in tracks[:REST_MAX]],
+            "not_listed": max(0, len(rest) - REST_MAX) + max(0, len(tracks) - REST_MAX)}
+
+
+def agent(repo: str, session: str, args: dict) -> tuple[str, dict]:
+    """One call of `track`: (op, what the agent gets). `repo` and `session` come from the host."""
+    op, given = _arguments(args)
+    if op == "read":
+        return op, _overview(repo, session)
+    return op, {"open": _open_track, "ask": _ask, "close": _close}[op](repo, session, given)

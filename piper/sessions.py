@@ -83,6 +83,7 @@ import sessioncfg
 import security
 import settings
 import timesheet
+import tracks
 import transfer
 import workbench
 from common import audit, read_json, write_json
@@ -1676,7 +1677,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.kind == "workspace":   # the folders as they are now; a project added since the last start is included
             s.path, dirs = projects.workspace_roots(PROJECT_PATH)
             extra = WORKSPACE_MD % "\n".join("- " + d for d in [s.path, *dirs])
-        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s),
+        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s) + self._tracks_md(s),
                                           add_dirs=dirs)
         env.update(self._env_files(s))
         self._place_handoff(s)
@@ -2152,7 +2153,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                "They also reach commands in worktrees. Use them without printing values, cookies or "
                "authorization headers. Other credentials remain unavailable.\n" % ", ".join(names)) if names else ""
         return (self._lang_md(s) + self.issue_md(s) + api + ("\n" + s.git_note + "\n" if s.git_note else "") +
-                "".join(extensions.call("session_md", self, s)) + self._hidden_md(s) + self._notes_md(s) + self._host_run_md(s))
+                "".join(extensions.call("session_md", self, s)) + self._hidden_md(s) + self._notes_md(s) + self._host_run_md(s) +
+                self._tracks_md(s))
 
     def _host_run_md(self, s: Session) -> str:
         """host_run exists (piper-mcp --host-run, sessioncfg.host_run_flag): a project session, both modules on."""
@@ -2167,6 +2169,42 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     def _notes_md(self, s: Session) -> str:
         """The notes_* tools exist (piper-mcp --notes, sessioncfg.notes_flag): a project session, the module on."""
         return self.NOTES_MD if s.kind == "project" and features.on("notes") else ""
+
+    def _tracks_md(self, s: Session) -> str:
+        """The tool `track` exists (piper-mcp --tracks, sessioncfg.tracks_flag): a project session, the module on."""
+        return tracks.MD if s.kind == "project" and features.on(tracks.MODULE) else ""
+
+    def _tracks_repo(self, s: Session) -> str:
+        """The repository whose tracks this session reaches: from the host's record of its checkout, never from what
+        the sandbox says or can write. All worktrees of a repository share one."""
+        real = os.path.realpath(s.path)
+        top = self._session_top(s)
+        with self._roots_lock:
+            rec = dict((self._roots or {}).get(real) or {})
+        base_key, linked, _ = s.project.partition("@")
+        if not top:
+            if rec.get("top") == "" and not linked:   # recorded as a folder without a repository
+                return tracks.repo_id("dir:" + real)
+            raise ValueError("no trusted repository for this project: %s" % self.repo_top_why(s.path))
+        if linked:   # the worktree's folder lies where the checkout's sandbox writes: a link planted there is no way out
+            base = projects.find(base_key, PROJECT_PATH)
+            base_real = os.path.realpath(base["path"]) if base else ""
+            known = bool(base_real and self.repo_top(base_real))
+            with self._roots_lock:
+                base_rec = (self._roots or {}).get(base_real) or {}
+            if not known or base_rec.get("common") != rec.get("common"):
+                raise ValueError("this worktree is not proven to belong to the repository of %s" % base_key)
+        return tracks.repo_id(rec["common"])
+
+    def _track_tool(self, s: Session, args: dict) -> dict:
+        if not features.on(tracks.MODULE):   # also a session that got the tool before the module went off
+            raise ValueError("the Tracks module is off (Settings › Features)")
+        if s.kind != "project":
+            raise ValueError("only a project session has a repository to keep tracks of")
+        op, out = tracks.agent(self._tracks_repo(s), s.id, args)
+        if op != "read":
+            audit({"event": "track", "session": s.id, "op": op, "id": out["id"]})   # never the text
+        return out
 
     def _hidden_md(self, s: Session) -> str:
         """Which of the project's files this sandbox cannot see (the effective hole excludes): the agent otherwise
@@ -9104,6 +9142,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                                      view=view, hidden=hidden)
         if tool in notes.TOOLS:   # the human's Notes folder, by card (notes.py); never the filesystem
             return notes.tool(self, s, tool, args)
+        if tool == tracks.TOOL:
+            return self._track_tool(s, args)
         if tool in DB_TOOLS:
             return self.db_tool(s, tool, args)
         if tool in SETTINGS_TOOLS:

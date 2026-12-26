@@ -1207,6 +1207,7 @@ AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "hos
               # Lines: the switch, the project list and every sub-switch are the human's (gates, levels and the
               # shadow mode decide what runs without a card) - a session can neither see nor propose them
               ("features", "lines"),
+              ("features", "tracks"),   # what a session records about itself: only the human switches it
               *((("lines", k)) for k in ("projects", "shadow", "gate_stop_min", "events", "conductor", "scheduler",
                                                     "scheduler_max", "scheduler_budget"))}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
 
