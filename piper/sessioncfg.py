@@ -65,6 +65,12 @@ def edit_hook(in_home: str) -> str:
     return "python3 %s/piper/piper-event.py PostToolUse %s/piper-events.jsonl" % (in_home, in_home)
 
 
+def event_hook(ev: str, in_home: str, tracks: bool = False) -> str:
+    """A lifecycle hook of EVENTS. With the module `tracks` the Stop hook also keeps the closing message."""
+    return "python3 %s/piper/piper-event.py %s %s/piper-events.jsonl%s" % (
+        in_home, ev, in_home, " --last-message" if tracks and ev == "Stop" else "")
+
+
 def answers_hook(in_home: str) -> str:
     """The PostToolUse hook of every tool that brings the user's answers (module `tracks`)."""
     return "python3 %s/piper/piper-event.py TrackAnswers %s/piper-events.jsonl" % (in_home, in_home)
@@ -738,7 +744,7 @@ def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea
     rewrite_host_paths(os.path.join(cfg_dir, "settings.json"), os.path.join(common.REAL_HOME, ".claude"),
                        container_home.rstrip("/") + "/.claude")
     _settings_hooks(os.path.join(cfg_dir, "settings.json"), container_home.rstrip("/") + "/.claude", guard_git,
-                    answers=bool(tracks_flag(role, tracks)))
+                    tracks=bool(tracks_flag(role, tracks)))
     md = os.path.join(cfg_dir, "CLAUDE.md")
     text = ""
     if os.path.exists(md):
@@ -792,15 +798,15 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     os.makedirs(os.path.join(box_dir, "piper-drop"), exist_ok=True)
     # hooks as a standalone settings file too (`claude --settings`), for the host-~/.claude mode
     s = {"hooks": {}, "permissions": {"ask": list(GIT_ASK) if guard_git else []}}
+    tracks = bool(tracks_flag(role, tracks))
     for ev in EVENTS:
-        s["hooks"][ev] = [{"hooks": [{"type": "command",
-                                      "command": "python3 %s/piper/piper-event.py %s %s/piper-events.jsonl" % (box_in, ev, box_in)}]}]
+        s["hooks"][ev] = [{"hooks": [{"type": "command", "command": event_hook(ev, box_in, tracks)}]}]
     if guard_git:
         s["hooks"]["PreToolUse"] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": git_ask_hook(box_in)}]}]
     s["hooks"].setdefault("PreToolUse", []).append({"hooks": [{"type": "command", "command":
         "python3 %s/piper/piper-event.py QuietCheckpoint %s/piper-events.jsonl" % (box_in, box_in)}]})
     s["hooks"]["PostToolUse"] = [{"matcher": EDIT_MATCHER, "hooks": [{"type": "command", "command": edit_hook(box_in)}]}]
-    if tracks_flag(role, tracks):
+    if tracks:
         os.makedirs(os.path.join(box_dir, "piper-mailbox", "answers"), exist_ok=True)
         s["hooks"]["PostToolUse"].append({"hooks": [{"type": "command", "command": answers_hook(box_in)}]})
     with open(os.path.join(piper, "settings.json"), "w") as f:
@@ -819,7 +825,7 @@ def _write_private(path: str, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def _settings_hooks(path: str, in_home: str, guard_git: bool = True, answers: bool = False) -> None:
+def _settings_hooks(path: str, in_home: str, guard_git: bool = True, tracks: bool = False) -> None:
     try:
         with open(path) as f:
             s = json.load(f)
@@ -837,7 +843,7 @@ def _settings_hooks(path: str, in_home: str, guard_git: bool = True, answers: bo
         return any(isinstance(h, dict) and cmd == h.get("command")
                    for e in lst for h in (e.get("hooks") if isinstance(e.get("hooks"), list) else []))
     for ev in EVENTS:
-        cmd = "python3 %s/piper/piper-event.py %s %s/piper-events.jsonl" % (in_home, ev, in_home)
+        cmd = event_hook(ev, in_home, tracks)
         lst = entries(ev)
         if not has(lst, cmd):
             lst.append({"hooks": [{"type": "command", "command": cmd}]})
@@ -852,7 +858,7 @@ def _settings_hooks(path: str, in_home: str, guard_git: bool = True, answers: bo
     post = entries("PostToolUse")
     if not has(post, edit_hook(in_home)):
         post.append({"matcher": EDIT_MATCHER, "hooks": [{"type": "command", "command": edit_hook(in_home)}]})
-    if answers and not has(post, answers_hook(in_home)):
+    if tracks and not has(post, answers_hook(in_home)):
         post.append({"hooks": [{"type": "command", "command": answers_hook(in_home)}]})
     perms = s.get("permissions") if isinstance(s.get("permissions"), dict) else {}
     ask = perms.get("ask") if isinstance(perms.get("ask"), list) else []

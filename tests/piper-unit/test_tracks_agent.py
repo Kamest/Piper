@@ -208,7 +208,8 @@ class LeftOutProjectsTest(TrackToolBase):
 
     def test_the_section_shows_only_with_the_module_on_and_never_to_an_agent(self):
         sec = next(s for s in settings.describe()["sections"] if s["id"] == "tracks")
-        self.assertEqual({f["key"]: f["value"] for f in sec["fields"]}, {"skip": []})
+        self.assertEqual({f["key"]: f["value"] for f in sec["fields"]},
+                         {"skip": [], "scribe": True, "scribe_daily": tracks.SCRIBE_DAILY})
         self.assertFalse(os.path.exists(tracks.DIR))   # reading Settings creates no file
         for f in settings.section("tracks").fields:   # every field, whatever is added later
             self.assertIn(("tracks", f.key), settings.AGENT_DENY, f.key)
@@ -253,6 +254,8 @@ class LaunchTest(TrackToolBase):
                 answers = [(m, c) for m, c in found if "TrackAnswers" in c]
                 self.assertTrue(all(m is None and "piper-events.jsonl" in c for m, c in answers), place)
                 out[place] = len(answers)
+                stop = [h["command"] for e in doc["hooks"]["Stop"] for h in e["hooks"]]
+                self.assertEqual([c.endswith("piper-events.jsonl --last-message") for c in stop], [bool(answers)], place)
         return out
 
     def flags(self, s, argv) -> dict:

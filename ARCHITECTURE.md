@@ -148,18 +148,21 @@ holds nothing) and a Quiet window. It is never on the path of a session the huma
 reading anything.
 
 Tracks (module `tracks`, `tracks.py`, off by default and in no preset) keep the questions of a repository's sessions
-and the work they belong to. `$PIPER_HOME/tracks/<repository>/log.jsonl` is append-only and written only by piperd, under
-a file lock; `state.json` is computed from it and discarded when its version or hash does not fit. The checks and
-`apply(state, event)` are pure, and `tracks.schema.json` documents a line. Sessions reach it only through the MCP tool
-`track` (`piper-mcp --tracks`): the repository comes from the host's record of the session's checkout, so its worktrees
-share one log and another repository is out of reach; the number, origin, time, author and session of an event come from
-the host; an answer can be written only as the human. A session closes only what it opened. It works in every
-project except those left out in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's
-start and on every call. The switch and the list are in `settings.AGENT_DENY`. `Manager._deliver_answers` (poll loop)
-hands an answer to the session that asked: as a file in `piper-mailbox/answers/`, which the hook `piper-event.py
-TrackAnswers` claims by renaming it, or at the prompt, after piperd removed that file; `delivered` is recorded only
-then, so a crash repeats an answer rather than losing it. Not built yet: the view, answering in the GUI and finding
-questions nobody reported.
+and the work they belong to. `$PIPER_HOME/tracks/<repository>/log.jsonl` is append-only and written only by piperd,
+under a file lock; `state.json` is computed from it and discarded when its version or hash does not fit. The checks
+and `apply(state, event)` are pure, and `tracks.schema.json` documents a line. Sessions reach it only through the MCP
+tool `track` (`piper-mcp --tracks`): the repository comes from the host's record of the session's checkout, so its
+worktrees share one log and another repository is out of reach; the number, origin, time, author and session of an
+event come from the host; an answer can be written only as the human. A session closes only what it opened. It works
+in every project except those left out in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a
+session's start and on every call. The switch and the list are in `settings.AGENT_DENY`. `Manager._deliver_answers`
+(poll loop) hands an answer to the session that asked: as a file in `piper-mailbox/answers/`, which the hook
+`piper-event.py TrackAnswers` claims by renaming it, or at the prompt, after piperd removed that file; `delivered` is
+recorded only then, so a crash repeats an answer rather than losing it. `trackscribe.py` finds the questions an agent
+only wrote: the Stop hook of a Claude session keeps the closing message (`--last-message`), a worker thread has
+`claude -p` list its points against a schema, and `tracks.found` stores them `by` the scribe in the session that wrote
+the message; it can settle only its own points there, and only after the human wrote again. An error or the daily
+limit (`tracks/scribe.json`) never holds up a session. Not built yet: the view and answering in the GUI.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

@@ -13,7 +13,9 @@ A track is one piece of work: a title and the track it was found in. A point is 
 
   open > answered (point.message, only the human) > delivered (the host) > resolved (the agent took it over)
   open > answered > resolved (taken over before it was delivered)
-  open > withdrawn (the agent no longer asks, or the human says it is no question)
+  open > withdrawn (the agent no longer asks, the human says it is no question, or the scribe sees that it is settled)
+
+The scribe is a model that reads the questions an agent only wrote in its reply (trackscribe.py).
 
 An answer goes to the session that asked (sessions._deliver_answers): during its work through a hook, at its prompt
 through the terminal, or with `read`. delivered = it was handed over; only the agent's `close` says it was taken over.
@@ -42,7 +44,7 @@ ORIGIN_FILE = os.path.join(DIR, "origin")   # this home's random name in its eve
 STORE = "json:tracks/config"   # settings.py: created by the first save
 CONFIG_FILE = os.path.join(DIR, "config.json")
 V = 1         # the format of a line
-STATE_V = 1   # how the state is computed: raise it whenever `apply` gives another result for the same log
+STATE_V = 2   # how the state is computed: raise it whenever `apply` gives another result for the same log
 
 REPO_RX = re.compile(r"[0-9a-f]{24}")
 ORIGIN_RX = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -57,6 +59,7 @@ LINE_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x1f\x7f-\x9f]+")
 TEXT_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x08\x0b-\x1f\x7f-\x9f]+")
 LINE_MAX, OPTION_MAX, CONTEXT_MAX, ANSWER_MAX = 160, 300, 2000, 4000
 LOG_MAX = 16 << 20   # a session writes no further than this; the human and the host still do
+SCRIBE_DAILY = 200   # replies read a day, unless Settings say otherwise
 DAMAGED_MAX = 20     # damaged lines the state names
 
 OUTCOMES = ("done", "parked", "dropped")
@@ -64,7 +67,7 @@ KINDS = ("decision", "action", "review")
 # (from, to) -> who may do it; "answered" comes only from a point.message
 MOVES = {
     ("open", "answered"): ("human",),
-    ("open", "withdrawn"): ("agent", "human"),
+    ("open", "withdrawn"): ("agent", "human", "scribe"),
     ("answered", "delivered"): ("host",),
     ("answered", "resolved"): ("agent",),
     ("delivered", "resolved"): ("agent",),
@@ -75,16 +78,22 @@ class TrackError(ValueError):
     pass
 
 
-def skipped() -> list[str] | None:
-    """The project keys left out in Settings > Tracks. Reading creates no file; None when the file is damaged."""
+def _config() -> dict | None:
+    """Settings > Tracks as stored. Reading creates no file; None when the file is damaged."""
     try:   # not common.read_json: it gives the default for a broken file as well
         with open(CONFIG_FILE, encoding="utf-8") as f:
             raw = json.load(f)
     except FileNotFoundError:
-        return []
+        return {}
     except (OSError, ValueError):
         return None
-    keys = raw.get("skip", []) if isinstance(raw, dict) else None
+    return raw if isinstance(raw, dict) else None
+
+
+def skipped() -> list[str] | None:
+    """The project keys left out in Settings > Tracks; None when the file is damaged."""
+    raw = _config()
+    keys = None if raw is None else raw.get("skip", [])
     return keys if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else None
 
 
@@ -95,6 +104,16 @@ def enabled(project: str) -> bool:
         return False
     skip = skipped()
     return skip is not None and project.partition("@")[0] not in skip
+
+
+def scribe_on(project: str) -> bool:
+    """A model reads the replies of this project's sessions for questions nobody reported."""
+    return enabled(project) and (_config() or {}).get("scribe", True) is True
+
+
+def scribe_daily() -> int:
+    n = (_config() or {}).get("scribe_daily", SCRIBE_DAILY)
+    return n if type(n) is int else SCRIBE_DAILY
 
 
 def follow_renames(renames: dict) -> None:
@@ -176,7 +195,7 @@ EVENTS = {
                      ("options", "recommend", "blocking", "meanwhile")),
     "point.message": (("human",), {"point": _point, "text": _matching(TEXT_RX, "a text", ANSWER_MAX), "option": _option},
                       ("option",)),
-    "point.state": (("agent", "host", "human"),
+    "point.state": (("agent", "host", "human", "scribe"),
                     {"point": _point, "state": _one_of(("delivered", "resolved", "withdrawn")), "note": _line}, ("note",)),
 }
 
@@ -264,7 +283,7 @@ def _fold(state: dict, event: dict) -> None:
         points[ident] = dict(made, id=ident, track=track, kind=data["kind"], title=data["title"], context=data["context"],
                              options=copy.deepcopy(options), recommend=data.get("recommend", ""),
                              blocking=data.get("blocking", False), meanwhile=data.get("meanwhile", ""), state="open",
-                             note="", changed=at, answers=[])
+                             note="", changed=at, moved_by=by, answers=[])
         state["last"]["q"] = max(state["last"]["q"], int(ident[1:]))
     else:
         point = _known(points, data["point"], "question")
@@ -273,7 +292,7 @@ def _fold(state: dict, event: dict) -> None:
         if kind == "point.message":
             _has_option(point["options"], data.get("option", ""))
             point["answers"].append({"text": data["text"], "option": data.get("option", ""), "at": at})
-        point.update(state=to, changed=at, note=data.get("note", ""))
+        point.update(state=to, changed=at, moved_by=by, note=data.get("note", ""))
     state["origin"], state["seq"] = event["origin"], event["seq"]
 
 
@@ -626,6 +645,82 @@ def delivered(repo: str, session: str, idents) -> list[str]:
         if record(repo, "host", make):
             done.append(ident)
     return done
+
+
+def dismiss(repo: str, ident: str) -> None:
+    """The human: this is no question. It stays in the log, so that the scribe does not bring it back."""
+    record(repo, "human", lambda _state: ("point.state", "", {"point": ident, "state": "withdrawn"}))
+
+
+# ------------------------------------------------------------------ what the scribe found
+FOUND_MAX = 8        # new points of one message
+KNOWN_MAX = 60       # points the scribe is told about
+DISMISSED = "not a question"
+
+
+def known(repo: str, session: str) -> list[dict]:
+    """The session's points for the scribe: the awaited ones (`yours` = it found them) and those the human dismissed."""
+    out = []
+    for p in by_age(load(repo)["points"]):
+        if p["session"] == session and p["state"] in AWAITED:
+            status = p["state"] + (", yours" if p["by"] == "scribe" else "")
+            out.append({"id": p["id"], "title": p["title"], "status": status})
+        elif p["session"] == session and _dismissed(p):
+            out.append({"id": p["id"], "title": p["title"], "status": DISMISSED})
+    return out[-KNOWN_MAX:]
+
+
+def _dismissed(point: dict) -> bool:
+    return point["state"] == "withdrawn" and point["moved_by"] == "human"
+
+
+def _found_question(item: dict) -> dict:
+    """The `data` of point.opened from the model's words: cut to size and cleaned like an agent's."""
+    args = {"kind": item.get("kind"), "blocking": item.get("blocking") is True}
+    for name, limit in (("title", LINE_MAX), ("context", CONTEXT_MAX)):
+        args[name] = item.get(name)
+        if isinstance(args[name], str) and len(args[name]) > limit:
+            args[name] = args[name][:limit - 1] + "\u2026"
+    options = item.get("options")
+    if isinstance(options, list) and len(options) > 1:
+        args["options"] = options
+        if item.get("recommend"):
+            args["recommend"] = item["recommend"]
+    return _question(args)
+
+
+def found(repo: str, session: str, doc: dict, spoke: float) -> tuple[list[str], list[str]]:
+    """Store what the scribe read in a reply: (new points, settled ones). A point it cannot say properly is left out.
+    `spoke`: when the human last wrote to the session; only an older point of the scribe can be settled."""
+    points, settled = (doc.get(k) if isinstance(doc.get(k), list) else [] for k in ("points", "settled"))
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(spoke))
+    new, over = [], []
+    for ident in dict.fromkeys(i for i in settled if isinstance(i, str)):
+        def settle(state, ident=ident):
+            p = state["points"].get(ident)
+            if not p or p["session"] != session or p["by"] != "scribe" or p["state"] != "open" or p["opened"] >= since:
+                return None
+            return "point.state", "", {"point": ident, "state": "withdrawn", "note": "settled in the conversation"}
+        if record(repo, "scribe", settle):
+            over.append(ident)
+    for item in points[:FOUND_MAX]:
+        def add(state, item=item):
+            mine = [p for p in state["points"].values()
+                    if p["session"] == session and (p["state"] in AWAITED or _dismissed(p))]
+            if item.get("same_as") in [p["id"] for p in mine]:
+                return None
+            data = _found_question(item)
+            if data["title"].casefold() in [p["title"].casefold() for p in mine]:
+                return None
+            _room(_own_open(state["points"], session), "questions")
+            return "point.opened", "", dict(data, point=next_id(state, "q"))
+        try:
+            event = record(repo, "scribe", add, session=session) if isinstance(item, dict) else None
+        except TrackError:   # not well formed, or no room: the others may still be
+            continue
+        if event:
+            new.append(event["data"]["point"])
+    return new, over
 
 
 def _in_full(point: dict) -> dict:

@@ -84,6 +84,7 @@ import security
 import settings
 import timesheet
 import tracks
+import trackscribe
 import transfer
 import workbench
 from common import audit, read_json, write_json
@@ -618,6 +619,7 @@ class Session:
               "review_pending", "review_summary", "reverts", "revert_note",
               "turn_failures",   # [{ts, event, reason}] turn snapshots that could not be taken (Review says so)
               "settings", "texts",   # the blocked settings files' hashes/texts: approve() after a restart
+              "scribe_seen",   # tracks: hash of the last closing message that was read for questions
               "parent",   # handoff: id of the project session whose propose_session opened this one
               "handoff",  # handoff: {summary, reported, at, state, rc, facts} for the parent's handoff_result
               "handoff_notify",   # handoff: child ids the parent still has to be told about
@@ -848,6 +850,10 @@ class Session:
         self.hook_problems: list[str] = []   # guard.hook_problems of this start (diagnostics only)
         self.agent_log: threading.Thread | None = None   # _capture_agent_log of this start
         self.handoff_sending = False
+        self.track_asked = False                     # tracks: the agent reported a question itself in this turn
+        self.scribe_queue: list[dict] = []           # ... closing messages to be read for others (trackscribe.py)
+        self.scribe_busy = False
+        self.scribe_seen = str(kw.get("scribe_seen") or "")
         self.answers: dict[str, str] | None = None   # tracks: the user's answers to hand over; None = ask the log
         self.answers_offered: set[str] = set()       # ... those lying in the box for the agent's hook
         self.answers_next = 0.0                      # ... not looked at before (monotonic)
@@ -937,7 +943,7 @@ class Session:
 
 
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
-              feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
+              trackscribe.TrackScribe, feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
 
@@ -2216,6 +2222,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             told = [q["id"] for q in out["questions"] if "answer" in q]
         else:
             told = [out["id"]] if "answer" in out else []
+            s.track_asked = s.track_asked or op == "ask"
             self._tracks_audit("track", s.id, out["id"], op=op)
         if told:
             with s.answers_lock:   # it has them now: no hook and no prompt brings them again
@@ -2229,6 +2236,14 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             audit({"event": event, "session": session, "id": ident, **more})
         except OSError as e:
             print("piperd: tracks: audit write failed (%s)" % type(e).__name__, flush=True)
+
+    def track_dismiss(self, repo: str, ident: str) -> dict:
+        """The human: "Not a question"."""
+        if not features.on(tracks.MODULE):
+            raise ValueError("the Tracks module is off (Settings › Features)")
+        tracks.dismiss(repo, ident)
+        self._tracks_audit("track-dismiss", "", ident)
+        return {"id": ident, "state": "withdrawn"}
 
     def track_answer(self, repo: str, ident: str, text: str = "", option: str = "") -> dict:
         """The human answers a question; the session that asked gets it from the poll loop, or once it runs again."""
@@ -4877,7 +4892,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 "withheld": held, "truncated": cut}
 
     def _haiku(self, prompt: str, system: str) -> str:
-        """A host `claude -p` draft: Haiku, no tools, no MCP, no project config, an empty cwd."""
+        return self._claude_p(prompt, system, "haiku")
+
+    def _claude_p(self, prompt: str, system: str, model: str, more: tuple = ()) -> str:
+        """A host `claude -p`: no tools, no MCP, no project config, an empty cwd. `more`: further options."""
         exe = self._claude_bin()
         if not exe:
             raise ValueError("claude is not installed on the host (PIPER_CLAUDE_BIN)")
@@ -4886,7 +4904,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         env["HOME"] = common.REAL_HOME
         with tempfile.TemporaryDirectory(prefix="piper-msg-") as cwd:
             try:
-                r = subprocess.run([exe, "-p", "--model", "haiku", "--tools", "", "--safe-mode", "--strict-mcp-config",
+                r = subprocess.run([exe, "-p", "--model", model, *more, "--tools", "", "--safe-mode", "--strict-mcp-config",
                                     "--no-session-persistence", "--system-prompt", system],
                                    input=prompt.encode("utf-8"), capture_output=True, cwd=cwd, env=env,
                                    timeout=self.MESSAGE_TIMEOUT)
@@ -7894,6 +7912,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         self.send(s.id, s.revert_note, idle_only=True)
                     self._desktop_notify(s)
                     self._deliver_answers(s)
+                    self._scribe_tick(s)
                     if s.kind == "advisor":
                         self._chat_flush(s)   # 9.14: queued chat messages, same thread as the handoff line
                     if s.hold and time.time() - s.hold_try > 2:
@@ -8863,6 +8882,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 if e.get("source") != "clear" and isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts):
                     # Match the transcript's sandbox clock, even when its hook timestamp needed host correction.
                     s.background_since = float(ts)
+            if ev == "UserPromptSubmit":
+                s.track_asked = False
+            elif ev == "Stop":
+                self._scribe_stop(s, e, live)
             if ev in ("Stop", "UserPromptSubmit", "Notification"):
                 # a permission prompt is not idle: nothing may be typed into it
                 # a resumed session sits in "ready" with no Stop yet: its idle_prompt is idle too

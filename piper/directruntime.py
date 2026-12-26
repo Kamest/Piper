@@ -65,7 +65,8 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) ->
             for hook in entry["hooks"]:
                 action = next((a for a in ("QuietCheckpoint", "TrackAnswers") if a in hook["command"]), ev)
                 hook["command"] = shlex.join([sys.executable, os.path.join(s.box, "piper", "piper-event.py"),
-                                               action, os.path.join(s.box, s.names["events"])])
+                                               action, os.path.join(s.box, s.names["events"]),
+                                               *(["--last-message"] if hook["command"].endswith(" --last-message") else [])])
     common.write_json(settings_path, settings)
     local_provider(s)
     with open(os.path.join(s.box, "piper", "system-prompt.md"), "w", encoding="utf-8") as f:

@@ -18,6 +18,9 @@ file's PATH only - tool_input.file_path / notebook_path, or the `*** Add|Update|
 `*** Move to:` names of an apply_patch - never the content, the patch or the tool's answer
 (the GUI re-reads the open file).
 
+As Stop with --last-message (Claude, module `tracks`) it also keeps the end of the agent's closing message: piperd looks
+there for questions the agent did not report.
+
 As TrackAnswers (Claude, after every tool; only with the module `tracks`) it hands over the user's answers that piperd
 left in piper-mailbox/answers next to the events file, and logs nothing.
 """
@@ -157,6 +160,7 @@ def quiet_checkpoint(data):
     return 0
 
 
+LAST_MAX = 12000      # characters of the closing message
 ANSWERS_MAX = 8000   # characters in one go: Claude Code cuts what a hook adds at 10,000
 
 
@@ -205,6 +209,8 @@ def main():
         for k in KEEP:
             if k in data:
                 rec[k] = data[k] if not isinstance(data[k], str) else data[k][:300]
+        if ev == "Stop" and "--last-message" in sys.argv[3:] and isinstance(data.get("last_assistant_message"), str):
+            rec["last"] = data["last_assistant_message"][-LAST_MAX:]
         if ev == "PostToolUse":
             rec["file_paths"] = edited_paths(data)
         if ev in ("PermissionRequest", "PostToolUse"):

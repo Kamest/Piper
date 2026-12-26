@@ -163,11 +163,17 @@ running sessions survive it.
   switch and the left-out projects. A left-out project that is renamed in Settings › Projects stays left out. An answer
   goes to the session that asked, once: a working Claude gets it from a hook after its next tool, any agent at its
   prompt (never into a half-written one or during a quiet window), and an ended session when it runs again; it also
-  survives a restart of piperd. Nothing shows the questions or lets you answer them in the GUI yet, so an agent is told
-  to write them in its reply as well. Sessions started before the switch do not have the tool. Off, there is no tool,
-  thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
-  `test_tracks_answers.py` and the additions to `test_features.py`, `test_mcp.py` and `test_sessioncfg.py`. Not tried
-  with a real agent, nor with companion extensions.
+  survives a restart of piperd. A question an agent only wrote in its reply is found too: when a turn of a Claude
+  session ends without a reported one, Claude Sonnet on the host reads the closing message (after secrets are removed;
+  no tools, no project) and records what it leaves to you, marked as found and not as the agent's word. It recognizes
+  what is recorded already, does not bring back what you dismissed, and settles what it found once you dealt with it in
+  the terminal. Settings › Tracks switches this off and limits it (200 messages a day); it costs about 0.01 USD a
+  message at list price, or your plan's limit. On 36 real closing messages it agreed with Opus on 34 about whether
+  something waits for the user and missed none. Codex sessions are not read. Nothing shows the questions or lets you
+  answer them in the GUI yet, so an agent is told to write them in its reply as well. Sessions started before the switch
+  do not have the tool. Off, there is no tool, thread, file, route or `/api/state` field. Verified by `test_tracks.py`,
+  `test_tracks_agent.py`, `test_tracks_answers.py`, `test_tracks_scribe.py` and the additions to `test_features.py`,
+  `test_mcp.py` and `test_sessioncfg.py`. Not tried with a real agent, nor with companion extensions.
 
 ## 0.1.73 (2026-12-21)
 
