@@ -2170,9 +2170,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """The notes_* tools exist (piper-mcp --notes, sessioncfg.notes_flag): a project session, the module on."""
         return self.NOTES_MD if s.kind == "project" and features.on("notes") else ""
 
+    @staticmethod
+    def _tracks_on(s: Session) -> bool:
+        """The tool `track` exists (piper-mcp --tracks): a session of a project not left out in Settings > Tracks."""
+        return s.kind == "project" and tracks.enabled(s.project)
+
     def _tracks_md(self, s: Session) -> str:
-        """The tool `track` exists (piper-mcp --tracks, sessioncfg.tracks_flag): a project session, the module on."""
-        return tracks.MD if s.kind == "project" and features.on(tracks.MODULE) else ""
+        return tracks.MD if self._tracks_on(s) else ""
 
     def _tracks_repo(self, s: Session) -> str:
         """The repository whose tracks this session reaches: from the host's record of its checkout, never from what
@@ -2201,6 +2205,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("the Tracks module is off (Settings › Features)")
         if s.kind != "project":
             raise ValueError("only a project session has a repository to keep tracks of")
+        if not self._tracks_on(s):   # also left out while the session runs
+            raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
         op, out = tracks.agent(self._tracks_repo(s), s.id, args)
         if op != "read":
             audit({"event": "track", "session": s.id, "op": op, "id": out["id"]})   # never the text
@@ -2458,7 +2464,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if s.claude_mode in ("host", "none"):
                 sessioncfg.fresh_dir(s.box)   # it was mounted rw: never write into the old one
                 sessioncfg.build_box(s.box, home_in + "/.claude", self.box_in(s), self._mcp_role(s),
-                                     extra_md=self._extra_md(s), idea=self._idea_args(s),
+                                     extra_md=self._extra_md(s), idea=self._idea_args(s), tracks=self._tracks_on(s),
                                      guard_git=not isinstance(self.policy.get("ask"), list) or not self._git_hole())
             if (s.claude_mode == "none" or self.codex_subagent(s)) and not s.host_codex:   # host: -c (_argv) or nothing
                 try:   # the template follows ~/.codex (configuration only - never auth.json, sessions, history)
@@ -2470,7 +2476,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     audit({"event": "codex-template-sync-failed", "session": s.id, "error": str(e)})
             if s.claude_mode == "none" and not s.host_codex:
                 codexcfg.build(s.codex_dir, self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
-                               extra_md=self._extra_md(s), idea=self._idea_args(s))
+                               extra_md=self._extra_md(s), idea=self._idea_args(s), tracks=self._tracks_on(s))
                 self._collect_logins(s)
                 # what the session starts with, host-side (<session>/ is not mounted): copy-back compares it
                 common.safe_write(s.dir, self._login_file(s), codexcfg.seed_credentials(s.codex_dir).encode())
@@ -2487,6 +2493,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     audit({"event": "template-sync-failed", "session": s.id, "error": str(e)})
             if s.claude_mode == "session":
                 sessioncfg.build(s.cfg, home_in, self._mcp_role(s), extra_md=self._extra_md(s), idea=self._idea_args(s),
+                                 tracks=self._tracks_on(s),
                                  guard_git=not isinstance(self.policy.get("ask"), list) or not self._git_hole())
                 self._collect_logins(s)
                 common.safe_write(s.dir, self._login_file(s), sessioncfg.seed_credentials(s.cfg).encode())
@@ -2495,7 +2502,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 # under codex_dir=host (mounted as it is, nothing written); no hooks.json: its events would
                 # drive this Claude session's state
                 codexcfg.build(s.codex_dir, self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
-                               extra_md=self._extra_md(s), idea=self._idea_args(s))
+                               extra_md=self._extra_md(s), idea=self._idea_args(s), tracks=self._tracks_on(s))
                 try:
                     os.unlink(os.path.join(s.codex_dir, "hooks.json"))
                 except FileNotFoundError:
@@ -2625,7 +2632,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     "--no-alt-screen"]
             if s.host_codex:   # the real ~/.codex (codex_dir=host): Piper's config, hooks and block as overrides
                 argv += codexcfg.overrides(self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
-                                           extra_md=self._extra_md(s), idea=self._idea_args(s),
+                                           extra_md=self._extra_md(s), idea=self._idea_args(s), tracks=self._tracks_on(s),
                                            local=read_json(os.path.join(s.box, "piper/mcp.json"), {}).get("mcpServers", {}).get("piper_local"))
             if s.model:
                 argv += ["--model", s.model]

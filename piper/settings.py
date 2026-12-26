@@ -53,6 +53,7 @@ import prodcheck
 import reviewactions
 import projects as projects_mod
 import timesheet
+import tracks
 
 LOCK = threading.Lock()
 _SECRET = object()   # update(): marks a secret change (its old value is never kept)
@@ -604,6 +605,14 @@ REGISTRY: list[Section] = [
                    "over this; the line waits for the reset and says when. An unknown limit holds nothing."),
     ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
             group="vcs", module="lines"),
+    Section("tracks", "Tracks", "Sessions record the questions they have for you, in every project except those listed "
+            "here. In development: nothing shows or answers the questions in Piper yet. A session can neither read nor "
+            "propose anything here.", [
+        Field("skip", "Projects without tracks", "list", store=tracks.STORE, default=[], apply="now",
+              help="Project keys, one per line; the worktrees of a project belong to it. A running session of a project "
+                   "added here can no longer record anything; what it recorded stays."),
+    ], validate=lambda v: ({"skip": e} if (e := lines.check_setting_projects(v.get("skip"))) else {}),
+            group="vcs", module="tracks"),
     # ---------------------------------------------------------------- Tools
     Section("databases", "Databases", "The DB client: sessions use db_* tools, you the Database view. Connections "
             "are edited in the Database view (Connections); here the limits and the policy for agents, and the "
@@ -1207,7 +1216,7 @@ AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "hos
               # Lines: the switch, the project list and every sub-switch are the human's (gates, levels and the
               # shadow mode decide what runs without a card) - a session can neither see nor propose them
               ("features", "lines"),
-              ("features", "tracks"),   # what a session records about itself: only the human switches it
+              ("features", "tracks"), ("tracks", "skip"),   # what a session records about itself: only the human switches it, and where
               *((("lines", k)) for k in ("projects", "shadow", "gate_stop_min", "events", "conductor", "scheduler",
                                                     "scheduler_max", "scheduler_budget"))}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
 

@@ -16,6 +16,7 @@ from functools import lru_cache
 import common
 import extensions
 import sessioncfg
+import tracks
 
 RUNTIMES = ("hole", "direct")
 INSTRUCTIONS = """You are running directly on this machine, in the session's project directory.
@@ -48,7 +49,8 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) ->
         raise ValueError("project directory does not exist")
     if s.opts:
         raise ValueError("Hole start options do not apply to direct sessions")
-    sessioncfg.build_box(s.box, common.REAL_HOME, s.box, role, guard_git=True)
+    sessioncfg.build_box(s.box, common.REAL_HOME, s.box, role, guard_git=True,
+                         tracks=role == "session" and tracks.enabled(s.project))
     mcp_path = os.path.join(s.box, "piper", "mcp.json")
     mcp_doc = common.read_json(mcp_path, {})
     mcp_doc["mcpServers"]["piper"]["command"] = sys.executable

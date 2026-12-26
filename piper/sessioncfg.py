@@ -683,13 +683,13 @@ def host_run_flag(role: str) -> list[str]:
     return ["--host-run"] if role == "session" and features.on("host") and features.on("host_run") else []
 
 
-def tracks_flag(role: str) -> list[str]:
-    """piper-mcp's --tracks: a project session lists the `track` tool while the Tracks module is on (tracks.py)."""
-    return ["--tracks"] if role == "session" and features.on("tracks") else []
+def tracks_flag(role: str, on: bool) -> list[str]:
+    """piper-mcp's --tracks: a project session lists the `track` tool. `on`: tracks.enabled for its project."""
+    return ["--tracks"] if role == "session" and on else []
 
 
 def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea: list | None = None,
-          guard_git: bool = True) -> None:
+          guard_git: bool = True, tracks: bool = False) -> None:
     """Create a FRESH session config dir (on every start, including retry/resume).
 
     The previous dir was mounted read-write into the sandbox, so nothing in it is reused by
@@ -729,7 +729,7 @@ def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea
             pass
         shutil.rmtree(prev, ignore_errors=True)   # fd-based, does not follow symlinks
     build_box(cfg_dir, in_home_claude=container_home.rstrip("/") + "/.claude", box_in=container_home.rstrip("/") + "/.claude",
-              role=role, extra_md=extra_md, idea=idea, guard_git=guard_git)
+              role=role, extra_md=extra_md, idea=idea, guard_git=guard_git, tracks=tracks)
     rewrite_host_paths(os.path.join(cfg_dir, "settings.json"), os.path.join(common.REAL_HOME, ".claude"),
                        container_home.rstrip("/") + "/.claude")
     _settings_hooks(os.path.join(cfg_dir, "settings.json"), container_home.rstrip("/") + "/.claude", guard_git)
@@ -758,7 +758,7 @@ def fresh_dir(path: str) -> None:
 
 
 def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_md: str = "",
-              idea: list | None = None, guard_git: bool = True) -> None:
+              idea: list | None = None, guard_git: bool = True, tracks: bool = False) -> None:
     """Piper's own pieces of a session: piper/{piper-mcp.py, piper-event.py, idea-bridge.py, mcp.json,
     settings.json}, piper-mailbox/{in,out}, piper-drop. `box_in` is where box_dir appears in the
     container: the session's ~/.claude, or ~/.piper when the sandbox uses the host's ~/.claude.
@@ -771,7 +771,7 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     servers = {"piper": {"type": "stdio", "command": "python3",
                          "args": [box_in + "/piper/piper-mcp.py", "--role", role, "--mailbox", box_in + "/piper-mailbox"]
                          + (["--github"] if role != "prodcheck" and features.on("github") else []) + notes_flag(role)
-                         + host_run_flag(role) + tracks_flag(role)}}
+                         + host_run_flag(role) + tracks_flag(role, tracks)}}
     if idea:
         servers["idea"] = {"type": "stdio", "command": "python3", "args": [box_in + "/piper/idea-bridge.py"] + list(idea)}
     if role == "prodcheck":   # its observability server, so the check can run with --strict-mcp-config

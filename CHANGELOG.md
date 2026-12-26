@@ -155,12 +155,12 @@ running sessions survive it.
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
 - Tracks, an optional module in development (off by default, in no preset, also for an existing home): with it on, a
-  project session gets the tool `track` and records its questions for you, with their context, options and what it does
-  meanwhile, and the work they belong to. They are kept per repository in `$PIPER_HOME/tracks/`, outside every sandbox, in
-  an append-only log; the state is computed from it and survives a crash in the middle of a write. The text is bounded,
+  project session gets the tool `track`, except in the projects left out in Settings › Tracks, and records its questions
+  for you, with their context, options and what it does meanwhile, and the work they belong to. They are kept per
+  repository in `$PIPER_HOME/tracks/`, outside every sandbox, in an append-only log; the state is computed from it and survives a crash in the middle of a write. The text is bounded,
   secrets are removed and hidden characters made visible; a session cannot answer, reach another repository, close what
-  another session opened or propose the switch. Nothing shows, answers or delivers the questions yet, so an agent is told
-  to write them in its reply as well. Sessions started before the switch do not have the tool. Off, there is no
+  another session opened, or see or propose the switch and the left-out projects. Nothing shows, answers or delivers the
+  questions yet, so an agent is told to write them in its reply as well. Sessions started before the switch do not have the tool. Off, there is no
   tool, thread, file, route or `/api/state` field. `test_tracks.py`, `test_tracks_agent.py` and the additions to
   `test_features.py`, `test_mcp.py` and `test_sessioncfg.py` cover it but **were not run**: the test sandbox does not
   start on the machine this was written on, so the code was only compiled and read. Not tried with a real agent, nor

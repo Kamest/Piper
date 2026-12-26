@@ -1,7 +1,8 @@
 """Tracks: the work of a repository's sessions and the questions they wait on, so that none is lost.
 
 Module `tracks` (features.py): off by default and in no preset. Off = nothing: no thread, no file, no field of
-/api/state, no route, no tool. On, a project session gets the tool `track`; there is no view and no answering yet.
+/api/state, no route, no tool. On, the sessions of every project get the tool `track`, except the projects listed in
+Settings > Tracks. There is no view and no answering yet.
 
 $PIPER_HOME/tracks/<repository>/log.jsonl is the record: one event a line, only ever appended, written only by
 piperd. state.json next to it is the state computed from the log, a cache: with another version or a hash that
@@ -29,9 +30,13 @@ import secrets
 import time
 
 import common
+import features
 
+MODULE = "tracks"
 DIR = os.path.join(common.PIPER_HOME, "tracks")
 ORIGIN_FILE = os.path.join(DIR, "origin")   # this home's random name in its events
+STORE = "json:tracks/config"   # settings.py: created by the first save
+CONFIG_FILE = os.path.join(DIR, "config.json")
 V = 1         # the format of a line
 STATE_V = 1   # how the state is computed: raise it whenever `apply` gives another result for the same log
 
@@ -64,6 +69,28 @@ MOVES = {
 
 class TrackError(ValueError):
     pass
+
+
+def skipped() -> list[str] | None:
+    """The project keys left out in Settings > Tracks. Reading creates no file; None when the file is damaged."""
+    try:   # not common.read_json: it gives the default for a broken file as well
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return None
+    keys = raw.get("skip", []) if isinstance(raw, dict) else None
+    return keys if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else None
+
+
+def enabled(project: str) -> bool:
+    """The module is on and the project is not left out; a worktree (key@name) belongs to its project. With a damaged
+    list it is off everywhere: a project the human left out must not be recorded."""
+    if not features.on(MODULE):
+        return False
+    skip = skipped()
+    return skip is not None and project.partition("@")[0] not in skip
 
 
 # ------------------------------------------------------------------ the format of an event
@@ -374,7 +401,6 @@ def record(repo: str, by: str, make, *, session: str = "", now: float | None = N
 
 
 # ------------------------------------------------------------------ the tool `track` of a session
-MODULE = "tracks"
 TOOL = "track"
 OPS = {   # op -> (required, optional) arguments; anything else is refused, not ignored
     "open": (("title",), ("parent",)),

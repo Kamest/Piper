@@ -110,6 +110,56 @@ class ModuleTest(TrackToolBase):
             self.assertEqual(self.m._tracks_md(self.session(kind=kind)), "", kind)
 
 
+class LeftOutProjectsTest(TrackToolBase):
+    """Settings > Tracks: the module works everywhere except in the projects the human left out."""
+
+    def test_the_module_alone_is_enough(self):
+        self.assertEqual(tracks.skipped(), [])
+        for key in ("team-x/trackshop", "team-x/trackshop@feat", "team-x/trackblog"):
+            self.assertTrue(tracks.enabled(key), key)
+        self.assertIn("`track`", self.m._extra_md(self.s))
+        self.assertFalse(os.path.exists(tracks.DIR))   # asking creates no file
+
+    def test_a_left_out_project_and_its_worktrees_have_no_tool(self):
+        self.assertEqual(self.track(ASK)["id"], "q1")
+        settings.update("tracks", {"skip": ["team-x/trackshop"]})
+        self.assertFalse(tracks.enabled("team-x/trackshop@feat"))
+        self.assertTrue(tracks.enabled("team-x/trackshop2"))
+        self.assertEqual(self.m._tracks_md(self.s), "")
+        for args in (ASK, {"op": "read"}):   # a session that got the tool before
+            self.assertIn("Settings › Tracks", self.refused(args))
+        self.assertEqual(self.state()["points"]["q1"]["state"], "open")   # what it recorded stays
+        self.assertEqual(self.track(ASK, self.session("team-x/trackblog"))["id"], "q1")
+        settings.update("tracks", {"skip": []})
+        self.assertEqual([q["id"] for q in self.track({"op": "read"})["questions"]], ["q1"])
+
+    def test_the_list_takes_only_known_projects(self):
+        with self.assertRaises(settings.SettingsError) as cm:
+            settings.update("tracks", {"skip": ["team-x/nope"]})
+        self.assertIn("unknown project", cm.exception.errors["skip"])
+        self.assertEqual(tracks.skipped(), [])
+
+    def test_a_damaged_list_switches_every_project_off(self):
+        os.makedirs(tracks.DIR)
+        for text in ("{", "[]", '{"skip": "team-x/trackshop"}', '{"skip": [7]}', '{"skip": null}'):
+            with self.subTest(text=text):
+                with open(tracks.CONFIG_FILE, "w") as f:
+                    f.write(text)
+                self.assertFalse(tracks.enabled("team-x/trackblog"))
+
+    def test_the_section_shows_only_with_the_module_on_and_never_to_an_agent(self):
+        sec = next(s for s in settings.describe()["sections"] if s["id"] == "tracks")
+        self.assertEqual({f["key"]: f["value"] for f in sec["fields"]}, {"skip": []})
+        self.assertFalse(os.path.exists(tracks.DIR))   # reading Settings creates no file
+        for f in settings.section("tracks").fields:   # every field, whatever is added later
+            self.assertIn(("tracks", f.key), settings.AGENT_DENY, f.key)
+        self.assertNotIn("tracks", [s["section"] for s in settings.agent_describe()])
+        with self.assertRaises(settings.SettingsError):
+            settings.agent_preview("tracks", {"skip": ["team-x/trackshop"]})
+        _env.set_modules(self, tracks=False)
+        self.assertNotIn("tracks", [s["id"] for s in settings.describe()["sections"]])
+
+
 class ScopeTest(TrackToolBase):
     def test_another_repository_is_out_of_reach(self):
         mine = self.track(ASK)["id"]
