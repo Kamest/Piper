@@ -154,6 +154,10 @@ running sessions survive it.
   set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+- Plan usage: when the login on this computer expired and the last numbers are over 40 minutes old, the row under the
+  sessions says "login expired · run claude" (Codex: "run codex login") instead of showing the old percentage; the
+  strip tile shows the alert. The detail keeps the last numbers with their age and says where to run the command: a
+  login used on another server does not renew this one. Verified by `limits.test.mjs` and headless screenshots.
 
 ## 0.1.73 (2026-12-21)
 

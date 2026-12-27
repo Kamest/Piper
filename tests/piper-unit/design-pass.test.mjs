@@ -191,11 +191,11 @@ test('9.120: context menus draw line icons - the session menu and Add pane; a gl
 
 test('9.121: a plan-usage row with no numbers says why instead of empty bars', async () => {
   const { noteText } = await import('../../piper/web/dist/limits.js');
-  assert.equal(noteText({ status: 'expired', error: '' }), 'login expired');
+  assert.equal(noteText({ status: 'expired', error: '' }, 'Claude'), 'login expired · run claude');
   assert.equal(noteText({ status: 'error', error: 'HTTP 503' }), 'HTTP 503');
   assert.equal(noteText({ status: 'error', error: '' }), 'usage unavailable');
   const l = src('limits.ts');
-  assert.match(l, /const unknown = s\.status !== 'ok' && values\[0\] === null && values\[1\] === null;/);
+  assert.match(l, /const unknown = \(s\.status !== 'ok' && values\[0\] === null && values\[1\] === null\) \|\|/);
   assert.match(l, /for \(const c of p\.cells\) c\.hidden = unknown;/);
   const b = block('/* ==== 9.121', '/* ==== end 9.121 ==== */');
   assert.match(b, /\.ql-provider > \.ql-note \{ grid-column: 2 \/ -1;/);
@@ -206,7 +206,7 @@ test('9.123: the collapsed usage tile without numbers shows a warning icon and s
   const l = src('limits.ts');
   assert.match(l, /h\('i', \{ class: 'fi fi-alert qml-warn', 'aria-hidden': 'true' \}\)/);
   assert.match(l, /p\.mini\.classList\.toggle\('unknown', unknown\);/);
-  assert.match(l, /const description = unknown \? `\$\{p\.name\} · \$\{noteText\(s\)\}` :/);
+  assert.match(l, /const description = unknown \? `\$\{p\.name\} · \$\{noteText\(s, p\.name\)\}` :/);
   const b = block('/* ==== 9.123', '/* ==== end 9.123 ==== */');
   assert.match(b, /#actbar \.qm-lim\.unknown :is\(\.qml-pct, \.qml-bar\) \{ display: none; \}/);
   assert.match(b, /--fic: var\(--warn\)/);
