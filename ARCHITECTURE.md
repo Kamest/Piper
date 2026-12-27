@@ -166,8 +166,11 @@ session reads the answer with `track`; a crash of piperd while it types repeats 
 stores them `by` the scribe in the session that wrote the message; it can settle only its own points there, and only
 after the human wrote again. An error or the daily limit (`tracks/scribe.json`) never holds up a session. `trackview.py`
 is the GUI's side: `GET /api/tracks`, an answer and a dismissal, with the full GUI token only; a repository is named by
-the projects the host recorded for it, and one left out is not found. Of `/api/state` it takes the counts and a version,
-and the browser (`tracks.ts`) reads the list again only when that changed and its view is open. A question that blocks an
+the projects the host recorded for it, and one left out is not found. The log names no project: where a left-out one
+shares the repository, or no repository is known for it, the questions of sessions Piper has forgotten are hidden as
+well, and in the second case also the repositories without a name. A log that cannot be read is counted and said, and
+holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
+list only while its view is open, when the version changed or the last reading failed. A question that blocks an
 agent is a row of Needs you (`feed._queue_all`) until it is answered. The view shows the work and sends nothing but an
 answer or a dismissal. Not built yet: the side conversation about a question.
 

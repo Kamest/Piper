@@ -1,5 +1,7 @@
 """Tracks in the GUI (module `tracks`): what the view, /api/state and Needs you say about the questions, and that only the
 GUI's token answers them."""
+import contextlib
+import io
 import json
 import os
 import time
@@ -10,7 +12,9 @@ import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import common
 import feed
 import piperd
+import projects
 import tracks
+import trackscribe
 import trackview
 from test_piperd import get, post
 from test_tracks_answers import AnswerBase
@@ -82,12 +86,38 @@ class ListTest(ViewBase):
     def test_a_left_out_worktree_project_hides_only_its_sessions(self):
         """Two projects of one repository: the questions of the one that is left out disappear."""
         self.ask("Mine?")
+        self.track({"op": "open", "title": "My work"})
+        other = self.session("team-x/trackother", path=self.s.path)
+        self.live(other)
+        self.ask("Hidden?", other, blocking=True)
+        self.track({"op": "open", "title": "Hidden work"}, other)
+        self.leave_out("team-x/trackother")
+        out, summary = self.list(), self.m.tracks_summary()
+        self.assertEqual(([p["title"] for p in out["points"]], [t["title"] for t in out["tracks"]]), (["Mine?"], ["My work"]))
+        self.assertEqual((self.rows(), summary["open"], summary["blocking"]), ([], 1, 0))
+        for op in ("answer", "dismiss"):
+            with self.assertRaises(KeyError):
+                self.m.tracks_post(op, {"repo": self.repo, "id": "q2", "text": "Yes."})
+        self.assertEqual(self.point("q2")["state"], "open")
+        self.assertEqual(len(tracks.load(self.repo)["points"]), 2)   # what is shown is a copy
+
+    def test_a_left_out_project_stays_hidden_when_its_session_is_forgotten(self):
+        """The log does not say whose a question is: once the session is gone, nothing tells it from the other project's."""
+        self.ask("Mine?")
         other = self.session("team-x/trackother", path=self.s.path)
         self.live(other)
         self.ask("Hidden?", other)
         self.leave_out("team-x/trackother")
-        self.assertEqual([p["title"] for p in self.list()["points"]], ["Mine?"])
-        self.assertEqual(len(tracks.load(self.repo)["points"]), 2)   # what is shown is a copy
+        self.m.sessions.pop(other.id)
+        both = dict(projects.load(), **{"team-x/trackother": {"key": "team-x/trackother", "path": self.s.path}})
+        for known in (both, projects.load()):   # Piper may have forgotten the project as well
+            with self.subTest(projects=len(known)), mock.patch.object(projects, "load", return_value=known):
+                self.assertEqual([p["title"] for p in self.list()["points"]], ["Mine?"])
+                self.assertEqual(self.m.tracks_summary()["open"], 1)
+                for op in ("answer", "dismiss"):
+                    with self.assertRaises(KeyError):
+                        self.m.tracks_post(op, {"repo": self.repo, "id": "q2", "text": "Yes."})
+        self.assertEqual(self.point("q2")["state"], "open")
 
     def test_a_damaged_list_of_exceptions_shows_nothing_and_says_why(self):
         self.ask()
@@ -100,11 +130,84 @@ class ListTest(ViewBase):
         self.m.sessions.pop(self.s.id)
         self.assertEqual([p["id"] for p in self.list()["points"]], ["q1"])
         self.assertEqual(self.rows(), [])   # an answer would reach nobody
+        self.assertEqual([r["project"] for r in self.list()["repos"]], ["team-x/trackshop"])   # from the project list
+        self.leave_out("team-x/trackshop")
+        self.assertEqual(self.list()["repos"], [])
 
     def test_an_unknown_repository_has_no_name(self):
         self.ask()
         os.rename(os.path.join(tracks.DIR, self.repo), os.path.join(tracks.DIR, "e" * 24))
         self.assertEqual([(r["id"], r["project"]) for r in self.list()["repos"]], [("e" * 24, "")])
+
+    def test_a_left_out_project_that_piper_no_longer_knows_stays_hidden(self):
+        self.ask()
+        self.leave_out("team-x/trackshop")
+        self.m.sessions.pop(self.s.id)
+        with mock.patch.object(projects, "load", return_value={}):
+            self.assertEqual((self.list()["repos"], self.m.tracks_summary()["open"]), ([], 0))
+            with self.assertRaises(KeyError):
+                self.m.tracks_post("dismiss", {"repo": self.repo, "id": "q1"})
+        self.assertEqual(self.point()["state"], "open")
+
+    def test_an_unknown_repository_is_shown_when_it_cannot_be_the_left_out_one(self):
+        self.ask()
+        os.rename(os.path.join(tracks.DIR, self.repo), os.path.join(tracks.DIR, "e" * 24))
+        self.leave_out("team-x/trackblog")   # Piper knows its repository: another one
+        self.assertEqual([(r["id"], r["open"]) for r in self.list()["repos"]], [("e" * 24, 1)])
+
+    def test_a_log_that_cannot_be_read_takes_down_neither_the_state_nor_the_queue(self):
+        self.ask(blocking=True)
+        bad, look = "a" * 24, tracks.look
+        os.mkdir(os.path.join(tracks.DIR, bad))
+
+        def broken(repo):
+            if repo == bad:
+                raise PermissionError(13, "Permission denied", tracks._file(repo, "log.jsonl"))
+            return look(repo)
+        out = io.StringIO()
+        before = self.m.tracks_summary()["v"]
+        with mock.patch.object(piperd, "MANAGER", self.m), mock.patch.object(tracks, "look", side_effect=broken), \
+                contextlib.redirect_stdout(out):
+            code, _, raw = get("/api/state", token=common.own_token("gui"))
+            self.assertEqual((code, json.loads(raw)["tracks"]["open"]), (200, 1))
+            self.assertEqual([r["title"] for r in self.rows()], ["Which currency?"])
+            got = self.list()
+            self.assertEqual(([r["id"] for r in got["repos"]], got["unreadable"]), ([self.repo], 1))
+            self.assertNotEqual(self.m.tracks_summary()["v"], before)
+            self.leave_out("team-x/gone")   # it may be that project's: not even counted
+            self.assertEqual(self.list()["unreadable"], 0)
+        said = [line for line in out.getvalue().splitlines() if "tracks" in line]
+        self.assertEqual(len(said), 1, said)   # not with every poll
+        self.assertIn("PermissionError", said[0])
+        self.assertNotIn(tracks.DIR, said[0])
+        self.leave_out()
+        self.assertEqual((self.list()["unreadable"], self.m.tracks_summary()["v"]), (0, before))
+
+    def test_the_version_changes_with_the_tracks_and_with_what_is_said_about_the_search(self):
+        self.ask()
+        other = self.session("team-x/trackother", path=self.s.path)
+        self.live(other)
+        self.track({"op": "open", "title": "Of the other project"}, other)
+
+        def scribe(**doc):
+            common.write_json(trackscribe.FILE, dict({"day": trackscribe._today(), "calls": 3, "error": "", "at": 0.0}, **doc))
+        scribe()
+        was = self.m.tracks_summary()["v"]
+        scribe(calls=4)
+        self.assertEqual(self.m.tracks_summary()["v"], was, "every reading would load the list again")
+        limit = {"calls": 200, "error": "limit", "at": 1.0}
+        for name, change in (("a search failed", lambda: scribe(error="not logged in", at=1.0)),
+                             ("it failed again", lambda: scribe(error="not logged in", at=2.0)),
+                             ("the limit is used up", lambda: scribe(**limit)),
+                             ("a new day", lambda: scribe(**dict(limit, day="2020-01-01"))),
+                             ("a project is left out", lambda: self.leave_out("team-x/trackother")),
+                             ("the search is switched off", lambda: common.write_json(
+                                 tracks.CONFIG_FILE, {"skip": ["team-x/trackother"], "scribe": False}))):
+            with self.subTest(name):
+                change()
+                now = self.m.tracks_summary()["v"]
+                self.assertNotEqual(now, was)
+                was = now
 
     def test_neither_the_list_nor_the_state_runs_git(self):
         self.ask(blocking=True)
@@ -138,6 +241,11 @@ class NeedsYouTest(ViewBase):
         self.ask(blocking=True)
         self.assertEqual(self.m.tracks_post("dismiss", {"repo": self.repo, "id": "q1"}), {"id": "q1", "state": "withdrawn"})
         self.assertEqual((self.rows(), self.list()["points"]), ([], []))
+
+    def test_a_removed_session_has_no_row(self):
+        self.ask(blocking=True)
+        self.s.hidden = True
+        self.assertEqual(self.rows(), [])
 
     def test_the_level_is_one_the_queue_can_sort(self):
         self.ask(blocking=True)
@@ -178,12 +286,15 @@ class RouteTest(ViewBase):
         self.poll()
         self.assertEqual(self.files(), ["q1.json"])   # on its way to the session
 
+    def test_the_gui_dismisses_a_question(self):
+        code, out = self.send("dismiss")
+        self.assertEqual((code, out["state"], self.point()["state"]), (200, "withdrawn", "withdrawn"))
+
     def test_another_token_neither_reads_nor_answers(self):
         tty = common.own_token("tty")
         self.assertNotIn("tracks", json.loads(get("/api/state", token=tty)[2]))
-        for code, body in ((get("/api/tracks", token=tty)[0], b""), (self.send("answer", tty, text="Yes.")[0], b""),
-                           (self.send("dismiss", tty)[0], b"")):
-            self.assertEqual((code, body), (403, b""))
+        self.assertEqual((get("/api/tracks", token=tty)[0], self.send("answer", tty, text="Yes.")[0], self.send("dismiss", tty)[0]),
+                         (403, 403, 403))
         self.assertEqual(self.point()["state"], "open")
 
     def test_what_cannot_be_answered_is_refused_and_leaves_no_trace(self):
@@ -196,6 +307,14 @@ class RouteTest(ViewBase):
         self.assertEqual(self.send("answer", text="No.")[0], 409)   # answered meanwhile in another window
         self.assertEqual([a["text"] for a in self.point()["answers"]], ["Yes."])
 
+    def test_an_error_of_the_file_system_does_not_name_the_file(self):
+        wrong = PermissionError(13, "Permission denied", tracks._file(self.repo, "log.jsonl"))
+        with mock.patch.object(self.m, "tracks_list", side_effect=wrong):
+            code, _, raw = get("/api/tracks", token=self.tok)
+        self.assertEqual(code, 409)
+        self.assertIn("PermissionError", json.loads(raw)["error"])
+        self.assertNotIn(tracks.DIR, json.loads(raw)["error"])
+
     def test_an_unknown_route_is_not_found(self):
         self.assertEqual((get("/api/tracks/log", token=self.tok)[0], self.send("open")[0]), (404, 404))
 
@@ -207,7 +326,7 @@ class TimesheetTest(ViewBase):
         with mock.patch.object(self.m, "ts_record") as book, \
                 mock.patch.object(self.m, "_last_key", return_value={"key_at": 5.0, "enter_at": 5.0}):
             self.m._note_submit(self.s, {"ts": time.time()})   # what the human typed before
-            self.answer()
+            self.m.tracks_post("answer", {"repo": self.repo, "id": "q1", "text": "Yes."})   # the way the GUI takes
             self.s.state, self.s.idle = "waiting", True
             self.poll()
             self.assertEqual(self.pty.enters, 1)

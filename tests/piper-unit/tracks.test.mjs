@@ -2,6 +2,7 @@
 import './_sandbox.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 class Text { constructor(data) { this.data = data; } get textContent() { return this.data; } remove() { this.parent?.drop(this); } }
 class Element {
@@ -24,7 +25,7 @@ class Element {
   getBoundingClientRect() { return { width: 0, height: 0 }; }
   setSelectionRange() {}
   scrollIntoView() {}
-  focus() { document.activeElement = this; }
+  focus() { if (!this.disabled) document.activeElement = this; }
   get textContent() { return this.children.map(c => c.textContent).join(''); }
   set textContent(v) { this.children = [new Text(v)]; }
 }
@@ -38,12 +39,14 @@ globalThis.addEventListener ??= () => {};
 globalThis.location = { origin: 'http://127.0.0.1:1', protocol: 'http:', host: '127.0.0.1:1', hash: '', search: '' };
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 globalThis.sessionStorage = globalThis.localStorage;
-let list, refuse = 0;
+let list, refuse = 0, broken = false, hold = null;   // list: what is answered, or a function of the asked repository
 const asked = [];
 globalThis.fetch = async (url, init = {}) => {
   asked.push([init.method ?? 'GET', String(url).replace('http://127.0.0.1:1', ''), init.body ? JSON.parse(init.body) : null]);
+  if (hold) await hold;
+  if (broken && init.method !== 'POST') return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } });
   const bad = refuse && init.method === 'POST';
-  return new Response(JSON.stringify(bad ? { error: 'The question is closed' } : init.method === 'POST' ? { ok: true } : list), { status: bad ? refuse : 200, headers: { 'content-type': 'application/json' } });
+  return new Response(JSON.stringify(bad ? { error: 'The question is closed' } : init.method === 'POST' ? { ok: true } : typeof list === 'function' ? list(new URL(String(url), 'http://127.0.0.1:1').searchParams.get('repo') ?? '') : list), { status: bad ? refuse : 200, headers: { 'content-type': 'application/json' } });
 };
 const T = await import('../../piper/web/dist/tracks.js');
 const { canDismiss } = await import('../../piper/web/dist/queue.js');
@@ -52,15 +55,20 @@ const at = min => new Date(Date.UTC(2026, 0, 1, 0, min)).toISOString().replace('
 const point = (id, more = {}) => ({ id, title: `Question ${id}`, context: 'Why it is asked.', kind: 'decision', track: '', session: 's1', by: 'agent', options: [], recommend: '',
   blocking: false, meanwhile: '', state: 'open', opened: at(1), changed: at(1), answers: [], ...more });
 const LIST = (points, more = {}) => ({ repos: [{ id: 'r1', project: 'acme/shop', open: points.length, blocking: 0 }], repo: 'r1', tracks: [], points, over: [], over_total: 0,
-  damaged: 0, settings_error: false, scribe: { on: true, calls: 1, daily: 200, error: '', at: 0 }, ...more });
+  damaged: 0, unreadable: 0, settings_error: false, scribe: { on: true, calls: 1, daily: 200, error: '', at: 0 }, ...more });
 const SESSION = { title: 'Checkout', project: 'acme/shop', word: 'working', glyph: 'run', live: true };
 
 function view(more = {}) {
-  asked.length = 0; refuse = 0; document.activeElement = null;
+  asked.length = 0; refuse = 0; broken = false; hold = null; document.activeElement = null;
   const toasts = [], opened = [];
   const v = T.createTracks({ on: () => true, toast: t => toasts.push(t), session: id => id === 's1' ? SESSION : null, open: id => opened.push(id), openSettings() {}, ...more });
   return { v, toasts, opened, text: () => v.el.textContent, f: name => walk(v.el).find(e => e.dataset?.f === name) };
 }
+/** two repositories, each with a q1; r2 is the one that needs the human more */
+const REPOS = [{ id: 'r1', project: 'acme/shop', open: 1, blocking: 0 }, { id: 'r2', project: 'acme/blog', open: 1, blocking: 1 }];
+const SHOP = () => LIST([point('q1', { title: 'Of the shop' })], { repos: REPOS });
+const BLOG = () => LIST([point('q1', { title: 'Of the blog', blocking: true })], { repos: REPOS, repo: 'r2' });
+const open = f => f('text:q1')?.parent && f('card:q1').attrs['aria-expanded'] === 'true';
 const type = (box, text) => { box.value = text; box.listeners.input?.({ target: box }); };
 
 test('questions stand under their work: a group that stands still first, then the longest waiting', () => {
@@ -127,15 +135,62 @@ test('an answer is sent with its option and text; then the card says where it is
   assert.match(text(), /in a moment/);
 });
 
+test('an answered card stays in place until the view is left', async () => {
+  list = LIST([point('q1')]);
+  const { v, text, f } = view();
+  v.show(); await later();
+  type(f('text:q1'), 'Yes');
+  list = LIST([], { over: [point('q1', { state: 'resolved', answers: [{ text: 'Yes', option: '', at: at(3) }] })], over_total: 1 });
+  f('go:q1').listeners.click(); await later();
+  assert.match(text(), /took it over/);
+  v.hide(); v.show(); await later();
+  assert.doesNotMatch(text(), /took it over/);
+});
+
+test('Enter makes a new line, with Ctrl it sends', async () => {
+  list = LIST([point('q1')]);
+  const { v, f } = view();
+  v.show(); await later();
+  type(f('text:q1'), 'Yes');
+  const enter = more => f('text:q1').listeners.keydown({ key: 'Enter', preventDefault() {}, ...more });
+  enter({}); await later();
+  assert.equal(asked.filter(a => a[0] === 'POST').length, 0);
+  enter({ ctrlKey: true }); await later();
+  assert.equal(asked.filter(a => a[0] === 'POST').length, 1);
+});
+
 test('a refused answer stays in its field', async () => {
   list = LIST([point('q1')]);
   const { v, toasts, f } = view();
   v.show(); await later();
+  const box = f('text:q1');
+  type(box, 'My answer');
+  box.focus();
+  refuse = 409;
+  let go; hold = new Promise(r => { go = r; });
+  box.listeners.keydown({ key: 'Enter', ctrlKey: true, preventDefault() {} }); await later();
+  assert.ok(box.readOnly, 'what is being sent does not change');
+  assert.equal(box.disabled, false, 'a disabled field would lose the focus');
+  hold = null; go(); await later();
+  assert.equal(f('text:q1').value, 'My answer');
+  assert.equal(document.activeElement, box);
+  assert.equal(box.readOnly, false);
+  assert.match(toasts[0], /not saved: .*closed/);
+});
+
+test('the focus does not fall out of the view with the button that was pressed', async () => {
+  list = LIST([point('q1')]);
+  const { v, f } = view();
+  v.show(); await later();
   type(f('text:q1'), 'My answer');
   refuse = 409;
+  document.activeElement = null;   // what a browser does with a focused button that becomes disabled
   f('go:q1').listeners.click(); await later();
-  assert.equal(f('text:q1').value, 'My answer');
-  assert.match(toasts[0], /not saved: .*closed/);
+  assert.equal(document.activeElement, f('text:q1'));
+  refuse = 0; document.activeElement = null;
+  list = LIST([point('q1', { state: 'answered', answers: [{ text: 'My answer', option: '', at: at(3) }] })]);
+  f('go:q1').listeners.click(); await later();
+  assert.equal(document.activeElement, f('card:q1'), 'answered: its card');
 });
 
 test('a question closed while the human writes keeps the text, also when no poll came in between', async () => {
@@ -163,7 +218,8 @@ test('a character being composed is not broken by a new list', async () => {
   v.sync({ open: 2, blocking: 0, v: 'b' }); await later();
   assert.doesNotMatch(text(), /Question q2/);
   box.listeners.compositionend();
-  v.sync({ open: 2, blocking: 0, v: 'b' });
+  assert.doesNotMatch(text(), /Question q2/, 'the browser first puts the text into the field');
+  await later();
   assert.match(text(), /Question q2/);
 });
 
@@ -189,6 +245,136 @@ test('settings that cannot be read are said, not shown as an empty list', async 
   v.show(); await later();
   assert.match(text(), /cannot be read, so nothing is recorded/);
   assert.doesNotMatch(text(), /Nothing is open/);
+});
+
+test('logs that cannot be read are said, not shown as an empty list', async () => {
+  list = LIST([], { repos: [], repo: '', unreadable: 2 });
+  const { v, text } = view();
+  v.show(); await later();
+  assert.match(text(), /The log of 2 projects cannot be read/);
+  assert.doesNotMatch(text(), /Nothing is open|No question waits/);
+});
+
+test('the repository on the screen stays when another one needs the human more', async () => {
+  list = SHOP();
+  const { v, f, text } = view();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); v.show(); await later();
+  const box = f('text:q1');
+  type(box, 'Half of a sentence');
+  list = repo => repo === 'r1' ? SHOP() : BLOG();
+  v.sync({ open: 2, blocking: 1, v: 'b' }); await later();
+  assert.equal(asked.at(-1)[1], '/api/tracks?repo=r1');
+  assert.equal(f('text:q1'), box);
+  v.hide(); v.show(); await later();
+  assert.match(text(), /Of the shop/, 'opened again: the text is still waiting there');
+  type(box, '');
+  v.hide(); v.show(); await later();
+  assert.match(text(), /Of the blog/, 'nothing is written: piperd chooses');
+  assert.ok(open(f));
+});
+
+test('a card still on the screen acts on its own repository', async () => {
+  list = SHOP();
+  const { v, f, text } = view();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); v.show(); await later();
+  f('text:q1').listeners.compositionstart();
+  list = BLOG();
+  v.sync({ open: 1, blocking: 1, v: 'b' }); await later();
+  assert.match(text(), /Of the shop/);
+  f('drop:q1').listeners.click(); await later();
+  assert.deepEqual(asked.find(a => a[0] === 'POST')[2], { repo: 'r1', id: 'q1' });
+});
+
+test('the first card opens after a switch of the project, also when a poll came before the list', async () => {
+  list = SHOP();
+  const { v, f, text } = view();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); v.show(); await later();
+  let go; hold = new Promise(r => { go = r; });
+  list = BLOG();
+  f('repo').listeners.change({ target: { value: 'r2' } });
+  v.sync({ open: 1, blocking: 0, v: 'a' });
+  hold = null; go(); await later();
+  assert.match(text(), /Of the blog/);
+  assert.ok(open(f));
+});
+
+test('a list that cannot be read does not say that the question is closed', async () => {
+  list = LIST([point('q1'), point('q2')]);
+  const { v, f, text, toasts } = view();
+  broken = true;
+  v.show('r1:q2'); await later();
+  assert.deepEqual(toasts, []);
+  assert.match(text(), /could not be read/);
+  broken = false;
+  v.sync({ open: 2, blocking: 0, v: 'a' }); await later();
+  assert.equal(f('card:q2').attrs['aria-expanded'], 'true', 'it opens once the list is there');
+});
+
+test('a row in Needs you opens the card of its question, in its repository', async () => {
+  list = LIST([point('q1', { blocking: true }), point('q3')], { repo: 'r2' });
+  const { v, f, toasts } = view();
+  v.show('r2:q3'); await later();
+  assert.equal(asked[0][1], '/api/tracks?repo=r2');
+  assert.deepEqual(['q1', 'q3'].map(id => f(`card:${id}`).attrs['aria-expanded']), ['false', 'true']);
+  v.show('r2:q9'); await later();
+  assert.match(toasts[0], /no longer open/);
+});
+
+test('a text belongs to the question of one repository', async () => {
+  list = repo => repo === 'r2' ? BLOG() : SHOP();
+  const { v, f } = view();
+  const pick = async value => { f('repo').listeners.change({ target: { value } }); await later(); };
+  v.show(); await later();
+  type(f('text:q1'), 'For the shop');
+  await pick('r2');
+  assert.equal(f('text:q1').value, '');
+  assert.ok(f('go:q1').disabled);
+  await pick('r1');
+  assert.equal(f('text:q1').value, 'For the shop');
+});
+
+test('only the question asked for last is looked for', async () => {
+  list = repo => repo === 'r1' ? SHOP() : BLOG();
+  const { v, toasts, text } = view();
+  v.show('r1:q1'); v.show('r2:q1'); await later();
+  assert.deepEqual(toasts, []);
+  assert.match(text(), /Of the blog/);
+});
+
+test('a failed load is tried again with the next poll, also when nothing changed', async () => {
+  list = SHOP();
+  const { v, f, text } = view();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); v.show(); await later();
+  broken = true;
+  f('repo').listeners.change({ target: { value: 'r2' } }); await later();
+  assert.match(text(), /could not be read/);
+  broken = false; list = BLOG();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); await later();
+  assert.doesNotMatch(text(), /could not be read/);
+  assert.match(text(), /Of the blog/);
+});
+
+test('the time of the last failed search goes on', async t => {
+  const now = Date.now();
+  list = LIST([point('q1')], { scribe: { on: true, calls: 1, daily: 200, error: 'not logged in', at: now / 1000 - 5 } });
+  const { v, f } = view();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); v.show(); await later();
+  const said = () => walk(v.el).find(e => e.tagName === 'p' && /last search/.test(e.textContent)).textContent, first = said();
+  t.mock.method(Date, 'now', () => now + 3600e3);
+  v.sync({ open: 1, blocking: 0, v: 'a' });
+  assert.notEqual(said(), first);
+  assert.ok(f('text:q1'));
+});
+
+const MAIN = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+test('the view hears of a poll without news', () => {
+  const poll = MAIN.slice(MAIN.indexOf('async function pollState()'), MAIN.indexOf('async function sandboxFile'));
+  assert.match(poll, /\} else if \(view === 'tracks'\) tracksView\.sync\(localState\.tracks\);/);
+});
+
+test('a session has the mark it has everywhere else', () => {
+  const deps = MAIN.slice(MAIN.indexOf('const tracksView = createTracks('), MAIN.indexOf('function openTrack('));
+  assert.match(deps, /glyph: glyphOf\(s\.state\)/);
 });
 
 test('a question leaves Needs you by its answer, not by a dismissal', () => {

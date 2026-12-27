@@ -13,7 +13,7 @@ A track is one piece of work: a title and the track it was found in. A point is 
 
   open > answered (point.message, only the human) > delivered (the host) > resolved (the agent took it over)
   open > answered > resolved (taken over before it was delivered)
-  open > withdrawn (the agent no longer asks, the human says it is no question, or the scribe sees that it is settled)
+  open > withdrawn (the agent no longer asks, the human takes it off the list, or the scribe sees that it is settled)
 
 The scribe is a model that reads the questions an agent only wrote in its reply (trackscribe.py).
 
@@ -108,7 +108,11 @@ def enabled(project: str) -> bool:
 
 def scribe_on(project: str) -> bool:
     """A model reads the replies of this project's sessions for questions nobody reported."""
-    return enabled(project) and (_config() or {}).get("scribe", True) is True
+    return enabled(project) and scribe_wanted()
+
+
+def scribe_wanted() -> bool:
+    return (_config() or {}).get("scribe", True) is True
 
 
 def scribe_daily() -> int:
@@ -667,7 +671,8 @@ def delivered(repo: str, session: str, idents) -> list[str]:
 
 
 def dismiss(repo: str, ident: str) -> None:
-    """The human: this is no question. It stays in the log, so that the scribe does not bring it back."""
+    """The human takes it off the list: no question, no longer needed, or its session is gone. It stays in the log, so
+    that the scribe does not bring it back."""
     record(repo, "human", lambda _state: ("point.state", "", {"point": ident, "state": "withdrawn"}))
 
 

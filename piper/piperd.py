@@ -187,7 +187,7 @@ Routes:
   POST /api/feed/chat {text}      queue a message   POST /api/feed/chat/cancel {id}   POST /api/feed/chat/retry {id}   POST /api/feed/chat/start {}
   Tracks (tracks.py, trackview.py; module off = 404 and no field; /api/state carries `tracks` {open, blocking, v}):
   GET  /api/tracks ?repo=         the repositories, and one of them: its questions, tracks and answered questions
-  POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   "Not a question"
+  POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   off the list
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
   GET  /api/mattermost            status (configured, quiet hours, GUI visible, last error)
   POST /api/mattermost/test {}    one test message   POST /api/presence {visible}   GUI heartbeat
@@ -1194,8 +1194,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(404, "not found")
         except KeyError:
             self._err(404, "no such question")
-        except (ValueError, OSError) as e:
+        except ValueError as e:
             self._err(409, str(e))
+        except OSError as e:   # its text names the file
+            self._err(409, "the log cannot be read or written (%s)" % type(e).__name__)
 
     def _notes_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
         """/api/notes* (notes.py): the full GUI token, the module on (off: 404 like any unknown route)."""

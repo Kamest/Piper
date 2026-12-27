@@ -475,6 +475,8 @@ async function pollState() {
                     sessionUrl(location.href);
             }
         }
+        else if (view === 'tracks')
+            tracksView.sync(localState.tracks); // nothing new: a failed load is tried again, the ages go on
         if (polledOnce)
             updateNotice(localState, { toast }); // 9.171: piperd runs older code than its checkout
         if (polledOnce)
@@ -3954,10 +3956,7 @@ const tracksView = createTracks({ on: () => on('tracks'), toast, open: (sid) => 
         const s = session(sid);
         if (!s)
             return null;
-        const live = LIVE.has(s.state);
-        const special = { working: 'run', attention: 'wait', error: 'stuck', blocked: 'stuck' };
-        const glyph = special[s.state] ?? (live ? 'idle' : 'off');
-        return { title: sessionName(s), project: s.project, word: LABEL[s.state] ?? s.state, glyph, live };
+        return { title: sessionName(s), project: s.project, word: LABEL[s.state] ?? s.state, glyph: glyphOf(s.state), live: LIVE.has(s.state) };
     },
     openSettings: () => { settings.show('tracks'); setView('settings'); } });
 function openTrack(key) {

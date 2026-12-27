@@ -2240,7 +2240,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             print("piperd: tracks: audit write failed (%s)" % type(e).__name__, flush=True)
 
     def track_dismiss(self, repo: str, ident: str) -> dict:
-        """The human: "Not a question"."""
+        """The human takes a question off the list (tracks.dismiss); the agent is not told."""
         if not features.on(tracks.MODULE):
             raise ValueError("the Tracks module is off (Settings › Features)")
         tracks.dismiss(repo, ident)

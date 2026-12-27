@@ -172,9 +172,11 @@ running sessions survive it.
   price, or your plan's limit. On 36 real closing messages it agreed with Opus on 34 about whether something waits for
   the user and missed none. Codex sessions are not read. The view **Tracks** shows the sessions of a repository with
   their open work and, in a panel you can widen, their questions: you pick an option or write an answer and see it
-  saved, delivered and taken over; what you are writing survives a refresh, and also a question that is closed
-  meanwhile. A question that blocks an agent is in Needs you until you answer it. An agent is still told to write its
-  questions in its reply as well. Sessions started before the switch do not have the tool. Off, there is no tool,
+  saved, delivered and taken over; what you are writing survives the view's own updates, also when the question is
+  closed meanwhile, but not a reload of the page. The project on the screen stays while you write. What may be a
+  question of a left-out project is not shown, and a log that cannot be read is said there. A question that
+  blocks an agent is in Needs you until you answer it. An agent is still told to write its questions in its reply as
+  well. Sessions started before the switch do not have the tool. Off, there is no tool,
   thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
   `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
   `test_features.py`, `test_mcp.py`, `test_piperd.py` and `test_sessioncfg.py`; the view in headless Chromium against

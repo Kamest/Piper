@@ -406,7 +406,8 @@ export interface State {
   prod?: ProdSummary;
   /** Lines (module `lines`): null / absent while the module is off or no project is enrolled */
   lines?: LinesSummary | null;
-  /** Tracks (module `tracks`): absent while the module is off; `v` changes with everything GET /api/tracks says */
+  /** Tracks (module `tracks`): absent while the module is off; `v` changes when the list is worth reading again
+   *  (trackview.tracks_summary), not with every reading of the scribe */
   tracks?: TracksSummary | null;
   /** Feed; `{on: false}` while the feature is off, absent on an older piperd */
   feed?: FeedSummary;
@@ -1495,6 +1496,8 @@ export interface TracksList {
   over: TrackPoint[];
   over_total: number;
   damaged: number;
+  /** repositories whose log cannot be read */
+  unreadable: number;
   settings_error: boolean;
   scribe: { on: boolean; calls: number; daily: number; error: string; at: number };
 }
