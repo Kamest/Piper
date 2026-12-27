@@ -3415,6 +3415,77 @@ class SessionsTest(unittest.TestCase):
         self.assertNotIn(os.path.join(root, ".hole", "settings.json"), common.read_json(common.APPROVED_FILE, {}))
         s.state = "exited"
 
+    def test_fix_excludes_does_not_replace_another_save_or_start_after_a_conflict(self):
+        save = common.safe_write
+        for i, (rel, exists) in enumerate(((".hole/settings.json", True), (".hole/settings.json", False),
+                                            (".git/info/exclude", True), (".git/info/exclude", False))):
+            with self.subTest(target=rel, exists=exists):
+                root = _env.make_project("exclude-race-%d" % i, {"sub/.env": "fixture"})
+                path = Path(root, rel)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if exists:
+                    path.write_bytes(b"{}")
+                settings = os.path.join(root, ".hole/settings.json")
+                s = sessions.Session(project="race", path=root, state="blocked",
+                                     coverage=[{"kind": "library", "root": root, "uncovered": ["sub/.env"]}],
+                                     settings={settings: guard.read_settings(settings)[1]})
+                self.m.sessions[s.id] = s
+                fresh = b'{"files":{"exclude":["local"]}}' if rel == ".hole/settings.json" else b"local\n"
+
+                def replace(base, name, *args, **kwargs):
+                    if name == rel:
+                        other = path.with_suffix(".new")
+                        other.write_bytes(fresh)
+                        other.replace(path)
+                    return save(base, name, *args, **kwargs)
+
+                with mock.patch.object(common, "safe_write", side_effect=replace), mock.patch.object(self.m, "_start") as start:
+                    with self.assertRaises((ValueError, FileExistsError)):
+                        self.m.fix_excludes(s.id)
+                    start.assert_not_called()
+                self.assertEqual(path.read_bytes(), fresh)
+                self.assertEqual(s.state, "blocked")
+                self.assertNotIn(settings, common.read_json(common.APPROVED_FILE, {}))
+
+    def test_fix_excludes_rechecks_the_settings_seen_at_preflight(self):
+        root = _env.make_project("exclude-older", {"sub/.env": "fixture", ".hole/settings.json": "{}"})
+        path = Path(root, ".hole/settings.json")
+        s = sessions.Session(project="race", path=root, state="blocked",
+                             coverage=[{"kind": "project", "root": root, "uncovered": ["sub/.env"]}],
+                             settings={str(path): guard.read_settings(str(path))[1]})
+        self.m.sessions[s.id] = s
+        other = b'{"files":{"exclude":["local"]}}'
+        path.write_bytes(other)
+        with mock.patch.object(self.m, "_start") as start:
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.m.fix_excludes(s.id)
+            start.assert_not_called()
+        self.assertEqual(path.read_bytes(), other)
+
+    def test_fix_excludes_keeps_library_permissions_and_every_git_exclude_byte(self):
+        root = _env.make_project("exclude-library", {".hole/settings.json": "{}", ".git/info/exclude": ""})
+        path, ignore = Path(root, ".hole/settings.json"), Path(root, ".git/info/exclude")
+        for file in (path, ignore):
+            file.chmod(0o600)
+        s = sessions.Session(project="library", path=root, state="blocked",
+                             coverage=[{"kind": "library", "root": root, "uncovered": ["sub/.env"]}],
+                             settings={str(path): guard.read_settings(str(path))[1]})
+        self.m.sessions[s.id] = s
+        large = b"#" * (1 << 20) + b"\nlocal\n"
+        ignore.write_bytes(large)
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            self.m.fix_excludes(s.id)
+        self.assertEqual(ignore.read_bytes(), large)
+        self.assertEqual(path.read_bytes(), b"{}")
+        original = b"\nlocal-\xff\r\n\n"
+        ignore.write_bytes(original)
+        with mock.patch.object(self.m, "_start"):
+            self.m.fix_excludes(s.id)
+        self.assertEqual(ignore.read_bytes(), original + b".hole/\n")
+        self.assertEqual(json.loads(path.read_bytes())["files"]["exclude"], ["sub/.env"])
+        for file in (path, ignore):
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+
     def test_fix_excludes_covers_every_agent_worktree(self):
         root = os.path.realpath(_env.make_project("fixwt", {
             "src/a": "b", ".env": "fixture", ".claude/worktrees/agent-a1/.env": "x",
@@ -4114,6 +4185,7 @@ class SessionsTest(unittest.TestCase):
             with mock.patch.object(self.m, "ask", lambda *x, **k: self.fail("a card that could only fail")):
                 self.assertIn("outside this session's scope", self._tool(
                     b, "gitlab_comment", {"project": "grp/never", "kind": "issue", "iid": 1, "body": "x"})["error"])
+        a.path = _env.make_project("ordinary-domain", {"visible.txt": "fixture"})
         p, r = self._card(a, "piper_allow_domain", {"domain": "example.org"}, False)
         self.assertNotIn("always", p)                                     # other cards: Allow / Deny only
 
@@ -8322,6 +8394,25 @@ class SessionsTest(unittest.TestCase):
             r = self._tool(adv, "stop_session", {"id": gone.id})
             self.assertFalse(r["ok"], r)
             self.assertIn("exited", r["error"])
+
+    def test_domain_card_cannot_follow_a_replaced_settings_file(self):
+        s = self._live()
+        s.path = _env.make_project("domain-changed", {".hole/settings.json": "{}"})
+        path = Path(s.path, ".hole/settings.json")
+        fresh = b'{"network":{"hostGatewayDomains":["app.example:8080"]}}'
+
+        def edit(*args, **kwargs):
+            other = path.with_suffix(".new")
+            other.write_bytes(fresh)
+            other.replace(path)
+            return True
+
+        with mock.patch.object(self.m, "ask", side_effect=edit) as ask:
+            r = self._tool(s, "piper_allow_domain", {"domain": "app.example"})
+        ask.assert_called_once()
+        self.assertFalse(r["ok"], r)
+        self.assertIn("changed", r["error"])
+        self.assertEqual(path.read_bytes(), fresh)
 
     def test_allowing_a_name_of_this_machine_is_a_red_card(self):
         """N9 (N8 decision 4): piper_allow_domain host.docker.internal (or *.internal, *.localhost, a gateway name

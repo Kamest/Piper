@@ -547,12 +547,13 @@ def effective(base: dict, project: dict, profile: str | None) -> dict:
     return eff
 
 
+_EMPTY_SETTINGS = b"{}\n"
+
+
 def read_settings(path: str) -> tuple[dict, str, str]:
     """(parsed, sha256, text) of a settings file; missing file = ({}, "absent", "")."""
-    try:
-        with open(path, "rb") as f:
-            raw = f.read(1 << 20)
-    except FileNotFoundError:
+    raw, st = common.read_for_update(os.path.dirname(path) or ".", os.path.basename(path))
+    if st is None:
         return {}, "absent", ""
     text = raw.decode("utf-8", "replace")
     return json.loads(text or "{}"), hashlib.sha256(raw).hexdigest(), text
@@ -564,14 +565,14 @@ def repair_blank(root: str) -> bool:
     piperd reads a blank file as {}, hole refuses it ("unexpected end of JSON input") after the
     whole preflight - a start must not halt on that. A missing file stays missing."""
     try:
-        with open(os.path.join(root, ".hole", "settings.json"), "rb") as f:
-            if f.read(1 << 20).strip():
-                return False
-    except OSError:
+        raw, st = common.read_for_update(root, ".hole/settings.json")
+    except (OSError, ValueError):
+        return False   # read_settings reports the error at preflight
+    if st is None or raw.strip():
         return False
     try:
-        common.safe_write(root, ".hole/settings.json", b"{}\n")
-    except OSError:
+        common.write_updated(root, ".hole/settings.json", _EMPTY_SETTINGS, st)
+    except (OSError, common.NotPinned):
         return False   # unwritable: hole reports the blank file as before
     return True
 
@@ -922,8 +923,8 @@ def preflight(project_dir: str, base: dict, profile: str | None, policy: dict, a
     settings_hashes: dict[str, str] = {}
     texts: dict[str, str] = {}
     proj_file = os.path.join(project_dir, ".hole", "settings.json")
-    repaired = [proj_file] if repair_blank(project_dir) else []
     try:
+        repaired = [proj_file] if repair_blank(project_dir) else []
         proj, sha, text = read_settings(proj_file)
         eff = effective(base, proj, profile)
         global_eff = {k: v for k, v in base.items() if k != "profiles"}
@@ -951,9 +952,9 @@ def preflight(project_dir: str, base: dict, profile: str | None, policy: dict, a
     libs = [(p, rw, p) for p, rw in derived if os.path.realpath(p) not in have] + libs
     for lib, rw, dest in libs:
         lib_file = os.path.join(lib, ".hole", "settings.json")
-        if repair_blank(lib):
-            repaired.append(lib_file)
         try:
+            if repair_blank(lib):
+                repaired.append(lib_file)
             own, lsha, ltext = read_settings(lib_file)
         except (ValueError, OSError) as e:
             blocks.append({"kind": "settings-invalid", "path": lib_file, "detail": str(e)})
@@ -999,7 +1000,8 @@ def preflight(project_dir: str, base: dict, profile: str | None, policy: dict, a
         if sha == "absent" and not prev:
             continue   # nothing there and nothing approved before: nothing to review
         was = prev.get("text")
-        if (path in repaired and isinstance(was, str) and not was.strip()
+        if (path in repaired and sha == hashlib.sha256(_EMPTY_SETTINGS).hexdigest()
+                and isinstance(was, str) and not was.strip()
                 and prev.get("sha") == hashlib.sha256(was.encode()).hexdigest()):
             continue   # approved blank, repaired to {}: the same settings (see repair_blank)
         if prev.get("sha") != sha and sha != "absent":

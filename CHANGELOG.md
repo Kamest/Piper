@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- Hole settings checks reject incomplete files and only carry a blank
+  file's approval over to the exact repair. Add excludes and domain changes
+  preserve other writers' saves, including new files and Git ignore rules.
+  Tests cover concurrent edits, replaced approval targets, the 1 MiB limit
+  and permission retention.
 - File saves validate the full destination under the selected folder and
   reject absolute paths, empty names and directory aliases before opening it.
   Git checks the checkout root and sets the process working directory

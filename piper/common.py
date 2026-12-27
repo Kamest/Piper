@@ -697,6 +697,21 @@ def _open_dir_at(dfd: int, name: str) -> int:
 
 def safe_read(root: str, rel: str, max_bytes: int = 1 << 20, offset: int = 0, *, single_link: bool = False) -> bytes:
     """Read a regular file below `root` without following any symlink."""
+    return _read_regular(root, rel, max_bytes, offset, single_link, complete=False)[0]
+
+
+_EDIT_LIMIT = 1 << 20
+
+
+def read_for_update(root: str, rel: str) -> tuple[bytes, os.stat_result | None]:
+    """Whole contents and their version from the same descriptor. Only absence permits creation."""
+    try:
+        return _read_regular(root, rel, _EDIT_LIMIT, 0, True, complete=True)
+    except FileNotFoundError:
+        return b"", None
+
+
+def _read_regular(root, rel, max_bytes, offset, single_link, *, complete):
     parts = _parts(rel)
     dfd = _open_dir(root, parts[:-1])
     try:
@@ -711,7 +726,12 @@ def safe_read(root: str, rel: str, max_bytes: int = 1 << 20, offset: int = 0, *,
             raise UnsafePath("multiple hard links are not allowed")
         if offset:
             os.lseek(fd, offset, os.SEEK_SET)
-        return os.read(fd, max_bytes)
+        if complete and st.st_size > max_bytes:
+            raise ValueError("%s exceeds %d bytes" % (rel, max_bytes))
+        data = os.read(fd, max_bytes)
+        if complete and (len(data) != st.st_size or file_version(os.fstat(fd)) != file_version(st)):
+            raise NotPinned("%s changed while reading" % rel)
+        return data, st
     finally:
         os.close(fd)
 
@@ -1462,6 +1482,17 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
             os.close(fd)
     finally:
         os.close(dfd)
+
+
+def write_updated(root: str, rel: str, data: bytes, previous: os.stat_result | None) -> None:
+    """Publish a read_for_update edit, preserving permissions and any competing save."""
+    if len(data) > _EDIT_LIMIT:
+        raise ValueError("%s would exceed %d bytes" % (rel, _EDIT_LIMIT))
+    try:
+        safe_write(root, rel, data, expected=previous, create=previous is None,
+                   mode=previous.st_mode & 0o777 if previous is not None else 0o644, exact_mode=previous is not None)
+    except FileExistsError as e:
+        raise NotPinned("%s was created during the edit" % rel) from e
 
 
 def _open_unwritable(dfd: int, name: str, rel: str, expected: os.stat_result, on_guard) -> tuple[int, os.stat_result]:

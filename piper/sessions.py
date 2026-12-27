@@ -6794,8 +6794,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             audit({"event": "gitlab-read-always-failed", "project": gp, "error": str(e)[:300]})
             return False
 
-    def _allow_domain_check(self, s: Session, domain) -> tuple[str, dict]:
-        """(the domain as written, the project's .hole/settings.json) - or why it cannot be allowed. Asked before the
+    def _allow_domain_check(self, s: Session, domain) -> tuple[str, dict, os.stat_result | None]:
+        """Domain, settings and file version, or why it cannot be allowed. Asked before the
         card too (B-N7-4: a card for a name that then failed after Allow)."""
         if s.kind != "project":
             raise ValueError("only a project session has a .hole/settings.json")
@@ -6807,14 +6807,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if d in rules["strip_allow"] or self._gitlab_via_piper() and (d == self.gitlab_host() or d.endswith("." + self.gitlab_host())):
             raise ValueError("%s is served by piperd only (K5) - it cannot be allowed" % d)
         try:
-            doc = json.loads(common.safe_read(s.path, ".hole/settings.json", 1 << 20).decode() or "{}")
-        except FileNotFoundError:
-            doc = {}
+            raw, st = common.read_for_update(s.path, ".hole/settings.json")
+            doc = json.loads(raw.decode() or "{}")
         except (OSError, ValueError) as e:
             raise ValueError("%s/.hole/settings.json cannot be read: %s" % (s.path, e)) from None
         if not isinstance(doc, dict):
             raise ValueError("%s/.hole/settings.json is not an object" % s.path)
-        return d, doc
+        return d, doc, st
 
     def _reaches_this_machine(self, s: Session, d: str, doc: dict) -> str:
         """N9: why domain d (as _allow_domain_check wrote it) names THIS machine - '' when it does not: localhost
@@ -6838,11 +6837,26 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return "this machine's own name"
         return ""
 
-    def allow_domain(self, sid: str, domain: str) -> dict:
+    @staticmethod
+    def _domain_target(s: Session, st: os.stat_result | None) -> tuple:
+        """A missing file still belongs to the project and directory shown on the card."""
+        def identity(path):
+            entry = os.stat(path, follow_symlinks=False)
+            return entry.st_dev, entry.st_ino
+
+        try:
+            folder = identity(os.path.join(s.path, ".hole"))
+        except FileNotFoundError:
+            folder = None
+        return s.request_run, s.path, identity(s.path), folder, common.file_version(st)
+
+    def allow_domain(self, sid: str, domain: str, *, reviewed=None) -> dict:
         """Add a domain to network.allow of the session's project (.hole/settings.json). The
         next start blocks on `settings-changed` until the human approves the diff again."""
         s = self.get(sid)
-        d, doc = self._allow_domain_check(s, domain)
+        d, doc, st = self._allow_domain_check(s, domain)
+        if reviewed is not None and reviewed != (self._domain_target(s, st), self._reaches_this_machine(s, d, doc)):
+            raise ValueError("the session or its network settings changed during approval")
         root = s.path
         net = doc.setdefault("network", {})
         allow = list(net.get("allow") or [])
@@ -6852,7 +6866,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         net["allow"] = allow
         if not common.safe_is_dir(root, ".hole"):
             os.mkdir(os.path.join(root, ".hole"), 0o755)
-        common.safe_write(root, ".hole/settings.json", (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode())
+        common.write_updated(root, ".hole/settings.json", (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode(), st)
         audit({"event": "allow-domain", "session": s.id, "domain": d, "file": root + "/.hole/settings.json"})
         return {"domain": d, "written": True}
 
@@ -7366,37 +7380,39 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 continue
             root = c["root"]
             try:
-                raw = common.safe_read(root, ".hole/settings.json", 1 << 20)
-                doc, was = json.loads(raw.decode() or "{}"), hashlib.sha256(raw).hexdigest()
-            except FileNotFoundError:
-                doc, was = {}, "absent"
+                raw, st = common.read_for_update(root, ".hole/settings.json")
+                doc = json.loads(raw.decode() or "{}")
             except (OSError, ValueError) as e:
                 skipped.append("%s/.hole/settings.json unreadable (%s)" % (root, e))
                 continue
+            path = os.path.join(root, ".hole", "settings.json")
+            was = hashlib.sha256(raw).hexdigest() if st is not None else "absent"
+            if s.settings.get(path, "absent") != was:
+                raise ValueError("the settings changed since preflight; review them again")
+            git_exclude = None
+            if c.get("kind") == "library" and common.safe_is_dir(root, ".git/info"):
+                git_exclude = common.read_for_update(root, ".git/info/exclude")
             excl = list(((doc.setdefault("files", {})).get("exclude")) or [])
             excl += [u for u in unc if u not in excl]
             doc["files"]["exclude"] = excl
             if not common.safe_is_dir(root, ".hole"):
                 os.mkdir(os.path.join(root, ".hole"), 0o755)   # fails on a planted symlink: fine
             out = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode()
-            common.safe_write(root, ".hole/settings.json", out)
+            common.write_updated(root, ".hole/settings.json", out, st)
             written.append("%s/.hole/settings.json (+%d)" % (root, len(unc)))
             # F1-3: what Piper itself wrote (approved file + excludes only) needs no second approval;
             # a file that was not approved before stays a settings-changed block (fail-closed), and
             # the sha is of these bytes - any later change by anyone else still blocks
-            path = os.path.join(root, ".hole", "settings.json")
             prev = (approved.get(path) or {}).get("sha")
             if prev == was or (was == "absent" and not prev):
                 approved[path] = {"sha": hashlib.sha256(out).hexdigest(), "approved": time.time(),
                                   "text": out.decode("utf-8", "replace")[:65536]}
                 reapproved.append(path)
-            if c.get("kind") == "library" and common.safe_is_dir(root, ".git/info"):
-                try:
-                    cur = common.safe_read(root, ".git/info/exclude", 1 << 20).decode()
-                except FileNotFoundError:
-                    cur = ""
-                if ".hole/" not in cur.splitlines():
-                    common.safe_write(root, ".git/info/exclude", (cur.rstrip("\n") + "\n.hole/\n").lstrip("\n").encode())
+            if git_exclude is not None:
+                current, git_st = git_exclude
+                if b".hole/" not in current.splitlines():
+                    sep = b"\n" if current and not current.endswith(b"\n") else b""
+                    common.write_updated(root, ".git/info/exclude", current + sep + b".hole/\n", git_st)
         if reapproved:
             with APPROVED_LOCK:   # merged into the file as it is now: never drops a concurrent approval
                 cur = read_json(common.APPROVED_FILE, {})
@@ -9806,18 +9822,19 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if tool == "piper_allow_domain":
             if s.kind != "project":
                 raise ValueError("only a project session has a .hole/settings.json")
-            d, doc = self._allow_domain_check(s, args.get("domain"))   # B-N7-4: no card for what then fails
+            d, doc, st = self._allow_domain_check(s, args.get("domain"))   # B-N7-4: no card for what then fails
             if d in ((doc.get("network") or {}).get("allow") or []):
                 return {"domain": d, "written": False, "note": "already allowed - nothing to change"}
             summary = "Session %s wants to allow the domain %s in %s/.hole/settings.json (network.allow).%s\n\n" \
                       "The next start of this project shows the changed settings for your approval." % (
                           s.title, d, s.path, "\n\nReason: " + reason if reason else "")
             local = self._reaches_this_machine(s, d, doc)
+            reviewed = self._domain_target(s, st), local
             if local:   # N9 (N8 decision 4): a red card, the reason first (B-N6-1 style)
                 summary = "⚠ %s is %s - the sandbox would reach services on this machine\n\n%s" % (d, local, summary)
             if not self.ask("allow_domain", s, summary, {"domain": d, **({"danger": True} if local else {})}):
                 raise ValueError("the user declined")
-            return dict(self.allow_domain(s.id, d),
+            return dict(self.allow_domain(s.id, d, reviewed=reviewed),
                         note="applies from the next start of a session in this project (the running sandbox keeps its network)")
         sid = str(args.get("section") or "")
         values = args.get("values") or {}
