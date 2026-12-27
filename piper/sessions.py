@@ -38,6 +38,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections import deque
+from contextlib import contextmanager, nullcontext
 
 import agentswitch
 import codexcfg
@@ -146,6 +147,8 @@ DROP_MAX = 10 << 20
 EVENTS_CHUNK = 256 << 10   # _events: at most this much of the hook file per poll
 DROP_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 PERSONAL_SETTINGS = os.path.join(common.REAL_HOME, ".hole", "settings.json")
+# A daemon choice, never taken from a project, task or handed environment.
+HOLE_CLI_APPROVALS = os.environ.get("PIPER_HOLE_CLI_APPROVALS", "0") != "0"
 MAVEN_NOTICE = "Maven settings not generated from"
 # _git_ask_kind: what git_run in another project may run on a git_run_project card under write_guard (else write_exec)
 _GIT_PROJECT_PLAIN = frozenset(("add", "commit", "push", "fetch", "branch", "tag"))
@@ -615,6 +618,7 @@ class Session:
               "handoff_notify",   # handoff: child ids the parent still has to be told about
               "idle",   # Claude sits at its prompt: after Stop, also through an idle_prompt Notification
               "submit_at", "clear_at",   # confirmed input boundaries survive controller restarts
+              "task_held",       # an initial submission must not replay without a manual check
               "pending_input",   # refused/uncertain automatic submit: fingerprints only, never prompt text
               "subagents",   # native Claude / Codex agents still executing, preserved across piperd restarts
               "background_tasks",   # Claude shell/monitor tasks indexed from this session's transcript
@@ -633,6 +637,7 @@ class Session:
               "layout",   # LAYOUTS key of the box the running process uses
               "hole_legacy",   # running Hole <2.4: settings location and library-exclude semantics
               "hole_home",   # pinned host/container HOME: old sessions keep their original paths on resume
+              "hole_cli_approvals",   # keep the restricted launcher on retry and on daemon reconnect
               "security_sandbox_rev", "runtime", "agent",   # AGENTS: the CLI hole starts (claude_session holds Codex's thread id too)
               "host_claude",   # the sandbox has the real ~/.claude (Manager.host_claude, set at start)
               "host_codex",   # the sandbox has the real ~/.codex: a Codex session or a Claude one's Codex
@@ -654,7 +659,7 @@ class Session:
               "agent_wt")   # the linked worktree under .claude/worktrees the agent last edited in (Files follows it)   # independent of activity; never authorizes input
     LISTED = tuple(f for f in FIELDS if f not in ("turns", "turn_failures", "reverts", "revert_note", "settings", "texts", "handoff", "handoff_notify", "idle",
                                                   "notif_ts", "stop_ts", "activity_ts", "layout", "hole_home", "hole_legacy", "native_title", "auto_title",
-                                                  "submit_at", "clear_at", "pending_input",
+                                                  "submit_at", "clear_at", "pending_input", "hole_cli_approvals",
                                                   "agent_wt", "delegated_from", "handed_env",
                                                   # mount bookkeeping (attestation, L5 watch): no client reads it, and
                                                   # it was ~3/4 of /api/state over a few hundred ended sessions
@@ -711,6 +716,7 @@ class Session:
                           and isinstance(q.get("ts"), (int, float)) and math.isfinite(q["ts"])] \
             if isinstance(kw.get("questions"), list) else []
         self.task_sent = kw.get("task_sent", False)
+        self.task_held = bool(kw.get("task_held", False))
         self.compact_first = kw.get("compact_first") is True
         cw = kw.get("compact_wait")
         self.compact_wait = float(cw) if isinstance(cw, (int, float)) and not isinstance(cw, bool) and math.isfinite(cw) else 0.0
@@ -785,6 +791,7 @@ class Session:
         self.layout = kw.get("layout") if kw.get("layout") in LAYOUTS else "piper"
         self.hole_home = kw.get("hole_home") or common.REAL_HOME
         self.hole_legacy = bool(kw.get("hole_legacy", False))
+        self.hole_cli_approvals = bool(kw.get("hole_cli_approvals"))
         self.runtime = directruntime.validate(kw.get("runtime"))
         self.agent = kw.get("agent") if kw.get("agent") in AGENTS else "claude"
         self.host_claude = bool(kw.get("host_claude"))
@@ -828,6 +835,8 @@ class Session:
         self.events_lock = threading.Lock()   # _events reads at events_off and moves it: one reader at a time (N9);
         # taken before s.lock (_fsedit_event), never while s.lock / cancel_lock / Manager.lock is held
         self.cancel = False       # Stop before hole was spawned: _start ends at its next step
+        self.provider_requests = {}   # in-flight calls to a laptop, never restored
+        self.request_run = secrets.token_hex(16)   # local worker identity, invalidated on Stop/exit and on retry
         self.cancel_lock = threading.Lock()   # stop() vs _start's pid assignment
         self.stop_first = 0.0     # _stop_nudge: when this process was first signalled to stop
         self.stop_kick = 0.0      # ... and last (0: not yet, e.g. found stopping after a piperd restart)
@@ -837,7 +846,7 @@ class Session:
         self.hook_problems: list[str] = []   # guard.hook_problems of this start (diagnostics only)
         self.agent_log: threading.Thread | None = None   # _capture_agent_log of this start
         self.handoff_sending = False
-        self.hold = ""            # 9.12: automatic text waits for the human's half-written prompt
+        self.hold = Manager.HOLD_SUBMIT_TEXT if self.task_held else ""   # 9.12: automatic text waits for the human's half-written prompt
         self.hold_try = 0.0       # the last check of it (the poll loop retries every 2 s)
         for name in ("submit_at", "clear_at"):
             value = kw.get(name, 0.0)
@@ -943,6 +952,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         # HOLE_SETTINGS_FILE, so its Maven includes cannot be replaced by another start.
         self._spawn_lock = threading.Lock()
         self._spawn_owner: str | None = None   # the session id holding it
+        self._image_starts: set[str] = set()   # under self.lock, before a Hole process has a pid
         self._mail_busy: set[str] = set()
         self.version = 0
         self.pty: PtyClient | None = None
@@ -1010,16 +1020,18 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 self._start_service(self._event_loop, "piper-pty-events")
                 self._connect()
                 self._start_service(self._poll_loop, "piper-poll")
-                self._transfer_resume()   # "Move to server" continues after its last finished phase
+                if not extensions.LOCAL_MVP:
+                    self._transfer_resume()   # "Move to server" continues after its last finished phase
                 self._sync_watch()
                 self._start_service(self._startup_progress_loop, "piper-start-progress")
                 self._start_service(self._startup_upkeep, "piper-upkeep")
                 self._start_service(self._guard_loop, "piper-gitguard")
-                self._db_start_reaper()
-                self._inbox_start_thread()
-                self._prod_start_thread()
-                self.mm.start()
-                self._feed_start_thread()
+                if not extensions.LOCAL_MVP:
+                    self._db_start_reaper()
+                    self._inbox_start_thread()
+                    self._prod_start_thread()
+                    self.mm.start()
+                    self._feed_start_thread()
                 self._reap_start_thread()
                 extensions.call("start", self)
             except BaseException:
@@ -1075,8 +1087,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 client.close()
                 return
             self.pty = client
-        alive = {s["id"]: s for s in self.pty.call("list")["sessions"]}
-        self.hosts.reconcile(alive)   # W2: the host shells (not sessions)
+        targets = self.hosts.reconcile_targets()
+        alive = {s["id"]: s for s in client.call("list")["sessions"]}
+        self.hosts.reconcile(alive, targets=targets, client=client)
         rebooted = self._boot_changed()
         for s in list(self.sessions.values()):
             info = alive.get(s.id)
@@ -1309,7 +1322,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 branches[key] = self._branch(s)
         return [dict(row, **self._prompt_labels(s), snapshot_error=common.snapshot_error(s.turns),
                      approval_grants=self.approval_grants(s, grants=grants), branch=branches[(s.kind, s.path)], hold=s.hold if s.state in ACTIVE else "",   # an ended one has no prompt
-                     tty=s.tty,   # attached in a native terminal, which sizes the PTY
+                     input_run=s.request_run, input_hold=self.input_hold(s), tty=s.tty,   # attached in a native terminal, which sizes the PTY
                      **({"fsedit": f} if (f := self.fsedit_state(s)) else {}),   # files the agent edited
                      **({"agent_worktree": w} if (w := self.agent_worktree_state(s)) else {}),   # where it edits now
                      alive=s.state in ACTIVE,   # `piper attach` picks from these
@@ -1426,10 +1439,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 v = self._tree_views[sid] = TreeView(s, name, p["path"], p["key"])
         return v
 
-    def _set(self, s: Session, state: str | None = None, phase: str | None = None, detail: str | None = None
-             ) -> None:
+    def _set(self, s: Session, state: str | None = None, phase: str | None = None, detail: str | None = None,
+             *, expected_run=None) -> str:
+        retired = None
         with s.lock:
+            if expected_run and s.request_run != expected_run:
+                raise ValueError("The target session changed. Request a new approval.")
             if state is not None:
+                if state == "stopping" or state not in ACTIVE:
+                    retired, s.request_run = s.request_run, secrets.token_hex(16)
                 if state != s.state:
                     s.since = time.time()
                 s.state = state
@@ -1444,7 +1462,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if detail is not None:
                 s.detail = detail
             s.save()
+            run = s.request_run
+        if retired:
+            self._retire_requests(s, retired)
         self.bump()
+        return run
 
     # ------------------------------------------------------------ create
     def create(self, project_key: str, task: str = "", title: str = "", origin: str = "gui",
@@ -1452,7 +1474,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                agent: str = "claude", _fork_source: Session | None = None, image_rebuild: bool = False,
                _switched: tuple[dict, bytes] | None = None, _replaces: Session | None = None,
                runtime: str | None = None, images: list | None = None, transfer_in: str | None = None,
-               _imported: bool = False, _delegated: dict | None = None) -> Session:
+               _imported: bool = False, _delegated: dict | None = None, _require_cli_approvals: bool = False) -> Session:
         """`opts`: START_OPTS for this session - the GUI's dialog only (piperd checks the token).
         `agent`: AGENTS, the CLI hole starts - Claude for the Global agent.
         `image_rebuild`: the dialog's "Rebuild image at this start" (9.54) - reserved for this session.
@@ -1461,6 +1483,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         counted against the session limit.
         `transfer_in`: the id of a "Move to server" transfer the peer unpacked into $PIPER_HOME/transfers/<id>/
         (transfer.py) - its handoff document is placed like a switched session's, its task points at it."""
+        if extensions.LOCAL_MVP:
+            if (runtime not in (None, "hole") or project_key in (WORKSPACE, "advisor") or
+                    transfer_in is not None or any((opts or {}).values()) or image_rebuild):
+                raise ValueError("local MVP requires a single project in guarded Hole")
+            runtime, opts = "hole", {}
         initial_images = self.validate_initial_images(images)
         incoming = None
         if transfer_in is not None:
@@ -1579,6 +1606,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             dflt = [k for k in self.policy.get("default_unlocks") or [] if k in UNLOCKS]
             s.unlock.update({k: True for k in dflt}, **({"projects": True} if "projects_write" in dflt else {}))
         s.runtime = runtime
+        # Persist the stricter choice before the first save, even if the daemon
+        # exits before _start. A continuation must not drop its source's guard.
+        s.hole_cli_approvals = runtime == "hole" and (HOLE_CLI_APPROVALS or _require_cli_approvals)
         if _fork_source is not None and runtime == "direct":
             s.claude_mode = "none" if agent == "codex" else "host"
             s.host_claude, s.host_codex = agent == "claude", agent == "codex"
@@ -1598,7 +1628,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 s.hole_home = os.path.join(s.dir, "hole-home")
                 s.hole_legacy = True
             self._copy_fork(_fork_source, s)
-        with self.lock:   # checked again with the insert: two creates at the limit must not both pass
+        # A concurrent delegation Stop must either cancel the reservation or see this child.
+        with self._delegation_change(_delegated["id"]) if _delegated else nullcontext(), self.lock:
             try:
                 self._check_limit(_replaces)
             except ValueError:
@@ -1665,13 +1696,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                                           add_dirs=dirs)
         env.update(self._env_files(s))
         self._place_handoff(s)
-        if s.task and not s.task_sent and argv[-1:] != [s.task]:
+        if s.task and not s.task_sent and not s.task_held and argv[-1:] != [s.task]:
             argv += ["--", s.task]
         if self._canceled(s):
             return
         self._events_reset(s)
         s.rc = None
-        s.task_sent = bool(s.task) or bool(s.resume) and s.task_sent
+        s.task_sent = bool(s.task and not s.task_held) or bool(s.resume) and s.task_sent
         self._set(s, "spawning", "agent", "starting directly with native agent permissions")
         r = self.pty.call("spawn", id=s.id, argv=argv, env=env, cwd=s.path, cols=120, rows=34,
                           locked=False, log=os.path.join(s.dir, "pty.log"))
@@ -1961,6 +1992,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if os.path.exists(codexcfg.ENABLED_MARK) or (s is not None and s.agent == "codex") or \
                 self.policy.get("codex_in_claude"):
             rules["enable_agents"] = ["codex"]
+        if s is not None and s.hole_cli_approvals:
+            # The built-in supplies the installation and its existing domains only.
+            rules["enable_agents"] = list(rules.get("enable_agents") or []) + [s.agent, "piper-" + s.agent]
         if s is not None and s.host_codex:   # the real ~/.codex at its own path (codex_in), Codex or its subagent
             rules["set_env"] = dict(rules.get("set_env") or {}, CODEX_HOME=s.codex_home,
                                    CODEX_SQLITE_HOME=codexcfg.sqlite_home())
@@ -2189,7 +2223,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         text = "\n- Answer the user in %s (code, commits and identifiers stay as the project has them).\n" % lang if lang else ""
         if s.runtime == "hole":
             text += self.GIT_HOST_HINT if self.policy.get("git_host_hint") else ""
-            text += self.CODEX_SUBAGENT_HINT if self.policy.get("codex_in_claude") else ""
+            if self.policy.get("codex_in_claude") and not s.hole_cli_approvals:
+                text += self.CODEX_SUBAGENT_HINT
         return text
 
     def _write_gitconfig(self, s: Session) -> None:
@@ -2278,13 +2313,50 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     write_json(common.APPROVED_FILE, cur)
         return r
 
+    def _reserve_hole_image(self, s: Session) -> bool:
+        """Hole 2.5/2.9 collect other tags of agent-global just before attaching.
+
+        The two CLI aliases change enabledAgents and thus the tag. A concurrent
+        collect can remove the tag between build and Compose up. Reserve before
+        preflight so a wait never carries stale settings into the next spawn.
+        """
+        waiting = False
+        while not self._stop_event.is_set() and not self._canceled(s):
+            with self.lock:
+                # Include starts recovered from ptyhost after a daemon restart.
+                busy = any(other is not s and other.runtime == "hole"
+                           and (s.hole_cli_approvals or other.hole_cli_approvals)
+                           and (s.agent, s.hole_cli_approvals) != (other.agent, other.hole_cli_approvals)
+                           and (other.id in self._image_starts or
+                                (other.pid is not None and other.rc is None and
+                                 other.state in ("spawning", "starting", "trust", "stopping")))
+                           for other in list(self.sessions.values()))
+                if not busy and s.id not in self._image_starts:
+                    self._image_starts.add(s.id)
+                    return True
+            if not waiting:
+                self._set(s, None, None, "waiting for another Hole agent to finish starting")
+                waiting = True
+            self._stop_event.wait(0.2)
+        return False
+
     @quietwindow.managed("start")
     def _start(self, s: Session) -> None:
         s.quiet_generation = secrets.token_hex(16)  # runtime identity, even if a PID is reused
-        # Negative revision records that this process was created with Strict sandbox inputs.
-        s.security_sandbox_rev = -security.REV if self.policy.get("security_strict") else 0
         s.layout = "piper"   # a new process: the current box names, whatever the previous one used
+        reserved = False
         try:
+            if s.runtime == "hole":
+                s.hole_cli_approvals = s.hole_cli_approvals or HOLE_CLI_APPROVALS
+                reserved = self._reserve_hole_image(s)
+                if not reserved:
+                    return
+            # Negative revision records that this process was created with Strict sandbox inputs.
+            s.security_sandbox_rev = -security.REV if self.policy.get("security_strict") else 0
+            if extensions.LOCAL_MVP and (s.kind != "project" or s.runtime != "hole" or
+                                         any(s.opts.values()) or not self.policy.get("security_strict")):
+                self._set(s, "blocked", "", "local MVP requires a single project in guarded Hole")
+                return
             if self.policy.get("security_strict"):
                 if s.runtime == "direct" or s.opts.get("unrestricted") or s.opts.get("docker"):
                     self._set(s, "blocked", "", "Strict requires Hole with filtered networking and no Docker start option")
@@ -2295,6 +2367,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 return
             if s.runtime == "direct":
                 self._start_direct(s)
+                return
+            if s.hole_cli_approvals and (self.claude_dir() == "host" or self.codex_dir() == "host"
+                                         or self.policy.get("codex_in_claude") or s.kind == "prodcheck"):
+                self._set(s, "blocked", "", "Hole CLI approvals require private agent profiles, no Codex subagent "
+                          "and an interactive session.")
                 return
             self._set(s, "preflight", "", "checking isolation policy")
             if s.kind == "project":   # first, before this start's sandbox exists: records the root
@@ -2388,6 +2465,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if not pf["ok"]:
                 self._set(s, "blocked", "", "%d preflight finding(s)" % len(pf["blocks"]))
                 return
+            cli_command = None
+            if s.hole_cli_approvals:
+                if s.host_claude or s.host_codex:
+                    self._set(s, "blocked", "", "Hole CLI approvals require private agent profiles.")
+                    return
+                try:
+                    cli_command = holehome.check_cli_agent(s.agent, pf["effective"])
+                except ValueError as exc:
+                    self._set(s, "blocked", "", str(exc))
+                    return
             self._set(s, "preparing", "", "writing the session config")
             hh = s.hole_dir
             os.makedirs(hh, mode=0o700, exist_ok=True)
@@ -2417,7 +2504,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     audit({"event": "codex-template-sync-failed", "session": s.id, "error": str(e)})
             if s.claude_mode == "none" and not s.host_codex:
                 codexcfg.build(s.codex_dir, self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
-                               extra_md=self._extra_md(s), idea=self._idea_args(s))
+                               extra_md=self._extra_md(s), idea=self._idea_args(s), cli_approvals=s.hole_cli_approvals)
                 self._collect_logins(s)
                 # what the session starts with, host-side (<session>/ is not mounted): copy-back compares it
                 common.safe_write(s.dir, self._login_file(s), codexcfg.seed_credentials(s.codex_dir).encode())
@@ -2464,6 +2551,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             env = self._env(s, file_env)
             if self._canceled(s):
                 return
+            if cli_command is not None:
+                # The spawn lock, config preparation and extension hooks may
+                # have kept us waiting since the first registry check.
+                try:
+                    if holehome.check_cli_agent(s.agent, pf["effective"]) != cli_command:
+                        raise ValueError("The Hole CLI command changed during preparation.")
+                except ValueError as exc:
+                    self._session_down(s)
+                    self._set(s, "blocked", "", str(exc))
+                    return
             s.rc = None   # no process yet: an rc from here on is this hole's (the "starting" check below)
             self._set(s, "spawning", "", " ".join(argv[:4]))
             audit({"event": "spawn", "session": s.id, "argv": argv, "settings_changes": changes})
@@ -2517,6 +2614,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         finally:
             common.use_start_env(None)
             self._spawn_done(s, wait=False)   # every other exit (a cancel, a failed spawn, an exception)
+            if reserved:
+                with self.lock:
+                    self._image_starts.discard(s.id)
 
     SPAWN_SETTLE = 15.0   # s to wait for hole's first line (it loads settings.json before printing anything)
 
@@ -2538,6 +2638,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     @staticmethod
     def _mcp_role(s: Session) -> str:
         """piper-mcp's tool set: the advisor's, the production check's (9.12 C) or a project session's."""
+        if extensions.LOCAL_MVP:
+            return "local-mvp"
         return {"advisor": "advisor", "prodcheck": "prodcheck", "workspace": "workspace"}.get(s.kind, "session")
 
     def _canceled(self, s: Session) -> bool:
@@ -2562,14 +2664,20 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     def _argv(self, s: Session, home_in: str) -> list[str]:
         profile = self._hole_profile(s)
-        agent = "%s:%s" % (s.agent, profile) if profile else s.agent
+        agent = "piper-" + s.agent if s.hole_cli_approvals else s.agent
+        if profile:
+            agent += ":" + profile
         # -n: hole dumps allowed/denied names at exit - the inspector's "Network" (_network_log)
         if s.claude_mode == "none":
             # Codex: its own CODEX_HOME and Piper's box; hooks.json and the MCP server are in the
             # former (codexcfg), which only Piper wrote - no review prompt for its hooks
             argv = [HOLE_BIN, "start", agent, s.path, "-n", "--library", "%s:%s:rw" % (s.codex_home, self.codex_in(s, home_in)),
-                    "--library", "%s:%s:rw" % (s.box, self.box_in(s)), "--", "--dangerously-bypass-hook-trust",
-                    "--no-alt-screen"]
+                    "--library", "%s:%s:rw" % (s.box, self.box_in(s)), "--"]
+            if s.hole_cli_approvals:
+                argv += ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
+            else:
+                argv += ["--dangerously-bypass-hook-trust"]
+            argv += ["--no-alt-screen"]
             if s.host_codex:   # the real ~/.codex (codex_dir=host): Piper's config, hooks and block as overrides
                 argv += codexcfg.overrides(self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
                                            extra_md=self._extra_md(s), idea=self._idea_args(s),
@@ -2589,6 +2697,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         else:
             argv = [HOLE_BIN, "start", agent, s.path, "-n", "--library", "%s:%s/.claude:rw" % (s.cfg, home_in)]
             argv += ["--", "--mcp-config", "%s/.claude/piper/mcp.json" % home_in]
+            if s.hole_cli_approvals:
+                argv += ["--permission-mode", "default"]
         if self.codex_subagent(s) and os.path.isdir(s.codex_home):
             argv[argv.index("--"):argv.index("--")] = ["--library", "%s:%s:rw" % (s.codex_home, self.codex_in(s, home_in))]
         if s.kind == "prodcheck":   # 9.12 C: its report tool and the observability plugin without asking
@@ -2836,8 +2946,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         question = _last_question(s, before, len(joined) - len(s.text))
         progress = s.text[question[1]:] if question else s.text
         phase = ""
+        launcher = "piper-" + s.agent if s.hole_cli_approvals else s.agent
         for needle, name in PHASES:
-            if needle.format(agent=s.agent) in progress:
+            if needle.format(agent=launcher) in progress:
                 phase = name
         if question and not phase:
             text = question[2].strip()
@@ -3144,7 +3255,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return screen
 
     def _task_pending(self, s: Session) -> bool:
-        return bool(s.task) and not s.task_sent and not s.compact_wait   # W8: not while /compact runs
+        return bool(s.task) and not s.task_sent and not s.task_held and not s.compact_wait   # W8: not while /compact runs
 
     def _deliver_task(self, s: Session) -> None:
         """Type the task only into Claude's main screen. While a dialog (folder trust...) is
@@ -3161,6 +3272,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if screen != "ready" or getattr(s, "task_sending", False):
             return
         s.task_sending = True
+        run = s.request_run
 
         def send() -> None:
             try:
@@ -3186,8 +3298,21 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         threading.Thread(target=self._compact_watchdog, args=(s, stamp), daemon=True,
                                          name="compact-" + s.id).start()
                         return
-                self.type_text(s, self._shared_tree_note(s) + s.task)
-                s.task_sent = True
+                with s.turn_action_lock:
+                    if s.request_run != run or not self._task_pending(s):
+                        return
+                    # Fence the first send on disk too. A lost reply or restart
+                    # must not turn a partially delivered task into a fresh paste.
+                    s.task_held = True
+                    s.save()
+                    try:
+                        if not self.type_text(s, self._shared_tree_note(s) + s.task):
+                            return
+                        s.task_held, s.task_sent = False, True
+                    finally:
+                        if s.task_held:
+                            s.hold = self.HOLD_SUBMIT_TEXT
+                            self.bump()
                 if s.state == "attention" and asking_detail(s.detail):
                     s.state, s.detail = "ready", "isolation verified"
                 s.save()
@@ -3340,6 +3465,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 return   # a second exit event of the same process (a ptyhost reconnect): handled once
             # ptyhost reports a signal death as -signum; hole itself exits 143 on SIGTERM, so a
             # KILLed hole (_stop_nudge) gets the same 128+n convention (the GUI reads 137)
+            retired, s.request_run = s.request_run, secrets.token_hex(16)
             s.rc = 128 - rc if isinstance(rc, int) and rc < 0 else rc
             if s.state != "error":
                 # no stale "isolation verified"; an end nobody asked for (a crash, an OOM kill) is said so -
@@ -3353,6 +3479,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 s.state, s.since, s.handed = "exited", time.time(), None
                 s.detail = "%s ended unexpectedly (code %s)%s" % (s.agent.capitalize(), s.rc, ": " + why if why else "") \
                     if crashed else ""
+        self._retire_requests(s, retired)
         self._session_down(s)
         self._reap_ended(s)   # its stacks: stopped GRACE_S later by the reap thread, never here
         try:
@@ -3507,6 +3634,27 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if rel == ".." or rel.startswith("../"):
                 return True
             return guard.hidden_by(cands, rel) or guard.hidden_by(excludes, rel)
+        return hidden
+
+    def _git_view_hidden(self, view):
+        """Use the same effective visibility at preview, execution and publication."""
+        hidden = self.hidden_for(view)
+        if isinstance(view, TreeView):   # also project_hidden of `<key>@<name>`: the worktree's settings ∪ the checkout's
+            p = projects.find(view.project, PROJECT_PATH)
+            rule = self.project_hidden(p) if p else Unreadable("worktree %s is gone" % view.tree)
+            if isinstance(rule, Unreadable):
+                hidden = rule
+            else:
+                own_rule = hidden
+
+                def hidden(q, h1=own_rule, h2=rule):
+                    return h1(q) or h2(q)
+                for k in ("moved", "git_hidden", "unmounted"):   # N10 / R1+ flags _git_run reads
+                    v = getattr(own_rule, k, None) or getattr(rule, k, None)
+                    if v:
+                        setattr(hidden, k, v)
+        if not isinstance(hidden, Unreadable):
+            hidden.refresh = lambda: self._git_view_hidden(view)
         return hidden
 
     def _broken_overmounts(self, s: Session) -> tuple[list[str], list[str]]:
@@ -4447,14 +4595,18 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             mark, flag = self.gui_sensitive(p, top), self.policy_flag(p)
         except KeyError:   # the project left projects.json: what the sandbox was told
             mark, flag = self._git_sensitive(s), {"policy_unreadable": False}
+        target = gitops.commit_target(top)
         st = gitops.status(top, mark)
+        gitops.selection_versions(top, st["files"])
         counts = gitops.line_counts(top)
         for f in st["files"]:
             if f["path"] in counts:
                 f["add"], f["del"] = counts[f["path"]]
         st["log"] = gitops.log(top, 5)
         st["session_files"] = self._session_paths(s, top)   # Changes vs Unversioned Files (IntelliJ)
-        return dict(st, **flag)
+        if gitops.commit_target(top) != target or st["branch"] != target["ref"].removeprefix("refs/heads/"):
+            raise gitops.GitError("Branch or HEAD changed while loading status; refresh.")
+        return dict(st, target=target, **flag)
 
     def project_git_status(self, key: str) -> dict:
         """GET /api/git/status?project= (K2): the git status of a project without a session -
@@ -4534,8 +4686,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return gitops.strict_filter(gitops.diff(top, file, untracked), guard.is_git_path, "a .git path")
 
     def git_commit(self, sid: str, message: str, files: list[str], reviewed: dict | None = None, *,
-                   agent: bool = False, amend: bool = False, force_add: list[str] | None = None) -> dict:
-        """agent: the session's own git_commit tool (approved on its card) - never the GUI's pinned review.
+                   agent: bool = False, amend: bool = False, force_add: list[str] | None = None, requester=None) -> dict:
+        """Both GUI and mailbox commits publish immutable selected blobs through the same transaction.
         amend (the GUI's Commit panel, 9.25): replaces HEAD - refused once HEAD is on a remote branch.
         force_add (agent only): ignored files added with `git add -f` - "Move to server"'s HANDOFF.md."""
         if force_add and not agent:
@@ -4545,11 +4697,26 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if agent:
                 raise ValueError("amend is the GUI's")
             gitops.check_amend(self._turn_top(s))
-        # an amend of the message alone has no change to review
-        r = (self.review_commit(sid, message, files, reviewed, amend=amend)
-             if not agent and (files or not amend) else
-             gitops.commit(self._turn_top(s), message, files, amend=amend,
-                           **({"force": force_add} if force_add else {})))
+        if not agent:
+            r = self.review_commit(sid, message, files, reviewed, amend=amend)
+        else:
+            top, objects = self._turn_top(s), self._snap_objects(s)
+            target = reviewed["target"] if reviewed else gitops.commit_target(top)
+            current = gitops.prepare_paths(top, target, files, objects, force_add or [])
+            if reviewed is not None and current != reviewed:
+                raise ValueError("Commit content or index changed since approval; request a new review.")
+            @contextmanager
+            def commit_guard():
+                if requester:
+                    current_rule = self._git_view_hidden(s)
+                    if any(current_rule(path) for path in files):
+                        raise ValueError("File visibility changed since approval; request a new review.")
+                with self._execution_guard(*requester) if requester else nullcontext():
+                    yield
+            index = os.path.join(s.dir, "commit-" + secrets.token_hex(16) + ".index")
+            r = gitops.commit_reviewed(top, message, target["head"], current["versions"], objects, index,
+                                       target=target, staging=current["staging"],
+                                       guard=commit_guard)
         audit({"event": "git-commit", "session": s.id, "files": files, "commit": r["commit"],
                "hooks_disabled": r["hooks_disabled"], **({"amend": True} if amend else {})})
         self.bump()
@@ -4700,7 +4867,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return "" if known else (" Nothing was fetched from the remote yet, so the whole history was checked - "
                                  "a git fetch narrows it to the new commits.")
 
-    def git_push(self, sid: str, expected: str | None = None) -> dict:
+    def git_push(self, sid: str, expected: str | None = None, *, check=None, guard=None) -> dict:
         s = self.git_view(sid)
         top = self._turn_top(s)
         gone = self.hidden_deletions(s, top)
@@ -4708,15 +4875,26 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("not pushed: the commits delete hidden files (%s) - most likely a commit from the "
                              "sandbox, where they look deleted. Fix the commits, or push from a terminal if the "
                              "deletion is intended.%s" % (", ".join(gone[:5]), self._deletions_why(top)))
-        r = gitops.push(top, expected) if expected is not None else gitops.push(top)
+        options = {k: v for k, v in (("check", check), ("guard", guard)) if v is not None}
+        r = gitops.push(top, expected, **options) if expected is not None else gitops.push(top)
         self.review_done(sid)
         audit({"event": "git-push", "session": s.id, "branch": r["branch"]})
         return r
 
-    def push_with_card(self, s: Session, top: str, view=None) -> dict:
+    def push_with_card(self, s: Session, top: str, view=None, *, transfer_id=None) -> dict:
         """The session's push behind its card (the git_push tool, "Move to server"): the protected-branch and
         hidden-deletion refusals, the card with its evidence (secret scan) unless Security approves pushes."""
+        run = ("transfer", transfer_id) if transfer_id else self._request_run(s)
+
+        def check():
+            if not self._run_current(s, run):
+                raise ValueError("The requesting session or transfer ended; push cancelled.")
+
+        check()
         gitops.refuse_exec_config(top)
+        plan = gitops.push_plan(top)
+        tracking = {}
+        source, snapshot, _ = gitops.push_snapshot(top, plan, tracking=tracking)
         self._refuse_protected_push(top, ["push"])
         view = view or s   # a TreeView: the push of the agent's worktree; the card stays the session's
         gone = self.hidden_deletions(view, top)
@@ -4726,11 +4904,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         summary = "Push of branch %s%s → %s (%d commits ahead):\n\n%s" % (
             st["branch"], " (worktree %s)" % view.tree if view is not s else "", st["upstream"] or "origin (new branch)", st["ahead"],
             "\n".join(gitops.log(top, max(1, min(st["ahead"] or 5, 20)))))
-        plan = gitops.push_plan(top)
+        if gitops.push_snapshot(top, gitops.push_plan(top))[1] != snapshot:
+            raise ValueError("Push target changed while preparing the card; request a new review.")
         if not self.ask("git_push", s, summary, {"branch": st["branch"], "remote": plan["remote"],
-                                                 "push_new": plan["new"]}):
+                                                 "push_new": plan["new"], "snapshot": snapshot,
+                                                 "_push_top": top, "_push_source": source, "_push_tracking": tracking},
+                        **({"transfer_id": transfer_id} if transfer_id else {})):
             raise ValueError("the user declined the push")
-        return self.git_push(view.id)
+        check()
+        return self.git_push(view.id, snapshot, guard=lambda: self._execution_guard(s, run))
 
     def git_push_preview(self, sid: str) -> dict:
         """The Push dialog: gitops.push_preview, plus git_push's own refusal as a block."""
@@ -4852,6 +5034,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     m["tracked"] = pre + m["path"] in tracked or any(t.startswith(pre + m["path"] + "/") for t in tracked)
             return dict(out, **flag)
         if op == "files":
+            # A disk change reported by a viewer invalidates both scopes. A scan already in
+            # flight can finish into its detached slot without repopulating the new cache.
+            if str(args.get("fresh")) == "1":
+                self._files_cache.pop(p["key"], None)
             slot = self._files_cache.setdefault(p["key"], {})   # popped per project on a change
             hit = slot.get(every)
             if hit and time.time() - hit[0] < 30:
@@ -5054,7 +5240,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if hit is not None:
             return hit
         resolved = {src[1]: os.path.relpath(path, src[0])} if path else {}
-        r = {**digest.digest(src[0], src[1], turns, max_chars=20000, max_turns=2000, tools=True, before=before, page=True,
+        r = {**digest.digest(src[0], src[1], turns, max_turns=2000, tools=True, before=before, page=True,
                             files=resolved), "usage": digest.usage(src[0], src[1], files=resolved)}
         self._cache_conversation(s.id, key, r)
         return r
@@ -5389,6 +5575,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             self.stop(s.id)   # an "error" whose hole still runs is stopped too
         child = self.create(s.project, title=s.title if s.title_source == "manual" else "", origin="gui",
                             issue=s.issue, opts=dict(s.opts), agent=target, runtime=s.runtime,
+                            _require_cli_approvals=s.hole_cli_approvals,
                             _switched=({"session": s.id, "agent": s.agent, "conversation": native, "title": s.title,
                                         **({"worktree": where["path"], "branch": where.get("branch") or ""}
                                            if where["where"] == "worktree" else {})},
@@ -5475,7 +5662,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 id=s.id, agent=s.agent, project=s.project, path=s.path,
                 claude_session=native, claude_src=s.claude_src, codex_dir=s.codex_home,
                 import_from=s.import_from)
-            child = self.create(s.project, origin="gui", agent=s.agent, opts=dict(s.opts), _fork_source=source, runtime=s.runtime)
+            child = self.create(s.project, origin="gui", agent=s.agent, opts=dict(s.opts), _fork_source=source,
+                                runtime=s.runtime, _require_cli_approvals=s.hole_cli_approvals)
             return {"session": child.id, "fork": True}
         if s.state in ACTIVE:
             if task is not None:   # W8: a new task for a running session is a follow-up, not a resume
@@ -5504,7 +5692,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if s.state == "preflight":   # a Stop right after _reserve keeps its own text
                 s.detail = "Resuming the saved conversation"
             if task is not None:   # W8: typed once Claude's prompt is up (_start keeps task_sent False)
-                s.task, s.task_sent, s.compact_wait = task, False, 0.0
+                s.task, s.task_sent, s.task_held, s.compact_wait = task, False, False, 0.0
                 s.compact_first = bool(compact)
             s.save()
         self.bump()
@@ -5753,22 +5941,32 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     def audit_log(self, sid: str | None, limit: int) -> list[dict]:
         return common.audit_tail(max(1, min(int(limit), 2000)), sid or None)
 
-    def send(self, sid: str, text: str, *, idle_only: bool = False) -> bool:
+    def send(self, sid: str, text: str, *, idle_only: bool = False, expected_run=None) -> bool:
         """Text typed by the human (composer, review notes) - no confirmation, but audited."""
         s = self.get(sid)
+        run = s.request_run if expected_run is None else expected_run
         self._refuse_moved(s)
         if not text.strip() or len(text) > 20000:
             raise ValueError("text must be 1..20000 characters")
         if s.state not in ("ready", "working", "waiting", "attention"):
             raise ValueError("session %s is %s" % (s.id, s.state))
-        if idle_only and ((s.runtime == "direct" and self._dialog_up(s))
-                          or (hasattr(self, "quiet") and self.quiet.blocked(s.id))):
-            return False   # a background delivery (the revert note) waits for the dialog / the Quiet window
+        # Do not record a GUI send or inspect/update a held prompt while dispatch
+        # is suspended. _type_text checks the window again at the actual write.
+        if hasattr(self, "quiet") and (why := self.quiet.blocked(s.id)):
+            if idle_only:
+                return False
+            raise ValueError(why)
         if s.runtime == "direct" and self._dialog_up(s):
+            if idle_only:
+                return False
             raise ValueError("agent shows a login, trust or hook review dialog; answer it in the terminal first")
         with s.turn_action_lock:
+            if s.request_run != run:
+                raise ValueError("The target session changed. Check the terminal before sending.")
             if idle_only and (self._turn_running(s) or not self._istate_at_prompt(s) or not self.auto_type_ok(s)):
                 return False
+            if not idle_only and not self.auto_type_ok(s):
+                raise ValueError("Not sent. Check the existing terminal input before sending again.")
             note = s.revert_note
             if note and self._turn_running(s):
                 raise ValueError("Stop the turn first (Esc); a file-revert note is waiting")
@@ -5779,7 +5977,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             # accepted it, metadata failure must never report it as unsent.
             audit({"event": "gui-send", "session": s.id, "chars": len(payload)})
             s.gui_sent_at = time.time()   # its UserPromptSubmit is the human's (the tracker does not see piperd's paste)
-            sent = self.type_text(s, payload, idle_only=True) if idle_only else self.type_text(s, payload)
+            sent = self.type_text(s, payload, idle_only=idle_only, expected_run=run)
             if sent:
                 s.revert_note = ""
                 s.review_pending = False
@@ -6029,15 +6227,23 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if refused:
             raise ValueError(refused)
         gitops.refuse_exec_config(top)   # before status / push_targets: they run host git too
+        run = self._request_run(s)
+        target = gitops.commit_target(top)
+        native = gitops.commit_inputs(top, target, argv, hidden) if gitops._sub(argv)[0] == "commit" else None
+        preview, protected = gitops.commit_preview(top, native, hidden) if native is not None else ("", [])
+        staging = gitops.staging_inputs(top, argv, hidden)
         self._refuse_protected_push(top, argv)
+        push = gitops.raw_push_inputs(top, argv) if gitops._sub(argv)[0] in ("push", "send-pack") else None
         if self.policy.get("git_fail_closed") and self.policy.get("security_scoped"):
             gitops.refuse_program_options(argv)
         display_argv = argv
         patch, apply_why = None, []
         if argv[0] == "apply" and self._git_hole():
             argv, patch, apply_why = self._git_apply_input(original_top, top, argv, hidden)
-        if gitops._sub(argv)[0] == "push":   # the same check as git_push (HEAD's commits), before the card
+        if push:
             gone = self.hidden_deletions(s, top, hidden) if top != original_top or not own and project != s.project else self.hidden_deletions(s, top)
+            for source in set(push["sources"].values()) - {target["head"]}:
+                gone.extend(p for p in gitops.unpushed_deletions(top, source) if hidden(p))
             if gone:
                 raise ValueError(self._hidden_push_msg(top, gone))
         try:
@@ -6067,14 +6273,23 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         stages, first = False, []   # first: the ⚠ lines above every other warning (a folded card shows them)
         # N8: a pull pull_plan models runs as fetch + the checked merge / rebase of what it fetched (_git_pull) -
         # that step is judged after the fetch; any other pull asks first
-        pull_plan = gitops.pull_plan(top, argv) if self._git_hole() and argv[:1] == ["pull"] else None
+        pull_plan = gitops.pull_plan(top, argv) if argv[:1] == ["pull"] else None
         if self._git_hole() and gitops._sub(argv)[0] == "pull" and pull_plan is None:
             why.append("what this pull merges is not checked before it fetches (a form Piper does not model)")
         keep: set[str] = set()
-        if self._git_hole() and pull_plan is None:
-            first, stages = self._hidden_reasons(top, argv, hidden, why, keep)
+        if self._git_hole() and pull_plan is None or staging and staging["versions"]:
+            first, stages = self._hidden_reasons(top, argv, hidden, why, keep,
+                                                took=staging["paths"] if staging else None)
             warns = first + warns
-        hidden_check = bool(first)
+        if protected:
+            # The dry run only sees worktree writes. A staged change (or a
+            # pathspec file) can select a hidden blob without touching it.
+            if not stages:
+                warns.insert(0, "commits a hidden file change (%s) - verify locally before allowing" %
+                             ", ".join(protected[:3]))
+            stages = True
+            why.append("the selected commit includes a hidden file")
+        hidden_check = bool(first or protected)
         if (git_hidden or unmounted) and self._git_hole() and not why:
             # N6: the sandbox cannot read this .git (hidden, or a checkout it does not mount - K1 is not about it):
             # card-free only what the allowlist knows prints names, ids, messages or diff blocks strict_filter judges
@@ -6101,12 +6316,34 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                              "in %s (%s%s)" % (top, where, ", %s in progress" % busy if busy else ""),
                              "Hooks do not run; the agent gets the output.",
                              *(["Not run without a card: " + "; ".join(why[:3])] if why else [])])
+        proof = {}
+        if push:
+            summary += "\n\n" + gitops.raw_push_summary(push)
+            proof.update(_push_top=top, _push_inputs=push)
+        if native is not None or staging and staging["versions"]:
+            if native is not None:
+                count = len(native["selected"])
+                sensitive = len(protected)
+            else:
+                count, sensitive = len(staging["versions"]), len(staging["paths"])
+                lines = ["Hidden inputs: verify locally before allowing." if sensitive else "Staging inputs"]
+                for path, (oid, mode) in staging["versions"].items():
+                    lines.append("%s · index %s · working %s %s" % (
+                        json.dumps(path, ensure_ascii=False), staging["staged"][path] or "(absent)", mode, oid))
+                preview = "\n".join(lines)
+            summary += "\n\n" + preview
+            if gitlab.scrub_text(summary) != summary:
+                raise ValueError("Exact commit preview unavailable because content needs masking.")
+            label = "%s @ %s" % (target["ref"] or "(detached)", target["head"] or "(unborn)")
+            detail = ("%d selected changes" % count if native is not None else "Staging") + (
+                " · %d hidden, verify locally using the versions in Details" % sensitive if sensitive else "")
+            proof["evidence"] = evidence.box(rows=[{"text": label}, {"text": detail}])
         ask_kind = self._git_ask_kind(card, argv, warns, read_only)
         targeted = bool(self.policy.get("security_scoped"))
         if targeted and gitops._sub(argv)[0] == "push":
             ask_kind = "git_push"
         safety_card = targeted and (bool(why) or gitops._W_CODE in warns or gitops._W_OUTSIDE in warns)
-        must_card = safety_card or moved_guard or targeted and not self.auto_ok(ask_kind)
+        must_card = stages or safety_card or moved_guard or targeted and not self.auto_ok(ask_kind)
         reason = (git_safety_why(moved=True) if moved_guard else
                   git_safety_why(hidden=True) if hidden_check and self.policy.get("danger_cards") is not False else
                   git_safety_why() if safety_card else None)
@@ -6124,7 +6361,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 except Exception as e:  # noqa: BLE001 - the feed is a view
                     print("piperd: feed_auto: %s" % e, flush=True)
         elif not self.ask(ask_kind, s, summary,
-                          {"args": argv, "warnings": warns, "_force_approval": must_card,
+                          {"args": argv, "warnings": warns, "_force_approval": must_card, **proof,
                            **({"_approval_reason": reason} if reason is not None else {}),
                            **({"danger": True} if stages else {})}, timeout=UNLOCKED_ASK_S, result=(asked := {})):
             # a card nobody saw is not a "no": the agent must not report a refusal the user never gave. No late
@@ -6132,14 +6369,35 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError(("nobody answered the approval card within %d minutes - nothing ran: git %s. Ask the user "
                               "to watch the Piper GUI and call it again" % (UNLOCKED_ASK_S // 60, shlex.join(argv)))
                              if asked.get("answered") is False else "the user declined: git %s" % shlex.join(argv))
-        if pull_plan is not None:
-            r = self._git_pull(s, top, argv, hidden, pull_plan, card, card_free)
+        if not self._run_current(s, run):
+            raise ValueError("The requesting session ended; request cancelled.")
+        @contextmanager
+        def dispatch():
+            if staging is not None and gitops.staging_inputs(top, argv, hidden) != staging:
+                raise ValueError("Hidden selection, file or index changed during approval. Review again.")
+            if gitops.commit_target(top) != target or gitops.repo_state(top) != busy:
+                raise ValueError("The repository, branch or HEAD changed during approval. Review again.")
+            with self._execution_guard(s, run):
+                yield
+
+        def execute():
+            return gitops.session_run(top, argv, hidden, input=patch, guard=dispatch)
+
+        with dispatch():
+            pass
+        if native is not None:
+            r = gitops.session_commit(top, argv, hidden, native, lambda: self._execution_guard(s, run))
+        elif staging is not None and gitops._sub(argv)[0] == "add":
+            r = gitops.session_add(top, argv, hidden, target, staging, lambda: self._execution_guard(s, run))
+        elif push:
+            r = gitops.session_push(top, argv, hidden, push, lambda: self._execution_guard(s, run))
+        elif pull_plan is not None:
+            r = self._git_pull(s, top, argv, hidden, pull_plan, card, card_free, run, target, busy)
         elif card_free and gitops._sub(argv)[0] in gitops.WT_WRITERS:   # N8: no hidden file changes under it
-            r, note = self._keeping_hidden(s, top, argv, hidden, lambda: gitops.session_run(top, argv, hidden, input=patch)
-                                           if patch is not None else gitops.session_run(top, argv, hidden), keep=keep)
+            r, note = self._keeping_hidden(s, top, argv, hidden, execute, keep=keep)
             r = dict(r, output=gitops._bounded(r["output"] + note)) if note else r
         else:
-            r = gitops.session_run(top, argv, hidden, input=patch) if patch is not None else gitops.session_run(top, argv, hidden)
+            r = execute()
         audit({"event": "git-run", "session": s.id, "project": project or s.project, "args": display_argv[:20], "rc": r["rc"],
                **({"worktree": worktree} if worktree else {})})
         if gitops._sub(argv)[0] == "push" and r["rc"] == 0 and (own or project == s.project):
@@ -6164,14 +6422,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return "write_exec"
 
     def _hidden_reasons(self, top: str, argv: list[str], hidden, why: list[str],
-                        keep: set | None = None) -> tuple[list[str], bool]:
+                        keep: set | None = None, *, took: list[str] | None = None) -> tuple[list[str], bool]:
         """(the ⚠ lines first on the card, red) for a run that takes a hidden file's real content into git, moves /
         deletes it or rewrites it with content from git; each appends its reason to `why` (a card). A branch switch /
         merge / pull whose hidden content is on the GitLab server asks nothing (2026-10-12, user's decision): its blobs
         go into `keep`, the N8 net leaves exactly those in place."""
         stages, first = False, []
         # N5: the real content of a hidden file into .git (the sandbox reads it) - N7: also
-        took = gitops.stages_hidden(top, argv, hidden)   # when another reason already asks (the card is red)
+        if took is None:
+            took = gitops.stages_hidden(top, argv, hidden)   # also when another reason already asks
         if took == ["?"]:   # N7 (B-N6-2): the dry run failed (a path that does not exist...) - say so
             if not why:
                 why.append("could not check which files it takes into git (its dry run failed or printed a "
@@ -6313,22 +6572,35 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 print("piperd: git_run net: trash %s: %s" % (rel, e), flush=True)
         return ids
 
-    def _git_pull(self, s: Session, top: str, argv: list[str], hidden, plan: dict, card: bool, card_free: bool = False) -> dict:
+    def _git_pull(self, s: Session, top: str, argv: list[str], hidden, plan: dict, card: bool, card_free: bool,
+                  request_run, target, busy) -> dict:
         """N8 (F-N7-2 through the server): `git pull` as pull runs it - fetch, then the merge / rebase of the fetched
         commit by its oid (pull_step) - with that step checked like a merge the agent named: a hidden file it would
         rewrite (or take into git) asks on a card first. The agent gets pull's output and exit code."""
         env = {"GIT_REFLOG_ACTION": plan["reflog"]}
+        approved = plan
+        plan = dict(approved)  # pull_before_fetch adds the pre-fetch fork point
         try:
             early = gitops.pull_before_fetch(top, plan)
         except gitops.GitError as e:
             early = "fatal: %s\n" % e
         if early:
             return {"rc": 128, "output": early, "state": gitops.repo_state(top)}
-        f = gitops.session_run(top, plan["fetch"], hidden, env=env)
+
+        @contextmanager
+        def dispatch():
+            if gitops.commit_target(top) != target or gitops.repo_state(top) != busy or gitops.pull_plan(top, argv) != approved:
+                raise ValueError("The pull target, branch or HEAD changed. Nothing merged; review again.")
+            with self._execution_guard(s, request_run):
+                yield
+
+        f, fetched = gitops.pull_fetch(top, plan, target, hidden, dispatch)
         if f["rc"]:   # pull: a failed fetch is exit code 1
             return {"rc": 1, "output": f["output"], "state": f["state"]}
         try:
-            step = gitops.pull_step(top, plan)
+            with dispatch():
+                pass
+            step = gitops.pull_step(top, plan, fetched)
         except gitops.GitError as e:
             step = {"rc": 128, "output": "fatal: %s\n" % e}
         if "argv" not in step:   # pull stops here: its message on stderr after the fetch's
@@ -6347,7 +6619,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                             timeout=UNLOCKED_ASK_S):
                 raise ValueError("the user declined: git %s (fetched, nothing merged)" % shlex.join(argv))
         def run():
-            return gitops.session_run(top, step["argv"], hidden, env=env)
+            return gitops.session_run(top, step["argv"], hidden, env=env, guard=dispatch)
         r, note = self._keeping_hidden(s, top, argv, hidden, run, card, keep) if card_free and not why else (run(), "")
         # as a pull's own output reads through git_run: everything on stdout, then everything on stderr
         return {"rc": r["rc"], "state": r["state"],
@@ -6602,12 +6874,24 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return "%s/%s/%s" % (self.box_in(s), s.names["drop"], name)
 
     # ------------------------------------------------------------ actions
-    def type_text(self, s: Session, text: str, *, idle_only: bool = False, _quiet_control: bool = False) -> bool:
-        """Paste `text` and press Enter; False when the human typed meanwhile (left in the prompt, not submitted)."""
-        with s.turn_action_lock:
-            return self._type_text(s, text, idle_only=idle_only, _quiet_control=_quiet_control)
+    def _submit_prompt(self, s: Session, text: str, run: str) -> None:
+        """Only a confirmed submission may mark the associated work as handled."""
+        if not self.type_text(s, text, expected_run=run):
+            raise ValueError("Submission unconfirmed. Check the terminal before sending again.")
 
-    def _type_text(self, s: Session, text: str, *, idle_only: bool, _quiet_control: bool) -> bool:
+    def type_text(self, s: Session, text: str, *, idle_only: bool = False, _quiet_control: bool = False,
+                  expected_run=None) -> bool:
+        """Paste `text` and press Enter; False when the human typed meanwhile (left in the prompt, not submitted)."""
+        expected_run = expected_run or s.request_run
+        with s.turn_action_lock:
+            self._check_request()
+            if s.request_run != expected_run:
+                raise ValueError("The target session changed before sending.")
+            if extensions.LOCAL_MVP and not self.verified_hole(s):
+                raise ValueError("local MVP requires verified Hole")
+            return self._type_text(s, text, idle_only=idle_only, _quiet_control=_quiet_control, run=expected_run)
+
+    def _type_text(self, s: Session, text: str, *, idle_only: bool, _quiet_control: bool, run: str) -> bool:
         if not _quiet_control and hasattr(self, "quiet") and (why := self.quiet.blocked(s.id)):
             raise ValueError(why)
         t0 = time.time()
@@ -6616,6 +6900,21 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         paste = "\x1b[200~" + text.replace("\x1b", "") + "\x1b[201~"
         fingerprint = hashlib.sha256(paste.encode()).hexdigest()
         generation = quietwindow.Coordinator.generation(s)
+        before = self._last_key(s)
+        if s.request_run != run or s.cancel or s.state == "stopping":
+            raise ValueError("The target session changed before sending.")
+        if not before or "input_epoch" not in before or "input_version" not in before:
+            raise ValueError("Cannot verify terminal input. Check the terminal and its host version before sending.")
+        def deliver(data, keys):
+            self._check_request()
+            bound = {k: keys[k] for k in ("input_epoch", "input_version")}
+            if s.request_run != run or s.cancel or s.state == "stopping":
+                raise ValueError("the session ended while sending terminal input")
+            answer = self.pty.call("input", id=s.id, data=b64(data), auto=True, **bound)
+            if answer.get("uncertain") or answer.get("ok") and not answer.get("written"):
+                raise PtyHostError("terminal input delivery uncertain")
+            return answer
+
         pending = s.pending_input
         if pending and (pending.get("generation") != generation or max(s.submit_at, s.clear_at) > pending.get("at", 0)):
             s.pending_input = pending = {}
@@ -6624,25 +6923,40 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             # A refused Enter leaves our paste in the prompt. Retry only that
             # Enter, for the same text and unchanged input boundaries.
             if (pending.get("fingerprint") != fingerprint or not pending.get("retry")
-                    or pending.get("keys") is None or self._last_key(s) != pending["keys"]):
+                    or pending.get("keys") is None or before != pending["keys"]):
                 if pending.get("retry"):
                     pending["retry"] = False
                     s.save_activity()
                 return False
         else:
-            r = self.pty.call("input", id=s.id, data=b64(paste.encode()), auto=True)
+            # The first preflight may predate a keypress. Check the *same*
+            # version the PTY will compare atomically to the paste.
+            if before["key_at"] > max(s.submit_at, s.clear_at):
+                self.auto_type_ok(s)
+                return False
+            # A lost paste reply is just as ambiguous as a lost Enter. Keep
+            # only a fingerprint, never replay the text into an unknown prompt.
+            s.pending_input = {"fingerprint": fingerprint, "generation": generation, "keys": before,
+                               "at": t0, "retry": False}
+            s.save_activity()
+            r = deliver(paste.encode(), before)
             if not r.get("ok"):
+                s.pending_input = {}
+                s.save_activity()
                 raise ValueError("the terminal refused the input: %s" % r.get("error"))
         time.sleep(0.3)
         if idle_only and self._turn_running(s):
             return False
         k = self._last_key(s)
+        if (not k or k.get("input_epoch") != before["input_epoch"] or
+                k.get("input_version") != before["input_version"] + (0 if pending else 1)):
+            return False
         if k is not None and k["key_at"] > t0:   # the human started typing in these 0.3 s: their keys are in it
             audit({"event": "auto-type-unsent", "session": s.id})   # left in the prompt, not submitted: they decide
             return False
         receipt = {"fingerprint": fingerprint, "generation": generation, "keys": k, "at": t0, "retry": False}
         try:
-            r = self.pty.call("input", id=s.id, data=b64(b"\r"), auto=True)
+            r = deliver(b"\r", k)
         except (PtyHostError, OSError):
             # No response cannot establish whether Enter was accepted. Never
             # submit it again without the human checking the prompt first.
@@ -6669,12 +6983,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         when the last Enter was (the human's or piperd's); None when ptyhost cannot tell (an older
         ptyhost, not a live PTY)."""
         try:
-            r = self.pty.call("pending", id=s.id, timeout=3)
+            r = self.pty.call("pending", id=s.id, timeout=3, versioned=True)
         except PtyHostError:
             return None
         if not r.get("ok") or not isinstance(r.get("key_at"), (int, float)) or not isinstance(r.get("enter_at"), (int, float)):
             return None
-        return {"key_at": float(r["key_at"]), "enter_at": float(r["enter_at"])}
+        previous = r.get("previous_enter_at")
+        return {"key_at": float(r["key_at"]), "enter_at": float(r["enter_at"]),
+                **({"previous_enter_at": previous} if type(previous) in (int, float) else {}),
+                **({"input_epoch": r["input_epoch"], "input_version": r["input_version"]}
+                   if r.get("input_epoch") and type(r.get("input_version")) is int else {})}
 
     def input_pending(self, s: Session) -> bool | None:
         """Did the human type anything after the Enter of the last submitted prompt (UserPromptSubmit,
@@ -6694,8 +7012,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     def auto_type_ok(self, s: Session) -> bool:
         """May piperd type automatic text now? The card shows why not (`hold`, "Send now");
         an older ptyhost cannot tell = yes (as before 9.12)."""
-        held = bool(self.input_pending(s))
-        hold = (self.HOLD_SUBMIT_TEXT if s.pending_input else self.HOLD_TEXT) if held else ""
+        held = s.task_held or bool(self.input_pending(s))
+        hold = (self.HOLD_SUBMIT_TEXT if s.pending_input or s.task_held else self.HOLD_TEXT) if held else ""
         if s.hold != hold:
             s.hold = hold
             self.bump()
@@ -6714,11 +7032,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if not isinstance(ts, (int, float)) or isinstance(ts, bool) or not math.isfinite(ts):
             return None
         k = self._last_key(s) if s.pid is not None else None
+        # The hook clock starts when the agent handles a prompt. Two outstanding
+        # Enters (including a dialog or newline) are ambiguous even if both predate
+        # that clock. On old hosts without the previous boundary, wait for Send now.
+        matches = (k and k["enter_at"] > 0 and 0 <= ts - k["enter_at"] <= self.SUBMIT_HOOK_MATCH_S
+                   and 0 <= k.get("previous_enter_at", -1) <= max(s.submit_at, s.clear_at))
         if abs(now - float(ts)) > workbench.EVENT_MAX_AGE:
-            # Restore only a confirmed hook matching the latest terminal Enter.
-            # A later draft still has key_at > enter_at; a later unconfirmed
-            # Enter has enter_at > ts and must never be guessed to be a submit.
-            if k and ts <= now and k["enter_at"] > 0 and 0 <= ts - k["enter_at"] <= self.SUBMIT_HOOK_MATCH_S:
+            if matches and ts <= now:
                 s.submit_at = max(s.submit_at, k["enter_at"])
             return None   # a replay never becomes new human activity/snapshots
         gui = now - s.gui_sent_at <= self.GUI_SEND_S
@@ -6726,21 +7046,42 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if k is None:
             return None
         human = k["key_at"] > max(s.submit_at, s.clear_at) or gui
-        s.submit_at = max(s.submit_at, k["enter_at"])
+        if matches and ts <= now:
+            s.submit_at = max(s.submit_at, k["enter_at"])
         s.hold_try = 0.0   # re-check the badge on the next poll
         return human
 
-    def input_clear(self, sid: str) -> None:
+    def input_hold(self, s: Session) -> str:
+        """Identity of the waiting operation and the precise terminal state shown to the user."""
+        move = s.transfer or {}
+        if s.state not in ACTIVE or not (s.hold or s.task_held or move.get("phase") == "waiting_send"):
+            return ""
+        keys = self._last_key(s)
+        if not keys or "input_epoch" not in keys or "input_version" not in keys:
+            return ""
+        state = (s.id, s.request_run, s.hold, keys, s.submit_at, s.clear_at, s.pending_input,
+                 s.task, s.task_held, s.task_sent, s.handoff_notify, s.revert_note, move.get("id"), move.get("phase"))
+        return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+    def input_clear(self, sid: str, run: str, hold: str) -> None:
         """\"Send now\" on the card: the human looked at the terminal and lets piperd type now."""
         s = self.get(sid)
-        previous = s.clear_at, s.hold
-        s.clear_at = time.time()
-        s.hold = ""
-        try:
-            s.save()
-        except Exception:
-            s.clear_at, s.hold = previous
-            raise
+        with s.turn_action_lock:
+            # A key arriving after the snapshot remains newer than the clearance,
+            # even if communication with ptyhost takes a long time.
+            seen = time.time()
+            current = self.input_hold(s)
+            if not run or s.request_run != run or not hold or current != hold:
+                raise ValueError("Waiting input changed. Check the terminal and confirm again.")
+            with self._execution_guard(s, run):
+                previous = s.clear_at, s.hold, s.task_held, s.pending_input
+                s.clear_at = seen
+                s.hold, s.task_held, s.pending_input = "", False, {}
+                try:
+                    s.save()
+                except Exception:
+                    s.clear_at, s.hold, s.task_held, s.pending_input = previous
+                    raise
         self.bump()
         audit({"event": "gui-input-clear", "session": s.id})
         if s.handoff_notify:   # the line that waited for this prompt goes now (it types: not in the HTTP thread)
@@ -6813,12 +7154,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """A one-off Mattermost message for other features (the morning summary, 9.12 C)."""
         return self.mm.notify(text, force)
 
-    def stop(self, sid: str) -> None:
+    def stop(self, sid: str, *, expected_run=None) -> None:
         s = self.get(sid)
+        if expected_run and s.request_run != expected_run:
+            raise ValueError("The target session changed. Request a new approval.")
         if s.pid is None:
             # under the locks _reserve (Approve / Retry / Add excludes) takes: either it ends this blocked
             # session first, or it sees the start that _reserve began and cancels it - a Stop is never lost
             with s.lock, s.cancel_lock:   # _start sets the pid and reads cancel under the same lock
+                if expected_run and s.request_run != expected_run:
+                    raise ValueError("The target session changed. Request a new approval.")
                 ended = s.state in ("blocked", "error")
                 if ended:
                     s.since, s.state = time.time(), "exited"
@@ -6829,7 +7174,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 self._set(s, None, "", "canceled")
                 return
             if starting:   # _start stops at its next step
-                self._set(s, "stopping", "", "stops once the current start step finishes")
+                self._set(s, "stopping", "", "stops once the current start step finishes", expected_run=expected_run)
                 return
             if s.pid is None:
                 if s.state == "stopping":   # a second Stop while the start step still runs
@@ -6837,18 +7182,28 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 raise ValueError("session is %s - nothing to stop yet" % s.state)
         if s.rc is not None:   # the child already exited: nothing to signal, never "stopping"
             if s.state in ACTIVE:
-                self._set(s, "exited")
+                self._set(s, "exited", expected_run=expected_run)
             return
         if s.state not in ACTIVE and not self._pty_alive(s):   # lost with a ptyhost restart: its pid is
             return   # kept, nothing runs (an "error" whose hole still runs is stopped below, nudge included)
+        run = expected_run or s.request_run
+        epoch = (self._last_key(s) or {}).get("input_epoch")
+        if expected_run and not epoch:
+            raise ValueError("Cannot verify the target terminal process. Check the session before stopping.")
         s.stop_attached = s.state in ("ready", "working", "waiting", "attention")
-        self._set(s, "stopping")
-        r = self.pty.call("signal", id=s.id, sig="TERM")
-        if (r.get("alive") is False or r.get("ok") is False) and s.state == "stopping":
-            # exited before piperd heard of it / ptyhost no longer knows it (ok false: unknown session)
-            self._set(s, "exited")
+        stopping = self._set(s, "stopping", expected_run=run)
+        if s.request_run != stopping or s.state != "stopping":
             return
-        s.stop_first, s.stop_kick = s.stop_first or time.time(), time.time()   # _stop_nudge takes over
+        r = self.pty.call("signal", id=s.id, sig="TERM", **({"input_epoch": epoch} if epoch else {}))
+        if s.request_run != stopping or s.state != "stopping":
+            return
+        if r.get("alive") is False or r.get("ok") is False:
+            # exited before piperd heard of it / ptyhost no longer knows it (ok false: unknown session)
+            self._set(s, "exited", expected_run=stopping)
+            return
+        with s.lock:
+            if s.request_run == stopping:
+                s.stop_first, s.stop_kick = s.stop_first or time.time(), time.time()   # _stop_nudge takes over
 
     def _stop_nudge(self, s: Session, now: float | None = None) -> None:
         """A stopping session whose hole is still alive (the poll loop, every tick): hole 2.1.0
@@ -6856,6 +7211,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         STOP_RETRY s and after STOP_KILL_AFTER s kill it (STOP_KILL_AFTER_ATTACHED when the agent
         ran: hole took the TERM and is tearing the sandbox down) - `hole __watchdog` (its own session)
         tears the sandbox down when hole dies, and hole's GC finishes what an early kill leaves."""
+        run = s.request_run
         if s.state != "stopping" or s.pid is None or s.rc is not None:
             return
         now = time.time() if now is None else now
@@ -6867,17 +7223,22 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         s.stop_kick = now
         sig = "KILL" if now - s.stop_first >= (STOP_KILL_AFTER_ATTACHED if s.stop_attached else STOP_KILL_AFTER) \
             else "TERM"
-        r = self.pty.call("signal", id=s.id, sig=sig)
+        epoch = (self._last_key(s) or {}).get("input_epoch")
+        if s.request_run != run or s.state != "stopping" or s.rc is not None:
+            return
+        r = self.pty.call("signal", id=s.id, sig=sig, **({"input_epoch": epoch} if epoch else {}))
+        if s.request_run != run or s.state != "stopping":
+            return
         if r.get("alive") is False:
             return   # the exit event (or the reconnect) ends it
         if r.get("ok") is False:   # ptyhost does not know it (any more): no exit event will come
-            self._set(s, "exited", "", "lost (ptyhost does not know the session)")
+            self._set(s, "exited", "", "lost (ptyhost does not know the session)", expected_run=run)
             return
         audit({"event": "stop-nudge", "session": s.id, "sig": sig, "after": round(now - s.stop_first, 1)})
         detail = ("hole ignores the stop while it is still starting - retrying" if sig == "TERM"
                   else "killed - hole did not stop; its watchdog removes the sandbox")
         if s.detail != detail:
-            self._set(s, None, None, detail)
+            self._set(s, None, None, detail, expected_run=run)
 
     def max_sessions(self) -> int:
         """The concurrent-session limit: policy max_sessions (Settings → Sessions, applied at once), else
@@ -6924,7 +7285,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         for key, value in before.items():
                             setattr(s, key, value)
                         raise
+                retired, s.request_run = s.request_run, secrets.token_hex(16)
                 self._hand_over(s)
+            self._retire_requests(s, retired)
 
     def approve(self, sid: str) -> None:
         """Approve the current settings files of a blocked session and retry its start."""
@@ -7176,9 +7539,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         audit({"event": "approval-revoked", "session": sid, "scope": scope})
         self.bump()
 
-    def _push_evidence_forge(self, s, remote, branch, budget):
+    def _push_evidence_forge(self, s, remote, branch, budget, *, root=None):
         """Only the actual remote's scoped forge; never substitute another configured project."""
-        root = self._session_top(s)
+        root = root or self._session_top(s)
         url = gitops._git(root, "remote", "get-url", "--push", remote, timeout=budget.left()).strip()
         p = {"path": root, "key": s.project}
         glp, allowed = self._gl_pick(p)
@@ -7200,9 +7563,36 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     def _card_evidence(self, kind, s, payload, summary):
         if kind == "git_push":
+            root = payload.get("_push_top") or self._session_top(s)
+            if payload.get("args"):
+                # Raw pushes can have many sources. Never attach a HEAD scan to
+                # another ref, or infer a destination for an ambiguous refspec.
+                approved = payload.get("_push_inputs") or {}
+                remote, specs, skip = approved.get("specs", ("", [], True))
+                if skip or len(specs) != 1 or remote not in gitops._git(root, "remote").splitlines():
+                    return evidence.unavailable("review the push arguments and source versions in Details")
+                src, separator, dst = specs[0].lstrip("+").partition(":")
+                source = approved["target"]["head"] if src in ("HEAD", "@") else approved["sources"].get(src)
+                if not separator:
+                    dst = approved["target"]["ref"] if src in ("HEAD", "@") else src
+                    if not dst.startswith("refs/") and "refs/heads/" + dst not in approved["refs"]:
+                        return evidence.unavailable("cannot verify the destination of this source")
+                branch = dst.removeprefix("refs/heads/")
+                if (not source or not branch or branch in ("HEAD", "@") or branch.startswith("refs/")
+                        or "*" in branch or not gitops._git(root, "check-ref-format", "--branch", branch).strip()):
+                    return evidence.unavailable("cannot verify this push refspec")
+                prefix = "refs/remotes/%s/" % remote
+                tracking = {ref: oid for ref, (oid, _) in approved["refs"].items() if ref.startswith(prefix)}
+                plan = dict(branch=branch, remote=remote, new=prefix + branch not in tracking, tracking=tracking)
+                facts = evidence.git_push(root, plan=plan, source=source)
+                facts["rows"].insert(0, {"text": "%s @ %s" % (src, source)})
+                return facts
             plan = {"branch": payload["branch"], "remote": payload["remote"], "new": payload["push_new"]} \
                 if payload.get("branch") and payload.get("remote") and isinstance(payload.get("push_new"), bool) else None
-            return evidence.git_push(self._session_top(s), lambda r, b, budget: self._push_evidence_forge(s, r, b, budget), plan=plan)
+            if plan and "_push_tracking" in payload:
+                plan["tracking"] = payload["_push_tracking"]
+            return evidence.git_push(root, lambda r, b, budget: self._push_evidence_forge(s, r, b, budget, root=root),
+                                     plan=plan, source=payload.get("_push_source") or "HEAD")
         if kind in ("edit_file", "write_file", "write_exec"):
             p = projects.find(payload.get("project", ""), PROJECT_PATH)
             if not p or not p.get("exists"):
@@ -7214,7 +7604,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             count = len(self._same_tree(p["path"]))
             diff = summary[summary.index("--- "):] if "--- " in summary else "Could not check: diff unavailable"
             return evidence.box(rows=[{"text": "Project %s · branch %s · %d sessions use it" %
-                                     (p["key"], branch, count)}], diff=diff[:30000], inline_diff=True)
+                                     (p["key"], branch, count)}], diff=diff, inline_diff=True)
         return evidence.unavailable("no collector for this action", "What it sends" if kind.startswith("http_") else "What it reads"
                                     if kind.startswith("db_read_") else "What it changes")
 
@@ -7252,6 +7642,81 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """K5: the GitLab host only through piperd (security tree gitlab_via_piper; on before the tree)."""
         return self.policy.get("gitlab_via_piper") is not False
 
+    def _request_run(self, s):
+        worker = getattr(getattr(self, "_db_req", None), "request_run", None)
+        return worker[1] if worker and worker[0] is s else getattr(s, "request_run", None)
+
+    def _run_current(self, s, run):
+        if isinstance(run, tuple) and run[0] == "transfer":
+            # A user-initiated move intentionally outlives its source process.
+            move = s.transfer if s and self.sessions.get(s.id) is s else None
+            return bool(move and move.get("id") == run[1] and move.get("pushing") and
+                        move.get("status") == "running" and "stopped" in move["at"] and "committed" in move["at"])
+        if run is None:   # GUI and provider proxies have their own cancellation paths
+            return True
+        if s is None or s.request_run != run or s.cancel or self.sessions.get(s.id) is not s:
+            return False
+        if s.id.startswith("provider-"):
+            return getattr(s, "_provider_active", False)
+        return s.rc is None and s.state in ACTIVE and s.state != "stopping"
+
+    def _check_request(self):
+        """Recheck the originating mailbox worker after waits and immediately before dispatch."""
+        worker = getattr(getattr(self, "_db_req", None), "request_run", None)
+        origin = getattr(getattr(self, "_db_req", None), "provider_origin", None)
+        if origin:
+            import providers
+            providers.check_origin(*origin)
+        if worker and not self._run_current(*worker):
+            raise ValueError("The requesting session ended; request cancelled.")
+
+    def _wait_decision(self, item, deadline):
+        """A remote caller may disappear while its local card is displayed."""
+        ev = item["_ev"]
+        if not getattr(getattr(self, "_db_req", None), "provider_origin", None):
+            return ev.wait(max(0, deadline - time.monotonic()))
+        while time.monotonic() < deadline:
+            answered = ev.wait(min(3, max(0, deadline - time.monotonic())))
+            try:
+                self._check_request()
+            except ValueError as exc:
+                with self.lock:
+                    item.update(_ok=False, _cancelled=str(exc))
+                    ev.set()
+                return False
+            if answered:
+                return True
+        return False
+
+    def _retire_requests(self, s, run):
+        """Never hold Session.lock while acquiring Manager.lock. New runs keep their own cards."""
+        with self.lock:
+            for pid, item in list(self.pending.items()):
+                if item["session"] == s.id and item.get("_run") == run:
+                    item["_ok"] = False
+                    item["_cancelled"] = "session stopped or ended"
+                    item["_ev"].set()
+                    self.pending.pop(pid)
+            for pid, item in list(getattr(self, "_late_cards", {}).items()):
+                if item["session"] == s.id and item.get("_run") == run:
+                    del self._late_cards[pid]
+            for key, grant in list(getattr(self, "_late_grants", {}).items()):
+                if grant[1] == s.id:
+                    del self._late_grants[key]
+
+    def _request_guard(self):
+        """For short publications, serialize the final liveness check and the effect with Stop."""
+        worker = getattr(getattr(self, "_db_req", None), "request_run", None)
+        return self._execution_guard(*worker) if worker else nullcontext()
+
+    @contextmanager
+    def _execution_guard(self, s, run):
+        """Linearize a short, irreversible effect with Stop, natural exit and restart."""
+        with s.lock:
+            if not self._run_current(s, run):
+                raise ValueError("The requesting session ended; request cancelled.")
+            yield
+
     def _late_sweep(self) -> None:
         """Under self.lock: late cards and grants past their time, and cards of a session that no longer runs."""
         self.__dict__.setdefault("_late_cards", {})    # a Manager built without __init__ (tests, extensions)
@@ -7259,7 +7724,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         now = time.time()
         for pid, item in list(self._late_cards.items()):
             owner = self.sessions.get(item["session"])
-            if item["_late_until"] <= now or owner is None or owner.state not in ACTIVE:
+            if item["_late_until"] <= now or owner is None or owner.state not in ACTIVE or not self._run_current(owner, item.get("_run")):
                 del self._late_cards[pid]
         for key, (until, sid) in list(self._late_grants.items()):
             owner = self.sessions.get(sid)
@@ -7272,7 +7737,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         (without evidence, which is gathered for the card, and private keys)."""
         shown = {k: v for k, v in payload.items() if not k.startswith("_") and k != "evidence"}
         forced = payload.get("_force_approval") is True   # a card that takes no broad grant is its own thing
-        return hashlib.sha256(json.dumps([session.id, kind, summary, shown, forced], sort_keys=True, default=repr)
+        return hashlib.sha256(json.dumps([session.id, getattr(session, "request_run", None), kind, summary, shown, forced,
+                                         payload.get("_target_version")], sort_keys=True, default=repr)
                               .encode()).hexdigest()
 
     def _forge_card(self, kind: str, s: Session, summary: str, payload: dict, tool: str, timeout: float) -> None:
@@ -7288,10 +7754,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         raise ValueError("the user declined %s" % tool)
 
     def ask(self, kind: str, session: Session, summary: str, payload: dict, timeout: float = 840,
-            always: str = "", result: dict | None = None, late: bool = False) -> bool:
+            always: str = "", result: dict | None = None, late: bool = False, *, transfer_id=None) -> bool:
         """A card in the GUI; True when the human allowed it. `always`: the label of a third button
         ("Allow always") - the caller reads result["always"] to keep the decision. `late`: a card nobody
         answered in time stays answerable (result["late"]) and its Allow covers the next identical call once."""
+        run = ("transfer", transfer_id) if transfer_id else self._request_run(session)
+        if not self._run_current(session, run):
+            return False
         if session.id.startswith("provider-") and getattr(session, "_provider_active", True) is False:
             return False
         if kind == "db_read_prod" or (kind == "db_unmask" and payload.get("cls") == "prod"):
@@ -7299,6 +7768,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             payload = dict(payload, _force_approval=True)
             always, late = "", False
         late = late and kind not in LATE_NEVER and not session.id.startswith("provider-")
+        # A slow preview can add rows to the open card after its key is
+        # frozen. No later invocation may inherit an unversioned sample.
+        if kind.startswith("db_write_") and payload.get("_preview_pending") and not payload.get("_target_version"):
+            late = False
         late_key = self._late_key(kind, session, summary, payload) if late else ""
         if result is not None:
             result["late"] = False
@@ -7316,8 +7789,12 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if payload.get("danger") is True and self.policy.get("danger_cards") is not False:
                 reason = git_safety_why(hidden=True)
         job = payload.pop("_evidence_job", None)
+        payload.pop("_preview_pending", None)
+        push_context = {key: payload.pop(key) for key in ("_push_top", "_push_inputs", "_push_source", "_push_tracking")
+                        if key in payload}
         if kind == "git_push":
-            job = job or evidence.Job(lambda: self._card_evidence(kind, session, payload, summary))
+            review = {**payload, **push_context}
+            job = job or evidence.Job(lambda: self._card_evidence(kind, session, review, summary))
             payload["evidence"] = job.initial()
             push = payload["evidence"].get("push") or {}
             payload["push_verified"] = push.get("verified") is True
@@ -7325,12 +7802,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 payload.update(branch=push["branch"], remote=push["remote"], push_new=push["new"])
         project = payload.get("project") or session.project
         # A forced card (privileged/strict runs) and a scoped profile take no broad grant: no hour grant either.
-        match = None if scoped or payload.get("_force_approval") else evidence.matching_scope(kind, project, payload)
+        # A session grant for one commit must never authorize the next set of
+        # files or branch. Explicit automatic policy is still evaluated below.
+        exact = kind in ("git_commit", "edit_file", "write_file", "write_exec", "send_to_session", "stop_session") or (
+            kind in ("git_run", "git_run_project") and gitops._sub(payload.get("args") or [])[0] == "commit")
+        match = None if scoped or exact or payload.get("_force_approval") else evidence.matching_scope(kind, project, payload)
         with self.lock:
             timed = next((g for g in read_json(APPROVAL_GRANTS_FILE, []) if match and g.get("scope") == match["scope"]
                           and g.get("expires_at", 0) > time.time()), None)
         with self.lock:
-            session_ok = not scoped and scope in session.approvals and not payload.get("_force_approval")
+            session_ok = not scoped and not exact and scope in session.approvals and not payload.get("_force_approval")
         # Blind configuration writes are explicitly one-card-per-write, independent of Security switches.
         if kind not in ("http_env_set", "properties_set", "http_runtime_file", "http_runtime_code") and (session_ok or timed or self.auto_ok(kind, payload)):
             audit({"event": "confirm", "kind": kind, "session": session.id, "approved": True, "auto": True,
@@ -7360,18 +7841,26 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                                   globally_approved=False, answered=True)
                 self.bump()
                 return True
-        pid = secrets.token_hex(4)
+        pid = secrets.token_hex(16)
         ev = threading.Event()
         if job is None and "evidence" not in payload:
             job = evidence.Job(lambda: self._card_evidence(kind, session, payload, summary))
         if job:
             payload["evidence"] = job.initial()
-        payload = evidence.clean(payload)
+        payload = evidence.clean_approval(kind, payload)
+        summary = evidence.clean(summary)
+        # Queue takes the first non-warning line. Include the verified fingerprint
+        # there too, so different inputs at the same path remain distinguishable.
+        if kind in ("http_runtime_file", "http_runtime_code"):
+            source = payload if kind == "http_runtime_file" else payload.get("entry") or {}
+            digest = source.get("sha256")
+            if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
+                summary = "SHA-256 " + digest + "\n" + summary
         item = {"id": pid, "kind": kind, "session": session.id, "title": session.title,
-                "summary": evidence.clean(summary), "payload": payload, "created": time.time(),
+                "summary": summary, "payload": payload, "created": time.time(),
                 "_ev": ev, "_ok": False}
         cls = json.loads(scope)[1]
-        if not scoped and not payload.get("_force_approval") and kind not in ("http_env_set", "properties_set", "http_runtime_file", "http_runtime_code"):
+        if not scoped and not exact and not payload.get("_force_approval") and kind not in ("http_env_set", "properties_set", "http_runtime_file", "http_runtime_code"):
             item["session_always"] = "Allow for this session%s" % (" on " + cls.upper() if cls else "")
         item["_scope"] = scope
         if match:
@@ -7389,6 +7878,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if why:   # F17: the card's "Asks because Security › Git › Push"
             item["why"] = why
         with self.lock:
+            if not self._run_current(session, run):
+                return False
+            item["_run"] = run
+            item["_deadline"] = time.monotonic() + timeout
             self.pending[pid] = item
         self.bump()
         if job and payload["evidence"].get("state") == "checking":
@@ -7401,27 +7894,32 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     item["payload"] = dict(item["payload"], evidence=value)
                 self.bump()
             threading.Thread(target=update_evidence, daemon=True, name="piper-evidence-update").start()
-        answered = ev.wait(timeout)
+        self._wait_decision(item, item["_deadline"])
         with self.lock:   # decide() answers under the same lock: after this pop no answer changes the card
             self.pending.pop(pid, None)
+            if not self._run_current(session, run):
+                item.update(_ok=False, _cancelled="session stopped or ended")
+                ev.set()
             answered = ev.is_set() and not item.get("_cancelled")
             stays = late and not ev.is_set() and session.state in ACTIVE
             if stays:   # nobody was there: the card waits for them, the call does not
                 self._late_cards[pid] = {
                     **{k: v for k, v in item.items() if not k.startswith("_")
                        and k not in ("always", "session_always", "similar", "suggestion")},
-                    "late": True, "why": dict(LATE_WHY), "_late_key": late_key, "_late_until": time.time() + LATE_CARD_S}
+                    "_run": run, "late": True, "why": dict(LATE_WHY), "_late_key": late_key, "_late_until": time.time() + LATE_CARD_S}
             elif not answered or kind in ("http_runtime_file", "http_runtime_code") and not item["_ok"]:
                 # Runtime inputs pause a live run: never claim earlier requests were not sent.
                 now = time.time()
                 self.pending_gone = [g for g in getattr(self, "pending_gone", []) if now - g["at"] < GONE_S][-20:] + [
                     {"id": pid, "kind": kind, "session": session.id, "title": session.title, "at": now,
                      **({"note": ("cancelled" if item.get("_cancelled") else "timed out" if not answered else "declined") +
-                         " · earlier requests of this run may have run"} if kind in ("http_runtime_file", "http_runtime_code") else {})}]
+                         " · earlier requests of this run may have run"} if kind in ("http_runtime_file", "http_runtime_code")
+                        else {"note": item["_cancelled"]} if item.get("_cancelled") else {})}]
         self.bump()
         # answered=False: the card timed out - nobody was there (the timesheet must not count it as attention)
         audit({"event": "confirm", "kind": kind, "session": session.id, "approved": item["_ok"], "answered": answered,
-               "evidence": item["payload"]["evidence"], "decided_at": time.time(),
+               "evidence": {k: v for k, v in item["payload"]["evidence"].items() if k != "diff"},
+               "decided_at": time.time(),
                **({"matching_scope": match["scope"]} if match else {}),
                **({"timed_approval": item["_match"]["scope"]} if item.get("_similar_hour") else {}),
                **({"suggestion_history_unavailable": True} if item.get("_history_unavailable") else {}),
@@ -7435,7 +7933,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             result["late"] = stays          # True: it is still in the queue for a late Allow
             if stays:
                 result["late_hint"] = LATE_HINT
-        return item["_ok"]
+        if item.get("_cancelled") and getattr(getattr(self, "_db_req", None), "provider_origin", None):
+            raise ValueError(item["_cancelled"])
+        return item["_ok"] and self._run_current(session, run)
 
     def ask_gui(self, kind: str, project: str, summary: str, payload: dict, timeout: float) -> bool:
         """Mandatory one-shot card for the user's own run; never impersonates a session."""
@@ -7446,9 +7946,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         item = dict(id=pid, kind=kind, session='', title=title, summary=common.show_bidi(summary),
                     payload=common.show_bidi(payload), created=time.time(), _ev=ev, _ok=False)
         with self.lock:
+            item["_deadline"] = time.monotonic() + timeout
             self.pending[pid] = item
         self.bump()
-        ev.wait(timeout)
+        ev.wait(max(0, item["_deadline"] - time.monotonic()))
         with self.lock:
             self.pending.pop(pid, None)
             answered = ev.is_set() and not item.get('_cancelled')
@@ -7466,17 +7967,21 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """Only a completed host flow answers this mandatory one-run sign-in card."""
         if session and session.id.startswith('provider-') and getattr(session, '_provider_active', True) is False:
             raise ValueError('authentication session is no longer active')
-        pid, ev = secrets.token_hex(4), threading.Event()
+        pid, ev = secrets.token_hex(16), threading.Event()
         sid, title = (session.id, session.title) if session else ('', project + ' · your run')
         item = dict(id=pid, kind='http_auth_signin', session=sid, title=title, summary=common.show_bidi(summary),
                     payload=common.show_bidi(payload), created=time.time(), _ev=ev, _ok=False, _auth_open=flow.open,
                     _auth_closed=flow.browser_closed.set)
         with self.lock:
+            item["_run"] = self._request_run(session)
+            if not self._run_current(session, item["_run"]):
+                raise ValueError("The requesting session ended; authentication cancelled.")
             self.pending[pid] = item
         self.bump()
         success, note = False, 'sign-in failed · earlier requests may have run; protected request was not sent'
         try:
             result = flow.wait(ev)
+            self._check_request()
             with self.lock:
                 if ev.is_set():
                     raise ValueError('authentication cancelled; protected request was not sent')
@@ -7530,7 +8035,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """
         if session and session.id.startswith('provider-') and getattr(session, '_provider_active', True) is False:
             return None
-        pid, ev, value = secrets.token_hex(4), threading.Event(), []
+        pid, ev, value = secrets.token_hex(16), threading.Event(), []
         def accept(secret):
             if not isinstance(secret, str) or not secret or '\0' in secret or len(secret.encode('utf-8')) > 8192:
                 raise ValueError('enter a certificate passphrase (at most 8 KiB)')
@@ -7540,10 +8045,14 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         item = dict(id=pid, kind='http_cert_passphrase', session=sid, title=title, summary=common.show_bidi(summary),
                     payload=common.show_bidi(payload), created=time.time(), _ev=ev, _ok=False, _secret_sink=accept)
         with self.lock:
+            item["_run"] = self._request_run(session)
+            if not self._run_current(session, item["_run"]):
+                return None
+            item["_deadline"] = time.monotonic() + timeout
             self.pending[pid] = item
         self.bump()
         try:
-            ev.wait(timeout)
+            self._wait_decision(item, item["_deadline"])
             with self.lock:
                 self.pending.pop(pid, None)
                 answered = ev.is_set() and not item.get('_cancelled')
@@ -7586,6 +8095,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return
         with self.lock:
             if self.pending.get(pid) is not item or item["_ev"].is_set():
+                raise KeyError(pid)
+            # A timed-out waiter can still be waiting for this same lock to retire its card.
+            if "_deadline" in item and time.monotonic() >= item["_deadline"]:
+                raise KeyError(pid)
+            if item.get("_run") and not self._run_current(self.sessions.get(item["session"]), item["_run"]):
                 raise KeyError(pid)
             if item.get('kind') == 'http_auth_signin' and ok:
                 raise ValueError('finish the browser sign-in; it cannot be approved as a permission')
@@ -8702,6 +9216,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     def _mailbox(self, s: Session, busy: set[str]) -> None:
         with self.lock:
+            run = s.request_run
+            if not self._run_current(s, run) or s.state in ("preparing", "preflight"):
+                return
             box = s.names["mailbox"] + "/out"
             try:
                 names = [n for n in common.safe_listdir(s.box, box) if n.endswith(".json") and not n.startswith(".")
@@ -8743,9 +9260,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         pass
                     continue
                 busy.add(key)
-                threading.Thread(target=self._serve_tool, args=(s, req, busy, key), daemon=True).start()
+                threading.Thread(target=self._serve_tool, args=(s, req, busy, key, run), daemon=True).start()
 
-    def _serve_tool(self, s: Session, req: dict, busy: set, key: str) -> None:
+    def _serve_tool(self, s: Session, req: dict, busy: set, key: str, run=None) -> None:
+        run = run or s.request_run
+        self._db_req.request_run = (s, run)
         tool, args = str(req.get("tool", "")), req.get("args") or {}
         try:
             if not isinstance(args, dict):
@@ -8757,6 +9276,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             except OSError:
                 raise ValueError("Audit log could not be written. Check disk space and permissions; tool was not run.") from None
             self._db_req.t0 = time.time()   # dbtools: the run after a card must fit the sandbox's deadline (2b)
+            if not self._run_current(s, run):
+                raise ValueError("The requesting session ended; request cancelled.")
             self.note_tool_use(s, tool)   # hostrun's router: which Piper tools this session tried
             result = self.tool(s, tool, args)
             resp = {"id": req["id"], "ok": True, "result": result}
@@ -8772,7 +9293,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             # failed after dispatch. Never recursively audit an audit failure.
             resp["audit_error"] = "Audit log could not be written. Check disk space and permissions."
             print("piperd: tool audit write failed (%s); preserving mailbox reply" % type(e).__name__, flush=True)
+        self._db_req.request_run = None
         try:
+            if s.request_run != run and s.state in ACTIVE and s.state != "stopping":
+                return   # a retry owns this mailbox now
             def pin_reply(_dir_fd, fd):
                 if fd is None or os.fstat(fd).st_nlink != 1:
                     raise common.NotPinned("mailbox reply must be a reserved file without hard links")
@@ -8782,7 +9306,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                               pin=pin_reply if req.get("reply_in_place") is True else None)
             if tool in REPLAYABLE_READS:
                 common.safe_unlink(s.box, "%s/out/%s.json" % (s.names["mailbox"], req["id"]))
-        except (OSError, common.NotPinned) as e:
+        except (OSError, ValueError) as e:
+            # A refused pin or a conflict after truncation is a failed reply,
+            # not a reason to run an already dispatched read on every poll.
             try:
                 audit({"event": "tool-reply-refused", "session": s.id, "error": type(e).__name__})
             except OSError:
@@ -8794,8 +9320,20 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         finally:
             busy.discard(key)
 
+    @staticmethod
+    def verified_hole(s: Session) -> bool:
+        evidence = s.attest or {}
+        return (s.kind == "project" and s.runtime == "hole" and s.security_sandbox_rev == security.REV
+                and evidence.get("ok") is True and not evidence.get("skipped") and not any(s.opts.values()))
+
     @quietwindow.managed("tool")
     def tool(self, s: Session, tool: str, args: dict):
+        if extensions.LOCAL_MVP:
+            if (tool not in ("git_status", "git_diff", "git_log", "git_commit", "piper_session") or
+                    "quiet" in args or args.get("project") or args.get("worktree")):
+                raise ValueError("operation unavailable in local MVP")
+            if not self.verified_hole(s):
+                raise ValueError("local MVP requires verified Hole")
         if tool.startswith("quiet_"):
             return self.quiet_tool(s, tool, args)
         if tool == "piper_session" and "quiet" in args:
@@ -8808,7 +9346,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return self.prod_tool(s, tool, args)
         if tool == "local_provider":
             import providers
-            return providers.forward(s, args)
+            return providers.forward(s, args, expected_run=self._request_run(s))
         if tool.startswith("git_"):
             if s.kind in ("advisor", "workspace"):
                 raise ValueError("this session has no project repository")
@@ -8824,21 +9362,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     raise ValueError("unknown worktree %r - a linked worktree of this checkout under %s"
                                      % (str(args["worktree"])[:64], projects.WORKTREES)) from None
             top = self._turn_top(view)   # the trusted root; git never discovers one in the project dir
-            hidden = self.hidden_for(view)
-            if view is not s:   # also project_hidden of `<key>@<name>`: the worktree's settings ∪ the checkout's
-                p = projects.find(view.project, PROJECT_PATH)
-                rule = self.project_hidden(p) if p else Unreadable("worktree %s is gone" % view.tree)
-                if isinstance(rule, Unreadable):
-                    hidden = rule
-                else:
-                    own_rule = hidden
-
-                    def hidden(q, h1=own_rule, h2=rule):
-                        return h1(q) or h2(q)
-                    for k in ("moved", "git_hidden", "unmounted"):   # N10 / R1+ flags _git_run reads
-                        v = getattr(own_rule, k, None) or getattr(rule, k, None)
-                        if v:
-                            setattr(hidden, k, v)
+            hidden = self._git_view_hidden(view)
             if tool == "git_status":
                 return gitops.session_status(top, hidden)
             if tool == "git_diff":
@@ -8894,13 +9418,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     if library and not self._library_access(s, top, write=True):
                         raise ValueError("the repository root is outside the writable library")
                     hidden = self.project_hidden(p)
+                    if not isinstance(hidden, Unreadable):
+                        hidden.refresh = lambda: self.project_hidden(p)
                     if not self._library_access(s, real):   # N3: not mounted - this sandbox never reads that .git
                         hidden.unmounted = True   # (K1 is not about it): object content reads go on a card (_git_run)
                 # Mounted write authority covers normal library maintenance; the host git checks still apply.
                 return self._git_run(s, top, hidden, args.get("args"), card=bool(other and other != s.project and
                                      (isinstance(self.policy.get("ask"), list) or not library and not read_only or library_card)), project=other,
                                      read_only=read_only)
-            if tool == "git_commit":   # the host commits the approved PATHS (their content may still change)
+            if tool == "git_commit":
+                run, target = self._request_run(s), gitops.commit_target(top)
                 msg, files = str(args.get("message") or "").strip(), args.get("files")
                 if not isinstance(files, list) or not files or not all(isinstance(f, str) and f for f in files):
                     raise ValueError("files must be a non-empty list of paths from git_status")
@@ -8911,13 +9438,21 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 unknown = [f for f in files if f not in {x["path"] for x in st["files"]}]
                 if unknown:
                     raise ValueError("not in git_status: %s" % ", ".join(unknown[:5]))
-                summary = ("Commit on branch %s%s (%d files). You approve these paths - the content is whatever "
-                           "they hold at the moment of the commit:\n\n%s\n\n%s") % (
-                    st["branch"], " in worktree %s" % view.tree if view is not s else "", len(files), msg,
-                    "\n".join(files))
-                if not self.ask(tool, s, summary, {"files": files, **({"worktree": view.tree} if view is not s else {})}):
-                    raise ValueError("the user declined the commit")
-                return self.git_commit(view.id, msg, files, agent=True)
+                files = list(files)
+                pin = gitops.prepare_paths(top, target, files, self._snap_objects(view))
+                branch = target["ref"].removeprefix("refs/heads/") or "(detached)"
+                summary = "Commit on branch %s (%d files)\n\n%s\n\n%s" % (branch, len(files), msg, "\n".join(files))
+                label = "%s · %s" % (target["head"][:12] or "initial commit",
+                                     "worktree " + view.tree if view is not s else "main checkout")
+                summary += "\n\n" + label
+                if gitlab.scrub_text(pin["patch"]) != pin["patch"] or gitlab.scrub_text(summary) != summary:
+                    raise ValueError("Exact preview unavailable because content needs masking. Review locally in Git.")
+                payload = {"files": list(files), "preview": pin["patch"], "branch": branch,
+                           "evidence": evidence.box("Reviewed changes", [{"text": label}]),
+                           **({"worktree": view.tree} if view is not s else {})}
+                if not self.ask(tool, s, summary, payload):
+                    raise ValueError("the user declined the commit or the session ended")
+                return self.git_commit(view.id, msg, files, pin, agent=True, requester=(s, run))
             if tool == "git_push":
                 return self.push_with_card(s, top, view)
             raise ValueError("unknown tool %r" % tool)
@@ -9154,6 +9689,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if tool == "session_digest":
             src = self._transcript_src(target)
             return digest.digest(src[0], src[1], gitlab._whole(args.get("turns") or 6, "turns")) if src else []
+        source_run, target_run = self._request_run(s), target.request_run
+        def check_target():
+            if not self._run_current(s, source_run) or not self._run_current(target, target_run):
+                raise ValueError("The requesting or target session changed. Request a new approval.")
         if tool == "send_to_session":
             text = common.no_bidi(str(args.get("text", "")))   # the card shows what is typed, in order (E25)
             if not text or len(text) > 20000:
@@ -9169,14 +9708,17 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 raise ValueError("the user declined")
             if not self.auto_type_ok(target):
                 raise ValueError("the user typed in %s since its last prompt - nothing was sent, try again later" % target.id)
-            self.type_text(target, text)
+            check_target()
+            if self._dialog_up(target) or not self.type_text(target, text, expected_run=target_run):
+                raise ValueError("Terminal input changed. Check the target prompt before sending again.")
             return {"sent": True}
         if tool == "stop_session":
             if target.state in ("exited", "canceled"):   # the ask() sweep (B-N7-4): no card for a stop that does nothing
                 raise ValueError("session %s is %s - nothing to stop" % (target.id, target.state))
             if not self.ask(tool, s, "Global agent wants to stop session %s" % target.title, {"target": target.id}):
                 raise ValueError("the user declined")
-            self.stop(target.id)
+            check_target()
+            self.stop(target.id, expected_run=target_run)
             return {"stopping": True}
         raise ValueError("unknown tool %r" % tool)
 
@@ -9284,7 +9826,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """create() after the human allowed the card: a failure (B-N8-1: the session limit filled while the card
         waited) also goes to the feed - the human clicked Allow, the agent alone hearing of it left no trace."""
         try:
-            return self.create(*a, **k)
+            return self.create(*a, _require_cli_approvals=s.hole_cli_approvals, **k)
         except ValueError as e:
             try:
                 self.feed_allowed_failed(s, tool, str(e))
@@ -9422,6 +9964,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if s.handoff_sending:
                 return
             s.handoff_sending = True
+            run = s.request_run
         s.hold_try = time.time()
         if not self.auto_type_ok(s):   # retried by the poll loop (_poll_loop) until the prompt is empty
             s.handoff_sending = False
@@ -9432,9 +9975,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 with s.lock:
                     ids = list(s.handoff_notify)
                 text = self.handoff_note(ids)
-                if text:
-                    self.type_text(s, text)
+                if text and not self.type_text(s, text, expected_run=run):
+                    return
                 with s.lock:
+                    if s.request_run != run:
+                        return
                     s.handoff_notify = [x for x in s.handoff_notify if x not in ids]
                     s.save()
                 audit({"event": "handoff-notify", "session": s.id, "children": ids})

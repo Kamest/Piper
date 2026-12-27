@@ -77,13 +77,42 @@ test('quoteIdent per engine', () => {
   assert.equal(quoteIdent('a"b', 'postgres'), '"a""b"');
 });
 
+test('a large floating-point measurement is distinct from a rounded integer key', () => {
+  const remove = (value, type) => changeStatements('mysql', null, 'reading', ['id', 'value'], ['id'],
+    [[1, value]], new Map(), new Set([0]), [], ['int', type]);
+  assert.deepEqual(remove(1e20, 'double precision')[0].params, [1, 1e20]);
+  assert.throws(() => remove(2 ** 53, 'bigint'), /Unsafe number/);
+  assert.throws(() => remove(2 ** 53, ''), /Unsafe number/);
+  const statement = remove('18446744073709551615', 'bigint unsigned')[0];
+  assert.deepEqual(statement.params, [1, '18446744073709551615']);
+  assert.match(statement.sql, /CAST\(%s AS DECIMAL\(20,0\)\)/);
+});
+
+test('grid compares the complete original PostgreSQL array or Oracle timestamp without implicit conversions', () => {
+  // dbseed/postgres.sql and dbseed/oracle.sql, as serialized by dbworker.
+  const remove = (engine, type, value) => changeStatements(engine, null, 'grid_guard', ['id','v'], ['id'],
+    [[1, value]], new Map(), new Set([0]), [], ['integer', type])[0];
+  for (const [type, value] of [['text[]', '["x", null]'], ['integer[]', '[3, 5]']]) {
+    const stmt = remove('postgres', type, value);
+    assert.match(stmt.sql, /to_jsonb\("v"\) = CAST\(%s AS jsonb\)/);
+    assert.deepEqual(stmt.params, [1, value]);
+  }
+  assert.throws(() => remove('postgres', 'numeric[]', '["2.1"]'), /array/);
+  const stamp = '2026-01-02 03:04:05.123456';
+  const stmt = remove('oracle', 'TIMESTAMP(6)', stamp);
+  assert.ok(stmt.sql.endsWith(`"v" = TO_TIMESTAMP(%s, 'YYYY-MM-DD HH24:MI:SS.FF')`));
+  assert.deepEqual(stmt.params, [1, stamp]);
+  assert.match(remove('oracle', 'DATE', stamp.split('.')[0]).sql, /TO_DATE\(%s, 'YYYY-MM-DD HH24:MI:SS'\)/);
+  assert.throws(() => remove('oracle', 'TIMESTAMP(6) WITH TIME ZONE', stamp), /timestamp/i);
+});
+
 test('changeStatements: deletes, updates by primary key, inserts - values as params', () => {
   const cols = ['id', 'name', 'price'];
   const rows = [[1, 'a', 10], [2, 'b', 20], [3, null, 30]];
   const edits = new Map([[0, new Map([[1, 'A'], [2, 11]])], [1, new Map([[1, 'gone']])]]);
   const out = changeStatements('mysql', 'shop', 'item', cols, ['id'], rows, edits, new Set([1]), [new Map([[1, 'new'], [2, 5]]), new Map()]);
   assert.deepEqual(out, [
-    { sql: 'DELETE FROM `shop`.`item` WHERE `id` = %s', params: [2] },
+    { sql: 'DELETE FROM `shop`.`item` WHERE `id` = %s AND CAST(`name` AS BINARY) = CAST(%s AS BINARY) AND `price` = %s', params: [2, 'b', 20], expect_rowcount: 1 },
     { sql: 'UPDATE `shop`.`item` SET `name` = %s, `price` = %s WHERE `id` = %s AND CAST(`name` AS BINARY) = CAST(%s AS BINARY) AND `price` = %s', params: ['A', 11, 1, 'a', 10], expect_rowcount: 1 },
     { sql: 'INSERT INTO `shop`.`item` (`name`, `price`) VALUES (%s, %s)', params: ['new', 5] },
     { sql: 'INSERT INTO `shop`.`item` () VALUES ()', params: [] },
@@ -108,6 +137,40 @@ test('statementAt: the statement under the caret, ; in strings and comments igno
   assert.equal(statementAt(t, t.indexOf('UPDATE') + 2).sql, '-- x; y\nUPDATE u SET a=1 WHERE id=2');
   assert.equal(statementAt(t, t.length).sql, 'SELECT 3');
   assert.equal(statementAt('SELECT 1;', 9).sql, 'SELECT 1');
+});
+
+test('row copy protects cut values and quotes empty, multiline and tabbed fields', async () => {
+  const { rowTsv } = await import('../../piper/web/dist/dbview.js');
+  const columns = ['a', 'b', 'c', 'd', 'e'].map(name=>({name,type:'text'}));
+  const result = {columns, offset:500, truncated_cells:[[501,'b']]};
+  const row = [null, '', 'a\tb', 'x\ny', '"z"'];
+  assert.equal(rowTsv(row,columns,[0,1,2,3,4],result,0), '\t""\t"a\tb"\t"x\ny"\t\"""z\"""');
+  assert.throws(()=>rowTsv(row,columns,[0,1,2,3,4],result,1), /incomplete/);
+  assert.equal(rowTsv(row,columns,[0,2],result,1), '\t"a\tb"');
+});
+
+test('page export preserves duplicate aliases, shape, nulls and exact values from dbworker', async () => {
+  const { pageExport } = await import('../../piper/web/dist/dbview.js');
+  const columns = ['id','id','id_2','ref','ref','memo'].map(name=>({name,type:'text'}));
+  const rows = [[3,6,'9007199254740993',null,'','private'],[1,2,'22','a','b','memo']];
+  const result = {columns, rows, offset:500, more:true};
+  const page = pageExport(result, new Set(['memo']));
+  assert.deepEqual(JSON.parse(page.json()), {columns:['id','id','id_2','ref','ref'],rows:rows.map(r=>r.slice(0,5))});
+  assert.equal(page.csv().split('\n')[1], '3,6,9007199254740993,,""');
+  assert.match(page.scope, /501.*502/);
+  assert.match(page.scope, /5 visible/);
+  assert.match(page.scope, /more/);
+  assert.equal(pageExport(result, new Set()).columns.length, 6);
+  assert.throws(()=>pageExport({...result, rows:[[1,2]]},new Set()), /column/);
+  assert.throws(()=>pageExport({...result, truncated_cells:[[500,'ref']]},new Set()), /incomplete/);
+  for (const n of [0,1,500,501,2406]) {
+    const rows = Array.from({length:Math.min(n,500)},(_,i)=>[i]);
+    const p = pageExport({columns:columns.slice(0,1),rows,offset:0,more:n>500},new Set());
+    assert.deepEqual(JSON.parse(p.json()), rows.map(([id])=>({id})));
+    assert.equal(p.csv().split('\n').length,rows.length+2);
+    assert.ok(p.scope.includes(rows.length+' row'));
+    assert.equal(p.scope.includes('more'),n>500);
+  }
 });
 
 test('toCsv / toInserts', () => {
@@ -256,7 +319,7 @@ test('nameForClass: the suggested name follows the class, a hand-made name stays
 test('gridSql: the own sort, else the primary key - a stable order and paging (G-7)', async () => {
   const { gridSql } = await import('../../piper/web/dist/dbview.js');
   assert.equal(gridSql('postgres', 'customer', '', '', false, ['id']), 'SELECT * FROM "customer" ORDER BY "id"');
-  assert.equal(gridSql('mysql', 'o', 'x > 1', 'total', true, ['a', 'b']), 'SELECT * FROM `o` WHERE x > 1 ORDER BY `total` DESC');
+  assert.equal(gridSql('mysql', 'o', 'x > 1', 'total', true, ['a', 'b']), 'SELECT * FROM `o` WHERE x > 1 ORDER BY `total` DESC, `a`, `b`');
   assert.equal(gridSql('mysql', 'v', '', '', false, []), 'SELECT * FROM `v`');
   assert.equal(gridSql('mysql', 'o', '', '', false, ['a', 'b']), 'SELECT * FROM `o` ORDER BY `a`, `b`');
 });
@@ -353,7 +416,7 @@ test('N10-C-5: the Database view picks up Claude\'s queries while it is open (re
   assert.match(src, /window\.setInterval\(\(\) => \{ if \(!document\.hidden && el\.isConnected && el\.offsetParent !== null\) void loadHistory\(true\); \}, HIST_MS\)/,
     'polled only while the view is on screen');
   const lh = src.slice(src.indexOf('async function loadHistory('), src.indexOf('// ---------------------------------------------------------------- tabs'));
-  assert.match(lh, /if \(quiet && key === histKey\) return;/, 'an unchanged history redraws nothing (the list keeps its scroll, a click its target)');
+  assert.match(lh, /if \(quiet && !historyError && key === histKey\) return;/, 'an unchanged history redraws nothing (the list keeps its scroll, a click its target)');
   assert.match(lh, /scrollTop = sc/, 'a changed one keeps the scroll position');
   assert.match(lh, /if \(quiet && rightEl\.contains\(document\.activeElement\)\) return;/, 'never under the keyboard: a control of the right column keeps its focus (the next tick redraws)');
 });
@@ -612,6 +675,7 @@ test('Submit retries an uncertain acknowledgement with its original identity and
   const pendingSaves = new Map();
   const submit = new Function('state', 'pendingSaves', 'execute', 'toast', 'operationId', `
     const curConn=()=>({class:'dev'}),pendingCount=()=>1,pendingStatements=()=>state.statements;
+    const commitEdit=()=>true,tab=()=>state.active,drawBody=()=>{};
     const bodyEl={contains:()=>false},document={activeElement:null},saving=new Set(),session='',pj=()=> 'acme/shop';
     const deps={toast},dbApi={execute},rowsText=String,errText=String,loadTable=async()=>{},draw=()=>{},focusGrid=()=>{};
     ${code};return submit;
@@ -620,7 +684,7 @@ test('Submit retries an uncertain acknowledgement with its original identity and
     if (fail) { fail = false; throw new TypeError('lost successful response'); }
     return { data: rejected ? { outcome: 'rejected', error: 'row changed' } : { committed: true, rowcount: [1] } };
   }, message => toasts.push(message), () => 'op-' + ++sequence);
-  const row = () => ({ id: 'table', conn: 'db', schema: 'main', edits: new Map(), deleted: new Set(), inserted: [new Map()], sel: null });
+  const row = () => (state.active = { id: 'table', conn: 'db', schema: 'main', res: {}, generation: 1, edits: new Map(), deleted: new Set(), inserted: [new Map()], sel: null });
   await submit(row());
   assert.match(toasts.at(-1), /Save outcome unknown/);
   assert.equal(pendingSaves.size, 1);

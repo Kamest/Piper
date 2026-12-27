@@ -132,6 +132,41 @@ class NotesBrowserTest(unittest.TestCase):
                 'document.querySelector(".modal .qn-text").dispatchEvent(new Event("input",{bubbles:true}));true')
         self.shot('02-quick-note')
 
+    def test_first_quick_note_opens_and_follows_external_edits(self):
+        self.open(1280, 800)
+        self.cli("click", '#actbar [aria-label="Notes"]')
+        self.ready("!!document.querySelector('.notes .nt-first-card')")
+        self.cli("click", ".head .nt-quick")
+        self.cli("fill", ".modal .qn-text", "daily first note")
+        self.cli("press", "Meta+Enter")
+        self.ready("!!document.querySelector('.notes .nt-row')")
+        content = "document.querySelector('.notes .cm-content')?.textContent"
+        self.cli("wait", "1500")
+        with self.subTest("first note"):
+            self.assertIn("daily first note", self.js(content) or "",
+                          self.js("document.querySelector('.notes').innerText.slice(-450)"))
+        if not self.js(content):
+            self.cli("click", ".notes .nt-name")
+            self.ready("!!document.querySelector('.notes .cm-content')")
+        path = Path(self.dir, 'notes.md')
+        with path.open('a') as f:
+            f.write("- second client edit\n")
+        self.ready(content + "?.includes('second client edit')")
+        self.assertIn("daily first note", self.js(content))
+        self.js("""(async()=>{
+          const {api}=await import('/piper/dist/api.js'), read=api.read;
+          window.readFailure=false;
+          api.read=(...args)=>{
+            if(!args[1].endsWith('notes.md'))return read(...args);
+            api.read=read;window.readFailure=true;throw Error('503');
+          };return true})()""")
+        with path.open('a') as f:
+            f.write("- after interrupted read\n")
+        self.ready("window.readFailure===true")
+        self.ready(content + "?.includes('after interrupted read')")
+        self.assertIn("second client edit", self.js(content))
+        self.shot("notes-retry-after-read-failure")
+
     @unittest.skipUnless(sys.platform == 'darwin', 'uses the native macOS File Provider I/O policy')
     def test_desktop_opens_cloud_note(self):
         self.seed()

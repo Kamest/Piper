@@ -144,8 +144,8 @@ class QuietDeliveryTest(unittest.TestCase):
                 mock.patch.object(transport, 'call', side_effect=call), \
                 mock.patch.object(self.manager, 'type_text', side_effect=lambda *a, **kw:
                     sessions.Manager.type_text(self.manager, *a, **kw)), \
-                mock.patch.object(self.manager, '_last_key', side_effect=lambda s: {
-                    'key_at': transport.tracker(s.id).key_at, 'enter_at': transport.tracker(s.id).enter_at}), \
+                mock.patch.object(self.manager, '_last_key', side_effect=lambda s:
+                    sessions.Manager._last_key(self.manager, s)), \
                 mock.patch.object(qw.time, 'sleep'):
             self.manager._quiet_tick()
             self.assertNotIn(owner.id, self.manager._quiet_notice)
@@ -573,7 +573,8 @@ class QuietRestartInputTest(unittest.TestCase):
         self.row = sessions.Session(id='f0000001', project='demo', pid=123, state='waiting', idle=True)
         self.now = time.time()
         self.enter = self.now - 3600
-        self.manager._last_key = mock.Mock(return_value={'key_at': self.enter, 'enter_at': self.enter})
+        self.manager._last_key = mock.Mock(return_value={'key_at': self.enter, 'enter_at': self.enter, 'previous_enter_at': 0,
+                                                         'input_epoch': 'fixture', 'input_version': 2})
 
     def test_old_confirmed_submit_restores_only_the_corresponding_enter_boundary(self):
         self.assertIsNone(self.manager._note_submit(self.row, {'ts': self.enter + .2}))
@@ -608,7 +609,8 @@ class QuietRestartInputTest(unittest.TestCase):
 
     def test_explicit_input_clear_is_persisted_for_restart(self):
         self.manager.sessions[self.row.id] = self.row
-        self.manager.input_clear(self.row.id)
+        self.row.hold = sessions.Manager.HOLD_TEXT
+        self.manager.input_clear(self.row.id, self.row.request_run, self.manager.input_hold(self.row))
         loaded = sessions.Session(**common.read_json(os.path.join(self.row.dir, 'meta.json'), {}))
         self.assertGreater(loaded.clear_at, self.enter)
 
@@ -617,7 +619,7 @@ class QuietRestartInputTest(unittest.TestCase):
         self.row.hold = 'draft remains'
         with mock.patch.object(self.row, 'save', side_effect=OSError('disk full')):
             with self.assertRaises(OSError):
-                self.manager.input_clear(self.row.id)
+                self.manager.input_clear(self.row.id, self.row.request_run, self.manager.input_hold(self.row))
         self.assertEqual((self.row.clear_at, self.row.hold), (0, 'draft remains'))
 
     def test_invalid_or_future_historical_hooks_do_not_clear_the_prompt(self):

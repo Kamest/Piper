@@ -554,7 +554,9 @@ test('F05 structure: the cards sit in the composer above the field, a busy send 
   const src = readFileSync(new URL('../../piper/web/src/composer.ts', import.meta.url), 'utf8');
   assert.match(src, /el\.append\(qEl, ta,/);
   assert.match(src, /if \(busy\) \{[^}]*enqueue\(/);
-  assert.match(src, /if \(busy \|\| await deps\.sendTo\(to, text\)\)/);
+  assert.match(src, /if \(busy \|\| await deps\.sendTo\(to, text, selected\)\)/);
+  assert.match(src, /queue\[queue\.length - 1\]!\.run = selected;/);
+  assert.match(src, /if \(!keepQueue\(\)\)[\s\S]*?await deps\.sendTo\(x\.to, x\.text, x\.run\)/);
   assert.match(src, /'Edit'\)/);
   assert.match(src, /QUEUE_KEY/);
   const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');

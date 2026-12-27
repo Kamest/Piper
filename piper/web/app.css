@@ -1167,8 +1167,8 @@ pre.idea-info { max-height: 60vh; overflow: auto; background: var(--well); paddi
 .sbs { overflow: auto; flex: 1; min-height: 0; font-size: calc(12px * var(--ui-scale, 1)); line-height: 1.5; }
 .sbs-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); }
 .sbs-row .no { text-align: right; padding-right: 8px; color: var(--faint); user-select: none; }
-.sbs-row .no.go { cursor: pointer; } .sbs-row .no.go:hover { color: var(--link); }
-.sbs-row .cell { white-space: pre; overflow: hidden; text-overflow: ellipsis; padding-right: 8px; }
+.sbs-row .no.go { cursor: pointer; border: 0; border-radius: 0; padding: 0 8px 0 0; background: transparent; } .sbs-row .no.go:hover { color: var(--link); }
+.sbs-row .cell { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; padding-right: 8px; }
 .sbs-row .cell.del, .sbs-row .no.del { background: var(--bad-bg); }
 .sbs-row .cell.add, .sbs-row .no.add { background: var(--ok-bg); }
 .sbs-row .cell.void { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--tile) 6px 7px); }
@@ -1424,7 +1424,7 @@ select.ibx-cand { font: inherit; font-size: calc(11.5px * var(--ui-scale, 1)); c
 .modal:has(.rules) .rules { max-height: 46vh; overflow-y: auto; padding-right: 2px; }
 .rule-events { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12.5px * var(--ui-scale, 1)); }
 .rule-events label { display: inline-flex; align-items: center; gap: 2px; cursor: pointer; }
-label.switch { display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--ui-scale, 1)); cursor: pointer; }
+label.switch { position: relative; display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--ui-scale, 1)); cursor: pointer; }
 label.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 label.switch .track { width: 28px; height: 16px; border-radius: 8px; background: var(--line); position: relative; transition: background .15s; }
 label.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg); transition: transform .15s; }
@@ -4774,7 +4774,7 @@ button.tnode:focus-visible { outline-color: var(--link); }
 .prod-view > .inbox.prod { background: none; border: 0; padding: 0; }
 /* Settings: the label's centre on the control's (28 px), read-only values and switches too; a long option never widens the section */
 .settings .st-ctl > .st-env { padding-top: 4px; line-height: 20px; }
-.settings .st-ctl > label.switch { position: relative; margin-top: 6px; }
+.settings .st-ctl > label.switch { margin-top: 6px; }
 .settings .st-sec select { max-width: 100%; text-overflow: ellipsis; }
 /* Projects: the path column takes its share and ellipsizes (its tooltip has the whole path) - no sideways scroll at 1024 */
 .settings .st-ptable .st-path { width: 30%; max-width: 0; }
@@ -5475,7 +5475,7 @@ body:has(> #update-banner):has(> #winbar.native) > #app { order: 1; height: auto
 body:has(> #core-update-banner):has(> #winbar.native) > #core-update-banner { order: 0; }
 body:has(> #core-update-banner):has(> #winbar.native) > #app { order: 1; height: auto; flex: 1 1 auto; min-height: 0; }
 .workspace-bar-inner { display:flex; align-items:center; gap:4px; padding:0 8px; width:100%; min-width:0; }
-.workspace-tabs { display:flex; align-items:center; gap:4px; overflow:hidden; min-width:0; }
+.workspace-tabs { display:flex; align-items:center; gap:4px; overflow:auto hidden; scrollbar-width:none; min-width:0; }
 #winbar button { -webkit-app-region:no-drag; height:26px; flex:none; }
 #winbar .workspace-tab { -webkit-app-region:no-drag; }
 .workspace-tab { display:flex; align-items:center; gap:7px; min-width:120px; max-width:220px; padding:0 10px; background:transparent; border:1px solid transparent; border-radius:6px; color:var(--mut); }

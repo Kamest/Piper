@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from unittest import mock
 
 import _env
 import common
+import features
 import gitops
 import piperd
 import sessions
@@ -25,6 +27,7 @@ def git(root, *args):
                      "set PIPER_BROWSER_TESTS=1 for the headless Git/reference flows")
 class GitReferenceBrowserTest(unittest.TestCase):
     def setUp(self):
+        features.save(onboarded=True)
         self.manager = _env.manager(self, background=True)
         self.addCleanup(_env.clear_sessions, self.manager)
         # the project registry is one file per test process: start from an empty one and put it back afterwards, so
@@ -49,7 +52,8 @@ class GitReferenceBrowserTest(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        self.browser = "piper-git-reference-%s" % os.getpid()
+        # agent-browser close returns before its daemon always removes the old socket.
+        self.browser = "piper-git-%s-%s" % (os.getpid(), secrets.token_hex(4))
         self.addCleanup(self.cli, "close")
         self.cli("open", piperd.gui_url())
         self.cli("set", "viewport", "1280", "800")
@@ -75,11 +79,7 @@ class GitReferenceBrowserTest(unittest.TestCase):
         self.cli("screenshot", str(target))
         print("FEEDBACK_PNG " + name + " " + base64.b64encode(target.read_bytes()).decode(), flush=True)
 
-    def test_git_unstaged_edited_rename_review_stage_and_committed_window(self):
-        old, new = "src/Original file.txt", "src/Moved résumé file.txt"
-        os.rename(os.path.join(self.root, old), os.path.join(self.root, new))
-        with open(os.path.join(self.root, new), "a") as f:
-            f.write("edited after moving\n")
+    def show_git_panel(self):
         self.manager.sessions[self.session.id] = self.session
         self.cli("eval", '''(async()=>{
             const {createGitPanel}=await import('/piper/dist/gitpanel.js');
@@ -93,11 +93,254 @@ class GitReferenceBrowserTest(unittest.TestCase):
             };
             const s=%s;
             window.gitFixture=createGitPanel({session:()=>s,projectPath:()=>s.path,project:()=>s.project,
-                requireReview:()=>false,toast:text=>console.info(text),modal:gitFixtureModal,
+                requireReview:()=>false,toast:text=>{window.gitFixtureToast=text;console.info(text)},modal:gitFixtureModal,
                 closeModal:()=>document.querySelector('#git-fixture-overlay')?.remove(),send:async()=>true,
                 gitlab:()=>false,ciEnabled:()=>false});
             document.body.append(gitFixture.el);gitFixture.show(s.id);return true;
         })()''' % json.dumps({"id": self.session.id, "project": self.key, "path": self.root, "state": "waiting"}))
+
+    def _index_action_after_external_update(self, unstage):
+        path = Path(self.root, 'src/Original file.txt')
+        path.write_text('reviewed version')
+        if unstage:
+            git(self.root, 'add', '.')
+        self.show_git_panel()
+        self.ready('document.querySelectorAll(".index-file").length===1 && document.querySelector(".gbr").textContent==="main"')
+        self.cli('eval', """(()=>{
+          const send=window.fetch;
+          window.fetch=async(...args)=>{
+            if (String(args[0]).includes('/review?')) {
+              window.fetch=send;
+              await new Promise(resolve=>window.releaseReview=resolve);
+            }
+            return send(...args);
+          };
+          [...document.querySelectorAll('.index-file button')].find(b=>b.textContent===%s).click();
+          return true;
+        })()""" % json.dumps("Unstage" if unstage else "Stage"))
+        self.ready('!!window.releaseReview')
+        if unstage:
+            git(self.root, 'switch', '-qc', 'external')
+        path.write_text('external version')
+        if unstage:
+            git(self.root, 'add', '.')
+        before = git(self.root, 'ls-files', '-s')
+        self.cli('eval', 'window.releaseReview();true')
+        self.ready('window.gitFixtureToast!==undefined || document.querySelectorAll(".index-file").length===0 || '
+                   '!![...document.querySelectorAll(".index-file button")].find(b=>b.textContent===%s)' %
+                   json.dumps("Stage" if unstage else "Unstage"))
+        self.shot('git-stale-' + ('unstage' if unstage else 'stage'))
+        self.assertEqual(git(self.root, 'ls-files', '-s'), before)
+        self.assertEqual(path.read_text(), 'external version')
+        self.assertIn('changed', self.cli('eval', 'window.gitFixtureToast || ""'))
+
+    def test_unstage_does_not_inherit_the_replacement_branch(self):
+        self._index_action_after_external_update(True)
+
+    def test_stage_does_not_inherit_newer_working_bytes(self):
+        self._index_action_after_external_update(False)
+
+    def test_staged_commit_refuses_external_same_tip_switch(self):
+        path = Path(self.root, 'src/Original file.txt')
+        path.write_text('reviewed version')
+        git(self.root, 'add', '.')
+        self.show_git_panel()
+        self.ready('document.querySelectorAll(".index-file").length===1')
+        self.cli('fill', 'textarea[placeholder^="commit message"]', 'Commit on main only')
+        self.ready('document.querySelector(".gbr").textContent==="main"')
+        self.shot('git-before-switch')
+        git(self.root, 'switch', '-qc', 'external')
+        before = git(self.root, 'show-ref'), git(self.root, 'ls-files', '-s')
+        self.assertTrue(self.cli('eval', """(()=>{
+          if(document.querySelector('.gbr').textContent!=='main')return false;
+          const btn=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Commit staged (1)'));
+          if(!btn||btn.disabled)return false;btn.click();return true;
+        })()"""))
+        self.ready('document.querySelector(".gbr")?.textContent==="external"')
+        self.shot('git-after-switch')
+        self.assertEqual((git(self.root, 'show-ref'), git(self.root, 'ls-files', '-s')), before)
+        self.assertEqual(path.read_text(), 'reviewed version')
+        self.assertEqual(self.cli('eval', """document.querySelector('textarea[placeholder^="commit message"]').value"""),
+                         'Commit on main only')
+
+    def _stale_staged_draft(self, switch):
+        path = Path(self.root, 'src/Original file.txt')
+        path.write_text('16')
+        git(self.root, 'add', '.')
+        self.show_git_panel()
+        self.ready('document.querySelectorAll(".index-file").length===1')
+        self.cli('fill', 'textarea[placeholder^="commit message"]', 'Commit 16 on main')
+        self.cli('eval', """(async()=>{
+          const {api}=await import('/piper/dist/api.js');
+          const commit=api.commit;window.wrongCommit=false;
+          api.commit=(...args)=>{window.wrongCommit=true;return commit(...args)};
+          return true;
+        })()""")
+        if switch:
+            git(self.root, 'switch', '-qc', 'external')
+            self.ready('document.querySelector(".gbr")?.textContent==="external"')
+        else:
+            path.write_text('91')
+            git(self.root, 'add', '.')
+        before = git(self.root, 'show-ref'), git(self.root, 'ls-files', '-s')
+        self.assertTrue(self.cli('eval', """(()=>{
+          const btn=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Commit staged (1)'));
+          if(!btn||btn.disabled)return false;btn.click();return true;
+        })()"""))
+        self.ready('window.wrongCommit || !!document.querySelector("#git-fixture-overlay")')
+        self.assertFalse(self.cli('eval','window.wrongCommit'))
+        self.shot('git-review-' + ('target' if switch else 'content'))
+        self.assertEqual((git(self.root, 'show-ref'), git(self.root, 'ls-files', '-s')), before)
+        self.assertEqual(self.cli('eval', """document.querySelector('textarea[placeholder^="commit message"]').value"""),
+                         'Commit 16 on main')
+
+    def test_staged_draft_needs_new_review_after_background_refresh_on_another_branch(self):
+        self._stale_staged_draft(True)
+
+    def test_staged_draft_needs_new_review_after_same_length_content_change(self):
+        self._stale_staged_draft(False)
+
+    def test_git_index_refreshes_without_session_state_changes(self):
+        path = Path(self.root, 'src/Original file.txt')
+        path.write_text('staged version')
+        git(self.root, 'add', '.')
+        self.show_git_panel()
+        self.ready('document.querySelectorAll(".index-file").length===1')
+        path.write_text('external change')
+        self.ready('document.querySelectorAll(".index-file").length===2')
+        self.assertEqual(path.read_text(), 'external change')
+        self.assertEqual(subprocess.check_output(['git', '-C', self.root, 'show', ':src/Original file.txt']), b'staged version')
+
+    def test_new_session_host_click_with_project_picker_open(self):
+        self.cli("set", "viewport", "1024", "1080")
+        self.ready("!!document.querySelector('#actbar [aria-label=\"New session\"]') && !document.querySelector('#overlay.open')")
+        # Host fixture from the Servers scenario in tests/piper-e2e/gui.py. No remote connection.
+        self.cli("eval", """(async()=>{
+            const {hosts}=await import('/piper/dist/environment.js');
+            const host={id:'fixture',label:'Build box',host:'fixture.example.test',mode:'service',project_path:''};
+            hosts.set(host.id,{host,online:false,checkedAt:0,etag:'',error:''});
+            document.querySelector('#actbar [aria-label="New session"]').click();
+            return true;
+        })()""")
+        self.ready("!!document.querySelector('.wk-host')")
+        if self.cli("eval", "document.querySelector('#new-session-project').getAttribute('aria-expanded')") != "true":
+            self.cli("click", "#new-session-project")
+        self.ready("document.querySelector('#new-session-project-search').offsetWidth>0")
+        x, y = self.cli("eval", """(()=>{
+            const r=document.querySelector('.wk-host').getBoundingClientRect();
+            return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)];
+        })()""")
+        self.cli("mouse", "move", str(x), str(y))
+        self.cli("mouse", "down", "left")
+        self.cli("wait", "120")
+        self.cli("mouse", "up", "left")
+        self.assertIn("Build box", self.cli("eval", "document.querySelector('.wk-host-menu')?.innerText || ''"))
+        self.assertEqual(self.cli("eval", "document.querySelector('#new-session-project').getAttribute('aria-expanded')"), "false")
+        self.shot("session-host-picker")
+
+    def test_new_session_refreshes_branches_when_same_project_chosen_again(self):
+        git(self.root, "branch", "prior")
+        self.manager.sessions[self.session.id] = self.session
+        self.cli('reload')
+        self.ready("!!document.querySelector('.qi[data-sid]')")
+        self.ready("!!document.querySelector('#actbar [aria-label=\"New session\"]') && !document.querySelector('#overlay.open')")
+        self.cli('click', '#actbar [aria-label="New session"]')
+        for new in (False, True):
+            if new:
+                self.cli('eval', """(()=>{
+                  const send=window.fetch;
+                  window.fetch=async(...args)=>{
+                    const r=await send(...args);
+                    if(new URL(r.url).pathname==='/api/git/branches')
+                      await new Promise(resolve=>window.releaseBranches=resolve);
+                    return r;
+                  };
+                  return true;
+                })()""")
+            self.cli('click', '#new-session-project')
+            self.cli('fill', '#new-session-project-search', 'reference')
+            self.ready("!!document.querySelector('#new-session-projects [data-project]')")
+            self.cli('click', '#new-session-projects [data-project="acme/reference"]')
+            if new:
+                self.ready("!!window.releaseBranches")
+                with self.subTest("never launch in main while refreshing a new worktree"):
+                    self.assertTrue(self.cli("eval", "document.querySelector('.wk-start').disabled"))
+                self.cli("eval", "releaseBranches();true")
+            self.cli("wait", "350")
+            self.assertEqual(self.cli('eval', 'document.querySelector("#new-session-project-name").innerText'), self.key,
+                             self.cli("eval", """[document.querySelectorAll('#new-session-project-name').length,
+                             document.activeElement.outerHTML.slice(0,120),document.querySelector('#overlay').innerText.slice(-340)]"""))
+            self.ready("!!document.querySelector('.where .wcard input:not([disabled])')")
+            if new:
+                self.assertTrue(self.cli("eval", "document.querySelector('.where input[value=new]').checked"))
+                self.assertEqual(self.cli("eval", "document.querySelector('.wk-from').innerText.trim()"), "prior")
+            self.cli('eval', """[...document.querySelectorAll('.where .wcard')]
+                .find(e=>e.innerText.includes('New worktree')).click();true""")
+            self.cli("fill", 'input[aria-label="Worktree name"]', 'review')
+            self.cli("click", '.wk-from')
+            self.ready('!!document.querySelector("#new-session-from-list .name")')
+            names = self.cli("eval", "[...document.querySelectorAll('#new-session-from-list .name')].map(e=>e.innerText)")
+            self.assertEqual(any('other-client' in name for name in names), new, names)
+            if not new:
+                self.cli("click", "#new-session-from-list [title=prior]")
+                git(self.root, 'branch', 'other-client')
+            else:
+                self.cli("press", "Escape")
+
+    def test_checked_files_are_not_replaced_by_index_paths(self):
+        for name in ('a.txt', 'b.txt', 'c.txt'):
+            Path(self.root, name).write_text('base')
+        git(self.root, 'add', '.')
+        git(self.root, 'commit', '-qm', 'selection baseline')
+        for name in ('a.txt', 'b.txt', 'c.txt'):
+            Path(self.root, name).write_text('changed')
+        git(self.root, 'add', 'c.txt')
+        self.show_git_panel()
+        self.ready('!!document.querySelector(".index-file")')
+        self.cli('click', '.git-source button:first-child')
+        self.ready('document.querySelectorAll(".gitfiles li > input").length===3')
+        checked = """[...document.querySelectorAll('.gitfiles li > input:checked')]
+                     .map(x=>x.parentNode.querySelector('[data-git-path]').dataset.gitPath).sort()"""
+        for name in ('a.txt', 'b.txt', 'c.txt'):
+            if (name in self.cli('eval', checked)) != (name != 'c.txt'):
+                self.cli('click', f'.gitfiles li:has([data-git-path="{name}"]) > input')
+        self.assertEqual(self.cli('eval', checked), ['a.txt', 'b.txt'])
+        self.cli('click', '.git-source button:last-child')
+        self.assertEqual(self.cli('eval', '[...document.querySelectorAll(".index-file [data-git-path]")].map(x=>x.dataset.gitPath).sort()'),
+                         ['a.txt', 'b.txt', 'c.txt'])
+        self.cli('click', '.git-source button:first-child')
+        self.assertEqual(self.cli('eval', checked), ['a.txt', 'b.txt'])
+        self.assertEqual(git(self.root, 'diff', '--cached', '--name-only').strip(), 'c.txt')
+
+        # Hold only delivery of the successful commit. A new selection and
+        # message belong to the next commit, even if the first response is late.
+        self.cli('eval', """(()=>{
+          const fetch=window.fetch;
+          window.fetch=async(...args)=>{
+            const r=await fetch(...args);
+            if(r.url.endsWith('/git/commit') && r.ok)
+              await new Promise(resolve=>window.releaseCommit=resolve);
+            return r;
+          };
+          return true;
+        })()""")
+        self.cli('fill', '.gmsg textarea', 'commit checked files')
+        self.cli('click', '.gfoot .split > button:first-child')
+        self.ready('!!window.releaseCommit')
+        self.assertEqual(git(self.root, 'diff', '--name-only', 'HEAD^', 'HEAD').splitlines(), ['a.txt', 'b.txt'])
+        self.cli('click', '.gitfiles li:has([data-git-path="c.txt"]) > input')
+        self.cli('fill', '.gmsg textarea', 'next change')
+        self.cli('eval', 'releaseCommit();true')
+        self.ready('document.querySelectorAll(".gitfiles li > input").length===1')
+        self.assertEqual(self.cli('eval', checked), ['c.txt'])
+        self.assertEqual(self.cli('eval', 'document.querySelector(".gmsg textarea").value'), 'next change')
+
+    def test_git_unstaged_edited_rename_review_stage_and_committed_window(self):
+        old, new = "src/Original file.txt", "src/Moved résumé file.txt"
+        os.rename(os.path.join(self.root, old), os.path.join(self.root, new))
+        with open(os.path.join(self.root, new), "a") as f:
+            f.write("edited after moving\n")
+        self.show_git_panel()
         self.ready('document.querySelectorAll(".index-file").length===1')
         self.assertEqual(self.cli("eval", 'document.querySelector(".index-file .gmark").textContent'), "R")
         self.assertIn("Original file.txt → Moved résumé file.txt", self.cli("eval", 'document.querySelector(".index-file").textContent'))
@@ -112,7 +355,20 @@ class GitReferenceBrowserTest(unittest.TestCase):
         self.assertTrue(git(self.root, "status", "--porcelain").startswith('R '))
         self.shot("f03-staged-move")
         git(self.root, "commit", "-qm", "move and edit")
+        self.cli("eval", """(async()=>{
+            const {api}=await import('/piper/dist/api.js');
+            const load=api.gitBranches;
+            api.gitBranches=async (...args)=>{
+                api.gitBranches=load;
+                await new Promise(resolve=>window.releaseBranches=resolve);
+                return load(...args);
+            };return true})()""")
         self.cli("eval", '(async()=>{const {openGitWindow}=await import("/piper/dist/gitwindow.js");openGitWindow({toast:()=>{},modal:gitFixtureModal,closeModal:()=>document.querySelector("#git-fixture-overlay")?.remove()},%s);return true;})()' % json.dumps(self.key))
+        self.ready("!!window.releaseBranches")
+        with self.subTest("branches are loading"):
+            self.assertIn("loading", self.cli("eval", "document.querySelector('.gw-blist').innerText.toLowerCase()"))
+        self.cli("eval", "releaseBranches();true")
+        self.ready("document.querySelector('.gw-blist').innerText.includes('main')")
         self.ready('document.querySelector(".gw-files")?.textContent.includes("Original file.txt")')
         self.assertIn("Moved résumé file.txt", self.cli("eval", 'document.querySelector(".gw-files").textContent'))
         self.shot("f03-git-window-move")

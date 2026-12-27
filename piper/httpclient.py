@@ -2394,13 +2394,21 @@ class HttpRunner:
                 return {}
             parts = rel.split("/")
             old = None
+            try:
+                expected = common.safe_stat(root, rel)
+            except FileNotFoundError:
+                expected = None
+            except OSError:
+                row.update(ok=False, error="cannot write %s: not a regular file" % rel)
+                return {}
+            if redirect is False and expected is not None:
+                row.update(ok=False, error="cannot write %s: another file appeared" % rel)
+                return {}
             if hidden:
                 try:
-                    old = common.safe_read(root, rel, SAVE_HIDDEN_MAX + 1)
-                    if len(old) > SAVE_HIDDEN_MAX:
+                    old = common.safe_read(root, rel, SAVE_HIDDEN_MAX + 1) if expected is not None else None
+                    if old is not None and len(old) > SAVE_HIDDEN_MAX:
                         raise ValueError("larger than %d MiB" % (SAVE_HIDDEN_MAX >> 20))
-                except FileNotFoundError:
-                    old = None
                 except (OSError, ValueError) as e:
                     row["ok"] = False
                     row["error"] = "cannot write %s: %s" % (rel, e)
@@ -2415,7 +2423,7 @@ class HttpRunner:
                     row["error"] = "not saved: %s" % e
                     return {}
             return self._save_write(row, root, rel, parts, data, hidden, old, note,
-                                    self._ops_pin(os.path.realpath(root), rel) if hidden else None)
+                                    self._ops_pin(os.path.realpath(root), rel) if hidden else None, expected=expected)
 
     def _publish_redirects(self, ctx: dict, rel: str, redirects: list[dict], reqs: list[dict],
                            values: dict, secret_list: list[str], agent: bool, file_values: dict | None = None,
@@ -2475,7 +2483,7 @@ class HttpRunner:
 
     @staticmethod
     def _save_write(row: dict, root: str, rel: str, parts: list, data: bytes, hidden: bool, old: bytes | None,
-                    note: str, pin=None) -> dict:
+                    note: str, pin=None, *, expected=None) -> dict:
         try:
             for i in range(1, len(parts)):   # missing directories, created without following links
                 if not common.safe_is_dir(root, "/".join(parts[:i])):
@@ -2485,9 +2493,9 @@ class HttpRunner:
                     finally:
                         os.close(fd)
             if hidden:   # in place, with the redo journal (a rename would detach a live sandbox's over-mount)
-                common.overwrite_in_place(root, rel, data, old or b"", create=old is None, pin=pin)   # N10
+                common.overwrite_in_place(root, rel, data, old or b"", create=old is None, pin=pin, expected=expected)
             else:
-                common.safe_write(root, rel, data)
+                common.safe_write(root, rel, data, create=expected is None, expected=expected)
         except (OSError, ValueError) as e:
             row["ok"] = False
             row["error"] = "cannot write %s: %s" % (rel, e)
@@ -3354,6 +3362,8 @@ class HttpRunner:
                         auth.signin = signin
                     with httpbroker.Broker(work, runtime_callback, limit) if inputs or jar is not None or code or auth else nullcontext():
                         try:
+                            if agent:
+                                self._check_request()
                             rc, console, xml = run_ijhttp(binary, work, hf, env, env_path, {}, insecure, limit,
                                                     connect_timeout_ms=pol['connect_timeout_ms'],
                                                     socket_timeout_ms=pol['socket_timeout_ms'],
@@ -3816,7 +3826,7 @@ class HttpRunner:
             raise HttpError("environment file is too large")
         return {"text": raw.decode("utf-8"), "sha": hashlib.sha256(raw).hexdigest(), "exists": True}
 
-    def _http_env_write(self, ctx: dict, rel: str, text: str, sha: str) -> dict:
+    def _http_env_write(self, ctx: dict, rel: str, text: str, sha: str, *, approved=None) -> dict:
         """Write under the existing file lock; preserve hidden file mounts and refuse stale edits."""
         self._http_env_document(text)
         data = text.encode("utf-8")
@@ -3824,20 +3834,25 @@ class HttpRunner:
             raise HttpError("environment file is too large")
         root = ctx["root"]
         with self._write_lock:
+            self._check_request()
+            expected = None
             try:
+                expected = common.safe_stat(root, rel)
                 cur = common.safe_read(root, rel, MAX_FILE + 1, single_link=True)
-                mode = common.safe_stat(root, rel).st_mode & 0o7777
+                mode = expected.st_mode & 0o7777
                 exists = True
             except FileNotFoundError:
                 cur, mode, exists = b"", 0o600, False
-            if (hashlib.sha256(cur).hexdigest() if exists else "") != sha:
+            if (approved is not None and common.file_version(expected) != approved or
+                    (hashlib.sha256(cur).hexdigest() if exists else "") != sha):
                 raise HttpError("environment file changed; reopen it and retry")
-            if ctx["hidden"](rel):
-                # Both callers are human-authorized: GUI save or a fresh exact-values card.
-                common.overwrite_in_place(root, rel, data, cur, mode=mode, exact_mode=True,
-                                          create=not exists)
-            else:
-                common.safe_write(root, rel, data, mode=mode, exact_mode=True)
+            with self._request_guard():
+                if ctx["hidden"](rel):
+                    # Both callers are human-authorized: GUI save or a fresh exact-values card.
+                    common.overwrite_in_place(root, rel, data, cur, mode=mode, exact_mode=True,
+                                              create=not exists, expected=expected)
+                else:
+                    common.safe_write(root, rel, data, mode=mode, exact_mode=True, create=not exists, expected=expected)
         audit({"event": "http-env-write", "project": ctx["key"], "path": rel, "by": ctx["by"]})
         self.bump()
         return {"ok": True}
@@ -3859,13 +3874,14 @@ class HttpRunner:
         if len(proposal.encode("utf-8")) > 16000:
             raise HttpError("proposed values are too large for an approval card")
         try:
+            approved = common.file_version(common.safe_stat(ctx["root"], rel))
             raw = common.safe_read(ctx["root"], rel, MAX_FILE + 1, single_link=True)
             sha = hashlib.sha256(raw).hexdigest()
             if len(raw) > MAX_FILE:
                 raise HttpError("environment file is too large")
             doc = self._http_env_document(raw.decode("utf-8"))
         except FileNotFoundError:
-            doc, sha = {}, ""
+            doc, sha, approved = {}, "", None
         except (OSError, UnicodeError):
             raise HttpError("cannot access environment file") from None
         doc.setdefault(env, {}).update(json.loads(proposal))
@@ -3877,7 +3893,7 @@ class HttpRunner:
         if not self.ask("http_env_set", s, summary, {"file": rel, "env": env}, timeout=CARD_S):
             raise HttpError("environment write was not approved; nothing changed")
         try:
-            return self._http_env_write(ctx, rel, updated, sha)
+            return self._http_env_write(ctx, rel, updated, sha, approved=approved)
         except (OSError, ValueError) as e:
             if isinstance(e, HttpError):
                 raise

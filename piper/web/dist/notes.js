@@ -1,3 +1,4 @@
+import { POLL_MS } from './filedoc.js';
 // Notes (module `notes`): one folder of the user's own files on this computer - not a project, not a session's.
 // The view lists the folder on the left (the main note pinned, the rest newest first), edits a file in a hosted
 // Files editor (`externalOnly`) and has a capture bar for a quick line. Agents reach the folder only through an
@@ -153,6 +154,7 @@ export function createNotes(deps) {
     let names = null;
     let searchTimer = 0;
     let loading = null;
+    let retryRead = '';
     let shownKey = '';
     const capture = h('textarea', { class: 'nt-cap-in', rows: '1', placeholder: 'Add a line to notes.md…', 'aria-label': 'Add a line to the main note' });
     const capStamp = h('span', { class: 'nt-cap-stamp mut' });
@@ -366,7 +368,7 @@ export function createNotes(deps) {
             return;
         }
         if (s.state === 'denied') {
-            el.append(h('div', { class: 'nt-first' }, h('div', { class: 'nt-first-card' }, h('h2', {}, 'Notes'), deniedBox(s, () => void load(), () => void deps.setDir(s.fallback).then(load)))));
+            el.append(h('div', { class: 'nt-first' }, h('div', { class: 'nt-first-card' }, h('h2', {}, 'Notes'), deniedBox(s, () => void load(), () => void deps.setDir(s.fallback).then(() => load())))));
             return;
         }
         if (s.state === 'refused') {
@@ -383,10 +385,17 @@ export function createNotes(deps) {
         }
         drawList();
     }
-    async function load() {
-        if (loading)
-            return loading;
+    async function load(quiet = false) {
+        if (loading) {
+            if (quiet)
+                return;
+            // The pending listing may predate a write that just completed.
+            await loading;
+            if (loading)
+                return loading;
+        }
         loading = (async () => {
+            const was = status;
             try {
                 status = await notesApi.status();
                 error = '';
@@ -397,12 +406,33 @@ export function createNotes(deps) {
                     status = d;
                 else {
                     error = e instanceof Error ? e.message : String(e);
+                    if (quiet)
+                        return;
                 }
             }
-            draw();
+            if (was?.state === 'ok' && status?.state === 'ok' && was.key === status.key) {
+                const id = files.activeId();
+                const now = status.files.find(f => id === `${status.key}//${f.name}`);
+                const old = now && was.files.find(f => f.name === now.name);
+                if (now && (retryRead === id || !old || old.mtime !== now.mtime || old.size !== now.size)) {
+                    // A successful listing does not mean the editor received these bytes.
+                    retryRead = await files.refreshExternal(id) ? '' : id;
+                }
+                if (quiet) {
+                    if (JSON.stringify(was.files) !== JSON.stringify(status.files))
+                        drawList();
+                    return;
+                }
+            }
+            if (!quiet || was?.state !== status?.state || was?.key !== status?.key)
+                draw();
         })().finally(() => { loading = null; });
         return loading;
     }
+    window.setInterval(() => {
+        if (!document.hidden && el.isConnected && el.getClientRects().length && status?.state === 'ok')
+            void load(true);
+    }, POLL_MS);
     /** before a write to the main note: the editor's pending autosave goes first (its text must not overwrite the line) */
     async function beforeWrite() {
         if (status?.key && files.activeId() === `${status.key}//${status.main}`)

@@ -1098,6 +1098,7 @@ class Inbox:
                 self._ib_bump()
                 audit({"event": "gui-inbox-resume", "key": key, "session": s.id, "note": note})
                 return r
+            run = s.request_run
             if s.state not in FOLLOW_STATES:
                 raise ValueError("session %s is %s" % (s.id, s.state))
             if not self._istate_at_prompt(s):   # attention without idle = a dialog (permission): Enter would answer it
@@ -1118,7 +1119,7 @@ class Inbox:
                 pass
             if not self.auto_type_ok(s):   # a canned prompt must not take the human's half-written one with it
                 raise ValueError("you typed in the session terminal since the last prompt - send or delete it, or click Send now on the card")
-            self.type_text(s, text)
+            self._submit_prompt(s, text, run)
             self._ib_handled(key, it, n)
             self._ib_mark_seen(key)
             self._ib_save()

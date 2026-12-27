@@ -468,8 +468,11 @@ class QuietTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Quiet window"): m.tool(participant, "git_status", {})
         self.assertTrue(m.tool(participant, "quiet_ack", {"id": rid, "finished": True})["active"])
         with self.assertRaisesRegex(ValueError, "Quiet window"): m._check_limit()
+        participant.request_run = "participant-run"
         participant.turn_action_lock, participant.revert_note = threading.RLock(), ""   # matches Session's reentrant send lock
+        participant.gui_sent_at = 0.0
         with self.assertRaisesRegex(ValueError, "Quiet window"): m.send(participant.id, "new work")
+        self.assertEqual(participant.gui_sent_at, 0.0)
         # the poll loop's revert-note delivery waits quietly (it raised every 0.4 s into piperd.log)
         participant.revert_note = "Files were reverted."
         m.type_text = lambda *a, **k: self.fail("typed during the Quiet window")

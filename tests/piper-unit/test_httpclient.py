@@ -1659,7 +1659,15 @@ class ManagerHttpTest(unittest.TestCase):
                 release.set()
                 ready('document.querySelector("#http-audit-fixture .httprun")?.disabled===false && !!document.querySelector(".httphist")')
             # The actual JSON editor uses the main.ts beforeunload guard, even in a controlled pane.
-            click('Environment');cli('click', '#overlay .hed-seg [role=radio]:nth-child(2)');cli('click', '#overlay .hed-radios [role=radio]:nth-child(2)');click('Edit JSON')
+            click('Environment')
+            # envDialog fetches the stack targets before opening the dialog.
+            ready('!!document.querySelector("#overlay.open .hed-seg [role=radio]:nth-child(2)")')
+            cli('click', '#overlay .hed-seg [role=radio]:nth-child(2)')
+            ready('document.querySelector(".hed-seg [aria-checked=true]")?.textContent==="None"')
+            cli('click', '#overlay .hed-radios [role=radio]:nth-child(2)')
+            ready('document.querySelector(".hed-radios [aria-checked=true] strong")?.textContent==="Check the certificate"')
+            click('Edit JSON')
+            ready('!!document.querySelector("[data-http-env-editor]")')
             cli('fill', '[aria-label="Environment JSON"]', '{"dev":{"host":"https://draft.example.test"}}')
             self.assertTrue(cli('eval', '(()=>{const e=new Event("beforeunload",{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented})()'))
             screenshot('environment-json-draft')
@@ -1690,6 +1698,36 @@ class ManagerHttpTest(unittest.TestCase):
             cli('reload');ready('!!document.querySelector("#actbar")');cli('eval', mount)
             ready('!!document.querySelector("#http-audit-fixture .httphist")')
             count = len(self.runs())
+            hist = '#http-audit-fixture .httphist'
+            current = cli('eval', 'document.querySelector(".httphist").value')
+            self.assertNotEqual(current, old_record['id'])
+            self.assertEqual(cli('eval', 'document.querySelector(".httphist").options[1].value'), old_record['id'])
+            cli('focus', hist)
+            cli('press', 'ArrowDown')
+            cli('wait', '500')
+            with self.subTest("keyboard history"):
+                self.assertEqual(cli('eval', 'document.querySelector(".hpurl").textContent'), expected)
+                self.assertTrue(cli('eval', 'document.activeElement.matches(".httphist")'))
+            cli('press', 'Escape')
+            cli('select', hist, current)
+            ready('document.querySelector(".hpurl")?.textContent!==' + json.dumps(expected))
+            cli('eval', """(async()=>{
+                const {httpApi}=await import('/piper/dist/httpview.js');
+                const read=httpApi.run;
+                httpApi.run=async id=>{
+                    httpApi.run=read;
+                    const result=await read(id);
+                    await new Promise(resolve=>window.releaseRun=resolve);
+                    return result;
+                };return true})()""")
+            cli('select', hist, old_record['id'])
+            ready('!!window.releaseRun')
+            cli('select', hist, current)
+            cli('eval', 'releaseRun();true')
+            cli('wait', '400')
+            with self.subTest("late history response"):
+                self.assertEqual(cli('eval', 'document.querySelector(".httphist").value'), current)
+                self.assertNotEqual(cli('eval', 'document.querySelector(".hpurl").textContent'), expected)
             cli('select', '#http-audit-fixture .httphist', old_record['id'])
             ready('document.querySelector("#http-audit-fixture .hpurl")?.textContent===' + json.dumps(expected))
             self.assertEqual(cli('eval', 'document.querySelector("#http-audit-fixture .httphist").value'), old_record['id'])
@@ -3670,6 +3708,22 @@ X-Session: {{sessionId}}
         self.m.http_gui_run(self.key, rel, "dev", 0)
         with self.assertRaisesRegex(hc.HttpError, "inside the project"):
             self.m.http_gui_run(self.key, rel, "dev", None)
+
+    def test_non_overwriting_redirect_never_replaces_a_concurrent_creation(self):
+        from unittest.mock import patch
+        ctx = self.m._http_gui_ctx(self.key)
+        path = "development/new-response.xml"
+        self.dev_rm(path)
+        original = common.safe_write
+        def race(root, rel, data, **kwargs):
+            if rel == path:
+                self.write(path, "other")
+            return original(root, rel, data, **kwargs)
+        row = {"headers": [], "ok": True}
+        with patch.object(common, "safe_write", side_effect=race):
+            saved = self.m._save_response(ctx, path, row, b"reply", [], False, redirect=False)
+        self.assertFalse(row["ok"], saved)
+        self.assertEqual(common.safe_read(self.root, path), b"other")
 
     def test_redirect_targets_and_publication_keep_the_existing_file_guards(self):
         from unittest.mock import patch

@@ -149,6 +149,13 @@ export class TermView {
     streamCycle = 0;
     connectingFlush = false;
     processIdentity = '';
+    inputEpoch = '';
+    inputReady = false;
+    inputSeq = 0;
+    inputAck = 0;
+    inputUncertain = false;
+    inputHold = '';
+    resuming = '';
     selectionReplay = null;
     /** fills the clipboard write opened by the last mouse release (armCopy) */
     pendingCopy = null;
@@ -277,6 +284,20 @@ export class TermView {
         this.channelButton.addEventListener('click', () => {
             if (this.channelReconnect || this.closed)
                 return;
+            if (!this.channelClosed && this.inputUncertain) {
+                if (!this.inputReady || this.ws?.readyState !== WebSocket.OPEN)
+                    return;
+                if (!this.inputEpoch) {
+                    this.clearHold();
+                    return;
+                }
+                if (!this.inputHold)
+                    return;
+                this.resuming = this.inputHold;
+                this.channelButton.disabled = true;
+                this.send({ t: 'input-resume', epoch: this.inputEpoch, hold: this.inputHold, seq: this.inputSeq });
+                return;
+            }
             this.pauseStream();
             this.channelClosed = false;
             this.channelReconnect = true;
@@ -546,8 +567,8 @@ export class TermView {
         this.term.focus();
     }
     /** after becoming visible again: re-measure (a hidden element has no size) */
-    refit() {
-        this.scheduleFit();
+    refit(immediate = false) {
+        this.scheduleFit(immediate);
     }
     /** 9.55: this window is the user's again: fit, which sends the size only if the PTY has another one */
     reclaim() {
@@ -1125,11 +1146,11 @@ export class TermView {
             this.lastSize = ''; // detached: this view sizes the PTY again (the next fit sends it)
         this.scheduleFit();
     }
-    scheduleFit() {
+    scheduleFit(immediate = false) {
         if (this.closed)
             return;
         window.clearTimeout(this.fitTimer);
-        this.fitTimer = window.setTimeout(() => {
+        const fit = () => {
             if (document.hidden || this.frozen || this.replaying || !this.el.isConnected || this.el.offsetParent === null)
                 return;
             if (this.tty) { // ptyhost would ignore our resize anyway
@@ -1149,7 +1170,11 @@ export class TermView {
                 this.claimNext = false;
                 this.send(claim ? { t: 'resize', c: this.term.cols, r: this.term.rows, claim } : { t: 'resize', c: this.term.cols, r: this.term.rows });
             }
-        }, 50);
+        };
+        if (immediate)
+            fit();
+        else
+            this.fitTimer = window.setTimeout(fit, 50);
     }
     wantsStream() {
         return !terminalStreamVisibleOnly() || (this.inputState.visible && !document.hidden);
@@ -1161,6 +1186,7 @@ export class TermView {
         this.retryTimer = 0;
         const old = this.ws;
         this.ws = null;
+        this.interrupted();
         this.replaying = false;
         if (old) {
             old.close();
@@ -1221,6 +1247,8 @@ export class TermView {
         const ws = terminalSocket(url.href);
         ws.binaryType = 'arraybuffer';
         this.ws = ws;
+        this.inputReady = false;
+        this.inputSeq = this.inputAck = 0;
         this.replaying = true;
         this.touchKeys?.reset();
         this.syncKeys();
@@ -1321,7 +1349,23 @@ export class TermView {
             catch {
                 return;
             }
-            if (msg.t === 'hello') {
+            if (msg.t === 'input-ack') {
+                if (msg.seq !== this.inputAck + 1 || msg.seq > this.inputSeq) {
+                    this.holdInput();
+                    return;
+                }
+                this.inputAck = msg.seq;
+                if (this.inputAck === this.inputSeq && !this.inputUncertain)
+                    this.rememberInput(false);
+            }
+            else if (msg.t === 'input-held' && msg.epoch === this.inputEpoch && msg.hold) {
+                this.inputHold = msg.hold;
+                this.holdInput();
+            }
+            else if (msg.t === 'input-resumed' && msg.epoch === this.inputEpoch && msg.hold && msg.hold === this.inputHold) {
+                this.clearHold(this.resuming === msg.hold);
+            }
+            else if (msg.t === 'hello') {
                 this.channelClosed = false;
                 this.channelReconnect = false;
                 this.channelBanner.classList.add('hidden');
@@ -1330,6 +1374,16 @@ export class TermView {
                 hello = true;
                 orderedReplay = msg.info?.replay_geometry === true;
                 const info = msg.info;
+                this.inputReady = true;
+                this.inputEpoch = info?.input_epoch ?? '';
+                this.inputHold = info?.input_hold ?? '';
+                let pendingInput = false;
+                try {
+                    pendingInput = sessionStorage.getItem(this.inputKey()) === (this.inputEpoch || 'legacy');
+                }
+                catch { /* private browsing */ }
+                if (this.inputHold || this.inputUncertain || pendingInput)
+                    this.holdInput();
                 this.processIdentity = Number.isSafeInteger(info?.pid) && info.pid > 0 && Number.isFinite(info?.started) && info.started > 0 ? `${info.pid}:${info.started}` : '';
                 if (this.selectionReplay?.identity !== this.processIdentity)
                     this.selectionReplay = null;
@@ -1397,6 +1451,12 @@ export class TermView {
             else if (msg.t === 'respawn') {
                 this.processIdentity = '';
                 this.selectionReplay = null;
+                this.interrupted();
+                this.inputEpoch = msg.input_epoch ?? '';
+                this.inputReady = true;
+                this.inputAck = this.inputSeq;
+                if (this.inputUncertain)
+                    this.holdInput();
                 this.processExited = false;
                 this.touchKeys?.reset();
                 this.syncKeys();
@@ -1462,6 +1522,9 @@ export class TermView {
                     this.closeChannel('SSH terminal connection dropped');
                     return;
                 }
+                this.resuming = '';
+                if (this.inputEpoch)
+                    this.holdInput();
                 const now = Date.now();
                 if (now - this.refusedAt > 1500)
                     this.ev.onRefused(msg.error ?? 'refused');
@@ -1473,6 +1536,7 @@ export class TermView {
             if (this.ws !== ws)
                 return;
             this.ws = null;
+            this.interrupted();
             this.replaying = false;
             this.touchKeys?.reset();
             this.syncKeys();
@@ -1501,6 +1565,47 @@ export class TermView {
         this.syncKeys();
         this.ev.onConnection(false);
     }
+    inputKey() { return 'piper.pending-input.' + this.id; }
+    rememberInput(pending) {
+        // Only the opaque PTY identity survives reload, never a keystroke or clipboard text.
+        try {
+            const epoch = this.inputEpoch || 'legacy';
+            if (pending)
+                sessionStorage.setItem(this.inputKey(), epoch);
+            else if (sessionStorage.getItem(this.inputKey()) === epoch)
+                sessionStorage.removeItem(this.inputKey());
+        }
+        catch { /* the in-memory guard remains active */ }
+    }
+    interrupted() {
+        this.inputReady = false;
+        this.inputHold = this.resuming = '';
+        if (this.inputSeq !== this.inputAck)
+            this.holdInput();
+    }
+    holdInput() {
+        this.inputUncertain = true;
+        this.rememberInput(true);
+        if (this.channelClosed || this.closed)
+            return;
+        this.channelText.textContent = 'Terminal input may be missing or already delivered.';
+        this.channelDetail.textContent = 'Check the current line and command result before continuing. Nothing is resent.';
+        this.channelButton.textContent = 'I checked the terminal';
+        this.channelButton.disabled = !this.inputReady || !!this.inputEpoch && (!this.inputHold || !!this.resuming);
+        this.channelBanner.classList.remove('hidden');
+        if (this.inputReady && this.inputEpoch && !this.inputHold && this.ws?.readyState === WebSocket.OPEN) {
+            this.send({ t: 'input-hold', epoch: this.inputEpoch });
+        }
+    }
+    clearHold(focus = true) {
+        this.inputAck = this.inputSeq;
+        this.inputUncertain = false;
+        this.inputHold = this.resuming = '';
+        this.rememberInput(false);
+        this.channelBanner.classList.add('hidden');
+        if (focus)
+            this.term.focus();
+    }
     send(msg) {
         const input = msg.t === 'in';
         if (input && this.channelClosed) {
@@ -1512,9 +1617,29 @@ export class TermView {
             return;
         }
         if (this.ws?.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify(msg));
-            if (input)
-                this.input.sentAt = Date.now();
+            if (input && (!this.inputReady || this.inputUncertain)) {
+                this.drop('check terminal input');
+                return;
+            }
+            if (input) {
+                if (!msg.d)
+                    return;
+                if (this.inputSeq === this.inputAck)
+                    this.rememberInput(true);
+                ++this.inputSeq; // legacy hosts have no ACK: reconcile at every interruption after input
+                if (this.inputEpoch)
+                    msg = { ...msg, epoch: this.inputEpoch, seq: this.inputSeq };
+            }
+            try {
+                this.ws.send(JSON.stringify(msg));
+                if (input)
+                    this.input.sentAt = Date.now();
+            }
+            catch {
+                if (input)
+                    this.drop('send failed');
+                this.ws.close();
+            }
         }
         else if (input)
             this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket');
@@ -1524,6 +1649,8 @@ export class TermView {
         this.input.dropped++;
         this.input.dropAt = Date.now();
         this.input.dropWhy = why;
+        if (!this.channelClosed && !this.processExited && !this.inputUncertain)
+            this.holdInput();
     }
     sendBinary(d) {
         if (this.channelClosed) {
@@ -1538,11 +1665,28 @@ export class TermView {
             this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket');
             return;
         }
+        if (this.inputEpoch) {
+            this.send({ t: 'in', binary: true, d: btoa(d) });
+            return;
+        }
+        if (!this.inputReady || this.inputUncertain) {
+            this.drop('check terminal input');
+            return;
+        }
         const buf = new Uint8Array(d.length);
         for (let i = 0; i < d.length; i++)
             buf[i] = d.charCodeAt(i) & 0xff;
-        this.ws.send(buf);
-        this.input.sentAt = Date.now();
+        if (this.inputSeq === this.inputAck)
+            this.rememberInput(true);
+        ++this.inputSeq;
+        try {
+            this.ws.send(buf);
+            this.input.sentAt = Date.now();
+        }
+        catch {
+            this.drop('send failed');
+            this.ws.close();
+        }
     }
 }
 function socketState(n) {

@@ -4,6 +4,7 @@ Grants are scoped to one registered local project and HTTP/DB tools. They are ne
 credentials. A durable request reservation prevents writes replaying after a disconnect.
 """
 from __future__ import annotations
+import base64
 import hashlib
 import hmac
 import http.client
@@ -29,7 +30,7 @@ STOP = threading.Event()
 WORKER: threading.Thread | None = None
 
 
-def forward(session, body):
+def forward(session, body, *, expected_run=None):
     """Forward a session-bound notebook call once; credentials never enter its sandbox."""
     import sessions
     tool, args = body.get('tool'), body.get('args')
@@ -46,11 +47,12 @@ def forward(session, body):
     # A suspended notebook can leave the reverse listener alive on the server.
     # Prove end-to-end availability before sending an operation, without spending
     # the approval deadline on a silent tunnel. A failed probe never submits it.
+    run, rid = expected_run or session.request_run, secrets.token_hex(16)
     probe = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
     try:
         probe.request('GET', url.path, headers=headers)
         result = probe.getresponse()
-        if result.status != 200 or json.loads(result.read(1024)) != {'ok': True}:
+        if result.status != 200 or json.loads(result.read(1024)) != {'ok': True, 'origin_check': True}:
             raise ValueError('provider unavailable')
     except (OSError, http.client.HTTPException, ValueError) as e:
         raise ValueError('Local computer is unavailable or its provider was revoked. No operation was sent. Continue with independent server work or wait for the user.') from e
@@ -58,7 +60,11 @@ def forward(session, body):
         probe.close()
     conn = http.client.HTTPConnection(url.hostname, url.port, timeout=910)
     try:
-        payload = json.dumps(dict(id=secrets.token_hex(16), session=session.id, tool=tool, args=args))
+        with session.lock:
+            if session.request_run != run or session.cancel:
+                raise ValueError('Remote session ended; no request was sent')
+            session.provider_requests[rid] = run
+        payload = json.dumps(dict(id=rid, run=run, session=session.id, tool=tool, args=args))
         conn.request('POST', url.path, payload, headers)
         result = conn.getresponse()
         raw = result.read((8 << 20) + 1)
@@ -71,6 +77,8 @@ def forward(session, body):
         raise ValueError('Local computer disconnected or its Piper is unavailable. A sent operation may have completed; inspect history before repeating a write. Continue with independent server work or wait for the user.') from e
     finally:
         conn.close()
+        with session.lock:
+            session.provider_requests.pop(rid, None)
     if not isinstance(response, dict) or not response.get('ok'):
         raise ValueError(str(response.get('error') or 'Local provider failed') if isinstance(response, dict) else 'Invalid local provider response')
     return response.get('result')
@@ -243,6 +251,28 @@ def record_call(path, value):
             os.close(fd)
 
 
+def origin_run(manager, sid, rid):
+    """Only the live, outstanding call may authorize a laptop operation."""
+    s = manager.sessions.get(sid)
+    if s is None:
+        return ''
+    with s.lock:
+        run = s.provider_requests.get(rid)
+        return run if run and manager._run_current(s, run) else ''
+
+
+def check_origin(eid, sid, rid, run):
+    # The reverse tunnel and the grant both outlive a session. Prove the
+    # specific request is still in progress via the authenticated GUI channel.
+    try:
+        reply = remotes.proxy(eid, 'GET', '/api/sessions/%s/provider-request/%s' % (sid, rid))
+        if reply['status'] == 200 and json.loads(base64.b64decode(reply['body'])) == {'run': run}:
+            return
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
+        pass
+    raise ValueError('Remote provider request ended or cannot be verified; operation cancelled.')
+
+
 def invoke(manager,grantid,token,body):
     grant = active_grant(grantid, token)
     import sessions
@@ -250,6 +280,10 @@ def invoke(manager,grantid,token,body):
     allowed=set(sessions.HTTP_TOOLS) | set(__import__('dbtools').SESSION_TOOLS)
     if tool not in allowed or not isinstance(args,dict) or not isinstance(rid,str) or not re.fullmatch(r'[0-9a-f]{32}',rid) or not isinstance(sid,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}',sid):
         raise ValueError('Invalid provider request or disallowed tool')
+    run = body.get('run')
+    if not isinstance(run, str) or not re.fullmatch(r'[0-9a-f]{32}', run):
+        raise ValueError('A versioned provider request is required')
+    origin = (grant['environment'], sid, rid, run)
     if args.get('project') not in (None,'',grant['local_project']):
         raise ValueError('This provider is restricted to its mapped local project')
     project=projects.find(grant['local_project'],os.environ.get('PROJECT_PATH',''))
@@ -272,16 +306,36 @@ def invoke(manager,grantid,token,body):
         os.makedirs(directory,mode=0o700,exist_ok=True)
         record_call(path,{'hash':digest,'at':time.time(),'state':'started'})
         with manager.lock:
-            s=manager.sessions.get(identity)
-            if s is None:
-                s=sessions.Session(id=identity,project=project['key'],path=project['path'],title=project['title'],runtime='direct',state='exited',claude_mode='host',hidden=True)
-                manager.repo_top(s.path,record='start')
-                manager.sessions[identity]=s
+            observed = manager.sessions.get(identity)
+    context = manager._db_req
+    prior = getattr(context, 'request_run', None), getattr(context, 'provider_origin', None)
     try:
+        # Never hold the journal or manager locks during a network lookup.
+        check_origin(*origin)
+        with LOCK, manager.lock:
+            active_grant(grantid, token)
+            s = manager.sessions.get(identity)
+            if s and s._provider_run != run:
+                if s is not observed:
+                    raise ValueError('Remote session changed during verification')
+                s._provider_active = False
+                manager._retire_requests(s, s.request_run)
+                s = None
+            if s is None:
+                s = sessions.Session(id=identity, project=project['key'], path=project['path'], title=project['title'],
+                                     runtime='direct', state='exited', claude_mode='host', hidden=True)
+                s._provider_active, s._provider_run = True, run
+                manager.repo_top(s.path, record='start')
+                manager.sessions[identity] = s
+        if not s._provider_active:
+            raise ValueError('Local provider revoked')
+        context.request_run, context.provider_origin = (s, s.request_run), origin
         result=manager.tool(s,tool,args)
         response={'ok':True,'result':result}
     except Exception as e:
         response={'ok':False,'error':str(e)}
+    finally:
+        context.request_run, context.provider_origin = prior
     with LOCK:
         # Results can contain credentials/PII. Keep only bounded, process-local replies;
         # the durable journal records no tool arguments or result contents.

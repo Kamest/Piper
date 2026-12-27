@@ -42,6 +42,15 @@ export function clear(el) {
     while (el.firstChild)
         el.firstChild.remove();
 }
+/** A pointer on Send now must not make xterm send a focus-out report between
+ *  inspecting this prompt and confirming its exact input version on click. */
+export function keepPromptFocus(id) {
+    return e => {
+        const active = document.activeElement;
+        if (active?.matches('.xterm-helper-textarea') && active.closest('.term')?.dataset.sid === id)
+            e.preventDefault();
+    };
+}
 /** the user's own fold choice per context-panel section key; it outlives a re-render and a session switch */
 const userFold = new Map();
 /**

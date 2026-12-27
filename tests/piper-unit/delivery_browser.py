@@ -285,6 +285,54 @@ def run():
         owner.state, owner.pid = "exited", None
         owner.issue = None
         cli("eval", 'document.querySelector("#delivery-composer").remove();true')
+        # Exercise the actual composer with delayed network replies, including a new
+        # instance reading exactly what would be restored after a page interruption.
+        delivery = cli("eval", """(async()=>{
+          const {createComposer}=await import('/piper/dist/composer.js');
+          let finish,busy=false,calls=0,run='first';const ticks=[];
+          const deps={current:()=> 'synthetic',title:()=> 'Synthetic',others:()=>[],run:()=>run,
+            sendTo:()=>new Promise(resolve=>{calls++;finish=resolve}),busy:()=>busy,live:()=>true,confirm:()=>{},toast:()=>{}};
+          const create=()=>{const interval=window.setInterval;try{
+            window.setInterval=f=>{ticks.push(f);return 0;};return createComposer(deps);
+          }finally{window.setInterval=interval;}};
+          const c=create();c.toggle(true);const ta=c.el.querySelector('textarea');
+          const type=v=>{ta.value=v;ta.dispatchEvent(new Event('input'))};
+          const send=()=>c.el.querySelector('button.primary').click();
+          const turn=()=>new Promise(resolve=>setTimeout(resolve,10));
+          type('first draft');send();type('next draft');finish(true);await turn();
+          const kept=ta.value==='next draft';
+          busy=true;type('queued once');send();busy=false;ticks[0]();await turn();
+          const started=calls===2;
+          const restored=create();ticks[1]();await turn();
+          const held=!!restored.el.querySelector('.cq-card.failed')&&calls===2;
+          finish(true);await turn();
+          busy=true;type('old run');send();run='next';busy=false;ticks[0]();await turn();
+          const bound=calls===2&&!!c.el.querySelector('.cq-card.failed');
+          c.el.querySelector('button.icon')?.click();return [kept,started,held,bound];
+        })()""")
+        check("later composer draft, no replay on restore or replacement", delivery == [True, True, True, True])
+        reply = cli("eval", """(async()=>{
+          const {createComposer}=await import('/piper/dist/composer.js');
+          const deps={current:()=> 'first',title:id=>id,others:()=>[],run:id=>'run-'+id,sendTo:async()=>true,
+            busy:()=>false,live:()=>true,confirm:()=>{},toast:()=>{}};
+          const create=()=>{const interval=window.setInterval;try{
+            window.setInterval=()=>0;return createComposer(deps);
+          }finally{window.setInterval=interval;}};
+          const type=(c,v)=>{const t=c.el.querySelector('textarea');t.value=v;t.dispatchEvent(new Event('input'))};
+          const value=c=>c.el.querySelector('textarea').value;
+          const original=create();original.replyTo('first');type(original,'primary draft');original.replyTo('second');
+          const blank=create();blank.toggle(false);
+          const primary=value(blank)==='primary draft';
+          original.replyTo('second');type(original,'reply draft');
+          const restored=create();const secondary=value(restored)==='reply draft';
+          restored.replyTo('third');type(restored,'third draft');
+          const nested=create();nested.replyTo('second');
+          const second=value(nested)==='reply draft';
+          nested.replyTo('first');const first=value(nested)==='primary draft';
+          nested.replyTo('third');const third=value(nested)==='third draft';
+          return [primary,secondary,second,first,third];
+        })()""")
+        check("reply drafts survive empty and nested reloads with their own recipients", reply == [True] * 5)
         # Original origin-change scenario, using the actual main launcher and picker.
         for project, title in (("acme/first", "First repository issue"), ("acme/second", "Second repository issue"), ("acme/first", "First repository issue")):
             subprocess.run(["git", "-C", root, "remote", "set-url", "origin", "https://gitlab.com/" + project + ".git"], check=True)

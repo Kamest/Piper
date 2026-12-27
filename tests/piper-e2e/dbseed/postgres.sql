@@ -1,5 +1,11 @@
 CREATE SCHEMA shop;
 SET search_path=shop;
+CREATE TABLE grid_key (id BIGINT, slot TIME(6), amount INT, PRIMARY KEY (id, slot));
+CREATE TABLE grid_guard (id INTEGER PRIMARY KEY, v TEXT[], nums INTEGER[]);
+INSERT INTO grid_guard VALUES (1, ARRAY['x', NULL], ARRAY[3,5]), (2, ARRAY['y'], ARRAY[7]);
+INSERT INTO grid_key VALUES (9007199254740992,'10:00:00.123456',42),
+                            (9007199254740993,'10:00:00',42),
+                            (9007199254740993,'10:00:00.123456',42);
 CREATE TABLE customer (id SERIAL PRIMARY KEY, name VARCHAR(200) NOT NULL, email VARCHAR(200), phone VARCHAR(50), note TEXT, created TIMESTAMP DEFAULT now());
 CREATE TABLE orders (id SERIAL PRIMARY KEY, customer_id INT NOT NULL REFERENCES customer(id), total NUMERIC(10,2), status VARCHAR(20), big TEXT, data JSONB);
 INSERT INTO customer (name,email,phone,note) VALUES ('Jürgen Müller','kun@example.org','+44 20 7946 0958','schöne Grüße'),('NULL guy',NULL,NULL,NULL),('<script>alert(1)</script>','x@example.org','1','$(id) `ls`'),('Emoji 🚀 עברית','e@example.org','2',repeat('long ',2000));

@@ -131,6 +131,72 @@ The [user guide](docs/GUIDE.md) walks through the first session and daily use. T
 [piper/README.md](piper/README.md), and the optional services (GitLab, GitHub, Mattermost, IntelliJ IDEA,
 production checks) are in [Integrations](piper/INTEGRATIONS.md).
 
+### Keeping CLI approvals in Hole
+
+The built-in Claude Code and Codex launch commands in Hole 2.5.0 and 2.9.0
+skip native permission prompts. Piper's approval cards apply to Piper tools.
+The first-use Recommended profile shares the agent directories with the host
+and leaves verification of the running sandbox off. For isolated interactive
+work, select Strict, check its restrictions and use private per-session
+Claude and Codex directories, turn off Codex as a Claude subagent and set
+`PIPER_HOLE_CLI_APPROVALS=1` in the daemon environment. This option applies
+to interactive Hole sessions. Direct sessions keep their own CLI settings.
+With a local login service, set the variable when running `piper install-service`.
+Reinstalling the same service keeps this choice and `PIPER_LOCAL_MVP`.
+Pass an explicit `0` to clear either option. The installer accepts only `0`
+or `1`. A running service keeps its existing settings.
+
+Create the following entries under `~/.hole/agents/` in the daemon's home.
+Each directory contains only `command.json` and a zero-byte `allow.txt`.
+The daemon user must own the entries and the directories leading to them
+from `~/.hole`. Only that user may write them. Leave agent arguments out of
+global and project settings.
+
+| Directory | Contents of `command.json` |
+| --- | --- |
+| `piper-claude` | `["claude"]` |
+| `piper-codex` | `["$HOME/.nvm/versions/node/v22.22.2/bin/node","$HOME/.nvm/versions/node/v22.22.2/bin/codex"]` |
+
+Use the Node version installed by your Hole image for both Codex paths.
+Piper enables the corresponding built-in for installation and uses the
+custom entry for launch. Claude starts in default permission mode. Codex
+uses `workspace-write` and `on-request` and may require project and hook
+review. Some hosts cannot run the nested Codex sandbox. Check the actual
+operation there before relying on it. Piper rechecks the launcher after
+preparing the session. Resume, forks, switches and local child sessions
+keep the requested CLI approvals. An invalid entry blocks the start.
+Configure remote servers separately.
+
+Hole can remove other image tags while starting an agent. When CLI prompts
+are enabled, Piper waits for a different agent profile on the same server
+to finish starting before checking the next profile. Answer any pending
+Hole trust prompt in the first terminal or stop the waiting session.
+Both agents can run concurrently once started.
+
+### Local MVP evaluation
+
+For an isolated evaluation, set `PIPER_LOCAL_MVP=1` in the environment of a **new local
+daemon** with a separate, empty `PIPER_HOME` and disposable projects. Use the local web client.
+The daemon binds to loopback, uses the Guarded policy, and accepts only single-project Hole
+sessions. The module overlay leaves the normal installation's preferences alone. The GUI
+keeps terminals, Files, local Git, Review and interface preferences. The agent tool list is
+limited to session information and local Git status, diff, log and reviewed commits.
+
+This opt-in profile excludes Direct, extensions, host shells, remote Git operations, remote
+environments, remote provider connections, database and HTTP tools. It limits Piper's own interfaces. It does
+not certify the host installation, replace Hole's isolation checks or limit a provider's billing.
+Keep profiles separate. Changing the environment of an already running client has no effect.
+
+### Interrupted terminal input
+
+If Piper reports uncertain delivery, inspect the current command line and any resulting changes.
+Clear an incomplete line or complete it manually. Use **I checked the terminal** to resume input.
+Check the result of an earlier submission before using Retry or Send now. A successful write
+receipt only establishes that the terminal received the bytes. Automatic submissions require a
+host with input receipts. Schedule the PTY host update after finishing existing sessions.
+When using a laptop provider with a remote server, update both ends together so that the
+laptop can verify each request against its originating session.
+
 ## What you get
 
 <table>

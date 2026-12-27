@@ -257,6 +257,66 @@ class WrapperCleanupTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.base).st_mode), 0o750)
         self.assertFalse(os.path.lexists(self.w))
 
+    def test_host_never_signals_a_foreign_reader_of_work(self):
+        # A VM sharing a test fixture can still hold it after a container exits.
+        # Only the sandbox has the signal restriction in scripts/piper-sandbox.sb.
+        reader = os.getpid() + 1
+
+        def capture(argv, **kwargs):
+            output = f"p{reader}\nn{self.w}/fixture\n" if argv[0].endswith("lsof") else self.base + "/\n"
+            return subprocess.CompletedProcess(argv, 0, stdout=output)
+
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/sandbox-exec"), \
+                mock.patch.object(self.m, "sandbox_env", return_value={}), \
+                mock.patch.object(self.m, "extra_reads", return_value=[]), \
+                mock.patch.object(sys, "path", list(sys.path)), \
+                mock.patch.object(subprocess, "run", side_effect=capture), \
+                mock.patch.object(subprocess, "Popen") as start, \
+                mock.patch.object(self.m.time, "sleep"), \
+                mock.patch.object(os, "kill") as send, mock.patch.object(os, "killpg") as group:
+            start.return_value.wait.return_value = 23
+            self.assertEqual(self.m.run_darwin(["test-command"], self.w), 23)
+            send.assert_not_called()
+            group.assert_not_called()
+
+    def test_supervisor_refuses_a_marker_without_signal_isolation(self):
+        with mock.patch.object(self.m, "DARWIN", True), mock.patch.dict(os.environ, TEST_SANDBOX="seatbelt"), \
+                mock.patch.object(os, "getppid", return_value=101), \
+                mock.patch.object(self.m, "_darwin_pids", return_value={101, 102}), \
+                mock.patch.object(os, "kill") as send, mock.patch.object(subprocess, "Popen") as start:
+            with self.assertRaisesRegex(SystemExit, "does not restrict signals"):
+                self.m._supervise_darwin(["test-command"])
+            send.assert_called_once_with(101, 0)
+            start.assert_not_called()
+
+    def test_detached_helper_and_concurrent_sandbox_are_checked_again_before_escalation(self):
+        # A foreign process starts after the test. A helper's PID changes hands
+        # between TERM and KILL. Only the remaining helper can receive KILL.
+        before = {101, 102, 103}
+        after = before | {104, 105, 106}
+        delivered = []
+        term, kill = self.m.signal.SIGTERM, self.m.signal.SIGKILL
+
+        def send(pid, sig):
+            if pid in (101, 104) or pid == 105 and (105, term) in delivered:
+                raise PermissionError
+            if sig:
+                delivered.append((pid, sig))
+
+        with mock.patch.object(self.m, "DARWIN", True), mock.patch.dict(os.environ, TEST_SANDBOX="seatbelt"), \
+                mock.patch.object(os, "getppid", return_value=101), \
+                mock.patch.object(self.m, "_darwin_pids", side_effect=[before, after, after, before | {104}]), \
+                mock.patch.object(os, "kill", side_effect=send) as signals, \
+                mock.patch.object(self.m.signal, "signal"), mock.patch.object(self.m.time, "sleep"), \
+                mock.patch.object(subprocess, "Popen") as start:
+            start.return_value.wait.return_value = 23
+            self.assertEqual(self.m._supervise_darwin(["test-command"]), 23)
+            self.assertCountEqual(delivered, [(105, term), (106, term), (106, kill)])
+            for attempt in signals.call_args_list:
+                if attempt.args[0] == 104:
+                    self.assertEqual(attempt.args[1], 0)
+            self.assertNotIn(mock.call(105, kill), signals.call_args_list)
+
 
 class WrapperHttpTest(unittest.TestCase):
     def setUp(self):

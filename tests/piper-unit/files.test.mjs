@@ -58,8 +58,27 @@ test('file search routes Database pane results into visible Files, including Com
     browser('open', process.env.PIPER_BROWSER_URL);
     evaluate(`localStorage.setItem('piper.last', ${JSON.stringify(JSON.stringify({ active: process.env.PIPER_BROWSER_SESSION, view: 'term' }))}); true`);
     browser('reload');
-    wait("Array.from(document.querySelectorAll('nav.tabs button')).some(b=>b.textContent.startsWith('DB pane'))");
-    evaluate("Array.from(document.querySelectorAll('nav.tabs button')).find(b=>b.textContent.startsWith('DB pane')).click(); true");
+    // F03 in tests/piper-e2e/gui.py opens Database via the shared Beside menu.
+    const beside = label => {
+      wait("document.querySelector('.layoutctl button.beside')");
+      browser('click', '.layoutctl button.beside');
+      const item = `Array.from(document.querySelectorAll('.besidemenu button.bitem')).find(b=>b.querySelector('.grow').firstChild.textContent.trim()===${JSON.stringify(label)})`;
+      wait(item);
+      evaluate(`${item}.click(); true`);
+    };
+    beside('Database');
+    wait('document.querySelector(".dbpane:not(.hidden) .dbview")');
+    evaluate(commandP);
+    wait('document.querySelector("#overlay input")');
+    // Beside switches a single tool slot. Explicit Add retains both panes
+    // (tests/piper-e2e/gui.py, beside switching and explicit tools).
+    assert.equal(evaluate('!!document.querySelector(".filespane:not(.hidden) .files") && !!document.querySelector(".dbpane.hidden .dbview")'), 'true');
+    assert.equal(evaluate('document.querySelector("#overlay input").placeholder.startsWith("file,")'), 'true');
+    browser('press', 'Escape');
+    beside('Another session…');
+    const projectDb = "Array.from(document.querySelectorAll('.cmenu.addpane .grow')).find(b=>b.textContent.trim().startsWith('Database · this project'))";
+    wait(projectDb);
+    evaluate(`${projectDb}.click(); true`);
     wait('document.querySelector(".dbpane:not(.hidden) .dbview")');
     evaluate(commandP);
     wait('document.querySelector("#overlay input")');
@@ -346,7 +365,7 @@ test('G-N11-9: a new file (⌥N, a name, Enter) opens with the caret in the edit
   const src = readFileSync(new URL('../../piper/web/src/files.ts', import.meta.url), 'utf8');
   const fn = (name) => src.slice(src.indexOf(`function ${name}(`), src.indexOf('\n  }\n', src.indexOf(`function ${name}(`)));
   assert.match(fn('commitEdit'), /if \(ed\.kind === 'file'\) \{ typing = true; void open\(path, 1\); \}/);
-  assert.match(src, /if \(line\) \{ t\.ed!\.reveal\(line\); t\.ed!\.focus\(\); \}/);   // what line 1 buys
+  assert.match(src, /if \(line\) \{ t\.ed!\.reveal\(line, true, column\); t\.ed!\.focus\(\); \}/);   // what line 1 buys
 });
 
 test('G-N11-10: ⌥N then Esc / an empty Enter puts the keyboard back on the row it started from (it went to the first row of the tree)', async () => {
@@ -367,17 +386,17 @@ test('9.41 autosave: a quiet edit saves itself, never over a change on disk or a
   assert.equal(AUTOSAVE_MS, 2000);
   // every text change reaches Files (not only the dirty flip), and restarts the quiet timer
   assert.match(cm, /h\.onDirty\(d\); \}\n\s*h\.onEdit\?\.\(\);/);
-  assert.match(files, /onEdit: \(\) => schedule\(t\),/);
+  assert.match(files, /onEdit: \(\) => \{\s*t\.revision\+\+;[\s\S]*?\n\s*schedule\(t\);\s*\},\s*onSave:/);
   assert.match(files, /function schedule\(t: Tab\): void \{\n\s*unschedule\(t\);\n\s*if \(!autoOk\(t\)\) return;/);
   // the guard: writable code tab, no change on disk, no conflict / error banner
   const ok = files.match(/const autoOk = \(t: Tab\): boolean => ([^;]+);/)[1];
   for (const part of ['t.dirty', 'writable(t)', "t.mode === 'code'", '!t.remote', "t.banner?.kind !== 'conflict'", "t.banner?.kind !== 'error'"])
     assert.ok(ok.includes(part), part);
   // the timer saves only the tab still shown in the same project, quietly (no toast per pause)
-  assert.match(files, /if \(key === project && cur\(\) === t && autoOk\(t\)\) void save\(false, false, t, true\);/);
+  assert.match(files, /if \(key === project && cur\(\) === t && autoOk\(t\)\) void save\(false, null, t, true\);/);
   assert.match(files, /if \(!auto\) deps\.toast\(`Saved \$\{xs \? baseName\(xs\.rel\) : t\.path\}`\);/);
   // the same write as ⌘S: save() cancels a pending timer, the sha lock path is unchanged
-  assert.match(files, /async function save\(force = false, sure = false, t = cur\(\), auto = false\): Promise<void> \{\n\s*if \(t\) unschedule\(t\);/);
+  assert.match(files, /async function save\(force = false, overwrite: Overwrite \| null = null, t = cur\(\), auto = false\): Promise<void> \{\n\s*if \(t\) unschedule\(t\);/);
   // leaving the tab, the project, the Files view or the page saves at once; a closed tab drops its timer
   assert.match(files, /if \(v\.active === path\) return;\n\s*\+\+navSeq;[^\n]*\n\s*flush\(\);/);
   assert.match(files, /if \(v\.active !== path\) flush\(\);   \/\/ 9\.41/);   // open() of a new tab too
@@ -433,14 +452,17 @@ test('F06 wiring: hub in the empty editor, no key strip under the tree, short fi
 
 test('session edits refresh new files, invalidate collapsed directories and the search index', async () => {
   const source = readFileSync(new URL('../../piper/web/dist/files.js', import.meta.url), 'utf8');
+  const invalidateStart = source.indexOf('function invalidateIndex(');
+  assert.ok(invalidateStart >= 0);
+  const invalidate = source.slice(invalidateStart, source.indexOf('\n    }', invalidateStart) + 6);
   const start = source.indexOf('function sessionEdited(');
   const fn = source.slice(start, source.indexOf('\n    }', start) + 6);
   const v = { fsSeq: new Map(), dirSeq: new Map(), dirs: new Map([['.', {}], ['src', {}], ['closed', {}]]),
-    expanded: new Set(['.', 'src']), index: { files: ['old.txt'] }, tabs: [], scope: 'all', agent: new Set() };
+    expanded: new Set(['.', 'src']), index: { files: ['old.txt'] }, indexRequest: Symbol(), tabs: [], scope: 'all', agent: new Set() };
   const views = new Map([['demo', v]]);
   const loaded = [];
   const edit = new Function('views', 'view0', 'project', 'loadDir', 'reread', 'deps', 'drawLeft', 'drawTabs',
-    `${fn}; return sessionEdited;`)(views, () => {}, 'demo', p => loaded.push(p), () => {}, {}, () => {}, () => {});
+    `${invalidate}; ${fn}; return sessionEdited;`)(views, () => {}, 'demo', p => loaded.push(p), () => {}, {}, () => {}, () => {});
   edit('demo', 's1', 1, []);
   assert.equal(v.dirs.size, 3, 'first sight establishes the sequence');
   edit('demo', 's1', 2, ['new.txt']);
@@ -449,6 +471,8 @@ test('session edits refresh new files, invalidate collapsed directories and the 
   assert.deepEqual([...v.dirs.keys()], ['.', 'src'], 'collapsed caches must reload when expanded');
   assert.equal(v.dirSeq.get('closed'), 1, 'an in-flight listing of the dropped folder is discarded');
   assert.equal(v.index, null, 'quick-open must include the new file immediately');
+  assert.equal(v.indexRequest, undefined, 'an earlier scan cannot repopulate the index');
+  assert.equal(v.indexStale, true, 'the next request bypasses the server cache too');
   edit('demo', 's1', 2, ['new.txt']);
   assert.equal(loaded.length, 2, 'unchanged sequence does not fetch again');
   edit('demo', 's1', 3, [], 3);

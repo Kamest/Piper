@@ -50,6 +50,37 @@ function stream(response = concat(header({ status: 200 }), encode.encode('respon
     async read_to_end() { return response; }, async cancel() { this.cancelled = true; } };
 }
 
+test('only a state poll retries temporary bridge capacity, once on the same connection', async () => {
+  // piper/mobile.py serve_connection refuses excess streams while healthy terminals remain open.
+  const busy = () => stream(header({ status: 503, error: 'mobile request capacity reached' }));
+  const replies = [busy(), stream(), busy(), busy(), busy(), busy()];
+  let connections = 0;
+  const transport = mobileTransport(async () => {
+    connections++;
+    return { open: async () => replies.shift() };
+  });
+  assert.equal(await (await transport.fetch('/api/state', { method: 'GET' })).text(), 'response');
+  assert.equal(connections, 1);
+  assert.equal((await transport.fetch('/api/state', {})).status, 503);
+  assert.equal(replies.length, 2);
+  assert.equal((await transport.fetch('/api/ping', {})).status, 503);
+  assert.equal((await transport.fetch('/api/state', { method: 'POST' })).status, 503);
+  assert.equal(replies.length, 0);
+});
+
+test('reset cancels the delayed state poll before it can open another stream', async () => {
+  let opens = 0;
+  const transport = mobileTransport(async () => ({ open: async () => {
+    opens++;
+    return stream(header({ status: 503, error: 'mobile request capacity reached' }));
+  } }));
+  const pending = transport.fetch('/api/state', {});
+  await new Promise(resolve => setImmediate(resolve));
+  transport.reset();
+  await assert.rejects(pending, /Mobile connection reset/);
+  assert.equal(opens, 1);
+});
+
 test('database response deadline covers bridge and remote work without extending ordinary polling', async () => {
   const original = AbortSignal.timeout;
   const deadlines = [];

@@ -6,6 +6,173 @@ running sessions survive it.
 
 ## Unreleased
 
+- Approval cards require an explicit boolean decision and expire under the
+  same lock that accepts a decision. Tested local and forwarded requests,
+  denials, duplicate fields and late replies.
+- Remote delegation remembers an early Stop and checks receipts against
+  the approved target. Tested reordered requests, conflicting receipts,
+  summary-only results and cancellation during worktree preparation.
+  Terminal submissions and approved stops stay bound to the reviewed run.
+- Composer keeps the draft if the confirmed group changes. It stops sending
+  to the remaining sessions after a change during delivery. Verified with
+  client tests and a headless browser reading three test terminals.
+- Local service installation retains explicit Hole CLI approvals and the
+  local MVP profile across reinstalls. Protected Hole sessions carry CLI
+  approvals through forks, switches and local child sessions. Verified
+  generated launchd and systemd configurations, profile permissions and
+  changes to the launcher during preparation.
+- Clicking Send now keeps the matching terminal focused so a focus report
+  cannot invalidate the confirmation. Verified the desktop and phone controls
+  with a live test PTY and the transfer action in the client tests.
+- Interactive Hole sessions can retain CLI permission prompts with
+  `PIPER_HOLE_CLI_APPROVALS=1` and private, executable-only agent entries.
+  Verified both launch commands, rejection of modified entries, persistence
+  across reload and Hole 2.9.0 settings resolution for both names.
+- Piper waits for a competing Hole CLI profile to attach before starting
+  a different agent image. This prevents Hole's image cleanup from removing
+  the other tag during startup. Tested cancellation while queued, profile
+  changes while waiting and overlapping sessions after attachment.
+- Desktop setup checks an existing Hole installation with `hole version`.
+  Verified the command on 2.5.0 and 2.9.0, the setup row with 2.9.0 in a
+  headless browser, and the missing-tool case in the setup tests.
+- The client revision now follows imported modules, styles and the web shell.
+  Static file validators use the served bytes. Verified that replacing a module
+  with a different one of the same size and timestamp invalidates cached copies
+  and that a change during the read cannot publish a mixed revision.
+- Security settings now explain that each production database read needs its
+  own approval. Verified the four required approval descriptions and the
+  one-time read decisions in a headless browser.
+- The local MVP first-session instructions now match the Hole-only selector.
+  Verified the guidance against the available controls in a headless browser.
+- macOS test cleanup now runs inside the test's Seatbelt profile. It can stop
+  detached helpers while leaving other runs and host processes that read test
+  files alone. Verified with a host reader, concurrent sandboxes, interrupts
+  and helpers that ignore termination. The sandbox self-test checks the reader.
+- Reviewed saves check the file displaced by the atomic exchange. A writer still
+  holding that file can prevent its removal, including during rollback and Undo.
+  Revert checks each reviewed version, and restore refuses a newly occupied destination. In-place writes
+  preserve bytes added after creation or truncation and flag mixed content for inspection.
+  Recovery keeps both journal versions across an interrupted move and does not replay
+  a detected conflict. It saves ambiguous prefixes privately before resuming.
+  Hidden saves, restore and Undo check the original file under a temporary
+  permissions guard with a Linux write lease or a macOS open-file check.
+  Linux keeps ordinary writers out even if the lease expires. A lease break
+  interrupts the process doing the truncate if an owner restores write access.
+  Recovery checks the protected mode and ACL and leaves uncertain changes for inspection
+  in the private recovery directory. Verified with a blocked writer, lease
+  revocation while the writer was stopped, a competing owner changing and
+  restoring permissions, changed ACLs and a second empty save after process death.
+  A competing open file can block a save. In-place writes remain non-atomic.
+  On macOS, changing file mode alone no longer reopens the write window. Recovery
+  identifies temporary ACL entries after a crash and preserves unrelated rules.
+  If a writer defeats the guard, Piper warns on detecting the write. That
+  external version may already be lost. Files keeps
+  the warning when refreshing from disk and requires confirmation before overwrite.
+  Verified with macOS and Linux filesystem regressions, independent writers,
+  process interruption, a masked file in Docker and headless browser checks of
+  conflicts, undo and rename.
+- Case-only renames refuse an occupied hard link or a newly replaced destination
+  in both project and external folders. A busy reader during crash recovery
+  defers permission repair and prevents replay. A temporary owner-write grant is
+  journaled before use. Verified with hard links, interrupted writes, concurrent
+  permission changes and refreshed conflict views in the browser.
+- A conflict while filling a reserved mailbox reply no longer leaves a completed
+  read in the queue. Fresh empty reservations need no permission change or truncation.
+  Verified with interrupted, completed and conflicted replies on macOS and Linux.
+- Git push cards compare the requested source against the prepared tracking refs.
+  With hooks disabled, LFS refuses matching pushes that could upload objects
+  from unpublished branches. Explicit HEAD is retained alongside wildcard refs.
+  Verified with local repositories and intercepted transport calls.
+  Stop also guards LFS launch. Dry runs skip uploads. Staging accepts Git line-ending
+  conversion while checking the reviewed bytes and attributes. A pending SQL preview
+  without a row version cannot grant a later write. Replayed prompt events no longer
+  acknowledge a later Enter. An uncertain host shell start retains its slot through
+  manager restart. Verified with temporary repositories, SQLite, terminal tests and
+  the browser's push approval card.
+- **ptyhost changed**. PTY writes have process-specific receipts. A disconnect with uncertain
+  input holds submission until the user checks the prompt. Composer preserves later edits
+  and records in-flight messages before sending. Interrupted sends need a manual check.
+  Replies keep the earlier draft and recipient through reload. Send now checks the
+  session run and the input hold the user saw. On phones the terminal fits above the
+  Send now strip from its first frame. Queued messages wait behind manual input.
+  Phone editor keys use the visible selection even if the selection event is still pending.
+  A host shell exiting while another opens no longer blocks PTY replies. Verified with
+  browser caret tests and concurrent shell exit and subscription tests.
+- PTY host v11 reports the preceding Enter. A delayed hook cannot release a
+  second, unconfirmed Enter. Ambiguous submissions and hosts without those
+  boundaries require Send now. Shell reservations survive a lost spawn reply
+  and another disconnect before cleanup. Verified with a delayed hook and
+  independent shell processes in isolated PTYs.
+- Reviewed commits pin the checkout, symbolic branch, HEAD, selected content and index state.
+  A concurrent checkout or stale review requires a new decision. Checked-file commits preserve
+  a distinct partially staged version. The Git approval card shows the prepared change.
+  Native Git approvals show only the selected changes. Hidden files require a separate
+  decision with their exact Git versions and no private text. Staging and committing use
+  private objects until the result is checked. A changed hidden input expires an add or
+  stash approval. Pull checks the run and checkout again after fetching. Push uses the
+  reviewed ref versions and destination settings, including non-current sources.
+  Verified with the N-I13 Git matrix and browser approval scenarios.
+  Opening a diff from Files resolves the selected path even while Git status is loading.
+- Stop, exit and retry retire outstanding requests. File approvals compare the reviewed version
+  before saving. A concurrent creation or replacement requires a fresh review. Phone editor
+  keys use the visible caret or selection even before the selection event arrives. Laptop providers
+  require matching versions on both ends to check the originating request. Host commands check
+  the approved process and working directory and never retry automatically on missing output.
+- Database exports identify the loaded page and column scope. Repeated JSON field names use
+  positional columns and rows. An incomplete value blocks copying the affected data.
+  SQL drafts survive refresh and navigation with a discard check. Pagination follows the
+  last complete row even at the byte limit. Reviewed updates and deletes check the full
+  matching row set again before writing. A delayed cancellation can no longer interrupt
+  the next user of the same connection. Cancellation before COMMIT rolls the change back.
+  Once COMMIT starts, the worker no longer reports a successful cancellation. Console
+  cancellation stays within the selected session, even with matching tab names. A read
+  timeout lets unrelated writes finish. Verified with the worker and manager suites.
+- Added an opt-in local evaluation profile (`PIPER_LOCAL_MVP=1`). The daemon enforces the
+  supported operations at the web and agent interfaces.
+- Regression checks include real Git repositories, concurrent approval decisions, interrupted
+  terminal input, file conflicts and browser exports from a disposable PostgreSQL database.
+
+- Two manual timesheet entries submitted before the first reply keep distinct IDs. Audit handles
+  separate actions in the same second. Approval paging reaches terminal questions alongside requests.
+- Notes retries an interrupted read even when the file listing is unchanged. An unsuccessful command
+  without diagnostics no longer clears the previous build's errors.
+- Grid writes compare original Oracle dates and timestamps with explicit formats and simple
+  PostgreSQL arrays as JSON. Unsafe array and time zone conversions require the SQL console.
+- Rotating a phone restores the session header and Back button without waiting for another session event.
+  When the relay bridge returns 503 during a burst, the phone retries only its read-only state poll
+  once on the same connection. Cancellation still stops the poll and writes are never replayed.
+- Returning from session commands restores the palette filter, selection and caret. New session keeps
+  the selected checkout while refreshing branches and opens the host picker on the first click.
+- Timesheet keeps unfinished edits during refresh and assigns a new row ID to work begun after a save.
+  Production and Timesheet show pending updates and ignore superseded replies. Audit shows the UTC
+  offset so two events at the same local time can be distinguished.
+- Database previews label partial samples. Live Oracle tests verified the approval explanation, the
+  unchanged rows before approval, the committed change and the result of replaying the same request.
+- Jumping from a diff within the open file keeps the editor attached so the caret stays on the target line.
+  Browser tests check the editor selection after the jump and disk contents after a move.
+- Files keeps the selected line and column, refreshes images and search results after disk changes, and
+  shows read-only permissions on open. Notes follows external edits. Diagnostics clears resolved errors
+  on a clean build and supports keyboard navigation. Turn comparisons wrap long lines.
+- Direct session links and browser history return to the requested view. Audit rows retain keyboard focus.
+  The startup screen distinguishes a disconnected service from an empty queue.
+- Database history keeps its results after a failed refresh. EXPLAIN supports subsequent pages and failed
+  table descriptions report a failure. HTTP history ignores superseded selections.
+- Git refreshes the visible index after external changes. Delivered review notes disappear from cached
+  comparisons. Detached workspaces wait for the Electron window to close before returning.
+- Headless browser checks cover the above interactions. Linux Electron tests and an Agent Browser
+  workspace round trip under Xvfb verified the desktop change.
+
+- Database grid writes preserve large integer keys through the worker, browser and SQL parameters. Reloads
+  ignore superseded results and follow the selected primary key and column. Submit protects the pending batch
+  until acknowledged. A delete checks the original row and rolls back the batch on a conflict.
+- Keyboard decisions stay with the focused approval in Queue, Feed and floating cards. Notes requires fresh
+  approval for a different folder. HTTP input and code cards show the SHA-256 of the approved bytes while
+  previews remain scrubbed.
+- Files keeps edits typed during a disk reload, checks the disk version on confirmed overwrites and reports
+  read-only files on both manual save and autosave. Git keeps checked files separate from the staged selection.
+- Verified adjacent BIGINT keys in SQLite, MySQL and PostgreSQL. Browser regressions cover delayed responses,
+  competing approval cards, filesystem conflicts and a Git repository with different checked and staged paths.
+
 ## 0.1.71 (2026-12-17)
 
 - Settings → Sessions → Global agent → Runtime now applies to every start of the Global agent. The GUI's start

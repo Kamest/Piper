@@ -564,7 +564,9 @@ export function createFeed(deps: FeedDeps) {
   function draw(): void {
     const scrolledDown = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
     const keep = el.contains(document.activeElement) ? document.activeElement : null;
-    const keepIdx = keep instanceof HTMLElement ? rows().indexOf(keep) : -1;
+    const focusedRow = keep?.closest<HTMLElement>('.feed-card, .feed-ev');
+    const keepIdx = focusedRow ? rows().indexOf(focusedRow) : -1;
+    const keepKey = focusedRow?.dataset.key;
     // a half-written reply survives the rebuild (a refetch comes every few seconds)
     const typing = actionsEl.querySelector<HTMLTextAreaElement>('.feed-reply textarea');
     const draft = typing ? { value: typing.value, a: typing.selectionStart, b: typing.selectionEnd, focused: keep === typing } : null;
@@ -583,11 +585,12 @@ export function createFeed(deps: FeedDeps) {
         again.focus();
         again.setSelectionRange(draft.a, draft.b);
       }
-    } else if (keep instanceof HTMLElement && !keep.isConnected && focusKey) {
-      // the row is gone (resolved, dismissed): the keyboard goes on with the one now in its place
-      if (!focusRow(focusKey) && keepIdx >= 0) {
+    } else if (keep instanceof HTMLElement && !keep.isConnected && keepKey) {
+      // Positional focus is safe only between non-action events.
+      if (!focusRow(keepKey) && keepIdx >= 0) {
         const list = rows();
-        list[Math.min(keepIdx, list.length - 1)]?.focus();
+        const next = list[Math.min(keepIdx, list.length - 1)];
+        if (keep.matches('.feed-ev') && next?.matches('.feed-ev')) next.focus();
       }
     }
     markSeen();
@@ -958,6 +961,7 @@ export function createFeed(deps: FeedDeps) {
     if (t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement || e.metaKey || e.ctrlKey || e.altKey) return;
     const list = rows();
     const cur = list.findIndex((x) => x === document.activeElement);
+    if (e.repeat && ['y', 'n', 'Enter'].includes(e.key)) { e.preventDefault(); return; }
     const act = (data.actions ?? []).find((a) => a.key === focusKey && cur >= 0 && list[cur]?.dataset.key === a.key);
     const ev = (data.events ?? []).find((x) => x.id === focusKey && cur >= 0 && list[cur]?.dataset.key === x.id);
     const op = (kind: FeedOp['op'], ok?: boolean) => act?.actions.find((o) => o.op === kind && (ok === undefined || o.args.ok === ok));

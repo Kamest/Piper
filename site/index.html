@@ -239,7 +239,7 @@ footer a { color: var(--mut); }
 @keyframes up { from { opacity: 0; transform: translateY(24px); } }
 
 @media (max-width: 920px) {
-  .hero, .feature, .feature.flip, .presets { grid-template-columns: 1fr; gap: 36px; }
+  .hero, .feature, .feature.flip, .presets { grid-template-columns: minmax(0, 1fr); gap: 36px; }
   .feature.flip .text { order: 0; }
   .shot, .flip .shot { transform: none; }
   .states, .arch-notes { grid-template-columns: 1fr 1fr; }

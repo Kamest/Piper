@@ -153,7 +153,10 @@ def load_policy(path: str, tree: bool | None = None) -> dict:
         user = {}
     for k, v in user.items():
         pol[k] = v
-    if tree if tree is not None else security.ENABLED:   # 9.46: every isolation off unless switched on
+    if extensions.LOCAL_MVP:
+        pol.update(security=security.presets()["guarded"], security_rev=security.REV,
+                   security_profile="guarded", core_auto_update=False, idea_in_sessions=False)
+    if extensions.LOCAL_MVP or (tree if tree is not None else security.ENABLED):
         security.apply(pol)
     if not git_excluded((pol.get("holehome") or {}).get("force_exclude") or []):
         # git is open (2026-10-01): a candidate list saved before still names .git and would

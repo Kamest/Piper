@@ -316,7 +316,11 @@ test('F17 cardModel: commit, git run, http, settings, a generic kind; PROD for p
   const c = cardModel({ kind: 'git_commit', summary: 'Commit on branch main (2 files). You approve these paths - x:\n\nFix the PDF\n\na.txt\nb.txt' });
   assert.equal(c.fact, 'Fix the PDF');
   assert.match(c.context, /^branch main · 2 files/);
-  assert.equal(c.risk.word, 'LOW');
+  assert.equal(c.risk.word, 'MEDIUM');
+  assert.match(c.context, /unverified/);
+  const pinned = cardModel({ kind: 'git_commit', summary: 'Commit on branch main (1 file)\n\nFix', payload: { preview: '+fixed' } });
+  assert.equal(pinned.risk.word, 'LOW');
+  assert.match(pinned.context, /pinned diff/);
   const g = cardModel({ kind: 'git_run', summary: 'git reset --hard', payload: { args: ['reset', '--hard'], warnings: ['discards changes'] } });
   assert.equal(g.fact, 'git reset --hard');
   assert.equal(g.context, 'discards changes');
@@ -375,7 +379,8 @@ test('F17 wiring: one card + the bar, keys on the card element (not the document
   assert.match(main, /card\.addEventListener\('keydown', \(e\) => \{\s*const t = e\.target as HTMLElement;\s*const act = cardKey\(e, !!danger,/);
   assert.doesNotMatch(main, /document\.addEventListener\('keydown'[^\n]*cardKey/, 'the terminal\'s y never approves');
   assert.match(main, /if \(document\.activeElement\?\.closest\('#pending'\) \|\| !focusPending\(\)\) nextWaiting\(\);/);
-  assert.match(main, /if \(hadFocus\) focusPending\(\);/, 'a new card does not drop the keyboard');
+  assert.match(main, /const restoreFocus = !!shown && box\.dataset\.request === shown\.id && box\.contains\(document\.activeElement\);/);
+  assert.match(main, /if \(restoreFocus\) focusPending\(\);/, 'incoming cards keep the keyboard on the same request only');
   assert.match(main, /h\('span', \{ class: 'psplit' \}, btn\(b\), caret\(b\)\)/, 'Allow y ▾ - always / this session in the ▾ (changes 9.50)');
   assert.match(main, /h\('details', \{ class: 'pdetails' \}, h\('summary', \{\}, 'Details'\), summaryPre\(p\.summary\)\)/, 'the whole text one click away');
   assert.match(main, /'Asks because '/);

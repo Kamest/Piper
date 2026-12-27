@@ -289,3 +289,49 @@ test('SSH-only exited input refusal uses the persistent channel recovery', async
     assert.match(view.channelDetail.textContent,/Remote session may still be running/);
   } finally { view.dispose(); hosts.delete('ssh-fixture'); }
 });
+
+test('a missing digit or unacknowledged paste blocks Enter across reconnect until the user checks this PTY', () => {
+  for (const lost of ['offline', 'in flight']) {
+    const {view,ws}=connected('input-'+lost);
+    const hello = {t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1'}};
+    ws.server(hello);
+    view.term.data('mark 4');
+    assert.deepEqual(ws.sent.at(-1),{t:'in',d:'mark 4',seq:1,epoch:'run-1'});
+    ws.server({t:'input-ack',seq:1});
+    if (lost==='in flight') view.term.data('2\r');
+    ws.close(); ws.onclose({code:1006});
+    if (lost==='offline') view.term.data('2');
+    flush();
+    const next=FakeSocket.last;next.onopen();next.server(hello);
+    view.term.data('\r');
+    assert.equal(next.sent.some(m=>m.t==='in'),false);
+    assert.match(view.channelText.textContent,/input/i);
+    assert.equal(next.sent.at(-1).t,'input-hold');
+    next.server({t:'input-held',hold:'confirm-1',epoch:'run-1'});
+    view.channelButton.dispatchEvent(new Event('click'));
+    assert.equal(next.sent.at(-1).t,'input-resume');
+    view.term.data('\r');
+    assert.equal(next.sent.some(m=>m.t==='in'),false);
+    next.server({t:'input-resumed',hold:'confirm-1',epoch:'run-1'});
+    view.term.data('2');
+    assert.deepEqual(next.sent.filter(m=>m.t==='in').map(m=>m.d),['2']);
+    view.dispose();
+  }
+});
+
+test('legacy PTY cannot acknowledge input and must reconcile on reconnect', () => {
+  const {view,ws}=connected('input-legacy');
+  const hello={t:'hello',info:{cols:124,rows:47,tty:0}};
+  ws.server(hello);
+  view.term.data('mark 4');
+  assert.equal(ws.sent.at(-1).d,'mark 4');
+  ws.close(); ws.onclose({code:1006}); flush();
+  const next=FakeSocket.last;next.onopen();next.server(hello);
+  view.term.data('\r');
+  assert.equal(next.sent.some(m=>m.t==='in'),false);
+  assert.match(view.channelText.textContent,/input/i);
+  view.channelButton.dispatchEvent(new Event('click'));
+  view.term.data('2');
+  assert.deepEqual(next.sent.filter(m=>m.t==='in').map(m=>m.d),['2']);
+  view.dispose();
+});

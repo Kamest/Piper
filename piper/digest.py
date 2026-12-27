@@ -253,6 +253,10 @@ def message_text(rec: dict, agent: str) -> tuple[str, float] | None:
 
 
 MAX_CHARS = 1500
+# A readable conversation has room for long tables and expanded calls. Small preview digests
+# and the number of records retained per page keep their independent bounds.
+CONVERSATION_CHARS = 128 * 1024
+TOOL_ARG_CHARS = 4096
 
 
 ZST = ".zst"   # Codex compresses finished rollouts in place: rollout-<time>-<id>.jsonl -> .jsonl.zst
@@ -1228,7 +1232,7 @@ def tool_arg(name: str, inp) -> str:
     v = " ".join(v.split())
     if name in _PATH_TOOLS:
         v = v.rstrip("/").rsplit("/", 1)[-1]
-    return scrub(v[:200] + (" …" if len(v) > 200 else ""))
+    return scrub(v[:TOOL_ARG_CHARS] + (" …" if len(v) > TOOL_ARG_CHARS else ""))
 
 
 def _ts(rec) -> float | None:
@@ -1244,12 +1248,14 @@ def _result_lines(content) -> int:
     return len(content.splitlines()) if isinstance(content, str) else 0
 
 
-def digest(cfg_dir: str, session_id: str | None, turns: int = 6, max_chars: int = MAX_CHARS,
+def digest(cfg_dir: str, session_id: str | None, turns: int = 6, max_chars: int | None = None,
            max_turns: int = 40, tools: bool = False, *, before: int = 0, page: bool = False,
            files: dict[str, str] | None = None) -> list[dict] | dict:
     """The transcript's text turns; `tools` (the Conversation view, F05) adds to each turn the
     `[tool X]` markers' details in their order: name, a one-line argument, the run time (until its
     result) and the result's line count - never the result itself (hidden content can be in it)."""
+    if max_chars is None:
+        max_chars = CONVERSATION_CHARS if page and tools else MAX_CHARS
     out = deque(maxlen=max(1, min(int(turns), max_turns))) if page else []
     total = 0
     calls: dict[str, dict] = {}
@@ -1312,7 +1318,7 @@ def codex_digest(cfg_dir: str, session_id: str | None, turns: int = 400, *, befo
             if row:
                 text = row["text"]
                 if not before or total < before:
-                    out.append({"role": row["role"], "text": text[:20000] + " …" if len(text) > 20000 else text,
+                    out.append({"role": row["role"], "text": text[:CONVERSATION_CHARS] + " …" if len(text) > CONVERSATION_CHARS else text,
                                 "ts": rec.get("timestamp")})
                 total += 1
     except OSError:

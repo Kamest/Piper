@@ -130,6 +130,14 @@ class FakeWorker(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["result"]["server_id"], "uuid-1")
 
+    def test_mysql_time_keys_keep_microseconds_and_sign(self):
+        from datetime import timedelta
+        for delta, shown in ((timedelta(hours=10), "10:00:00"),
+                             (timedelta(hours=10, microseconds=123456), "10:00:00.123456"),
+                             (timedelta(microseconds=-1), "-00:00:00.000001"),
+                             (-timedelta(hours=838, seconds=1, microseconds=501), "-838:00:01.000501")):
+            self.assertEqual(W.jsonable(delta, 100), (shown, False))
+
     def test_binary_values_stay_hex_even_when_the_bytes_are_utf8_text(self):
         for value, shown in ((b"abc", "0x616263"), (b"\x00\x01\xff", "0x0001ff"), (b"", "0x")):
             self.assertEqual(W.jsonable(value, 100), (shown, False))
@@ -156,6 +164,15 @@ class FakeWorker(unittest.TestCase):
         self.assertEqual(response["code"], "conflict")
         self.assertFalse(self.w.tx_open)
         self.assertEqual(self.db.log[-1], "ROLLBACK")
+
+    def test_console_reports_each_incomplete_value_before_a_copy_or_export(self):
+        self.db.rows = 2
+        self.db.cell = W.MAX_CELL_FULL + 1
+        result = self.w.handle({"op": "tx_exec", "statements": [{"sql": "SELECT a,b FROM t"}]})
+        row = result["result"]["results"][0]
+        self.assertEqual(len(row["rows"][0][1]), W.MAX_CELL_FULL)
+        self.assertEqual(row["truncated_cells"], [[0, "b"], [1, "b"]])
+        self.assertFalse(row["truncated"])  # no more rows, still incomplete values
 
     def test_console_worker_keeps_only_its_write_connection_between_requests(self):
         result = self.w.handle({"op": "open", "spec": {"engine": "mysql"}, "transient_reads": True})
@@ -530,6 +547,120 @@ class FakeWorker(unittest.TestCase):
                 self.assertNotIn("preparing", self.w.running)
                 self.assertNotIn("preparing", self.w.cancelled)
                 self.w.handle({"op": "tx_rollback"})
+
+    def test_cancel_before_write_explain_never_runs_the_statement(self):
+        from unittest import mock
+
+        begin = self.w.drv.begin_write
+
+        def preparing(*args, **kwargs):
+            begin(*args, **kwargs)
+            self.w.handle({"op": "cancel", "ids": ["plan"]})
+
+        with mock.patch.object(self.w.drv, "begin_write", preparing):
+            result = self.w.handle({"op": "explain", "id": "plan", "on_write": True, "sql": "UPDATE t SET a=1"})
+        self.assertEqual(result.get("code"), "cancelled", result)
+        self.assertNotIn("EXPLAIN UPDATE t SET a=1", self.db.log)
+        self.assertIn("ROLLBACK", self.db.log)
+
+    def test_late_control_connection_cannot_kill_the_next_request(self):
+        from unittest import mock
+
+        for op in ("query", "execute", "tx_exec"):
+            with self.subTest(op=op):
+                waiting, resume, stopped = threading.Event(), threading.Event(), threading.Event()
+                connect, execute = self.w.drv.connect, self.w._exec
+                old = {"id": "old", "op": op, "sql": "SELECT first", "statements": [{"sql": "SELECT first"}]}
+                new = {**old, "id": "new", "sql": "SELECT second", "statements": [{"sql": "SELECT second"}]}
+
+                def cancel():
+                    try:
+                        self.w.handle({"op": "cancel", "ids": ["old"]})
+                    finally:
+                        stopped.set()
+
+                def delayed(mode):
+                    if mode == "control":
+                        waiting.set()
+                        resume.wait(6)
+                    return connect(mode)
+
+                def run(cur, sql, params):
+                    if sql == "SELECT first":
+                        thread.start()
+                        self.assertTrue(waiting.wait(3))
+                    elif sql == "SELECT second":
+                        resume.set()  # the control connection opens while the same DB session is busy again
+                        self.assertTrue(stopped.wait(3))
+                    return execute(cur, sql, params)
+
+                thread = threading.Thread(target=cancel)
+                self.db.log.clear()
+                with mock.patch.object(self.w.drv, "connect", delayed), mock.patch.object(self.w, "_exec", run):
+                    try:
+                        first = self.w.handle(old)
+                        self.assertEqual(first.get("code"), "cancelled", first)
+                        second = self.w.handle(new)
+                        self.assertTrue(second["ok"], second)
+                        self.assertTrue(resume.is_set() and stopped.is_set())
+                    finally:
+                        resume.set()
+                        if thread.ident is not None:
+                            thread.join(5)
+                        self.w.handle({"op": "tx_rollback"})
+                self.assertNotIn("KILL QUERY 7", self.db.log)
+
+    def test_cancel_during_final_rowcount_check_prevents_commit(self):
+        cancellations = []
+
+        class Expected(list):
+            def __iter__(counts):
+                cancellations.append(self.w.handle({"op": "cancel", "ids": ["save"]})["result"]["cancelled"])
+                return super().__iter__()
+
+        result = self.w.handle({"op": "execute", "id": "save", "statements": [{"sql": "UPDATE t SET a=1"}],
+                                "expect": Expected([2])})
+        self.assertEqual(cancellations, [1])
+        self.assertEqual(result.get("code"), "cancelled", result)
+        self.assertIn("ROLLBACK", self.db.log)
+        self.assertNotIn("COMMIT", self.db.log)
+
+    def test_cancel_does_not_claim_to_stop_an_already_submitted_commit(self):
+        from unittest import mock
+
+        cancellations = []
+        commit = FakeConn.commit
+
+        def committing(conn):
+            cancellations.append(self.w.handle({"op": "cancel", "ids": ["save"]})["result"]["cancelled"])
+            commit(conn)
+
+        with mock.patch.object(FakeConn, "commit", committing):
+            result = self.w.handle({"op": "execute", "id": "save", "statements": [{"sql": "UPDATE t SET a=1"}]})
+        self.assertTrue(result["result"]["committed"], result)
+        self.assertEqual(cancellations, [0])
+        self.assertNotIn("KILL QUERY 7", self.db.log)
+
+    def test_read_cursor_is_closed_after_sql_failure_or_cancelled_fetch(self):
+        from unittest import mock
+
+        for sql in ("SELECT FAIL", "SELECT stopped"):
+            with self.subTest(sql=sql):
+                cur = FakeCursor(self.db)
+                fetch = cur.fetchmany
+
+                def cancelled(n):
+                    self.w.handle({"op": "cancel", "ids": ["read"]})
+                    return fetch(n)
+
+                cur.fetchmany = cancelled
+                with mock.patch.object(cur, "close") as close, mock.patch.object(self.w.drv, "cursor", return_value=cur):
+                    result = self.w.handle({"op": "query", "id": "read", "sql": sql})
+                self.assertFalse(result["ok"], result)
+                if sql == "SELECT stopped":
+                    self.assertEqual(result["code"], "cancelled", result)
+                close.assert_called_once_with()
+                self.assertTrue(self.w.handle({"op": "query", "sql": "SELECT 1"})["ok"])
 
     def test_a_cancel_just_before_the_server_starts_the_statement_still_stops_it(self):
         """A Cancel whose kill reaches the server before the statement is running there (KILL QUERY / interrupt on an
@@ -1001,6 +1132,7 @@ class LiveMySQL(unittest.TestCase):
         cls.spec = {"engine": "mysql", "host": host, "port": int(port), "user": user, "password": pw, "database": db}
         import pymysql
         c = pymysql.connect(host=host, port=int(port), user=user, password=pw, database=db, autocommit=True)
+        cls.addClassCleanup(c.close)
         k = c.cursor()
         for s in ("DROP TABLE IF EXISTS w_inno", "DROP TABLE IF EXISTS w_mem", "DROP TABLE IF EXISTS w_big",
                   "CREATE TABLE w_inno (id INT PRIMARY KEY, x INT) ENGINE=InnoDB", "INSERT INTO w_inno VALUES (1,0),(2,0)",
@@ -1234,6 +1366,7 @@ class LivePostgres(unittest.TestCase):
         cls.spec = {"engine": "postgres", "host": host, "port": int(port), "user": user, "password": pw, "database": db}
         import psycopg
         cls.raw = psycopg.connect(host=host, port=int(port), user=user, password=pw, dbname=db, autocommit=True)
+        cls.addClassCleanup(cls.raw.close)
         for s in ("DROP TABLE IF EXISTS p_item", "CREATE TABLE p_item (id INT PRIMARY KEY, x INT, email TEXT)",
                   "INSERT INTO p_item VALUES (1, 0, 'a@x'), (2, 0, 'b@x')"):
             cls.raw.execute(s)

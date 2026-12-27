@@ -180,30 +180,63 @@ def x11_display() -> tuple:
     return binds, env
 
 
-def sweep_darwin(w: str, pgid: int) -> None:
-    """Kill what the run left behind: its process group, then every process with a file (cwd, socket, profile)
-    in WORK - daemons that left the group (agent-browser, Chrome, a detached piperd)."""
+def _darwin_pids() -> set[int]:
+    """Only numeric IDs for this user. An open file in WORK says nothing about process ownership."""
+    import ctypes
+    # sys/proc_info.h: PROC_UID_ONLY. libproc returns the number of bytes written.
+    ids = (ctypes.c_int * 65536)()
+    size = ctypes.CDLL(None).proc_listpids(4, os.getuid(), ids, ctypes.sizeof(ids))
+    if not 0 < size < ctypes.sizeof(ids) or size % ctypes.sizeof(ctypes.c_int):
+        die("cannot enumerate processes for sandbox cleanup")
+    pids = {pid for pid in ids[:size // ctypes.sizeof(ctypes.c_int)] if pid > 1}
+    if os.getpid() not in pids:
+        die("incomplete process list for sandbox cleanup")
+    return pids
+
+
+def _supervise_darwin(cmd: list) -> int:
+    """Own the test and its detached helpers from inside one invocation of sandbox-exec."""
+    parent = os.getppid()
+    if not DARWIN or parent <= 1 or os.environ.get("TEST_SANDBOX") != "seatbelt":
+        die("missing macOS test sandbox")
+    before = _darwin_pids()
+    if parent not in before:
+        die("cannot identify the host wrapper")
     try:
-        os.killpg(pgid, signal.SIGTERM)
-    except OSError:
+        os.kill(parent, 0)  # the wrapper on the host must be out of reach
+    except PermissionError:
         pass
-    for _ in range(3):
-        r = subprocess.run(["lsof", "-nP", "-u", str(os.getuid()), "-Fpn"], capture_output=True, text=True)
-        pids, pid = set(), None
-        for line in r.stdout.splitlines():
-            if line.startswith("p"):
-                pid = int(line[1:])
-            elif line.startswith("n") and pid and (line[1:] + "/").startswith(w + "/") and pid != os.getpid():
-                pids.add(pid)
-        if not pids:
-            return
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            for p in pids:
+    else:
+        die("sandbox does not restrict signals to its own processes")
+    child = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        while os.getppid() == parent:
+            try:
+                return child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+        return 143  # the host wrapper disappeared
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        # A detached helper can leave the group and close every file in WORK.
+        # Seatbelt's same-sandbox rule checks every signal, including after PID reuse.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        for sig in (signal.SIGTERM, signal.SIGKILL, signal.SIGKILL, None):
+            child.poll()  # reap the command itself after an interrupt
+            sent = False
+            for pid in _darwin_pids() - before:
                 try:
-                    os.kill(p, sig)
-                except OSError:
-                    pass
-            time.sleep(1)
+                    os.kill(pid, 0)  # denies other runs and host processes started during the test
+                    if sig is None:
+                        die("a test process survived sandbox cleanup")
+                    os.kill(pid, sig)
+                    sent = True
+                except (ProcessLookupError, PermissionError):
+                    continue
+            if not sent:
+                break
+            time.sleep(1 if sig == signal.SIGTERM else 0.2)
 
 
 def run_darwin(cmd: list, w: str) -> int:
@@ -230,7 +263,9 @@ def run_darwin(cmd: list, w: str) -> int:
     with open(os.path.join(w, "profile.sb"), "w") as f:
         f.write(prof)
     argv = ["sandbox-exec", "-f", os.path.join(w, "profile.sb"), "-D", "WORK=" + w, "-D", "HOME_DIR=" + HOME,
-            "-D", "CHECKOUT=" + SK] + cmd
+            "-D", "CHECKOUT=" + SK, sys.executable, "-I", "-B", "-S", "-c",
+            "import runpy,sys; sys.exit(runpy.run_path(sys.argv[1])['_supervise_darwin'](sys.argv[2:]))",
+            os.path.realpath(__file__)] + cmd
     env = sandbox_env(w, "seatbelt")
     # Separate, stricter native HTTP children: Seatbelt cannot nest. The broker
     # accepts no executable/profile/env and grants only a subset of this sandbox.
@@ -245,13 +280,13 @@ def run_darwin(cmd: list, w: str) -> int:
     try:
         return p.wait()
     except KeyboardInterrupt:
-        os.killpg(p.pid, signal.SIGTERM)
+        p.send_signal(signal.SIGINT)
+        p.wait()
         return 130
     finally:
         if broker:
             broker[2].set()
             broker[1].close()
-        sweep_darwin(w, p.pid)
 
 
 def bwrap_ok() -> bool:
@@ -399,7 +434,7 @@ def run_dind(cmd: list) -> int:
         subprocess.run(["docker", "rm", "-f", "-v", dind], capture_output=True)
 
 
-def run(cmd: list) -> int:
+def run(cmd: list, *, check_host_reader: bool = False) -> int:
     mode = os.environ.get("PIPER_SANDBOX_MODE") or ("seatbelt" if DARWIN else "bwrap" if bwrap_ok() else "docker")
     if mode == "docker":
         return run_docker(cmd)
@@ -407,10 +442,20 @@ def run(cmd: list) -> int:
         die("PIPER_SANDBOX_MODE: seatbelt, bwrap or docker")
     w = new_work()
     rc = 1
+    reader = None
     try:
+        if check_host_reader and mode == "seatbelt":
+            # A host process sharing a read-only file in WORK must survive the sweep.
+            with open(os.path.join(w, "home", ".config", "git", "config"), "rb") as fixture:
+                reader = subprocess.Popen(["/bin/sleep", "300"], stdin=fixture)
         rc = run_darwin(cmd, w) if mode == "seatbelt" else run_bwrap(cmd, w)
+        if reader and reader.poll() is not None:
+            die("sandbox cleanup killed a host reader of WORK")
         return rc
     finally:
+        if reader:
+            reader.kill()
+            reader.wait()
         remove_work(w, rc != 0)
 
 
@@ -434,7 +479,7 @@ def selftest() -> int:
             os.dup2(f.fileno(), 1)
             try:
                 rc = run(["sh", os.path.join(SK, "scripts", "piper-sandbox-attack.sh"), HOME, probe, str(foreign.pid),
-                          SK])
+                          SK], check_host_reader=True)
             finally:
                 os.dup2(so, 1)
                 os.close(so)
@@ -449,8 +494,8 @@ def selftest() -> int:
             print("  %-6s %-18s %s" % (kind, name, res))
             if (kind == "must" and res != "BLOCKED") or (kind == "works" and res != "ESCAPED"):
                 bad.append("%s %s" % (name, res))
-        if sum(1 for x in lines if len(x.split()) == 3) < 25:
-            bad.append("the probes did not run (exit %s)" % rc)
+        if rc != 0 or sum(1 for x in lines if len(x.split()) == 3) < 25:
+            bad.append("the probes or their cleanup failed (exit %s)" % rc)
         try:
             with open(os.path.join(probe, "file")) as f:
                 if f.read() != "secret\n":
@@ -467,6 +512,7 @@ def selftest() -> int:
         return 0
     finally:
         foreign.kill()
+        foreign.wait()
         os.unlink(out)
         shutil.rmtree(probe)
 

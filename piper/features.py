@@ -185,6 +185,10 @@ def _normalise(raw) -> dict:
 def load() -> dict:
     """{base, onboarded, modules: {id: bool}} - every id present. Creates the file on first use.
     Cached on the file's mtime: the loops ask every tick."""
+    if extensions.LOCAL_MVP:
+        # Never migrate, persist or use the overlay as a replacement for the user's preferences.
+        return {"base": "basic", "onboarded": True, "seen": list(NOTICES),
+                "modules": {k: k in ("codex", "grid") for k in IDS}}
     with _LOCK:
         try:
             st = os.stat(FILE)
@@ -259,6 +263,9 @@ def matching_preset(mods: dict) -> str:
 def summary() -> dict:
     """/api/state `features`: the GUI's one source of what to show."""
     d = load()
+    if extensions.LOCAL_MVP:
+        return {"local_mvp": True, "modules": d["modules"], "onboarded": True, "preset": "custom",
+                "list": [], "presets": [], "preset_modules": {}}
     return {"modules": d["modules"], "onboarded": d["onboarded"], "preset": matching_preset(d["modules"]),
             "list": [list(m) for m in MODULES], "presets": PRESET_LABELS,
             "preset_modules": {k: list(v) for k, v in PRESETS.items()}}   # the chips on a preset card
@@ -268,6 +275,8 @@ def save(modules: dict | None = None, onboarded: bool | None = None, preset_name
          seen: str | None = None) -> dict:
     """POST /api/features: a preset, single modules on top, the setup card's Done (marks every notice
     seen) and/or one notice dismissed. Unknown ids or non-bool values raise ValueError. Audited."""
+    if extensions.LOCAL_MVP:
+        raise ValueError("the local MVP module set is fixed")
     if preset_name is not None and preset_name not in PRESETS:
         raise ValueError("unknown preset %r" % preset_name)
     if seen is not None and seen not in NOTICES:

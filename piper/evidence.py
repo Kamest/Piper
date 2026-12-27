@@ -32,6 +32,24 @@ def clean(value):
     return value
 
 
+def clean_approval(kind, payload):
+    """Only allow exact digests computed by the HTTP runtime, never digest-shaped previews."""
+    out = clean(payload)
+
+    def restore(source, target):
+        digest = source.get("sha256") if isinstance(source, dict) else None
+        if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
+            target["sha256"] = digest
+
+    if kind == "http_runtime_file":
+        restore(payload, out)
+    elif kind == "http_runtime_code":
+        restore(payload.get("entry"), out.get("entry"))
+        for source, target in zip(payload.get("deps", []), out.get("deps", [])):
+            restore(source, target)
+    return out
+
+
 def public_db_card(card):
     """Legacy DB card compatibility, with the same safe three-row sample as the evidence box."""
     out = {k: v for k, v in card.items() if k not in ("_evidence_job", "evidence", "sample")}
@@ -88,29 +106,37 @@ class Budget:
         return left
 
 
-def git_push(root, forge=None, plan=None):
+def git_push(root, forge=None, plan=None, *, source="HEAD"):
     """Local refs only: never fetch or execute repository hooks to prepare a card."""
     budget = Budget()
     def git(*args, **kw):
         return gitops._git(root, *gitops.VIEW, *args, timeout=budget.left(), **kw).strip()
-    branch = git("symbolic-ref", "--short", "HEAD")
-    remotes = git("remote").splitlines()
-    configured = git("config", "--get", "branch.%s.remote" % branch, ok=(0, 1))
-    remote = configured if configured in remotes else "origin" if "origin" in remotes else next(iter(remotes), "")
-    if not remote:
-        return unavailable("no push remote")
-    # The approval and execution already chose this target with gitops.push_plan.
-    # Keep that snapshot for the label; local refs still determine the outgoing commits.
+    # Keep both ends of a prepared comparison stable through the background scan.
     if plan:
         branch, remote = plan["branch"], plan["remote"]
+    else:
+        branch = git("symbolic-ref", "--short", "HEAD")
+        remotes = git("remote").splitlines()
+        configured = git("config", "--get", "branch.%s.remote" % branch, ok=(0, 1))
+        remote = configured if configured in remotes else "origin" if "origin" in remotes else next(iter(remotes), "")
+    if not remote:
+        return unavailable("no push remote")
     ref = "refs/remotes/%s/%s" % (remote, branch)
-    exists = bool(git("show-ref", "--verify", "--hash", ref, ok=(0, 1, 128)))
-    rng = [ref + "..HEAD"] if exists else ["HEAD", "--not", "--remotes"]
-    count = int(git("rev-list", "--count", *rng) or 0)
-    logs = git("log", "-3", "--format=%h %s", *rng, "--").splitlines()
+    prefix = "refs/remotes/%s/" % remote
+    tracking = (plan or {}).get("tracking")
+    if tracking is None:
+        rows = git("for-each-ref", "--format=%(refname) %(objectname)", prefix)
+        tracking = dict(line.split(" ", 1) for line in rows.splitlines())
+    base = tracking.get(ref, "")
+    exists = bool(base)
+    # For a new branch, exclude only commits known on this destination.
+    # --stdin keeps a large number of tracking refs out of argv.
+    exclude = [base] if base else sorted(set(tracking.values()))
+    revisions = (source + "\n" + "".join("^" + oid + "\n" for oid in exclude)).encode()
+    count = int(git("rev-list", "--count", "--stdin", input=revisions) or 0)
+    logs = git("log", "-3", "--format=%h %s", "--stdin", "--", input=revisions).splitlines()
     # The exact outgoing set's oldest parent, as in push_preview. All root commits use the empty tree.
-    commits = git("rev-list", "--reverse", *rng).splitlines()
-    base = ref if exists else ""
+    commits = git("rev-list", "--reverse", "--stdin", input=revisions).splitlines()
     if not base and commits:
         parents = git("rev-list", "--parents", "-n", "1", commits[0]).split()
         base = parents[1] if len(parents) > 1 else git("hash-object", "-t", "tree", "--stdin", input=b"")
@@ -121,13 +147,13 @@ def git_push(root, forge=None, plan=None):
         rows.append({"text": "%d more" % (count - 3)})
     extra = {}
     if base:
-        stat = git("diff", "--shortstat", base, "HEAD", "--")
-        size = git("diff", "--numstat", base, "HEAD", "--")
+        stat = git("diff", "--shortstat", base, source, "--")
+        size = git("diff", "--numstat", base, source, "--")
         # Do not copy arbitrarily large repository content into a card/audit record.
         if sum(int(n) for line in size.splitlines() for n in line.split("\t")[:2] if n.isdigit()) > 20000:
             rows += [{"text": stat}, {"text": "Could not check: diff too large for secret scan"}]
         else:
-            diff = git("diff", "--no-ext-diff", "--no-textconv", "--unified=3", base, "HEAD", "--")
+            diff = git("diff", "--no-ext-diff", "--no-textconv", "--unified=3", base, source, "--")
             if len(diff) > 256000:
                 rows += [{"text": stat}, {"text": "Could not check: diff too large for secret scan and preview"}]
             else:
