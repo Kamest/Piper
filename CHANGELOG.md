@@ -181,8 +181,9 @@ running sessions survive it.
   `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
   `test_features.py`, `test_mcp.py`, `test_piperd.py` and `test_sessioncfg.py`; the view in headless Chromium against
   `serve.py --tracks` (1440 and 390 px and the phone layout, dark and light, keyboard, typing during a refresh). With a real
-  Claude session in Hole: two questions it recorded and one it only wrote in its reply were answered in the view, the answers
-  reached the idle session and it closed them. Not tried yet: an answer while the agent works, Codex, companion extensions.
+  Claude session in Hole: recorded questions and one it only wrote in its reply were answered in the view; the answers
+  reached the session idle, between two commands of a running turn and after a restart of piperd, and it closed them. Not
+  tried yet: a night of real work, Codex, companion extensions.
 
 ## 0.1.73 (2026-12-21)
 
