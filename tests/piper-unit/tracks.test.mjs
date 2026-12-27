@@ -147,6 +147,21 @@ test('an answered card stays in place until the view is left', async () => {
   assert.doesNotMatch(text(), /took it over/);
 });
 
+test('a question answered just now is its card, not also a row among the answered ones', async () => {
+  list = LIST([point('q1')], { over: [point('q0', { state: 'resolved' })], over_total: 1 });
+  const { v, text, f } = view();
+  v.show(); await later();
+  type(f('text:q1'), 'Yes');
+  list = LIST([], { over: [point('q1', { state: 'resolved', answers: [{ text: 'Yes', option: '', at: at(3) }] }), point('q0', { state: 'resolved' })], over_total: 2 });
+  f('go:q1').listeners.click(); await later();
+  assert.equal(f('over').textContent, 'Show 1 answered');
+  f('over').listeners.click();
+  assert.equal(text().split('Question q1').length - 1, 1);
+  assert.match(text(), /Question q0/);
+  v.hide(); v.show(); await later();
+  assert.equal(text().split('Question q1').length - 1, 1, 'its card is gone: now it is a row');
+});
+
 test('Enter makes a new line, with Ctrl it sends', async () => {
   list = LIST([point('q1')]);
   const { v, f } = view();

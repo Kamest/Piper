@@ -270,7 +270,10 @@ export function createTracks(deps) {
         return box;
     }
     function drawSide(points) {
-        const open = points.filter((p) => p.state === 'open').length, total = data?.over_total ?? 0;
+        const open = points.filter((p) => p.state === 'open').length;
+        const onCards = new Set(points.map((p) => p.id)); // answered a moment ago: its card stays, a row would repeat it
+        const over = (data?.over ?? []).filter((p) => !onCards.has(p.id));
+        const total = (data?.over_total ?? 0) - ((data?.over.length ?? 0) - over.length);
         const groups = groupPoints(points, oldest);
         const titleOf = new Map((data?.tracks ?? []).map((t) => [t.id, t.title]));
         sideEl.append(h('header', { class: 'tk-head' }, h('h3', {}, 'Questions'), h('span', { class: 'mut' }, `${open} open`), h('span', { class: 'grow' }), h('button', { class: `pill${oldest ? ' on' : ''}`, 'data-f': 'oldest', 'aria-pressed': String(oldest), title: 'the longest waiting first, not under their work', onclick: () => { oldest = !oldest; draw(true); } }, 'Oldest first'), h('button', { class: 'icon', 'data-f': 'close', 'aria-label': 'Close the questions', onclick: () => { openPanel(false); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' }))));
@@ -284,9 +287,9 @@ export function createTracks(deps) {
         if (total) {
             list.append(h('button', { class: 'pill tk-more', 'data-f': 'over', 'aria-expanded': String(showAnswered), onclick: () => { showAnswered = !showAnswered; draw(true); } }, showAnswered ? 'Hide answered' : `Show ${total} answered`));
             if (showAnswered) {
-                list.append(h('ul', { class: 'tk-over' }, ...(data?.over ?? []).map((p) => h('li', {}, h('span', { class: 'mut' }, showBidi(p.title)), h('span', { class: 'tk-text' }, showBidi(answerText(p))), age(p.changed)))));
-                if (total > (data?.over.length ?? 0))
-                    list.append(h('p', { class: 'mut' }, `The newest ${data?.over.length} of ${total}.`));
+                list.append(h('ul', { class: 'tk-over' }, ...over.map((p) => h('li', {}, h('span', { class: 'mut' }, showBidi(p.title)), h('span', { class: 'tk-text' }, showBidi(answerText(p))), age(p.changed)))));
+                if (total > over.length)
+                    list.append(h('p', { class: 'mut' }, `The newest ${over.length} of ${total}.`));
             }
         }
         sideEl.append(list);
