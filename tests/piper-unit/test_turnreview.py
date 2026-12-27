@@ -586,13 +586,14 @@ class TurnReviewTest(unittest.TestCase):
         self.assertNotIn("one\n", self.s.revert_note)
         self.s.pid = 123
         self.s.state = "working"
+        note, run = self.s.revert_note, self.s.request_run
         with mock.patch.object(self.m, "type_text", return_value=True) as typed:
             self.assertFalse(self.m.send(self.s.id, self.s.revert_note, idle_only=True))
             typed.assert_not_called()
             self.s.state, self.s.idle = "waiting", True
             with mock.patch.object(self.m, "auto_type_ok", return_value=True):
                 self.assertTrue(self.m.send(self.s.id, self.s.revert_note, idle_only=True))
-            self.assertEqual(typed.call_args.kwargs, {"idle_only": True})
+            typed.assert_called_once_with(self.s, note, idle_only=True, expected_run=run)
         self.assertEqual(self.s.revert_note, "")
 
     def test_old_turns_are_pinned_before_revert_is_offered(self):

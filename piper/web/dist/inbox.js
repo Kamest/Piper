@@ -950,7 +950,7 @@ export function createInbox(deps) {
     function fillRow(r, i) {
         const sess = i.sessions.map((id) => deps.sessions().find((s) => s.id === id)).filter((s) => !!s && !s.hidden);
         const p = primaryAction(i, deps.sessions());
-        const sig = JSON.stringify([i, sess.map((s) => [s.id, s.state, s.title, s.pid]), p.kind, busy.has(i.key)]);
+        const sig = JSON.stringify([i, sess.map((s) => [s.id, s.state, s.title, s.pid]), p.kind, busy.has(i.key), !!deps.line?.(i)]);
         r.el.classList.toggle('fresh', isFresh(i));
         r.el.classList.toggle('busy', busy.has(i.key));
         r.el.setAttribute('aria-label', markBidi(`${isGh(i) ? 'GitHub ' : ''}${i.type === 'mr' ? (isGh(i) ? 'pull request' : 'merge request') : 'issue'} ${ref(i)} ${i.title}, ${projectLabel(i)}`));
@@ -976,6 +976,9 @@ export function createInbox(deps) {
             onclick: (e) => { e.stopPropagation(); deps.select(i.auto[i.auto.length - 1].session); },
         }, 'automatic analysis') : null)), h('span', { class: 'iage mut small', 'data-iso': i.updated_at, title: `changed ${isoDate(i.updated_at)}` }, isoAgo(i.updated_at)));
         clear(r.act);
+        const line = deps.line?.(i) ?? null;
+        if (line)
+            r.act.append(h('button', { class: 'small', title: 'a line takes this issue to a merge request in fixed steps, with gates you decide at', onclick: (e) => { e.stopPropagation(); line(); } }, 'Start a line'));
         r.act.append(primaryEl(i, p));
         const more = h('button', { class: 'icon', 'aria-label': `more actions ${ref(i)}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: 'more actions' }, '⋯');
         more.addEventListener('click', (e) => { e.stopPropagation(); openMenu(i, more); });

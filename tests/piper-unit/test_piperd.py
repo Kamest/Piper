@@ -487,13 +487,21 @@ class PiperdHttpTest(unittest.TestCase):
         import remotes
         token = common.own_token("gui")
         with mock.patch.object(extensions, "LOCAL_MVP", True, create=True), \
+                mock.patch.object(piperd.MANAGER, "github_hosts", return_value=["example.com"], create=True) as hosts, \
+                mock.patch.object(piperd.MANAGER, "lines_summary", return_value=None, create=True) as lines, \
                 mock.patch.object(remotes, "proxy") as proxy:
-            self.assertEqual(get("/api/state", token=token)[0], 200)
-            for path in ("db/all", "http/files", "stack/overview", "environments", "mobile",
+            code, _, data = get("/api/state", token=token)
+            self.assertEqual(code, 200)
+            state = json.loads(data)
+            self.assertEqual(state["github_hosts"], [])
+            self.assertNotIn("lines", state)
+            hosts.assert_not_called()
+            lines.assert_not_called()  # a state poll can wake existing lines
+            for path in ("db/all", "http/files", "stack/overview", "environments", "mobile", "lines",
                          "sessions/fixture/git?push=1", "sessions/fixture/move", "%64b/connections"):
                 with self.subTest(path=path):
                     self.assertEqual(get("/api/" + path, token=token)[0], 403)
-            for path in ("db/execute", "http/run", "git/pull", "git/mr", "sessions/fixture/git/push",
+            for path in ("db/execute", "http/run", "git/pull", "git/mr", "sessions/fixture/git/push", "lines/project",
                          "local-provider/fixture", "extensions/trust", "stack/action", "host-terminals"):
                 with self.subTest(path=path):
                     self.assertEqual(post("/api/" + path, {}, token=token)[0], 403)
@@ -1070,7 +1078,8 @@ class PiperdHttpTest(unittest.TestCase):
         ["fs", "rename"], ["fs", "delete"], ["fs", "restore"], ["git", "mr"], ["open-url"], ["presence"],
         ["mattermost", "test"], ["stack", "restart"], ["stack", "action"], ["stack", "cancel"],
         ["projects", "add"], ["projects", "import"], ["pending", "p1"],
-        *[["notes", op] for op in ("append", "file", "write", "check")],
+        *[["notes", op] for op in ("append", "file", "write", "check")], ["lines"], ["lines", "project"],
+        *[["lines", "l0123456789", op] for op in ("gate", "resume", "stop")],
         *[["http", op] for op in ("run", "envcfg", "tunnel", "share", "install")],
         *[["db", op] for op in ("query", "fetch", "execute", "cancel", "tx", "save", "delete", "unpin", "tunnel", "install")],
         *[["prod", op] for op in ("run", "mapping", "ignore", "mute", "unmute", "investigate")],
@@ -1346,6 +1355,33 @@ class PiperdHttpTest(unittest.TestCase):
                 state = json.loads(get("/api/state", token=self.tok)[2])
                 self.assertIs(state["projects"][0]["issue_tracker"], availability)
                 tracker.assert_called_once_with(project)
+
+    def test_state_names_the_repositories_of_a_project_for_the_links(self):
+        from unittest import mock
+        rows = {"mapped": {"key": "mapped", "title": "mapped", "path": "/fixture/mapped", "gitlab": [], "github": ["acme/shop"],
+                           "exists": True, "source": "projects.json"},
+                "found": {"key": "found", "title": "found", "path": "/fixture/found", "gitlab": [], "exists": True, "source": "discovered"}}
+        with mock.patch.object(piperd.projects, "load", return_value=rows), \
+                mock.patch.object(piperd.MANAGER, "github_hosts", return_value=["github.com"], create=True), \
+                mock.patch.object(piperd.MANAGER, "recorded_repo", side_effect=lambda path: "gh:acme/" + path.split("/")[-1], create=True):
+            state = json.loads(get("/api/state", token=self.tok)[2])
+        self.assertEqual(state["github_hosts"], ["github.com"])
+        self.assertEqual([(p["github"], p["repo"]) for p in state["projects"]],
+                         [(["acme/shop"], "gh:acme/mapped"), ([], "gh:acme/found")])
+
+    def test_state_skips_repository_links_in_the_local_profile_and_attach(self):
+        import extensions
+        project = {"key": "shop", "title": "shop", "path": "/fixture/shop", "gitlab": [],
+                   "github": ["acme/shop"], "exists": True, "source": "projects.json"}
+        for label, local in (("gui", True), ("tty", False)):
+            with self.subTest(label=label), mock.patch.object(extensions, "LOCAL_MVP", local), \
+                    mock.patch.object(piperd.projects, "load", return_value={"shop": project}), \
+                    mock.patch.object(piperd.MANAGER, "recorded_repo", return_value="gh:example.com/acme/shop", create=True) as repo:
+                code, _, data = get("/api/state", token=common.own_token(label))
+                self.assertEqual(code, 200)
+                row = json.loads(data)["projects"][0]
+                self.assertEqual((row["github"], row["repo"]), ([], None))
+                repo.assert_not_called()
 
     def test_state_exposes_gitlab_notifications_independently(self):
         m = piperd.MANAGER
@@ -1948,7 +1984,7 @@ class PiperdHttpTest(unittest.TestCase):
                 code, _, raw = post("/api/sessions/s1/git/push", body, self.tok)
                 self.assertEqual(code, 200)
                 self.assertEqual(json.loads(raw)["branch"], "main")
-                push.assert_called_once_with("s1", snapshot)
+                push.assert_called_once_with("s1", snapshot, by="gui")   # a line reads it as yours
                 push.reset_mock()
             push.side_effect = ValueError("Push scope changed - reopen Push")
             code, _, raw = post("/api/sessions/s1/git/push", {"snapshot": "stale"}, self.tok)

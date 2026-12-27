@@ -71,6 +71,7 @@ MODULES: list[tuple[str, str, str]] = [
     ("host_run", "Agent host commands", "A session may ask to run one command in its host shell, beside it, with no "
                                         "sandbox - a red card for every command, and only after Piper's own tools (git, "
                                         "databases, HTTP) could not do it. Needs Host shells."),
+    ("lines", "Lines", "One task from an issue to a merge request in fixed steps with gates. Only for projects in Settings › Lines."),
 ] + extensions.items("MODULES")   # an extension's modules
 IDS = [m[0] for m in MODULES]
 # Settings › Features in two groups (D10): what Piper itself does, and what talks to a service or your host
@@ -79,8 +80,9 @@ CORE = [m for m in IDS if m not in INTEGRATIONS]
 # never in a preset, not even "all": off until switched on by itself. host - the setup card's Everything must not
 # open an unsandboxed shell (host_run: nor let a session ask for one); composer (9.44) - the terminal is the default way to type; stack_overview
 # adds global controls separately from a provider's per-session Stack inspector; notes - your own folder,
-# switched on by you, never by a preset or an update.
-NO_PRESET = {"host", "host_run", "composer", "stack_overview", "notes"}
+# switched on by you, never by a preset or an update; lines - automation that starts sessions: your own
+# switch and a project list, never a preset's or an agent's (settings.AGENT_DENY).
+NO_PRESET = {"host", "host_run", "composer", "stack_overview", "notes", "lines"}
 
 PRESETS: dict[str, list[str]] = {
     "basic": ["diag", "quiet"] + [m for p in extensions.each("PRESETS") for m in p.get("basic", [])],

@@ -50,6 +50,8 @@ running sessions survive it.
   and helpers that ignore termination. The sandbox self-test checks the reader.
 - Reviewed saves check the file displaced by the atomic exchange. A writer still
   holding that file can prevent its removal, including during rollback and Undo.
+  On macOS the kernel can confirm a sole read-only open without a process scan.
+  Tests cover an independent writer, an event observer and the save-to-symbol lookup time.
   Revert checks each reviewed version, and restore refuses a newly occupied destination. In-place writes
   preserve bytes added after creation or truncation and flag mixed content for inspection.
   Recovery keeps both journal versions across an interrupted move and does not replay
@@ -128,7 +130,9 @@ running sessions survive it.
   cancellation stays within the selected session, even with matching tab names. A read
   timeout lets unrelated writes finish. Verified with the worker and manager suites.
 - Added an opt-in local evaluation profile (`PIPER_LOCAL_MVP=1`). The daemon enforces the
-  supported operations at the web and agent interfaces.
+  supported operations at the web and agent interfaces. A state poll in this profile skips Lines.
+  Both this profile and `piper attach` omit GitHub mappings and recorded origins from repository links.
+  HTTP tests cover these boundaries and normal repository links.
 - Regression checks include real Git repositories, concurrent approval decisions, interrupted
   terminal input, file conflicts and browser exports from a disposable PostgreSQL database.
 
@@ -172,6 +176,184 @@ running sessions survive it.
   read-only files on both manual save and autosave. Git keeps checked files separate from the staged selection.
 - Verified adjacent BIGINT keys in SQLite, MySQL and PostgreSQL. Browser regressions cover delayed responses,
   competing approval cards, filesystem conflicts and a Git repository with different checked and staged paths.
+
+- Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
+  takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
+  the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and
+  switched-off gates (`POST /api/lines/project`), the line's state machine and its record in
+  `$PIPER_HOME/lines/`, and the shadow mode: a line of a shadow project only records the steps and gates it would
+  run, in its own timeline and in the Feed while that is on, and starts nothing. Off, or on with no project listed,
+  nothing exists: no thread, no file, no `/api/state` field (off, the routes are 404). The gates for the brief, the push and
+  the merge request cannot be switched off by a level, a project setting or a hand-edited file, and no session can
+  see or propose any Lines setting (`settings.AGENT_DENY`). Verified by `test_lines.py` (state, board, feed, queue,
+  threads and files compared with the module off and with it on without a project; mandatory gates; round limits of
+  the automaton; untrusted issue text) and `test_features.py` (off for a new home, an existing one and every preset).
+- Lines: the engine and the view (still off by default). A line of an enrolled project now runs: each agent step is
+  an ordinary session in the line's own worktree, its result is read from handoff files and the repository, and
+  every gate shows what the host found (commits, changed files, the build's log, review findings). The push and
+  the merge request happen only behind G5 and G7; a build the agent ran is marked as reported by the agent, not
+  verified by the host. A line waiting at a gate for 10 minutes stops its writer session and resumes it on the
+  decision; a session a line holds at a gate does not count against a manual start. Extensions can give a step's
+  text, run the build, name the merge request's target and add evidence (`LINE_TEMPLATES`, `LINE_VERIFY`,
+  `LINE_MR_TARGET`, `LINE_EVIDENCE`). The Lines view lists the lines by what they wait for and shows one line as a
+  rail of steps with the open gate's card and the timeline; a gate is a row in Needs you that opens the line, and a
+  line's session carries a "Line" chip and the line's steps in its header. Verified by `test_linerun.py` (the whole
+  path with a fake agent over a real repository, fix rounds, restarts, limits, the hooks, the module switched off
+  mid-run) and `lines.test.mjs`; not yet exercised in a browser or with a real agent.
+- Lines: the first run through a real piperd found four defects. A writer whose sandbox was still shutting down at
+  the gate's decision was replaced by a second, fresh writer instead of being waited for; a step whose session
+  start waited for the human (preflight findings of the new worktree) stalled the line; the "Start a line" button
+  of the inbox passed the issue as the browser saw it, so the line's sessions were never bound to the issue (the
+  host now reads the inbox item and refuses a project that is not mapped to the issue's forge project); and below
+  900 px the list of lines overlapped the open line. `tests/piper-e2e/run.py` has a `LINES` section (a real piperd,
+  sessions and worktrees, the echo-only CLI played by the test, a fake forge: shadow, the whole path with one fix
+  round to a draft merge request, a line from an inbox issue, the module off before and after) and `serve.py
+  --lines` seeds lines for the browser. Verified by that section (35 checks), `test_linerun.py` and headless
+  screenshots of the Lines view at 1440 and 390 px against the chosen mock; not yet exercised with a real agent.
+- Lines: events (Settings › Lines › "React to pipeline and review events", off by default). A line that waits at the
+  merge-request gate or finished within a week is asked about on the forge by the line worker: a red pipeline of
+  its branch or new comments in its merge request become a proposal - a card in the line's view and a row in Needs
+  you. Nothing happens without the card: "Fix it" sends the line through fix, build and tests and the push gate G5
+  again (a finished line ends without a second merge request), "Dismiss" only closes the proposal. The comment's
+  text is never read by the host or put into a prompt; the step's handoff file names the merge request. With the
+  switch off no forge request is made and the worker does not run for finished lines; saving the switch wakes the
+  worker even when no GUI is open. Verified by `test_lineevents.py`, `lines.test.mjs`, the `LINES` section of
+  `tests/piper-e2e/run.py` (47 checks; the fake forge's call log shows no request while the switch is off) and
+  headless-browser screenshots of the proposal card at 1440 and 390 px.
+- Lines: the project conductor (Settings › Lines › "Project conductor", off by default). When the inbox poll finds
+  a new assignment, mention or somebody else's comment in an issue of a project that has lines, the conductor -
+  plain code, no model and no session - proposes to start a line from it: a row in Needs you and a card in the
+  Lines view ("Start the line" / "Dismiss"). A proposal starts nothing at any level. For those issues it replaces
+  the inbox's "analyze only" automation, so an issue is not analysed twice, and the automation does not catch up on
+  them when the conductor is switched off again; merge requests, projects without lines and shadow projects keep
+  the automation. An issue that already has an open line gets no second one, and what was in the inbox before the
+  switch was turned on proposes nothing.
+  Verified by `test_lineconductor.py` (the inbox poll over a fake forge, the switch on/off/on, a second line
+  refused, a shadow project; and a level switched in the middle of a line changes only the gates that can be
+  skipped), `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (57 checks) and headless-browser
+  screenshots at 1440 and 390 px.
+- Lines: the scheduler (Settings › Lines › "Queue and budget for line steps", off by default, with "Agent steps of
+  lines at once" = 2 and "Hold line steps from this plan usage (%)" = 70). With it on, an agent step of a line
+  waits - and the line says why, once - while two agent steps of other lines run (the longest-waiting line goes
+  first), while fewer than two session slots are free for a step that needs a session of its own, while the plan
+  limit of the step's agent is at or over the threshold in a window that has not reset (the reason names the reset
+  time; a limit that is not known holds nothing) and during a Quiet window. A session you start yourself is never
+  asked. The agent of a step stays the project's setting; a model per step is not offered. Verified by
+  `test_linesched.py` (each rule, the off state reading nothing, a manual start passing while a line waits) and the
+  `LINES` section of `tests/piper-e2e/run.py` (the queue over real sessions); the plan-limit rule is exercised with
+  the limit numbers faked in the unit tests only.
+- Lines: what an independent review of the branch found, each with a regression test (`test_linerun.py`
+  `LineReviewedTest`, `test_linesched.py`, `test_lineconductor.py`). A push the agent makes by itself after the
+  line's own push now opens the scope gate (the line remembers the commit it pushed). Continue at the scope or
+  manual gate, and a take-over, keep what the step found: the findings reach G4 and the fix round runs. A findings
+  file that is neither findings nor `No findings.` is trouble on G4 and is never skipped as "no findings";
+  `[critical]` is read. Shadow mode switched on, or a project taken off the list, holds a line that already runs.
+  A prompt the human types into a line's session - in the terminal too, not only from the Composer - opens the manual
+  gate; one typed while the line waits at a gate opens it before the next step (the push and the merge request, whose
+  gate has just approved an exact commit, go on). A key that only answers the agent's own dialog opens nothing. A
+  Quiet window makes a step typed into the live writer wait instead of stalling the line. Scheduler: the two free
+  slots count every live session (as the inbox automation does), and a step that became ready later no longer
+  passes a line that waits for a place. Conductor: events older than the moment it was switched on stay
+  with the inbox automation instead of being marked handled.
+- Lines: a line no longer waits for the slot its own idle session holds (that session is stopped and resumed when
+  needed), and such a session of a waiting line gives way to a session you start, as one at a gate does. A line
+  whose project was the only one on the list and was taken off still takes its running step's report and stays in
+  Needs you. A build or review result from before a take-over or a scope gate is marked as not made again and its
+  gate is never skipped (`test_linesched.py`, `test_linerun.py`).
+- Lines: the context panel of a line's session shows the steps of the line (section "Line", with "Open") instead of
+  the guessed issue workflow, which stood at "0 of 6" beside a line at its third gate (`lines.test.mjs`; checked in
+  a headless browser at 1440 and 390 px).
+- Lines: the open ends of the module. **Model per step** (Settings › Lines › the project): analysis, implementation
+  and review each take a model name for the agent's `--model`; empty means `opus` for the analysis and the review
+  when Claude runs them and the agent's own default otherwise, `inherit` the agent's own default. A name of the
+  other agent's models is not passed on, and no session, tool or HTTP field can set a session's model. **Tokens**:
+  the rail and `GET /api/lines/export` give the model and the tokens of each finished agent step from the agent's
+  transcript (main conversation only); a step that cannot be read is counted as unknown, never as zero.
+  **Requirements**: every gate after the brief lists its numbered requirements with what the agent said about each
+  in `.piper-line/status.md` - always marked as reported, never as verified, and without effect on any gate.
+  **News in an issue** that already has an open line becomes a proposal on that line: at G1 the brief is written
+  anew, later it is worked in, built, reviewed and asked about again. A step whose agent stopped on a used-up plan
+  limit waits for the reset and then asks to be run again.
+- Lines: fixes. A push with the Git panel's own button opened the "outside its scope" gate instead of "changed by
+  hand"; a session given up for a session you start could get the line's next step at the same moment; a remote not
+  called `origin` was not watched for pushes; `No findings.` above a finding in another form counted as none; a
+  prompt you sent while piperd was down was not noticed, however long it was down; stopping a line left its proposals
+  in Needs you; an event whose proposal could not be stored was still marked as handled in the inbox. A writer session
+  stopped for a session you start and resumed later never got another step and the line waited for good. Your push
+  excuses only the commit it put on the server (the audit's `git-push` now names it), from any view of the worktree;
+  a reservation written as prose beside `No findings.` counts as unread; news of an issue is given to a returned step again
+  until it was reviewed; a shadow project's news stays with the inbox automation only; the
+  brief's Summary, which becomes the merge request's description, no longer carries remarks about handoff files.
+- Desktop: the startup panel's copy of the core's status texts lacked the sandbox-image step ("Building the sandbox
+  image"); desktop CI runs only on `desktop/**` changes, so the copy fell behind. `desktop-shared-copies.test.mjs` now
+  fails core CI whenever `text.js`, `restartview.js` or `restart.css` differ from what `prepare.mjs` copies.
+- Desktop: Electron 45.0.0 → 45.8.2 (the 45.x patch line with the Chromium security fixes since October). The
+  desktop lockfile no longer resolves the versions GitHub reported: the shipped updater's semver moves to 7.8.6
+  (GHSA-rfgr-cjwv-66j6, through an override, as electron-updater 6.8.11 still asks for `~7.7.3`), and the build-only
+  minimatch to 11.0.20 and tar to 8.1.12 (the node-tar symlink-escape and PAX advisories; electron-builder 26.18.0
+  still asks for tar 7). glob 7 stays, only electron-builder's own dependencies use it. Dependabot now also proposes
+  npm updates for `desktop/`. Verified by `desktop-dependencies.test.mjs` (floors per lockfile entry, the real
+  electron-updater loading the patched semver), the desktop unit suite, `npm audit` and a macOS arm64 `npm run pack`
+  whose toolset archives electron-builder extracted with tar 8.
+- Lines: a finished line can be gone back to. **Continue the line** (`POST /api/lines/<id>/continue`) on a done or
+  stopped line starts its next part - a change request, a deployment to prepare - with a fresh writer, a new brief and
+  every gate again; the earlier parts stay in the record, folded in the rail. The line works where the earlier work is: in
+  the same branch and merge request while that is open, in a new branch from the target once it is merged there (a
+  squash merge too), in the same branch with a new merge request when it was closed. A merge of the branch into another
+  branch, such as a test branch, does not count as the end of the work and is only named at G1; an open one is no longer
+  adopted as the line's own at G7. A removed worktree is made again. A forge that does not answer, diverged branches or
+  uncommitted files stall the line with the reason. Commits of an earlier part that were never pushed are named at G1
+  and stay in what the review and the gates before the push show. A part with nothing to change is closed at G1. News in the issue of
+  a finished line is a proposal on that line instead of a second line; a second open line of one issue is refused.
+- Lines: a line of an issue works in a branch named as GitLab names it (`<iid>-<title>`), and every new line starts from
+  the fetched target branch instead of what the project's checkout has now. The target is a project setting
+  (Settings › Lines › the project › "Target branch"). An issue's existing branch is offered when a line is started and
+  never taken silently. A finished line's merge request is watched until it is merged or closed, for 90 days at most.
+  Verified by `test_linelap.py`, `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (78 checks) and on a
+  separate instance with a real agent and a fake forge: a record of the previous version aged by 14 days, with its
+  worktree removed, continued after each state of its merge request; headless screenshots at 1280 and 390 px. Not
+  exercised: a real GitLab or GitHub.
+- Lines: what an ordinary week of issues needs (still off by default, in every preset). **A test branch**: a project may
+  name one (Settings › Lines › the project › "Test branch"); after the merge request a new gate G8, which no level or
+  setting passes, asks whether the forge is to merge the line's branch there too. It merges exactly the commit the gate
+  showed and keeps the branch, so a change request goes on in it; a conflict or a refusal comes back to the gate, and a
+  repository that deletes merged branches is refused. **An issue without a change** is no longer the error "no commit":
+  G2 says that nothing was changed and the line is finished there (or at G1). **An agent's question** in the middle of a
+  step is shown on the line and counted as waiting for you; the line no longer stalls after five minutes of silence,
+  your answer is not taken for work by hand, and the gate after that step always asks. **A target branch nobody set** is
+  said at G1, and when most of the merged merge requests went to another branch the line does not start until it is
+  set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
+  for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
+  `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+
+## 0.1.73 (2026-12-21)
+
+- Hidden properties, follow-up to 0.1.72: overriding a key that exists in a hidden file is forbidden as a way around
+  hidden files or approval, so a new local stack's generated properties stay allowed as before. A new key in a
+  project's versioned non-secret file now needs `properties_keys` to show it is absent from the hidden files it would
+  override; without that check (no Piper tools) the agent reports instead. Verified by `test_sessioncfg.py` /
+  `test_codexcfg.py` and a headless Claude run against a stub `properties_keys` / `properties_set`: a hidden key is
+  changed only through `properties_set` (a declined write is reported, no override file), a new absent key goes to the
+  project's versioned file, and without the tools nothing is written.
+
+## 0.1.72 (2026-12-21)
+
+- Session instructions (Claude and Codex) on hidden properties now name the behaviour instead of one project's directory:
+  an agent must not introduce a visible replacement or later-loaded propertyfile, change the loading order or remap an
+  environment to get around hidden files or approval, and never overrides a key that exists in a hidden file. A
+  versioned file for non-secret settings that the project itself already introduced and loads may receive new
+  non-secret keys through a normal commit and review. Verified by `test_sessioncfg.py` and `test_codexcfg.py`
+  (generated private/host Claude and Codex instructions).
+- With the GitHub module on, a number in the terminal or the conversation opens where the repository lives. `#N`,
+  `issue N` and `owner/repo#N` always went to GitLab, so a session of a GitHub repository opened a GitLab address or
+  said "No GitLab project is configured". The session's repositories decide (its trusted origin, or projects.json): on
+  GitHub `#N` opens the issue or pull request, also on a GitHub Enterprise host and for a repository the output named by
+  a GitHub URL. A session that has both forges offers a choice, `!N` stays GitLab's there. Sessions created before the
+  module was on are covered: `/api/state` names the repository of each checkout's recorded origin (`repo`). For a
+  session on a server that server's module decides. With the module off nothing changes. Verified by
+  `references.test.mjs`, `test_sessions.py`
+  (`test_recorded_repo_names_the_repository_of_the_trusted_origin_without_git_or_lock`), `test_piperd.py`
+  (`test_state_names_the_repositories_of_a_project_for_the_links`) and clicks in headless Chromium over a stand-in API.
 
 ## 0.1.71 (2026-12-17)
 

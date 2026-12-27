@@ -1,26 +1,99 @@
 const EXT = /\.(?:[cm]?[jt]sx?|java|kt|kts|py|go|rs|rb|php|c|h|cpp|hpp|cs|swift|scala|sh|bash|zsh|fish|sql|http|rest|json|jsonl|ya?ml|xml|toml|ini|cfg|conf|properties|env|lock|md|txt|log|csv|tsv|html?|css|scss|vue|svelte|gradle|patch|diff|png|jpe?g|gif|webp|svg|ico|bmp|pdf|zip|gz|xlsx?|docx?|pptx?)$/i;
+const GH = 'gh:', GITHUB = 'github.com';
+export const onGithub = (project) => project.startsWith(GH);
+/** as URL.host writes it: lower case, https without its port */
+const hostName = (host) => host.toLowerCase().replace(/:443$/, '');
+/** as github.split (piper/github.py): two parts are github.com, three name their host first */
+function githubRepo(entry) {
+    const parts = (onGithub(entry) ? entry.slice(GH.length) : entry).split('/');
+    return parts.length > 2 ? { host: hostName(parts[0]), repo: parts.slice(1).join('/') } : { host: GITHUB, repo: parts.join('/') };
+}
+const githubProject = (host, repo) => GH + (host === GITHUB ? '' : host + '/') + repo;
+/** the hosts of the scope's repositories */
+const githubHosts = (scope) => new Set((scope.github ?? []).map(r => githubRepo(r).host));
+/** every host whose address is GitHub's */
+const knownHosts = (scope) => scope.github ? new Set([GITHUB, ...githubHosts(scope), ...(scope.github_hosts ?? []).map(hostName)]) : new Set();
+/** GitHub names are case-insensitive: Acme/Shop and acme/shop are one repository, spelled as first seen. */
+function distinct(projects) {
+    const seen = new Set();
+    return projects.filter(p => {
+        const { host, repo } = githubRepo(p), key = onGithub(p) ? `${GH}${host}/${repo}`.toLowerCase() : p;
+        return !seen.has(key) && !!seen.add(key);
+    });
+}
+/** The repositories a session's numbers can mean; `hosts` = the GitHub hosts, null while the module is off. `projects`:
+ *  its own project, every one for the Global agent and All projects. A session created while the module was off recorded
+ *  no GitHub repository and those two know only the GitLab projects of projects.json - the trusted origins say the rest. */
+export function sessionScope(session, projects, hosts) {
+    if (!hosts)
+        return { ...session, github: undefined };
+    // a repository from projects.json wins over the origin, on either forge
+    const githubOrigin = (repo) => repo && onGithub(repo) ? [repo.slice(GH.length)] : [];
+    const gitlabOrigin = (repo) => repo && !onGithub(repo) ? [repo] : [];
+    const recorded = session.github ?? [];
+    const known = projects.flatMap(p => p.github?.length ? p.github : githubOrigin(p.repo));
+    if (session.kind === 'project') {
+        const github = [recorded, known, githubOrigin(session.repo)].find(list => list.length) ?? [];
+        return { ...session, github_hosts: hosts, github };
+    }
+    const github = [...recorded, ...known];
+    if (!github.length)
+        return { ...session, github_hosts: hosts, github };
+    const gitlab = [...(session.gitlab ?? []), ...projects.flatMap(p => p.gitlab.length ? p.gitlab : gitlabOrigin(p.repo))];
+    const trackers = distinct(projects.flatMap(p => p.issues ?? []).filter(t => !gitlab.includes(t)));
+    return { ...session, github_hosts: hosts, github, gitlab, trackers };
+}
+/** "!N" and "MR N" are GitLab's words: where both forges are possible they mean its merge request. */
+function inWordsOf(resource, projects) {
+    const gitlab = resource === 'merge_requests' ? projects.filter(p => !onGithub(p)) : [];
+    return gitlab.length ? gitlab : projects;
+}
+/** `owner/repo#N` does not name its forge: a repository of the session, else one whose URL the output names, else
+ *  wherever the session's repositories are - several forges are a choice. */
+function namedProjects(project, resource, scope, mentioned) {
+    if (!scope.github)
+        return [project];
+    const hosts = githubHosts(scope), parts = project.split('/'), host = hostName(parts[0]);
+    if (parts.length === 3 && knownHosts(scope).has(host))
+        return [githubProject(host, parts.slice(1).join('/'))];
+    const name = project.toLowerCase();
+    const same = (p) => (onGithub(p) ? githubRepo(p).repo : p).toLowerCase() === name;
+    const gitlab = [...(scope.gitlab ?? []), ...(scope.gitlab_extra ?? []), ...(scope.trackers ?? [])];
+    const own = [...gitlab, ...scope.github.map(r => GH + r)].filter(same);
+    if (own.length)
+        return inWordsOf(resource, distinct(own));
+    const named = mentioned.map(m => m.project).filter(same);
+    if (named.length)
+        return inWordsOf(resource, distinct(named));
+    if (!hosts.size || parts.length !== 2)
+        return [project]; // GitHub has no nested groups
+    return inWordsOf(resource, [...(gitlab.length ? [project] : []), ...[...hosts].map(h => githubProject(h, project))]);
+}
 /** An explicit repository wins; otherwise a linked issue identifies its own number, never a same-number MR.
  *  A project that keeps its issues in another GitLab project (`issue_projects`) sends issues there and
- *  merge requests / pipelines to its own repositories. */
+ *  merge requests / pipelines to its own repositories. Several results are the user's choice. */
 export function referenceProjects(ref, session, mentioned = []) {
     if (ref.project)
-        return [ref.project];
-    const issue = session.issue;
-    if (issue && !issue.gl.startsWith('gh:') && String(issue.iid) === ref.id
-        && (issue.type === 'mr' ? 'merge_requests' : 'issues') === ref.resource)
-        return [issue.gl];
-    // "#2456" after the output named acme/ui-kit/-/work_items/2456: the bare number means that project
-    const named = [...new Set(mentioned.filter(m => m.resource === ref.resource && m.id === ref.id).map(m => m.project))];
-    if (named.length)
-        return named;
+        return namedProjects(ref.project, ref.resource, session, mentioned);
     const all = [...new Set([...(session.gitlab ?? []), ...(session.gitlab_extra ?? [])])];
     const issues = (session.issue_projects ?? []).filter(g => all.includes(g));
-    if (!issues.length)
-        return all;
-    if (ref.resource === 'issues')
-        return issues;
     const code = all.filter(g => !issues.includes(g));
-    return code.length ? code : all;
+    const gitlab = ref.resource === 'issues' ? [...(issues.length ? issues : code), ...(session.trackers ?? [])] : code;
+    const github = distinct((session.github ?? []).map(r => GH + r));
+    // GitHub numbers issues and pull requests in one sequence: #12 is either, only a run differs. "!12" is GitLab's
+    const githubToo = !!session.github && !(ref.resource === 'merge_requests' && gitlab.length);
+    const means = (project, resource, id) => id === ref.id
+        && (onGithub(project) ? githubToo && (resource === 'pipelines') === (ref.resource === 'pipelines') : resource === ref.resource);
+    const issue = session.issue;
+    if (issue && means(issue.gl, issue.type === 'mr' ? 'merge_requests' : 'issues', String(issue.iid)))
+        return [issue.gl];
+    // "#2456" after the output named acme/ui-kit/-/work_items/2456: the bare number means that project
+    const named = distinct(mentioned.filter(m => means(m.project, m.resource, m.id)).map(m => m.project));
+    if (named.length)
+        return inWordsOf(ref.resource, named);
+    if (!github.length)
+        return gitlab.length ? gitlab : all;
+    return inWordsOf(ref.resource, [...gitlab, ...github]);
 }
 function gitlabBaseUrl(server) {
     const base = new URL(server.includes('://') ? server : `https://${server}`);
@@ -28,27 +101,50 @@ function gitlabBaseUrl(server) {
         throw new Error('Invalid GitLab reference');
     return base;
 }
-/** GitLab issues / MRs / pipelines the text names with their project: URLs on the server and `group/project#N`. */
-export function mentionedProjects(text, server) {
-    const host = gitlabBaseUrl(server).host;
+/** Markdown with its link targets as plain words: in `**[PR](https://…/42)**` the marks would become part of the URL */
+export const markdownText = (md) => md.replace(/\]\(\s*<?(https?:\/\/[^\s<>]+?)>?\)(?=[^a-z\d/]|$)/gi, '] $1 ');
+/** the pages of both forges in the words of a Mention */
+const PAGES = { issues: 'issues', work_items: 'issues', merge_requests: 'merge_requests',
+    pull: 'merge_requests', pipelines: 'pipelines', 'actions/runs': 'pipelines' };
+/** the issue / MR / PR / pipeline page a URL is, on the GitLab server or one of the GitHub hosts */
+function urlMention(raw, gitlab, github) {
+    try {
+        const url = new URL(raw);
+        if (url.host === gitlab) {
+            const m = /^\/(.+?)\/-\/(issues|work_items|merge_requests|pipelines)\/(\d+)(?:\/|$)/.exec(url.pathname);
+            const project = m ? decodeURIComponent(m[1]) : '';
+            // a path spelled gh%3A… must not become a GitHub repository
+            if (m && !onGithub(project))
+                return { project, resource: PAGES[m[2]], id: m[3] };
+        }
+        else if (github.has(url.host)) {
+            const m = /^\/([\w.-]+\/[\w.-]+)\/(issues|pull|actions\/runs)\/(\d+)(?:\/|$)/.exec(url.pathname);
+            if (m)
+                return { project: githubProject(url.host, m[1]), resource: PAGES[m[2]], id: m[3] };
+        }
+    }
+    catch { /* not a URL */ }
+    return undefined;
+}
+/** Issues / MRs / PRs / pipelines the text names with their project: URLs on the GitLab server, on GitHub while
+ *  `scope.github` is set, and `group/project#N`. */
+export function mentionedProjects(text, server, scope = {}) {
+    const gitlab = server ? gitlabBaseUrl(server).host : '';
+    const github = knownHosts(scope);
     const out = [], seen = new Set();
     const add = (m) => { const k = `${m.project} ${m.resource} ${m.id}`; if (!seen.has(k)) {
         seen.add(k);
         out.push(m);
     } };
-    for (const hit of terminalReferences(text)) {
-        if (hit.ref.kind === 'gitlab' && hit.ref.project)
-            add({ project: hit.ref.project, resource: hit.ref.resource, id: hit.ref.id });
-        if (hit.ref.kind !== 'url')
-            continue;
-        try {
-            const url = new URL(hit.ref.url);
-            const m = /^\/(.+?)\/-\/(issues|work_items|merge_requests|pipelines)\/(\d+)(?:\/|$)/.exec(url.pathname);
-            if (url.host !== host || !m)
-                continue;
-            add({ project: decodeURIComponent(m[1]), resource: m[2] === 'work_items' ? 'issues' : m[2], id: m[3] });
+    const hits = terminalReferences(text).map(({ ref }) => ({ ref, url: ref.kind === 'url' ? urlMention(ref.url, gitlab, github) : undefined }));
+    const urls = hits.flatMap(hit => hit.url ?? []); // they also tell the forge of a short `owner/repo#N`
+    for (const { ref, url } of hits) {
+        if (url)
+            add(url);
+        else if (ref.kind === 'gitlab' && ref.project) {
+            for (const project of namedProjects(ref.project, ref.resource, scope, urls))
+                add({ project, resource: ref.resource, id: ref.id });
         }
-        catch { /* not a URL */ }
     }
     return out;
 }
@@ -343,6 +439,18 @@ export function gitlabUrl(host, project, resource, id) {
     if (!/^\d+$/.test(id) || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(project))
         throw new Error('Invalid GitLab reference');
     return `${base.origin}/${project.split('/').map(encodeURIComponent).join('/')}/-/${resource}/${id}`;
+}
+/** The page of a number in a project referenceProjects returned: `gh:…` on GitHub, any other on the GitLab server.
+ *  GitHub redirects /issues/N to the pull request with that number. */
+export function referenceUrl(server, project, resource, id) {
+    if (!onGithub(project))
+        return gitlabUrl(server, project, resource, id);
+    const { host, repo } = githubRepo(project);
+    const valid = /^\d+$/.test(id) && /^[a-z\d.-]+(?::\d+)?$/.test(host) && /^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.split('/').some(part => /^\.\.?$/.test(part));
+    if (!valid)
+        throw new Error('Invalid GitHub reference');
+    const page = { issues: 'issues', merge_requests: 'pull', pipelines: 'actions/runs' }[resource];
+    return `https://${host}/${repo}/${page}/${id}`;
 }
 /** Stable shareable routes use /?session=<id>&view=files&path=...&line=...; path/hash forms are accepted too. */
 export function piperTarget(url) {

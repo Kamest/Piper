@@ -671,6 +671,21 @@ class Feed:
             self._feed_v += 1
         self.bump()
 
+    def feed_note(self, key: str, title: str, body: str, subject: dict) -> None:
+        """An event of a component that is not a session (lines.py), while the Feed is on; nothing otherwise."""
+        if not load_config()["enabled"]:
+            return
+        now = time.time()
+        e = {"key": key, "kind": "event", "source": "session", "title": _clip(common.show_bidi(scrub(title or "")), 200),
+             "body": _clip(common.show_bidi(scrub(body or "")), 400), "subject": subject, "ts": now, "n": 1}
+        with self._feed_lock:
+            e["id"] = "e" + hashlib.sha1(("%s|%f|%d" % (key, now, len(self._feed_events))).encode()).hexdigest()[:12]
+            self._feed_events.append(e)
+            self._feed_append(e)
+            del self._feed_events[:-MAX_EVENTS]
+            self._feed_v += 1
+        self.bump()
+
     def feed_allowed_failed(self, s, kind: str, error: str) -> None:
         """B-N8-1: a card the human allowed, whose action then failed (a new session at the session limit - the slot
         filled while the card waited) - the error went to the agent and audit.log only. A queue row (the queue is
@@ -773,6 +788,7 @@ class Feed:
             prod = {}
         inbox = self._feed_inbox_items() if features.on("gitlab") or features.on("github") else []
         out = derive_actions(snaps, self.pending_list(), inbox, prod, ci, now, 0)
+        out += self.lines_queue(now) if hasattr(self, "lines_queue") else []   # Lines: [] while nothing of it exists
         with self._feed_lock:   # B-N8-1: an allowed card whose action then failed, for ALLOWED_FAILED_S
             failed = [x for x in getattr(self, "_allowed_failed", []) if x.get("sticky") or x["ts"] > now - ALLOWED_FAILED_S]
         by_id = {x["id"]: x for x in snaps}

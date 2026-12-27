@@ -272,6 +272,7 @@ import gitops  # noqa: E402
 import hostenv  # noqa: E402
 import hostterm  # noqa: E402
 import limits  # noqa: E402
+import lines  # noqa: E402
 import notes  # noqa: E402
 import codexlimits  # noqa: E402
 import projectfs  # noqa: E402
@@ -336,6 +337,8 @@ def _settings_changed(stores: set) -> None:
         notes.folder_changed(MANAGER)
     if "json:db/config" in stores and hasattr(MANAGER, "_db_invalidate_agent_results"):
         MANAGER._db_invalidate_agent_results()
+    if lines.STORE in stores and hasattr(MANAGER, "lines_settings_changed"):
+        MANAGER.lines_settings_changed()
 
 
 _DOCTOR: dict = {}
@@ -864,6 +867,9 @@ class Handler(BaseHTTPRequestHandler):
             if self._gui_scope():
                 self._json(200, {"run": providers.origin_run(MANAGER, parts[2], parts[4])})
             return
+        if parts[:2] == ["api", "lines"]:
+            self._lines_api(parts, parse_qs(url.query))
+            return
         if parts == ["api", "projects", "directories"]:
             if not self._gui_scope():
                 return
@@ -1010,6 +1016,7 @@ class Handler(BaseHTTPRequestHandler):
             restore = None if tty else MANAGER.interrupted_notice()
             restore_due = bool(restore and not restore.get("seen") and restore.get("sessions"))
             available_projects = projects.load(os.environ.get("PROJECT_PATH", ""))
+            repository_links = not tty and not extensions.LOCAL_MVP
             st = {"sessions": rows, "pending": pend,
                   "pending_gone": [] if tty else MANAGER.pending_gone_list(),   # F17: "cancelled - nothing was sent"
                   # `piper attach` reads sessions / projects / pending only: no GitLab text, no Feed (L1 raw)
@@ -1039,6 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
                   "features": features.summary(), "security_notice": None if tty or extensions.LOCAL_MVP else _security_notice(), "stack_up": features.on("stack") and MANAGER._stack_up(), "limits": limits.summary() if limits.active() else None,
                   "codex_limits": codexlimits.summary() if codexlimits.active() else None,
                   "gitlab_host": "" if tty else MANAGER.gitlab_host(),
+                  "github_hosts": getattr(MANAGER, "github_hosts", list)() if repository_links else [],
                   "terminal_app": "" if tty or extensions.LOCAL_MVP else ttyattach.terminal_name(),   # D4: "Attach in <app>"
                   "gui_flags": {**{k: bool((getattr(MANAGER, "policy", None) or {}).get(k)) for k in
                                    ("open_links_on_host", "clipboard_arm_enter", "restore_view",
@@ -1055,8 +1063,14 @@ class Handler(BaseHTTPRequestHandler):
                                 "l5_watch": (getattr(MANAGER, "policy", None) or {}).get("l5_action") != "off"},
                   "projects": [{**{k: p[k] for k in ("key", "title", "path", "gitlab", "exists", "source")},
                                 "issues": list(p.get("issues") or []),
+                                "github": list(p.get("github") or []) if repository_links else [],
+                                "repo": getattr(MANAGER, "recorded_repo", lambda path: None)(p["path"]) if repository_links else None,
                                 "issue_tracker": getattr(MANAGER, "issue_tracker", lambda p: None)(p)}
                                for p in available_projects.values()]}
+            # Lines: the field exists only with the module on and a project enrolled (off = nothing at all)
+            line_state = None if tty or extensions.LOCAL_MVP else getattr(MANAGER, "lines_summary", lambda: None)()
+            if line_state is not None:
+                st["lines"] = line_state
             raw = json.dumps(st, ensure_ascii=False, sort_keys=True).encode()
             etag = '"%s"' % hashlib.sha1(raw).hexdigest()[:16]
             if self.headers.get("If-None-Match") == etag:
@@ -1211,6 +1225,50 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError) as e:
             self._err(409, str(e))
         return True
+
+    def _lines_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
+        """/api/lines* (lines.py): the full GUI token, the module on (off: 404 like any unknown route)."""
+        if not self._gui_scope("lines need the GUI token"):
+            return
+        if not features.on(lines.MODULE):
+            self._err(404, "not found")
+            return
+        try:
+            if body is None and len(parts) == 2:
+                self._json(200, MANAGER.lines_list(((q or {}).get("project") or [""])[0]))
+            elif body is None and parts[2:] == ["export"]:
+                self._json(200, MANAGER.lines_export())
+            elif body is None and parts[2:] == ["branches"]:
+                arg = lambda k: ((q or {}).get(k) or [""])[0]   # noqa: E731
+                self._json(200, MANAGER.line_branches(arg("project"), arg("iid")))
+            elif body is None and len(parts) == 3:
+                self._json(200, MANAGER.line_get(parts[2]))
+            elif body is not None and len(parts) == 2:
+                self._json(200, MANAGER.line_start(str(body.get("project") or ""), body.get("text") or "",
+                                                   body.get("issue"), str(body.get("title") or ""), str(body.get("branch") or "")))
+            elif body is not None and parts[2:] == ["project"]:
+                values = body.get("values")
+                self._json(200, MANAGER.line_project_set(str(body.get("project") or ""), values if isinstance(values, dict) else {}))
+            elif body is not None and parts[2:] == ["conductor"]:
+                self._json(200, MANAGER.line_conductor_decide(str(body.get("proposal") or ""), str(body.get("decision") or ""),
+                                                              str(body.get("branch") or "")))
+            elif body is not None and len(parts) == 4 and parts[3] == "continue":
+                self._json(200, MANAGER.line_continue(parts[2], body.get("text") or ""))
+            elif body is not None and len(parts) == 4 and parts[3] == "gate":
+                self._json(200, MANAGER.line_decide(parts[2], str(body.get("gate") or ""), str(body.get("decision") or ""),
+                                                    body.get("note") or "", body.get("values")))
+            elif body is not None and len(parts) == 4 and parts[3] == "proposal":
+                self._json(200, MANAGER.line_proposal(parts[2], str(body.get("proposal") or ""), str(body.get("decision") or "")))
+            elif body is not None and len(parts) == 4 and parts[3] == "resume":
+                self._json(200, MANAGER.line_resume(parts[2]))
+            elif body is not None and len(parts) == 4 and parts[3] == "stop":
+                self._json(200, MANAGER.line_stop(parts[2]))
+            else:
+                self._err(404, "not found")
+        except KeyError:
+            self._err(404, "no such line")
+        except ValueError as e:
+            self._err(409, str(e))
 
     def _notes_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
         """/api/notes* (notes.py): the full GUI token, the module on (off: 404 like any unknown route)."""
@@ -1534,6 +1592,9 @@ class Handler(BaseHTTPRequestHandler):
             except remotes.Unavailable as e:
                 self._err(502, str(e))
             return
+        if parts[:2] == ["api", "lines"]:
+            self._lines_api(parts, body=body)
+            return
         if parts[:2] == ["api", "settings"]:
             self._settings_post(parts, body)
             return
@@ -1820,7 +1881,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     self._json(200, MANAGER.mr_message(parts[2], str(body.get("target", ""))))
                 elif parts[4] == "push":
-                    self._json(200, MANAGER.git_push(parts[2], body.get("snapshot")))
+                    self._json(200, MANAGER.git_push(parts[2], body.get("snapshot"), by="gui"))
                 else:
                     self._err(404, "unknown git action")
                 return

@@ -4,3 +4,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  # desktop/package-lock.json: an electron-builder bump must also review the toolset pins in desktop/build/prefetch.mjs.
+  # No cargo entry: piper/mobile-wasm is vendored as a built WASM (piper/web/vendor/iroh), so a lock-only bump would not ship.
+  - package-ecosystem: npm
+    directory: /desktop
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5

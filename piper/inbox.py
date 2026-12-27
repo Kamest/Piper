@@ -467,6 +467,12 @@ class Inbox:
         if changed:
             self._ib_bump()
         if not baseline:
+            conduct = getattr(self, "_lines_conduct", None)   # lineconductor.py: the issues of projects with lines
+            if conduct is not None:
+                try:
+                    conduct(events)
+                except Exception as e:  # noqa: BLE001 - the conductor never breaks the inbox poll
+                    print("piperd: line conductor: %s: %s" % (type(e).__name__, e), flush=True)
             self._inbox_automate(events)
 
     @staticmethod

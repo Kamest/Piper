@@ -67,6 +67,13 @@ import httpclient
 import inbox
 import m2settings
 import issuestate
+import lineconductor
+import lineevents
+import linesched
+import linedeploy
+import linelap
+import linerun
+import lines
 import prodcheck
 import mattermost
 import projectfs
@@ -225,7 +232,7 @@ RUNNING = ACTIVE - {"preflight", "preparing", "spawning"}
 LOGIN_LOCK = threading.Lock()   # one login copy-back at a time: the template and <session>/*-auth.sha256 agree
 # who asked for a session: the GUI, the Global agent, an inbox rule, a handoff, the production check,
 # or `piper attach` in a native terminal
-ORIGINS = ("gui", "advisor", "inbox", "handoff", "prod", "tty")
+ORIGINS = ("gui", "advisor", "inbox", "handoff", "prod", "tty", "line")
 # the GUI polls /api/state every 1.5 s (6 s in a hidden tab); none for this long = it is closed,
 # so piperd tells the terminal user itself (a desktop notification on the host)
 GUI_GONE_S = 90   # a long-hidden tab: Chrome throttles its chained timers to one a minute
@@ -639,6 +646,7 @@ class Session:
               "hole_home",   # pinned host/container HOME: old sessions keep their original paths on resume
               "hole_cli_approvals",   # keep the restricted launcher on retry and on daemon reconnect
               "security_sandbox_rev", "runtime", "agent",   # AGENTS: the CLI hole starts (claude_session holds Codex's thread id too)
+              "model",   # the CLI's --model at every start of its process (Lines: a step's model); "" = the agent's own
               "host_claude",   # the sandbox has the real ~/.claude (Manager.host_claude, set at start)
               "host_codex",   # the sandbox has the real ~/.codex: a Codex session or a Claude one's Codex
               #               subagent under policy codex_dir=host (Manager.codex_subagent, set at start)
@@ -794,6 +802,8 @@ class Session:
         self.hole_cli_approvals = bool(kw.get("hole_cli_approvals"))
         self.runtime = directruntime.validate(kw.get("runtime"))
         self.agent = kw.get("agent") if kw.get("agent") in AGENTS else "claude"
+        model = kw.get("model")
+        self.model = model if isinstance(model, str) and common.MODEL_RX.fullmatch(model) else ""
         self.host_claude = bool(kw.get("host_claude"))
         self.host_codex = bool(kw.get("host_codex"))
         self.rebuild = bool(kw.get("rebuild"))
@@ -930,7 +940,7 @@ class Session:
                 self.storage_dirty = False
 
 
-class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, prodcheck.ProdCheck, timesheet.Timesheet,
+class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
               feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
@@ -1032,6 +1042,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     self._prod_start_thread()
                     self.mm.start()
                     self._feed_start_thread()
+                    self._lines_wake()   # open lines go on after a restart; nothing while Lines are off
                 self._reap_start_thread()
                 extensions.call("start", self)
             except BaseException:
@@ -1325,6 +1336,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                      input_run=s.request_run, input_hold=self.input_hold(s), tty=s.tty,   # attached in a native terminal, which sizes the PTY
                      **({"fsedit": f} if (f := self.fsedit_state(s)) else {}),   # files the agent edited
                      **({"agent_worktree": w} if (w := self.agent_worktree_state(s)) else {}),   # where it edits now
+                     repo=self.recorded_repo(os.path.realpath(s.path)) if s.kind == "project" and s.path else None,   # the GUI's issue / PR links
                      alive=s.state in ACTIVE,   # `piper attach` picks from these
                      at_prompt=self._istate_at_prompt(s)) for row, s in rows]   # piperd may type into it (follow-up, issue status)   # file reads: outside the lock
 
@@ -1474,13 +1486,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                agent: str = "claude", _fork_source: Session | None = None, image_rebuild: bool = False,
                _switched: tuple[dict, bytes] | None = None, _replaces: Session | None = None,
                runtime: str | None = None, images: list | None = None, transfer_in: str | None = None,
-               _imported: bool = False, _delegated: dict | None = None, _require_cli_approvals: bool = False) -> Session:
+               _imported: bool = False, _delegated: dict | None = None, _model: str = "",
+               _require_cli_approvals: bool = False) -> Session:
         """`opts`: START_OPTS for this session - the GUI's dialog only (piperd checks the token).
         `agent`: AGENTS, the CLI hole starts - Claude for the Global agent.
         `image_rebuild`: the dialog's "Rebuild image at this start" (9.54) - reserved for this session.
         `_switched`: (switched_from, handoff document) of switch_agent (9.140) - kept host-side in the session dir,
         placed into the sandbox at every start (_place_handoff); `_replaces`: its source, stopped for it - not
         counted against the session limit.
+        `_model`: the CLI's --model, for host code only (Lines) - no HTTP body and no tool argument reaches it.
         `transfer_in`: the id of a "Move to server" transfer the peer unpacked into $PIPER_HOME/transfers/<id>/
         (transfer.py) - its handoff document is placed like a switched session's, its task points at it."""
         if extensions.LOCAL_MVP:
@@ -1521,6 +1535,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         opts = opts or {}
         if agent not in AGENTS:
             raise ValueError("unknown agent %r (one of %s)" % (agent, ", ".join(AGENTS)))
+        if _model and not common.MODEL_RX.fullmatch(_model):
+            raise ValueError("invalid model name")
         available = features.session_agents()
         if available is not None and not available.get(agent):
             raise ValueError(f"{agent.title()} is not installed or executable on this server. Install it in the service PATH; Piper detects it automatically.")
@@ -1605,7 +1621,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             # Settings -> Sessions -> New sessions: what every new project session starts unlocked (still lockable per session)
             dflt = [k for k in self.policy.get("default_unlocks") or [] if k in UNLOCKS]
             s.unlock.update({k: True for k in dflt}, **({"projects": True} if "projects_write" in dflt else {}))
-        s.runtime = runtime
+        s.runtime, s.model = runtime, _model
         # Persist the stricter choice before the first save, even if the daemon
         # exits before _start. A continuation must not drop its source's guard.
         s.hole_cli_approvals = runtime == "hole" and (HOLE_CLI_APPROVALS or _require_cli_approvals)
@@ -2682,6 +2698,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 argv += codexcfg.overrides(self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
                                            extra_md=self._extra_md(s), idea=self._idea_args(s),
                                            local=read_json(os.path.join(s.box, "piper/mcp.json"), {}).get("mcpServers", {}).get("piper_local"))
+            if s.model:
+                argv += ["--model", s.model]
             if s.resume:
                 argv += ["fork" if s.fork_pending else "resume", s.resume]
         elif s.claude_mode == "host":
@@ -2714,6 +2732,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if main_git and main_git in (s.mount_roots or []):   # a linked worktree: git there needs its main
             # repository's .git, read-write - only as _preflight scanned it (not under a library)
             argv[argv.index("--"):argv.index("--")] = ["--library", "%s:%s:rw" % (main_git, main_git)]
+        if s.model and s.claude_mode != "none":
+            argv += ["--model", s.model]
         if s.resume and s.claude_mode != "none":
             argv += ["--resume", s.resume]
             if s.fork_pending:
@@ -4221,7 +4241,21 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     def origin_gh(self, path: str) -> str | None:
         """W23: `owner/repo` (github.com) or `host/owner/repo` (GHE) of a checkout's trusted origin."""
-        url = self._trusted_origin(path)
+        return self._github_entry(self._trusted_origin(path))
+
+    def recorded_repo(self, path: str) -> str | None:
+        """The repository of a checkout's RECORDED origin for GET /api/state (the GUI's issue / PR links): a GitLab path or
+        `gh:owner/repo`; None = not recorded yet, or on another host. Never runs git, never reads the live config, and
+        reads without _roots_lock: repo_top holds it while git runs, a poll must not wait for that."""
+        rec = (self._roots or {}).get(path)
+        url = rec.get("origin") if isinstance(rec, dict) else None
+        if not url:
+            return None
+        gl = projects.gitlab_match(url, self.gitlab_host())
+        gh = None if gl else self._github_entry(url)
+        return inbox.GH_PREFIX + gh if gh else gl
+
+    def _github_entry(self, url: str | None) -> str | None:
         if not url:
             return None
         for host in self.github_hosts():
@@ -4867,7 +4901,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return "" if known else (" Nothing was fetched from the remote yet, so the whole history was checked - "
                                  "a git fetch narrows it to the new commits.")
 
-    def git_push(self, sid: str, expected: str | None = None, *, check=None, guard=None) -> dict:
+    def git_push(self, sid: str, expected: str | None = None, by: str = "", *, check=None, guard=None) -> dict:
+        """`by` "gui": the human's own Push button (a line then knows it was not its agent)."""
         s = self.git_view(sid)
         top = self._turn_top(s)
         gone = self.hidden_deletions(s, top)
@@ -4878,7 +4913,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         options = {k: v for k, v in (("check", check), ("guard", guard)) if v is not None}
         r = gitops.push(top, expected, **options) if expected is not None else gitops.push(top)
         self.review_done(sid)
-        audit({"event": "git-push", "session": s.id, "branch": r["branch"]})
+        audit(dict({"event": "git-push", "session": s.id, "branch": r["branch"], "head": r.get("head", "")}, **({"by": by} if by else {})))
         return r
 
     def push_with_card(self, s: Session, top: str, view=None, *, transfer_id=None) -> dict:
@@ -5936,6 +5971,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         "istate": istate,
                         "tokens": (usage["input"] + usage["output"] + usage["cache_read"] + usage["cache_write"])
                         if usage else None})
+            line = self.line_of_session(s.id)   # Lines: the strip shows the line's steps; no key for other sessions
+            if line:
+                out[-1]["line"] = line
         return out
 
     def audit_log(self, sid: str | None, limit: int) -> list[dict]:
@@ -7253,7 +7291,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         limit = self.max_sessions()
         with self.lock:
             running = [x for x in self.sessions.values() if x.state in ACTIVE and x is not s]
-        if len(running) >= limit:
+        if len(running) >= limit and not self._lines_yield(running, limit):   # Lines: sessions waiting at a gate give way
             raise ValueError("limit of %d concurrent sessions reached (Settings → Sessions)" % limit)
 
     def _reserve(self, s: "Session", from_states: tuple = ("blocked",), fresh: bool = False, *, runtime: str | None = None) -> None:
@@ -9194,11 +9232,22 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         abs(time.time() - e["ts"]) <= workbench.EVENT_MAX_AGE:   # a replay after a piperd restart: no refresh per old turn
                     self.issue_state_refresh_soon(s)   # 9.12 D: piperd's facts block, worker thread
                 if ev == "UserPromptSubmit":
+                    if live and not e.get("_human") or not live and e.get("_human") is not False:
+                        # typed while piperd was down (None: too old to tell by whom), or live and nobody's
+                        try:
+                            self._line_human_prompt(s, str(e.get("prompt") or ""), e.get("ts"), live=live,
+                                                    human=False if live else e.get("_human"))
+                        except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
+                            print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     if e.get("_human") and live:   # W10: the issue the human names becomes the session's
                         try:
                             self.issue_from_prompt(s, str(e.get("prompt") or ""))
                         except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
                             print("piperd: issue link %s: %s" % (s.id, x), flush=True)
+                        try:
+                            self._line_human_prompt(s, str(e.get("prompt") or ""), e.get("ts"), live=True)
+                        except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
+                            print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     self.ts_prompt_event(s, e, e.get("_human"))   # 9.12 A: when the user worked on what
         if chunk:
             # a /login (or a refreshed token) serves the next start right away, not only after this
@@ -9883,6 +9932,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     "note": "Piper tells you in the terminal when it reports; then call handoff_result"}
         if tool == "report_result":
             if not s.parent and not s.delegated_from:
+                reported = self._line_report(s, args)   # a step of a line (Lines); None while nothing of it exists
+                if reported is not None:
+                    return reported
                 raise ValueError("this session was not proposed by another one")
             summary = str(args.get("summary") or "").strip()
             if not summary:

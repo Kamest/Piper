@@ -548,6 +548,9 @@ def audit(event: dict) -> None:
             os.close(fd)
 
 
+MODEL_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}")   # an agent CLI's --model value, never an option
+
+
 def audit_tail(limit: int = 300, session: str | None = None, max_bytes: int = 4 << 20) -> list[dict]:
     """The newest audit records first (the last max_bytes of the log), optionally of one session."""
     try:
@@ -840,6 +843,24 @@ def _linux_lease(fd: int, kind: int) -> None:
     fcntl.fcntl(fd, fcntl.F_SETLEASE, kind)
 
 
+def _mac_sole_read_open(fd: int) -> bool:
+    """A positive answer rules out another open on the displaced inode.
+
+    Duplicates share an open file description, so only take this shortcut for
+    a read-only fd. Busy includes event observers. Let the usual holder check
+    distinguish those from writers, also on systems without this selector.
+    """
+    import ctypes
+    import fcntl
+    if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE:
+        return False
+    ffsctl = getattr(ctypes.CDLL(None), "ffsctl", None)
+    if ffsctl is None:
+        return False
+    # XNU bsd/sys/fsctl.h: FSIOC_FD_ONLY_OPEN_ONCE = _IOWR('A', 21, uint32_t).
+    return ffsctl(fd, ctypes.c_ulong(0xC0044115), ctypes.byref(ctypes.c_uint32()), 0) == 0
+
+
 def _can_discard(dfd, path, fd, version, digest):
     """After displacement, a writer that opened the public name can still have this inode.
     Check for holders *before* validating its final bytes. Keep any lease until close."""
@@ -851,9 +872,10 @@ def _can_discard(dfd, path, fd, version, digest):
             kind = fcntl.F_WRLCK if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE else fcntl.F_RDLCK
             _linux_lease(fd, kind)
         elif sys.platform == "darwin":
-            # F_GETPATH on the directory also works after an atomic swap.
-            parent = fcntl.fcntl(dfd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
-            _mac_check_holders(os.fsdecode(os.path.join(parent, os.fsencode(path))), fd, version)
+            if not _mac_sole_read_open(fd):
+                # F_GETPATH on the directory also works after an atomic swap.
+                parent = fcntl.fcntl(dfd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+                _mac_check_holders(os.fsdecode(os.path.join(parent, os.fsencode(path))), fd, version)
         else:
             return False
         return (_matches_entry(dfd, path, fd, version, digest)

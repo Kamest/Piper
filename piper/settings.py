@@ -47,6 +47,7 @@ import security
 import holehome
 import ideamcp
 import mattermost
+import lines
 import notes
 import prodcheck
 import reviewactions
@@ -572,6 +573,37 @@ REGISTRY: list[Section] = [
         Field("actions", "Review actions", "review_actions", store="json:review/config", default=reviewactions.DEFAULT_ACTIONS,
               apply="now", help="Numbers 1–9 toggle actions; 0 clears the current target. Prompts accept {{target}}, {{file}}, {{range}}, {{side}}, {{code}} and {{note}}."),
     ], group="vcs"),
+    Section("lines", "Lines", "A line takes one task from an issue to a merge request in fixed steps and stops at a "
+            "gate after each of them. Only the projects listed here have lines; with none listed nothing runs. "
+            "The brief, the push, the merge request and a merge into a test branch always wait for you. Levels and gates per project are set "
+            "in the Lines view, by you only: a session can neither read nor propose anything here.", [
+        Field("projects", "Projects with lines", "list", store=lines.STORE, default=[], apply="now",
+              help="Project keys, one per line. A project not listed here is never touched by Lines."),
+        Field("shadow", "Shadow mode for every project", "bool", store=lines.STORE, default=False, apply="now",
+              help="Lines only record what they would do: no session starts, nothing is pushed or sent."),
+        Field("gate_stop_min", "Stop a waiting session after (min)", "int", store=lines.STORE, default=45, min=1,
+              max=1440, apply="now",
+              help="A line's session that waits at a gate is stopped after this long, so it holds no slot; the "
+                   "line continues the conversation after your decision."),
+        Field("events", "React to pipeline and review events", "bool", store=lines.STORE, default=False, apply="now",
+              help="A red pipeline or a new comment on a line's merge request becomes a proposal card. Nothing "
+                   "happens without the card."),
+        Field("conductor", "Project conductor", "bool", store=lines.STORE, default=False, apply="now",
+              help="Proposes the next step or a new line when something happens in an enrolled project. A "
+                   "proposal is a card; it starts nothing by itself."),
+        Field("scheduler", "Queue and budget for line steps", "bool", store=lines.STORE, default=False, apply="now",
+              help="Line steps wait for a free slot and for the plan limit. Sessions you start yourself are "
+                   "never queued."),
+        Field("scheduler_max", "Agent steps of lines at once", "int", store=lines.STORE, default=2, min=1, max=8,
+              apply="now",
+              help="With the queue on: a further step waits, the longest-waiting line first. A step that needs "
+                   "its own session also waits until 2 session slots are free."),
+        Field("scheduler_budget", "Hold line steps from this plan usage (%)", "int", store=lines.STORE, default=70,
+              min=10, max=100, apply="now",
+              help="With the queue on: no agent step of a line starts while the plan limit of its agent is at or "
+                   "over this; the line waits for the reset and says when. An unknown limit holds nothing."),
+    ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
+            group="vcs", module="lines"),
     # ---------------------------------------------------------------- Tools
     Section("databases", "Databases", "The DB client: sessions use db_* tools, you the Database view. Connections "
             "are edited in the Database view (Connections); here the limits and the policy for agents, and the "
@@ -1178,7 +1210,12 @@ AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "hos
               ("github", "github_hosts"), ("security", "db_dry_run"),   # Security stays GUI-only
               ("notes", "dir"),   # where the notes live: the human's choice, never an agent's proposal
               ("sandbox", "env_files"),
-              ("interface", "core_auto_update")}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
+              ("interface", "core_auto_update"),
+              # Lines: the switch, the project list and every sub-switch are the human's (gates, levels and the
+              # shadow mode decide what runs without a card) - a session can neither see nor propose them
+              ("features", "lines"),
+              *((("lines", k)) for k in ("projects", "shadow", "gate_stop_min", "events", "conductor", "scheduler",
+                                                    "scheduler_max", "scheduler_budget"))}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
 
 
 def agent_describe() -> list[dict]:

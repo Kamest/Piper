@@ -141,6 +141,72 @@ An unresolved start or close stays private and counts against the shell limit.
 Reconciliation matches the request and process before cleanup. A signal reply
 alone never releases a reservation.
 
+Lines (module `lines`, `lines.py`, off by default and in no preset) take one task from an issue to a merge request
+as a state machine of `agent`, `fixed` and gate steps. The automaton is pure; the Manager mixin persists one file per
+line under `$PIPER_HOME/lines/runs/`, audits what happens to it and copies its timeline into the Feed while that runs.
+Configuration lives in `$PIPER_HOME/lines/config.json`, outside every project and sandbox, written only through the
+full GUI token: the module switch and every Lines setting are in `settings.AGENT_DENY`, and per-project levels and
+gates have their own route rather than a settings field. Gates G1, G5, G7 and G8 are not configurable. With the module
+off, or on without an enrolled project, no thread, file or `/api/state` field of Lines exists; off, its routes are 404.
+
+The runner (`linerun.py`, a second Manager mixin) is the only writer of a line's record. Its thread `piper-lines`
+exists only while a line is queued, active or at a gate. An agent step is an ordinary session (`origin` `line`) in
+the line's own worktree `<project>@line-<id>`; what the step produced is read from the handoff directory
+`.piper-line/` and from the repository, never taken from the agent's word, and what a step did outside its scope
+(a push, a forge write, a prompt typed by hand) is read from the audit log and opens a gate. Fixed steps call the
+same host code a human's click does: the push is bound to what G5 showed, the merge request is created after G7.
+A line started from an inbox item takes the issue as the host read it and binds its sessions to it. Extensions
+reach a line only through `LINE_TEMPLATES`, `LINE_VERIFY`, `LINE_MR_TARGET` and `LINE_EVIDENCE`.
+What an agent says about its work - a build it ran, the state of the brief's requirements (`status.md`) - is shown on
+the gate cards as its word and never decides about a gate. The model of a step is a property of its session
+(`Session.model`, the CLI's `--model`), set only by host code from the project's Lines settings. Tokens of a step come
+from the agent's transcript in the step's time (`digest.usage_between`); unknown stays unknown.
+
+Parts and places (`linelap.py`, a mixin of the runner). A finished or stopped line is continued as its next part in the
+same record: a fresh writer, a new brief and every gate again; decisions and results of an earlier part count for
+nothing (`part_at`). Where a line works is decided by the worker, never in the request, from a fetch and the forge's
+merge requests of the branch: a new line starts from the target branch as the server has it, and the target is one
+value for that and for the merge request (project setting, `LINE_MR_TARGET`, default branch). Only a merge into that
+target ends a branch - one into a test branch does not. What cannot be settled (the forge does not answer, diverged
+branches, uncommitted files) stalls the line with the reason; nothing is guessed, merged by force or deleted.
+
+The test branch and the target (`linedeploy.py`, a mixin of the runner). A project that names a test branch (`deploy`,
+off by default) gets gate G8 and one fixed step after the merge request: the forge merges exactly the commit the gate
+showed into that branch through a merge request (`merge_into` of the forge client), never into the target, the default
+branch, main, master, an extension's main line or one Piper's policy protects, and the line's branch stays. The pipeline the merge starts is not the line's. A
+target nobody set is the default branch only when the forge's last merged merge requests do not say otherwise.
+
+An agent that stops in the middle of a step (a dialog, or the end of its turn without `report_result`) does not end
+the step: the line shows that it waits for the human (`step.ask`), and what the human sends in that time is an answer,
+not work by hand - the gate after the step then always asks. A step that found nothing to change is a result, and the
+human finishes the line at G2 (`lines.can_finish`).
+
+Events (`lineevents.py`, the sub-switch `events`, off by default) watch only lines whose branch is on the forge
+and that no step works on: one waiting at G7 or G8, or a finished one until its merge request is merged or closed, for 90
+days at most (hourly after the first week). The line worker asks the forge for
+the branch's pipeline and for the ids of the merge request's notes; a red pipeline or new notes become a proposal
+in the line's record and a row in Needs you. A proposal starts nothing. Accepting one sends the line into the
+pipeline-fix loop, so the push waits at G5 again and no second merge request is made; the forge's text never
+enters a prompt (the handoff file names the pipeline or the merge request). Off: no request and no worker.
+
+The project conductor (`lineconductor.py`, the sub-switch `conductor`, off by default) is code without a model,
+a session or a thread: after each inbox poll (`inbox._ib_absorb`, never the baseline one) it is handed what is new
+in the issues of enrolled projects and stores a proposal to start a line (`$PIPER_HOME/lines/conductor.json`) - a
+row in Needs you and a card in the Lines view; accepting calls the same `line_start` as the inbox. For those
+issues it replaces the inbox's "analyze only" automation by marking their events handled in the inbox state, so
+one issue is never analysed twice (shadow projects and merge requests stay the automation's). News in an issue
+that has a line goes to that line as a proposal (`line_issue_news`), also when it is finished: accepted, it opens the
+line's next part. The inbox state is changed only after
+the proposals are stored; no lock is held across the two. Off: one config
+read per poll and nothing else.
+
+The scheduler (`linesched.py`, the sub-switch `scheduler`, off by default) is asked by `linerun._line_begin`
+before an agent step and can only make it wait with a reason: the queue of lines (`scheduler_max` agent steps at
+once, the longest-waiting first), two free session slots for a step that needs its own session, the plan limit of
+the step's agent from the cached numbers of `limits.py` / `codexlimits.py` (`scheduler_budget`; an unknown limit
+holds nothing) and a Quiet window. It is never on the path of a session the human starts. Off: it answers before
+reading anything.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the

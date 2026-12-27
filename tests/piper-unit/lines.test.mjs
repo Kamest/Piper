@@ -1,0 +1,216 @@
+// Lines (module `lines`): the view's pure reading of a line, and its silence while the module is off.
+import './_sandbox.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+class Text { constructor(data) { this.data = data; } get textContent() { return this.data; } remove() { this.parent?.drop(this); } }
+class Element {
+  constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.className = ''; this.dataset = {}; this.listeners = {}; this.value = ''; this.disabled = false; }
+  append(...nodes) { for (const x of nodes.filter(n => n !== null)) { const n = typeof x === 'string' ? new Text(x) : x; n.parent = this; this.children.push(n); } }
+  drop(c) { this.children.splice(this.children.indexOf(c), 1); }
+  remove() { this.parent?.drop(this); }
+  setAttribute(k, v) { this.attrs[k] = v; if (k.startsWith('data-')) this.dataset[k.slice(5)] = v; if (k === 'disabled') this.disabled = true; }
+  addEventListener(k, f) { this.listeners[k] = f; }
+  get classList() { return { add: c => { this.className += ' ' + c; } }; }
+  get firstChild() { return this.children[0] ?? null; }
+  removeChild(c) { this.children.splice(this.children.indexOf(c), 1); }
+  replaceChildren() { this.children = []; }
+  contains() { return false; }
+  querySelector() { return null; }
+  focus() {}
+  get textContent() { return this.children.map(c => c.textContent).join(''); }
+  set textContent(v) { this.children = [new Text(v)]; }
+}
+globalThis.HTMLElement = Element;
+globalThis.HTMLTextAreaElement = class extends Element {};
+globalThis.HTMLInputElement = class extends Element {};
+globalThis.document = { createElement: tag => new Element(tag), createTextNode: text => new Text(text), activeElement: null };
+const asked = [];
+globalThis.fetch = async (url) => { asked.push(String(url)); return new Response(JSON.stringify(LIST), { status: 200, headers: { 'content-type': 'application/json' } }); };
+globalThis.location = { origin: 'http://127.0.0.1:1', protocol: 'http:', host: '127.0.0.1:1', hash: '', search: '' };
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.sessionStorage = globalThis.localStorage;
+
+const L = await import('../../piper/web/dist/lines.js');
+const { evidenceBox } = await import('../../piper/web/dist/evidence.js');
+const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
+const cls = (n, c) => walk(n).filter(e => (e.className ?? '').split(' ').includes(c));
+
+const base = { id: 'l0123456789', project: 'acme/shop', title: 'Add CSV export', created: 100, updated: 200, rounds: { fix: 0, ci: 0 }, loop: '',
+  timeline: [], sessions: {}, branch: 'line-l0123456789', worktree: '', source: { kind: 'text' }, step: { node: 'verify', kind: 'fixed', label: 'Build and tests' },
+  gate: null, waiting: '', rail: [], at: 'verify', status: 'active' };
+const gate = { id: 'g3', gate: 'G3', ctx: { ok: false, trouble: true, host_verified: false, command: 'npm test' }, opened: 150, evidence: null };
+const LIST = { lines: [{ ...base, status: 'gate', at: 'G3', gate, step: { node: 'G3', kind: 'gate', label: 'Build and tests' },
+  rail: [{ node: 'verify', kind: 'fixed', label: 'Build and tests', state: 'bad', exit: 1, secs: 192 }, { node: 'G3', kind: 'gate', label: 'Build and tests', state: 'now', id: 'g3', since: 150 }] }],
+  projects: [{ key: 'acme/shop', level: 'L2', shadow: false, disabled_gates: ['G2'], hold: false, agent: '', review_agent: '', runtime: '', verify: '', shadow_effective: false }],
+  shadow: false, gates: { G1: 'Approve the brief', G3: 'Build and tests' }, mandatory: ['G1', 'G5', 'G7', 'G8'], skippable: ['G2', 'G3', 'G4', 'G6'], levels: ['L0', 'L1', 'L2', 'L3'] };
+
+test('a line sits in one list section by its status, with the queue\'s state dot', () => {
+  const sec = Object.fromEntries(['gate', 'stalled', 'paused', 'active', 'queued', 'shadow', 'done', 'stopped'].map(s => [s, L.lineSection(s)]));
+  assert.deepEqual(sec, { gate: 'needs', stalled: 'needs', paused: 'needs', active: 'running', queued: 'running', shadow: 'shadow', done: 'done', stopped: 'done' });
+  assert.deepEqual(['gate', 'stalled', 'active', 'queued', 'done'].map(s => L.lineGlyph(s)), ['wait', 'stuck', 'run', 'off', 'idle']);
+});
+
+test('a finished line with an open proposal waits for the human; a decided one does not', () => {
+  const open = [{ id: 'p1', kind: 'ci', title: 'The pipeline failed', text: 'Pipeline #12 failed.', opened: 5 }];
+  const decided = [{ ...open[0], decided: 9, decision: 'dismiss' }];
+  assert.deepEqual([L.lineSection('done', open), L.lineSection('done', decided), L.lineSection('done')], ['needs', 'done', 'done']);
+  assert.deepEqual([L.lineGlyph('done', open), L.lineGlyph('done', decided)], ['wait', 'idle']);
+  assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 218 }, proposals: open }), 'Proposal · The pipeline failed · waits for you');
+  assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 218 }, proposals: decided }), 'Done · merge request !218');
+});
+
+test('durations and the second line of a row read as words', () => {
+  assert.deepEqual([12, 192, 360, 1440, 6120, 7200].map(L.dur), ['12 s', '3 min 12 s', '6 min', '24 min', '1 h 42 min', '2 h']);
+  assert.equal(L.lineSub({ ...base, status: 'gate', at: 'G3', step: { node: 'G3', kind: 'gate', label: 'Build and tests' } }), 'G3 Build and tests · waits for you');
+  assert.equal(L.lineSub({ ...base, status: 'queued', wait: 'no free session slot' }), 'Build and tests · waits: no free session slot');
+  assert.equal(L.lineSub({ ...base, status: 'stalled', stalled: 'the session ended' }), 'Stalled at Build and tests: the session ended');
+  assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 218 } }), 'Done · merge request !218');
+  assert.deepEqual(L.lineChips({ ...base, status: 'gate', gate, rounds: { fix: 1, ci: 0 }, source: { kind: 'issue', issue: { iid: 482 } } }).map(c => c.label), ['#482', 'failed', 'fix round 1']);
+});
+
+test('a rail row names the model and the tokens of an agent step, without what the cache gave back', () => {
+  const row = { node: 'intake', kind: 'agent', label: 'Intake', state: 'done', agent: 'claude', model: 'opus', secs: 360 };
+  assert.equal(L.railMeta(row, []), 'agent · Claude · opus · 6 min');
+  const tokens = { input: 1000, output: 2000, cache_read: 900000, cache_write: 9000, models: ['m-1'] };
+  assert.equal(L.railMeta({ ...row, tokens }, []), 'agent · Claude · m-1 · 12 k tokens · 6 min');
+});
+
+test('a rail row says who did the step, what came out and how long it took or waited', () => {
+  const m = (row) => L.railMeta(row, ['G1', 'G5', 'G7'], () => '4 min');
+  assert.equal(m({ node: 'intake', kind: 'agent', label: 'Intake', state: 'done', agent: 'claude', secs: 360 }), 'agent · Claude · 6 min');
+  assert.equal(m({ node: 'verify', kind: 'fixed', label: 'Build', state: 'bad', exit: 1, host_verified: false, secs: 192 }), 'fixed · exit 1 · reported by the agent · 3 min 12 s');
+  assert.equal(m({ node: 'G2', kind: 'gate', label: 'x', state: 'skipped', why: 'level L2' }), 'skipped · level L2');
+  assert.equal(m({ node: 'G1', kind: 'gate', label: 'x', state: 'done', decision: 'continue', secs: 840 }), 'continued by you · waited 14 min');
+  assert.equal(m({ node: 'G3', kind: 'gate', label: 'x', state: 'now', since: 5 }), 'waits for you · 4 min');
+  assert.equal(m({ node: 'G5', kind: 'gate', label: 'x', state: 'todo' }), 'always asks');
+  assert.equal(m({ node: 'G4', kind: 'gate', label: 'x', state: 'todo' }), '');
+  assert.equal(m({ node: 'implement', kind: 'agent', label: 'x', state: 'now', waits: 'queued' }), 'agent · waits for a free slot');
+  assert.deepEqual(['done', 'bad', 'skipped', 'now', 'todo'].map(state => L.railMark({ state })), ['✓', '✗', '–', '→', '']);
+});
+
+test('the rows of one fix round are boxed together', () => {
+  const rail = [{ node: 'G4' }, { node: 'fix', loop: 'fix', round: 1 }, { node: 'verify', loop: 'fix', round: 1 }, { node: 'G3', loop: 'fix', round: 1 }, { node: 'review' },
+    { node: 'fix', loop: 'fix', round: 2 }, { node: 'verify', loop: 'fix', round: 2 }];
+  assert.deepEqual(L.railGroups(rail).map(g => [g.loop, g.round ?? 0, g.rows.length]), [['', 0, 1], ['fix', 1, 3], ['', 0, 1], ['fix', 2, 2]]);
+});
+
+test('the gate card: Continue waits for the host\'s facts, Return for a note, nothing while a decision is sent', () => {
+  const run = { ...base, status: 'gate', gate };
+  assert.deepEqual(L.gateCan(run, '', false), { cont: false, ret: false, other: true });
+  const ready = { ...run, gate: { ...gate, evidence: { boxes: [], text: '', summary: '', collected: 1 } } };
+  assert.deepEqual(L.gateCan(ready, '', false), { cont: true, ret: false, other: true });
+  assert.deepEqual(L.gateCan(ready, ' fix it ', false), { cont: true, ret: true, other: true });
+  assert.deepEqual(L.gateCan(ready, 'fix it', true), { cont: false, ret: false, other: false });
+  assert.equal(L.gateCan({ ...ready, gate: { ...ready.gate, gate: 'GX' } }, 'note', false).ret, false, 'a trouble gate has no step to return to');
+  assert.equal(L.gateCan({ ...ready, status: 'stopped' }, 'note', false).cont, false);
+  assert.match(L.gateWhy({ ...run, gate: { ...gate, gate: 'G5', ctx: {} } }, ['G1', 'G5', 'G7']), /always asks/);
+  assert.match(L.gateWhy(run, ['G1', 'G5', 'G7']), /step failed/);
+});
+
+test('the session header strip marks a failed step and names gates by their id', () => {
+  const strip = L.lineStrip([{ node: 'intake', kind: 'agent', label: 'Intake and analysis', state: 'done' }, { node: 'G1', kind: 'gate', label: 'Approve the brief', state: 'skipped' },
+    { node: 'verify', kind: 'fixed', label: 'Build and tests', state: 'failed' }, { node: 'G3', kind: 'gate', label: 'Build and tests', state: 'now' }]);
+  assert.deepEqual(strip.children.map(c => [c.className.trim(), c.textContent]), [['fstep done', '✓ Analysis'], ['fstep skipped', 'G1'], ['fstep bad', '✗ Build'], ['fstep next', 'G3']]);
+});
+
+test('the context panel shows a line\'s session the steps of the line as one bar', () => {
+  const bar = L.lineBar([{ node: 'intake', kind: 'agent', label: 'Intake and analysis', state: 'done' }, { node: 'G2', kind: 'gate', label: 'Look at the change', state: 'skipped' },
+    { node: 'G3', kind: 'gate', label: 'Build and tests', state: 'now' }, { node: 'push', kind: 'fixed', label: 'Push', state: 'todo' }]);
+  assert.deepEqual(cls(bar, 'fbar')[0].children.map(c => c.className), ['done', 'skipped', 'next', '']);
+  assert.equal(cls(bar, 'fwords')[0].textContent, '2 of 4 passed · now: G3 Build and tests');
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  assert.match(main, /if \(flow && !line\) sec\.body\.append\(flowBar\(flow\)\)/, 'never both bars');
+});
+
+test('evidence: the host names a chip\'s colour, and a log is plain text under the facts', () => {
+  const box = evidenceBox({ title: 'Build and tests', state: 'ready', rows: [{ text: 'npm test - exit 1', chips: ['FAILED'], chip_tone: 'bad' }, { text: 'old row', chips: ['NOT PROTECTED'] }],
+    log: '+ not an addition\n- not a removal', log_title: 'Log tail' });
+  assert.deepEqual(cls(box, 'pe-chip').map(c => c.className), ['pe-chip bad', 'pe-chip ok']);
+  const pre = walk(box).find(e => e.tagName === 'pre');
+  assert.equal(pre.children.length, 1, 'one text node: no diff colouring');
+  assert.equal(pre.textContent, '+ not an addition\n- not a removal');
+  assert.match(cls(box, 'pe-log')[0].textContent, /Log tail · 2 lines/);
+});
+
+test('a finished or stopped line can be continued, and a later part is closed, not stopped, before any work', () => {
+  assert.deepEqual(['done', 'stopped', 'gate', 'active', 'queued', 'stalled', 'paused', 'shadow'].map(status => L.canContinue({ status })),
+    [true, true, false, false, false, false, false, false]);
+  assert.deepEqual([[1, 'G1'], [2, 'G1'], [2, 'intake'], [2, 'G2'], [undefined, 'G1']].map(([part, at]) => L.closesPart({ part, at })), [false, true, true, false, false]);
+  assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 7, state: 'merged' } }), 'Done · merge request !7 merged');
+  assert.deepEqual(L.lineChips({ ...base, part: 2 }).map(c => c.label), ['free text', 'part 2']);
+});
+
+test('the start of a line finds the issue\'s open line and its newest finished one', () => {
+  const issue = { gl: 'acme/shop', type: 'issue', iid: 12 };
+  const mk = (id, status, updated, more = {}) => ({ ...base, id, status, updated, source: { kind: 'issue', issue }, ...more });
+  const all = [mk('a', 'done', 1), mk('b', 'done', 5), mk('c', 'stopped', 9), mk('d', 'shadow', 9), mk('e', 'done', 9, { project: 'acme/other' }),
+    mk('f', 'done', 9, { source: { kind: 'issue', issue: { ...issue, iid: 13 } } })];
+  const got = L.linesOfIssue(all, 'acme/shop', issue);
+  assert.deepEqual([got.open?.id, got.over?.id], [undefined, 'b']);
+  assert.equal(L.linesOfIssue([...all, mk('g', 'gate', 2)], 'acme/shop', issue).open.id, 'g');
+});
+
+test('a later part starts a new block of the rail and an old time carries its day', () => {
+  const rail = [{ node: 'mr', kind: 'fixed' }, { node: 'part', kind: 'part', label: 'Part 2' }, { node: 'intake', kind: 'agent' }];
+  assert.deepEqual(L.railParts(rail).map(p => [p.label, p.rows.map(r => r.node)]), [['Part 1', ['mr']], ['Part 2', ['intake']]]);
+  assert.deepEqual(L.railParts([]).map(p => p.rows.length), [0]);
+  const now = new Date(2026, 0, 20, 12, 0).getTime();
+  assert.doesNotMatch(L.stamp(now / 1000 - 60, now), / /);
+  assert.match(L.stamp(now / 1000 - 14 * 86400, now), /6.* /);
+});
+
+test('module off: the view asks piperd nothing and holds nothing', async () => {
+  let on = false;
+  const v = L.createLines({ on: () => on, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {} });
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
+  v.show();
+  v.startDialog();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(asked, [], 'no request while the module is off');
+  assert.equal(v.count(), 0);
+  assert.equal(v.enrolled('acme/shop'), false);
+  on = true;
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
+  v.show();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /\/api\/lines$/);
+  assert.equal(v.count(), 1);
+  assert.equal(v.enrolled('acme/shop'), true);
+  assert.equal(cls(v.el, 'qi').length, 1, 'the line is listed');
+  assert.equal(cls(v.el, 'ln-step').length, 2);
+  const card = cls(v.el, 'ln-gate')[0];
+  assert.ok(card, 'the open gate\'s card sits in the rail');
+  const buttons = walk(card).filter(e => e.tagName === 'button');
+  assert.deepEqual(buttons.map(b => [b.textContent, b.disabled]), [['Stop the line', false], ['Take over', false], ['Continue', true], ['Return', true]]);
+  on = false;
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
+  assert.equal(v.count(), 0);
+});
+
+test("a conductor's proposal has its own selection key and says why", () => {
+  assert.equal(L.conductorSel('c3'), 'c:c3');
+  assert.doesNotMatch('l0123456789', /:/);                    // a line's id never collides with it
+  const p = { project: 'acme/shop', why: ['assigned', 'new comment'] };
+  assert.equal(L.conductorSub(p), 'acme/shop · assigned, new comment');
+  assert.equal(L.conductorSub({ ...p, shadow: true }, false), 'assigned, new comment · shadow');
+  assert.equal(L.conductorSub({ project: 'acme/shop', why: [] }), 'acme/shop · news in the issue');
+});
+
+test('an agent that stopped in the middle of a step puts its line among what waits for the human', () => {
+  const run = { ...base, step: { node: 'implement', kind: 'agent', label: 'Implementation' }, current: { session: 's1', blocked: true, ask: 'Claude has a question' } };
+  assert.equal(L.lineAsks(run), true);
+  assert.equal(L.lineAsks({ ...run, current: { session: 's1', blocked: false, ask: '' } }), false);
+  assert.equal(L.lineAsks({ ...run, status: 'gate' }), false);
+  assert.deepEqual([L.lineSection('active', [], true), L.lineSection('active'), L.lineGlyph('active', [], true)], ['needs', 'running', 'wait']);
+  assert.equal(L.lineSub(run), 'Implementation · the agent waits for you');
+});
+
+test('a finished line says what is on the test branch, and whether it is the newest state', () => {
+  const run = { ...base, status: 'done', mr: { iid: 7 }, deployed: { to: 'test', at: 1, sha: 'a', current: true } };
+  assert.equal(L.lineSub(run), 'Done · merge request !7 · on test');
+  assert.equal(L.lineSub({ ...run, mr: null, deployed: { ...run.deployed, current: false } }), 'Done · an older state is on test');
+  assert.equal(L.lineSub({ ...base, status: 'done' }), 'Done');
+});

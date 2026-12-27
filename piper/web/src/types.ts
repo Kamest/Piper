@@ -75,6 +75,8 @@ export interface Session {
   issue_projects?: string[];
   /** W23: GitHub repositories at the start while the github module was on (absent on an older piperd) */
   github?: string[];
+  /** the repository of its checkout's trusted origin, as Project.repo */
+  repo?: string | null;
   profile: string | null;
   hidden: boolean;
   /** 9.157: when the user set it aside for later (0 / absent = not); absent on an older piperd */
@@ -317,6 +319,10 @@ export interface Project {
   gitlab: string[];
   /** GitLab projects that keep this project's issues (projects.json "issues"; absent on an older piperd) */
   issues?: string[];
+  /** its GitHub repositories in projects.json (absent on an older piperd) */
+  github?: string[];
+  /** the repository of its trusted origin: a GitLab path or `gh:owner/repo`; null = unknown or elsewhere (absent on an older piperd) */
+  repo?: string | null;
   /** null/absent: trusted origins have not been resolved yet. */
   issue_tracker?: boolean | null;
   exists: boolean;
@@ -389,6 +395,8 @@ export interface State {
   /** the host starts All projects sessions (sessions.WORKSPACE): one Direct session over every project folder */
   workspace_session?: boolean;
   gitlab_host?: string;
+  /** GitHub and GitHub Enterprise hosts of the settings; absent on an older piperd */
+  github_hosts?: string[];
   sessions: Session[];
   pending: Pending[];
   /** F17: cards gone unanswered in the last seconds; absent on an older piperd */
@@ -401,6 +409,8 @@ export interface State {
   inbox?: InboxSummary;
   /** morning production check summary; absent on an older piperd */
   prod?: ProdSummary;
+  /** Lines (module `lines`): null / absent while the module is off or no project is enrolled */
+  lines?: LinesSummary | null;
   /** Feed; `{on: false}` while the feature is off, absent on an older piperd */
   feed?: FeedSummary;
   /** the Overview queue's open actions (feed.derive_actions), also with the Feed off; absent on an older piperd */
@@ -459,7 +469,7 @@ export interface LimitsSummary {
   scoped?: (LimitWindow & { label: string })[];
 }
 
-export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes';
+export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines';
 
 /** 9.141 a session's `interrupted`: reboot = the machine restarted, ptyhost = Piper's terminal host did, piperd = Piper
  *  restarted during its start; was = the state it had; resumes = Continue resumes its conversation (else it starts again) */
@@ -900,6 +910,8 @@ export interface ConvHit {
 
 export interface BoardCard {
   id: string;
+  /** the line this session works for (module `lines`); absent for every other session */
+  line?: { id: string; status: string; at: string; label: string; title: string; strip?: LineStripStep[] } | null;
   /** Claude's last answer that is more than a tool call */
   last: string;
   /** the last prompt the human typed */
@@ -1455,3 +1467,142 @@ export interface GrepHit { path: string; line: number; text: string; hidden?: bo
 /** GET /api/git/status?project= (K2): a project's git state without a session; `root` = the repository
  *  root when the project is a subdirectory (paths are repository-relative then) */
 export interface ProjectGitStatus { root?: string; branch: string; files: GitFile[] }
+
+// ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
+export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean }
+
+/** a node of the line's straight path, for the strip in its session's header */
+export interface LineStripStep { node: string; kind: string; label: string; state: 'done' | 'skipped' | 'failed' | 'now' | 'todo'; extra?: boolean }
+
+export type LineStatus = 'shadow' | 'active' | 'gate' | 'queued' | 'stalled' | 'paused' | 'stopped' | 'done';
+
+/** one row of a line's rail: what happened, top to bottom, then what is left of the path */
+export interface LineRailRow {
+  node: string;
+  /** part: where a continued line's next part begins */
+  kind: 'agent' | 'fixed' | 'gate' | 'end' | 'part';
+  label: string;
+  state: 'done' | 'bad' | 'skipped' | 'now' | 'todo';
+  secs?: number;
+  agent?: string;
+  how?: string;
+  /** what the step's CLI got as --model ("" or absent: its own default) and what the step used */
+  model?: string;
+  tokens?: { input: number; output: number; cache_read: number; cache_write: number; models?: string[] };
+  session?: string | null;
+  exit?: number;
+  status?: string;
+  findings?: number;
+  skipped?: string;
+  host_verified?: boolean;
+  /** a gate: its id, why it was passed without asking, what you decided */
+  id?: string;
+  why?: string;
+  decision?: string;
+  since?: number | null;
+  /** the running row of a line that does not run: queued | stalled | paused | you (its session asks) */
+  waits?: string;
+  loop?: 'fix' | 'ci';
+  round?: number;
+}
+
+export interface LineGate {
+  id: string;
+  gate: string;
+  ctx: Record<string, unknown>;
+  opened: number;
+  /** null: the host is still reading the facts - Continue waits for them */
+  evidence?: { boxes: import('./evidence.js').Evidence[]; text: string; summary: string; collected: number } | null;
+  /** the line may be done here without the rest of its path (nothing changed, or not into the test branch) */
+  can_finish?: boolean;
+}
+
+export interface LineRun {
+  id: string;
+  project: string;
+  title: string;
+  status: LineStatus;
+  at: string;
+  created: number;
+  updated: number;
+  rounds: { fix: number; ci: number };
+  loop: string;
+  timeline: { ts: number; kind: string; text: string; gate?: string }[];
+  sessions: { writer?: string; all?: string[] };
+  branch: string;
+  worktree: string;
+  wait?: string;
+  stalled?: string;
+  mr?: { iid?: number; web_url?: string; title?: string; state?: string } | null;
+  mr_draft?: { title?: string; target?: string; source?: string; description?: string } | null;
+  source: { kind?: string; issue?: { gl: string; iid: number; type: string; web_url: string } };
+  step: { node: string; kind: string; label: string };
+  /** the running step; blocked: its session waits for the human, ask: with what (absent: before its start) */
+  current?: { session?: string | null; blocked?: boolean; ask?: string } | null;
+  /** the project's test branch, when it has one; what of the line is in it, current: nothing was pushed since */
+  deploy_to?: string;
+  deployed?: { to: string; at: number; sha: string; mr?: { iid?: number; web_url?: string } | null; current?: boolean };
+  gate: LineGate | null;
+  waiting: string;
+  rail: LineRailRow[];
+  proposals?: LineProposal[];
+  /** which part runs, or ran last: 1, one more each time the line was continued; the earlier ones */
+  part?: number;
+  history?: { part: number; status: string; branch: string; mr?: { iid?: number; web_url?: string; state?: string } | null; ended?: number; next?: number; deployed?: { to: string; at: number } | null }[];
+}
+
+/** what happened on the forge to a line that already pushed; it changes nothing until decided */
+export interface LineProposal {
+  id: string;
+  kind: string;
+  title: string;
+  text: string;
+  url?: string;
+  opened: number;
+  /** the line can take it now (it waits where the proposal fits) */
+  can?: boolean;
+  decided?: number;
+  decision?: string;
+}
+
+export interface LineProject {
+  key: string;
+  level: string;
+  shadow: boolean;
+  disabled_gates: string[];
+  hold: boolean;
+  agent: string;
+  review_agent: string;
+  runtime: string;
+  verify: string;
+  target?: string;
+  deploy?: string;
+  model_intake?: string;
+  model_write?: string;
+  model_review?: string;
+  shadow_effective: boolean;
+}
+
+/** the project conductor's proposal to start a line from an issue (lineconductor.py) */
+export interface LineConductorProposal {
+  id: string;
+  project: string;
+  key: string;
+  iid: number;
+  title: string;
+  web_url?: string;
+  why: string[];
+  shadow?: boolean;
+  opened: number;
+}
+
+export interface LinesList {
+  lines: LineRun[];
+  conductor?: LineConductorProposal[];
+  projects: LineProject[];
+  shadow: boolean;
+  gates: Record<string, string>;
+  mandatory: string[];
+  skippable: string[];
+  levels: string[];
+}

@@ -55,6 +55,8 @@ ap.add_argument("--port", type=int, default=17961)
 ap.add_argument("--work", default="", help="work dir (kept); default: a temp dir, removed at the end")
 ap.add_argument("--keep", action="store_true", help="keep the temp work dir (logs)")
 ap.add_argument("--security-tree", action="store_true", help="exercise the effective Security tree instead of legacy policy")
+ap.add_argument("--lines", action="store_true", help="Lines on (the module is off in every preset): demo/plain enrolled with a line waiting at gate G3 "
+                "after a fix round, one at G1 and one whose agent works; demo/http enrolled in shadow with a planned line")
 ap.add_argument("--welcome", action="store_true", help="F25: a new install (features.json onboarded=false): the welcome with its stepper; Docker is down until <work>/fake-docker/info.txt exists (the re-check then clears the blocker)")
 OPT = ap.parse_args()
 if OPT.port == 17895:
@@ -632,6 +634,69 @@ def seed_audit(sids: dict) -> None:
             f.write(json.dumps(r, sort_keys=True) + "\n")
 
 
+def seed_lines() -> dict:
+    """--lines: three lines of demo/plain played by run.py's scripted agent (the fake CLI only echoes) and a shadow one."""
+    R.lines_setup("demo/plain", "demo/http")
+    out = {}
+    for name, text, until in (("g3", "Export of orders to CSV\nwith a header row", "G3"),
+                              ("g1", "Paginate the customer list", "G1"),
+                              ("working", "Retry the payment webhook", "G2")):
+        code, j, body = R.post("/api/lines", {"project": "demo/plain", "text": text})
+        if code != 200:
+            raise RuntimeError("line %s: %s %s" % (name, code, body[:300]))
+        out[name] = j["id"]
+        if name == "g3":   # a finding first, so the rail shows a boxed fix round before the gate
+            R.line_play(j["id"], "G4", findings_once=True)
+            R.line_decide(j["id"])
+            R.line_play(j["id"], "G3")
+        elif name == "working":
+            R.line_play(j["id"], "G1")
+            R.line_decide(j["id"])
+            R.line_wait(j["id"], lambda x: x.get("status") == "active" and (x.get("current") or {}).get("session"), 60)
+        else:
+            R.line_play(j["id"], until)
+    code, j, body = R.post("/api/lines", {"project": "demo/http", "text": "Rotate the API token of the ping check"})
+    out["shadow"] = (j or {}).get("id")
+    out["proposal"] = seed_line_proposal(out["g1"])
+    out["conductor"] = seed_conductor()
+    return out
+
+
+def seed_conductor() -> str:
+    """The conductor's proposal to start a line (lineconductor.py), written as its state file: this fixture's
+    inbox has no forge to poll. Display only."""
+    R.post("/api/settings", {"section": "lines", "values": {"conductor": True}})
+    now = time.time()
+    with open(os.path.join(R.PH, "lines", "conductor.json"), "w") as f:
+        json.dump({"since": now, "n": 1, "seen": ["todo:1"], "proposals": [{
+            "id": "c1", "project": "demo/plain", "key": "acme/shop#issue#231", "iid": 231,
+            "title": "Customers cannot filter orders by date", "why": ["assigned", "new comment"], "opened": now - 420,
+            "web_url": "https://example.com/acme/shop/-/issues/231", "shadow": False}]}, f)
+    return "c1"
+
+
+def seed_line_proposal(like: str) -> str:
+    """A finished line with an open proposal (lineevents.py), written as a record: playing a line to its merge
+    request and a red pipeline would need this fixture's forge to hold pipelines. Display only."""
+    runs = os.path.join(R.PH, "lines", "runs")
+    with open(os.path.join(runs, like + ".json")) as f:
+        run = json.load(f)
+    now = time.time()
+    rid = "l" + "e" * 10
+    run.update(id=rid, title="Round the invoice totals", status="done", at="done", step=None, sessions={"all": []},
+               branch="line-" + rid[1:], mr={"iid": 218, "web_url": "https://example.com/acme/shop/-/merge_requests/218"},
+               gates=[dict(g, decided=now - 3600, decision="continue") for g in run.get("gates") or []],
+               timeline=[{"ts": now - 3600, "kind": "done", "text": "Line done"},
+                         {"ts": now - 240, "kind": "proposal", "text": "Proposal: The pipeline failed: Pipeline #5121 of the "
+                          "branch line-%s is failed. Nothing happens until you decide." % rid[1:]}],
+               proposals=[{"id": "p1", "kind": "ci", "title": "The pipeline failed", "opened": now - 240, "event": ["pipeline:5121"],
+                           "text": "Pipeline #5121 of the branch line-%s is failed." % rid[1:],
+                           "url": "https://example.com/acme/shop/-/pipelines/5121"}])
+    with open(os.path.join(runs, rid + ".json"), "w") as f:
+        json.dump(run, f)
+    return rid
+
+
 def _on_signal(signum, frame):  # noqa: ARG001
     STOP.set()
 
@@ -657,6 +722,8 @@ def main() -> int:
         R.mint()
         R.start_piperd()
         sids = seed_sessions()
+        if OPT.lines:
+            sids = dict(sids, lines=seed_lines())
         url = "http://127.0.0.1:%d/#token=%s" % (OPT.port, R.TOK["gui"])
         with open(os.path.join(R.WORK, "serve.json"), "w") as f:
             json.dump({"url": url, "port": OPT.port, "gui_token": R.TOK["gui"], "tty_token": R.TOK["tty"],

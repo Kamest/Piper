@@ -5,17 +5,20 @@ export interface Evidence {
   title: string;
   state: 'ready' | 'checking' | 'unavailable' | 'error';
   checked_at?: number;
-  rows: { text: string; code?: string; chips?: string[]; mono?: boolean; tone?: string }[];
+  rows: { text: string; code?: string; chips?: string[]; mono?: boolean; tone?: string; chip_tone?: 'ok' | 'bad' | 'warn' }[];
   notes?: string[];
   diff?: string;
   diffstat?: { files: number; added: number; removed: number };
   inline_diff?: boolean;
+  /** plain output under the facts (a log tail, a file list): never coloured as a diff */
+  log?: string;
+  log_title?: string;
   preview?: { columns: string[]; rows: { v: unknown; to?: unknown }[][]; more?: number };
 }
 
 const value = (v: unknown): string => v === null ? 'NULL' : String(v ?? '');
 const chips = (row: Evidence['rows'][number]) => (row.chips ?? []).map(c => h('span', {
-  class: 'pe-chip ' + (['PRODUCTION', 'PROD', 'PROTECTED'].includes(c) ? 'bad' : c === 'NOT PROTECTED' ? 'ok' : 'warn'),
+  class: 'pe-chip ' + (row.chip_tone ? row.chip_tone : ['PRODUCTION', 'PROD', 'PROTECTED'].includes(c) ? 'bad' : c === 'NOT PROTECTED' ? 'ok' : 'warn'),
 }, c));
 const chipFirst = (row: Evidence['rows'][number]) => (row.chips ?? []).some(c => ['TEST', 'DEV', 'PROD', 'PRODUCTION', 'UNKNOWN HOST'].includes(c));
 
@@ -57,6 +60,11 @@ export function evidenceBox(input?: Evidence): HTMLElement {
       h('span', { class: 'pe-link' }, 'View diff')), diff);
     // Push: commits, diffstat, then checks. Other diffs stay below the facts.
     box.insertBefore(block, e.diffstat && !e.inline_diff ? firstCheck : null);
+  }
+  if (e.log) {
+    const n = e.log.split('\n').filter(Boolean).length;
+    box.append(h('details', { class: 'pe-diffstat pe-log' }, h('summary', {}, h('span', { class: 'mut' }, `${e.log_title || 'Output'} · ${n} ${n === 1 ? 'line' : 'lines'} · `),
+      h('span', { class: 'pe-link' }, 'View')), h('pre', { class: 'pe-diff' }, e.log)));
   }
   box.append(...(e.notes ?? []).map(n => h('div', { class: 'pe-note' }, n)));
   return box;

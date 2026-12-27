@@ -118,6 +118,43 @@ class SafeFsTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"16")
         self.assertEqual(os.listdir(self.cfg), ["units"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS open file checks")
+    def test_a_sole_read_open_needs_no_process_scan_and_an_event_observer_allows_save(self):
+        target = Path(self.cfg, "units")
+        target.write_bytes(b"16")
+        with mock.patch.object(common, "_mac_check_holders", wraps=common._mac_check_holders) as scan:
+            common.safe_write(self.cfg, "units", b"17", expected=target.stat())
+            scan.assert_not_called()
+        observer = os.open(target, os.O_EVTONLY)
+        try:
+            common.safe_write(self.cfg, "units", b"18", expected=target.stat())
+        finally:
+            os.close(observer)
+        self.assertEqual(target.read_bytes(), b"18")
+        self.assertEqual(os.listdir(self.cfg), ["units"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS open file checks")
+    def test_an_independent_writer_can_finish_on_the_original_after_a_refused_save(self):
+        target = Path(self.cfg, "units")
+        target.write_bytes(b"16")
+        before = target.stat()
+        code = ("import sys\nwith open(sys.argv[1], 'r+b') as f:\n"
+                "    print('open', flush=True)\n    if sys.stdin.readline(): f.write(b'91')\n")
+        with subprocess.Popen([sys.executable, "-c", code, str(target)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as writer:
+            try:
+                self.assertEqual(writer.stdout.readline(), b"open\n")
+                with self.assertRaises(common.NotPinned):
+                    common.safe_write(self.cfg, "units", b"17", expected=before)
+                self.assertTrue(os.path.samestat(target.stat(), before))
+                writer.communicate(b"finish\n", timeout=5)
+                self.assertEqual(writer.returncode, 0)
+            finally:
+                if writer.poll() is None:
+                    writer.kill()
+        self.assertEqual(target.read_bytes(), b"91")
+        self.assertEqual(os.listdir(self.cfg), ["units"])
+
     def test_writer_opened_at_publication_still_has_the_reviewed_path(self):
         target = Path(self.cfg, "units")
         for operation in ("replace", "remove", "hidden_remove"):
