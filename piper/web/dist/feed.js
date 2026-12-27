@@ -168,7 +168,7 @@ export const DANGER_LABEL = { http_prod: 'Allow on PROD', http_host: 'Allow host
     db_read_prod: 'Allow on PROD', db_unmask: 'Unmask', write_exec: 'Allow, the host runs it',
     gitlab_job_protected: 'Allow on protected branch', host_run: 'Run on this Mac' };
 export const SOURCE_ICON = {
-    session: '●', confirm: '⚑', ci: '⚙', gitlab: '◆', prod: '▲', agent: '✦', system: '·',
+    session: '●', confirm: '⚑', ci: '⚙', gitlab: '◆', prod: '▲', agent: '✦', system: '·', track: '?',
 };
 export const FILTERS = [
     { id: 'all', label: 'All', title: 'actions, events and chat' },
@@ -574,6 +574,8 @@ export function createFeed(deps) {
             deps.openProd();
         else if (s.type === 'line')
             deps.openLine?.(s.key);
+        else if (s.type === 'track')
+            deps.openTrack?.(s.key);
     }
     /** F21: "Started by the agent" - its sessions with their state and a link (the toast alone used to vanish) */
     function drawStarted() {
@@ -726,6 +728,8 @@ export function createFeed(deps) {
             deps.openProd();
         else if (op.op === 'line')
             deps.openLine?.(String(op.args.line));
+        else if (op.op === 'track')
+            deps.openTrack?.(`${op.args.repo}:${op.args.point}`);
         else if (op.op === 'url' && /^https?:\/\//.test(String(op.args.url)))
             window.open(String(op.args.url), '_blank', 'noopener');
     }

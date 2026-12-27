@@ -13,7 +13,7 @@ import type { FeedSummary } from './types.js';
 import { markBidi } from './text.js';
 
 export type Level = 'security' | 'permission' | 'confirm' | 'blocked' | 'waiting' | 'ci' | 'gitlab' | 'prod';
-export type Source = 'session' | 'confirm' | 'ci' | 'gitlab' | 'prod' | 'agent' | 'system' | 'line';
+export type Source = 'session' | 'confirm' | 'ci' | 'gitlab' | 'prod' | 'agent' | 'system' | 'line' | 'track';
 
 export interface Subject {
   type: string;
@@ -24,7 +24,7 @@ export interface Subject {
 }
 
 export interface FeedOp {
-  op: 'open' | 'reply' | 'decide' | 'inbox' | 'prod' | 'url' | 'line';
+  op: 'open' | 'reply' | 'decide' | 'inbox' | 'prod' | 'url' | 'line' | 'track';
   label: string;
   args: Record<string, string | boolean | number>;
 }
@@ -258,7 +258,7 @@ export const DANGER_LABEL: Record<string, string> = { http_prod: 'Allow on PROD'
   gitlab_job_protected: 'Allow on protected branch', host_run: 'Run on this Mac' };
 
 export const SOURCE_ICON: Record<string, string> = {
-  session: '●', confirm: '⚑', ci: '⚙', gitlab: '◆', prod: '▲', agent: '✦', system: '·',
+  session: '●', confirm: '⚑', ci: '⚙', gitlab: '◆', prod: '▲', agent: '✦', system: '·', track: '?',
 };
 
 export type Filter = 'all' | 'me' | 'sessions' | 'gitlab' | 'agent';
@@ -404,6 +404,8 @@ export interface FeedDeps {
   select(id: string): void;
   openInbox(key: string): void;
   openProd(): void;
+  /** a question of the module `tracks`: "repository:question" */
+  openTrack?(key: string): void;
   /** a line of the module `lines` (absent: the module's view is not wired) */
   openLine?(id: string): void;
   decide(id: string, ok: boolean, always?: boolean, sessionAlways?: boolean): Promise<void>;
@@ -705,6 +707,7 @@ export function createFeed(deps: FeedDeps) {
     else if (s.type === 'issue' || s.type === 'mr') deps.openInbox(s.key);
     else if (s.type === 'prod') deps.openProd();
     else if (s.type === 'line') deps.openLine?.(s.key);
+    else if (s.type === 'track') deps.openTrack?.(s.key);
   }
 
   /** F21: "Started by the agent" - its sessions with their state and a link (the toast alone used to vanish) */
@@ -850,6 +853,7 @@ export function createFeed(deps: FeedDeps) {
     } else if (op.op === 'inbox') deps.openInbox(String(op.args.key));
     else if (op.op === 'prod') deps.openProd();
     else if (op.op === 'line') deps.openLine?.(String(op.args.line));
+    else if (op.op === 'track') deps.openTrack?.(`${op.args.repo}:${op.args.point}`);
     else if (op.op === 'url' && /^https?:\/\//.test(String(op.args.url))) window.open(String(op.args.url), '_blank', 'noopener');
   }
 

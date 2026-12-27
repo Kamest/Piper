@@ -57,6 +57,8 @@ ap.add_argument("--keep", action="store_true", help="keep the temp work dir (log
 ap.add_argument("--security-tree", action="store_true", help="exercise the effective Security tree instead of legacy policy")
 ap.add_argument("--lines", action="store_true", help="Lines on (the module is off in every preset): demo/plain enrolled with a line waiting at gate G3 "
                 "after a fix round, one at G1 and one whose agent works; demo/http enrolled in shadow with a planned line")
+ap.add_argument("--tracks", action="store_true", help="Tracks on (off in every preset): questions of grp/demo (one blocks, one the scribe found, "
+                "one answered), of demo/hidden and of the ended session of demo/plain")
 ap.add_argument("--welcome", action="store_true", help="F25: a new install (features.json onboarded=false): the welcome with its stepper; Docker is down until <work>/fake-docker/info.txt exists (the re-check then clears the blocker)")
 OPT = ap.parse_args()
 if OPT.port == 17895:
@@ -697,6 +699,51 @@ def seed_line_proposal(like: str) -> str:
     return rid
 
 
+def seed_tracks(sids: dict) -> dict:
+    """--tracks: written with tracks.py itself into this fixture's PIPER_HOME; the fake CLI calls no tool."""
+    R.post("/api/features", {"modules": {"tracks": True}})
+    script = """
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import tracks
+sids, roots = json.loads(sys.argv[2]), json.load(open(os.path.join(os.environ["PIPER_HOME"], "repo-roots.json")))
+now = time.time()
+def write(key, by, kind, data, ago, track=""):
+    s = sids[key]
+    tracks.record(repo(key), by, lambda _state: (kind, track, data), session=s if by != "human" else "", now=now - ago)
+def repo(key):
+    rec = roots[os.path.realpath(sids["paths"][key])]
+    return tracks.repo_id(rec["common"]) if rec.get("common") else tracks.repo_id("dir:" + os.path.realpath(sids["paths"][key]))
+def ask(key, ident, title, context, ago, by="agent", track="", options=(), **more):
+    data = dict(more, point=ident, kind="decision", title=title, context=context, blocking=more.get("blocking", False))
+    if options:
+        data["options"] = [{"id": "abcde"[n], "text": o} for n, o in enumerate(options)]
+    write(key, by, "point.opened", data, ago, track)
+d = "grp/demo"
+write(d, "agent", "track.opened", {"title": "Checkout with a coupon"}, 15000, "t1")
+write(d, "agent", "track.opened", {"title": "Coupon lock", "parent": "t1"}, 14800, "t2")
+write(d, "agent", "track.opened", {"title": "Rounding on invoices"}, 9000, "t3")
+ask(d, "q1", "Which currency does the export use?", "The export has one column for the amount.", 14000, track="t1", options=["EUR", "CZK"])
+write(d, "human", "point.message", {"point": "q1", "text": "CZK, and add the code to the header.", "option": "b"}, 13000)
+write(d, "agent", "point.state", {"point": "q1", "state": "resolved"}, 12000)
+ask(d, "q2", "How long may a coupon stay reserved?", "The coupon lock has no expiry, so an abandoned cart holds the coupon until the service restarts. "
+    "That is the timeout customers see.\\n\\nThe limit will be visible to customers.", 14400, track="t2", blocking=True, recommend="a",
+    options=["15 minutes, the same as the cart", "Until the session of the customer ends", "No reservation, check only at payment"])
+ask(d, "q3", "Keep the old rounding on invoices?", "A reviewer asks to leave invoices as they are, because accounting compares them with older ones.", 3000,
+    track="t3", options=["Yes, change only the cart", "No, round once everywhere"], recommend="a", meanwhile="The other comments are being worked on.")
+ask(d, "q4", "Should the old endpoint be removed in this release?", "The reply says the endpoint /v1/orders has no caller in this repository any more.", 700, by="scribe")
+ask("demo/hidden", "q1", "May the test data contain real names?", "The fixture was copied from an export.", 5000)
+ask("demo/plain", "q1", "Merge without the changelog entry?", "The session ended with the merge prepared.", 90000, blocking=True)
+print(json.dumps({k: repo(k) for k in sids["paths"]}))
+"""
+    paths = {k: R.PROJECTS[k] for k in ("grp/demo", "demo/hidden", "demo/plain")}
+    out = subprocess.run([sys.executable, "-c", script, os.path.join(os.path.dirname(os.path.dirname(HERE)), "piper"), json.dumps(dict(sids, paths=paths))],
+                         env=dict(os.environ, PIPER_HOME=R.PH), capture_output=True, text=True, timeout=60)
+    if out.returncode:
+        raise RuntimeError("tracks: " + out.stderr[-600:])
+    return json.loads(out.stdout)
+
+
 def _on_signal(signum, frame):  # noqa: ARG001
     STOP.set()
 
@@ -724,6 +771,8 @@ def main() -> int:
         sids = seed_sessions()
         if OPT.lines:
             sids = dict(sids, lines=seed_lines())
+        if OPT.tracks:
+            sids = dict(sids, tracks=seed_tracks(sids))
         url = "http://127.0.0.1:%d/#token=%s" % (OPT.port, R.TOK["gui"])
         with open(os.path.join(R.WORK, "serve.json"), "w") as f:
             json.dump({"url": url, "port": OPT.port, "gui_token": R.TOK["gui"], "tty_token": R.TOK["tty"],

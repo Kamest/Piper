@@ -1,0 +1,422 @@
+// Tracks (module `tracks`): the questions the sessions of a repository have for the human.
+// A global view: the sessions with their open work on the left, their questions in a panel on the right (over the whole
+// view when it is narrow). It shows the work, it does not steer it: the only things sent are an answer and "not a
+// question". piperd delivers the answer (sessions._deliver_answers); nothing here asks piperd while the module is off.
+import { ApiError, call } from './api.js';
+import { ago, agoText, clear, h, sideSplitter } from './dom.js';
+import { kbd } from './clipkeys.js';
+import { isSend } from './sendkeys.js';
+import { showBidi } from './text.js';
+/** the longest answer (tracks.ANSWER_MAX) */
+export const ANSWER_MAX = 4000;
+const time = (at) => Date.parse(at) / 1000;
+const last = (p) => p.answers[p.answers.length - 1];
+/** the questions under the work they belong to: a group with a blocking one first, then the longest waiting */
+export function groupPoints(points, oldest = false) {
+    const byAge = [...points].sort((a, b) => time(a.opened) - time(b.opened));
+    if (oldest)
+        return byAge.map((p) => ({ key: p.id, session: p.session, track: p.track, points: [p] }));
+    const groups = new Map();
+    for (const p of byAge) {
+        const key = `${p.session}:${p.track}`;
+        const g = groups.get(key) ?? { key, session: p.session, track: p.track, points: [] };
+        g.points.push(p);
+        groups.set(key, g);
+    }
+    const out = [...groups.values()];
+    for (const g of out)
+        g.points.sort((a, b) => Number(blocks(b)) - Number(blocks(a)));
+    return out.sort((a, b) => Number(b.points.some(blocks)) - Number(a.points.some(blocks)));
+}
+/** the agent stands still until it is answered */
+export const blocks = (p) => p.blocking && p.state === 'open';
+/** the sessions with open work or an unfinished question, those that stand still first, each with its open tracks as a tree */
+export function trackRoots(tracks, points) {
+    const open = tracks.filter((t) => t.state === 'open');
+    const ids = new Set([...points.map((p) => p.session), ...open.map((t) => t.session)]);
+    const out = [...ids].map((session) => {
+        const mine = open.filter((t) => t.session === session), rows = [];
+        const known = new Set(mine.map((t) => t.id));
+        const add = (parent, depth) => {
+            for (const t of mine)
+                if ((known.has(t.parent) ? t.parent : '') === parent) {
+                    rows.push({ track: t, depth });
+                    add(t.id, depth + 1);
+                }
+        };
+        add('', 0);
+        const waiting = points.filter((p) => p.session === session && p.state === 'open');
+        return { session, tracks: rows, open: waiting.length, blocking: waiting.filter(blocks).length };
+    });
+    return out.sort((a, b) => Number(!!b.blocking) - Number(!!a.blocking) || Number(!!b.open) - Number(!!a.open));
+}
+/** where an answer is on its way to the agent */
+export function answerState(p, s) {
+    if (p.state === 'resolved')
+        return 'The agent took it over';
+    if (p.state === 'delivered')
+        return 'Delivered to the agent';
+    if (!s)
+        return 'Not delivered: the session is no longer in Piper';
+    return s.live ? 'Saved, the agent gets it in a moment' : 'Saved, the agent gets it when the session runs again';
+}
+/** the answer as one text: the picked option, then what was written to it */
+export function answerText(p) {
+    const a = last(p);
+    if (!a)
+        return '';
+    const picked = p.options.find((o) => o.id === a.option)?.text ?? '';
+    return [picked, a.text !== picked ? a.text : ''].filter(Boolean).join('\n');
+}
+/** what is wrong with the search for unreported questions; '' = nothing to say */
+export function scribeWords(s, when = agoText) {
+    if (!s.on || !s.error)
+        return '';
+    if (s.error === 'limit') {
+        return s.calls >= s.daily ? `Today's limit of ${s.daily} messages is used up. Questions an agent only writes in its reply are not found until midnight.` : '';
+    }
+    return `The last search for unreported questions failed ${when(s.at)}: ${s.error}`;
+}
+const errText = (e) => String(e instanceof Error ? e.message : e);
+const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+export function createTracks(deps) {
+    const mapEl = h('div', { class: 'tk-map' });
+    const sideEl = h('section', { class: 'tk-side', id: 'questions', 'aria-label': 'Questions', tabindex: '-1' });
+    const el = h('div', { class: 'tk-view' }, mapEl, sideEl);
+    sideSplitter(el, sideEl, '--tk-w', 'piper.w.tracks', 320, 900, 420, 'left', 380);
+    let data = null;
+    let summary = null;
+    let seen = ''; // the version of the list on the screen
+    let error = '';
+    let repo = ''; // the human's choice; '' = the one piperd picks
+    let sel = null; // the open card; null = not chosen yet
+    let oldest = false;
+    let over = false;
+    let shown = false;
+    let busy = '';
+    let loading = null;
+    let again = false;
+    let drawn = '';
+    let composing = false; // a character is being put together (IME): taking the field out of the page would break it
+    /** what is being written, kept outside the cards: a redraw must take neither the text nor the caret */
+    const drafts = new Map();
+    /** the questions of the cards with something written, also after the agent took them back */
+    const held = new Map();
+    /** answered here: they stay in place until the view is left, so that the human sees where the answer is */
+    const mine = new Set();
+    const keyOf = (p) => `${data?.repo ?? ''}:${p.id}`;
+    const typed = (p) => !!drafts.get(keyOf(p))?.box.value.trim();
+    const written = (p) => { const d = drafts.get(keyOf(p)); return !!d && !!(d.box.value.trim() || d.option); };
+    /** the cards of the panel: what waits, what was just answered here, and what the human was writing to */
+    function cards() {
+        const points = data?.points ?? [], all = [...points, ...(data?.over ?? [])];
+        const out = all.filter((p) => p.state === 'open' || p.state === 'answered' || mine.has(keyOf(p)));
+        for (const [key, p] of held) {
+            if (!key.startsWith(`${data?.repo ?? ''}:`))
+                continue;
+            if (!typed(p))
+                held.delete(key);
+            else if (!out.some((x) => x.id === p.id))
+                out.push(all.find((x) => x.id === p.id) ?? { ...p, state: 'withdrawn' });
+        }
+        return out;
+    }
+    async function load() {
+        if (!deps.on()) {
+            data = null;
+            return;
+        }
+        if (loading) {
+            again = true;
+            return loading;
+        }
+        loading = (async () => {
+            do {
+                again = false;
+                const v = summary?.v ?? '';
+                try {
+                    const got = (await call('GET', `/api/tracks${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`)).data;
+                    if (got) {
+                        data = got;
+                        seen = v;
+                    }
+                    error = '';
+                }
+                catch (e) {
+                    error = errText(e);
+                }
+            } while (again);
+            loading = null;
+            if (shown)
+                draw();
+        })();
+        return loading;
+    }
+    // ---------------------------------------------------------------- sending
+    async function post(p, op, body = {}) {
+        if (busy || !data)
+            return;
+        const key = keyOf(p), at = data.repo;
+        busy = key;
+        draw(true);
+        try {
+            await call('POST', `/api/tracks/${op}`, { repo: at, id: p.id, ...body });
+            drafts.delete(key);
+            held.delete(key);
+            if (op === 'answer')
+                mine.add(key);
+            else if (sel === key)
+                sel = null;
+        }
+        catch (e) { // the text stays where it was written
+            deps.toast(`${op === 'answer' ? 'The answer was not saved' : 'Not removed'}: ${e instanceof ApiError && e.status === 404 ? 'the question is no longer there' : errText(e)}`);
+        }
+        busy = '';
+        await load();
+        draw(true);
+    }
+    function answer(p) {
+        const d = drafts.get(keyOf(p));
+        if (d && written(p) && p.state === 'open')
+            void post(p, 'answer', { text: d.box.value.trim(), option: d.option });
+    }
+    function draftOf(p) {
+        const key = keyOf(p);
+        let d = drafts.get(key);
+        if (!d) {
+            const box = h('textarea', { rows: 3, maxlength: ANSWER_MAX, 'data-f': `text:${p.id}`, 'aria-label': 'Your answer',
+                placeholder: p.options.length ? 'A note, or another answer' : 'Write an answer',
+                oninput: () => {
+                    if (typed(p))
+                        held.set(key, p);
+                    else
+                        held.delete(key); // here, not at the next redraw: that one may already bring the closed question
+                    const go = sideEl.querySelector(`[data-f="go:${p.id}"]`);
+                    if (go)
+                        go.disabled = !!busy || !written(p);
+                },
+                oncompositionstart: () => { composing = true; },
+                oncompositionend: () => { composing = false; },
+                onkeydown: (ev) => { const e = ev; if (isSend(e, 'doc')) {
+                    e.preventDefault();
+                    answer(p);
+                } } });
+            d = { box, option: '' };
+            drafts.set(key, d);
+        }
+        return d;
+    }
+    // ---------------------------------------------------------------- the panel
+    const age = (at) => h('time', { class: 'tk-age', 'data-at': String(time(at)), title: new Date(time(at) * 1000).toLocaleString() }, ago(time(at)));
+    function tag(p) {
+        if (blocks(p))
+            return h('span', { class: 'chip warn' }, 'Work stands still');
+        if (p.state === 'open')
+            return h('span', { class: 'chip' }, 'Work goes on');
+        if (p.state === 'withdrawn')
+            return h('span', { class: 'chip' }, 'Closed');
+        return h('span', { class: 'chip ok' }, 'Answered');
+    }
+    function card(p) {
+        const key = keyOf(p), on = sel === key, s = deps.session(p.session);
+        const box = h('article', { class: `tk-card${blocks(p) ? ' block' : ''}${on ? ' on' : ''}`, 'data-point': p.id }, h('button', { class: 'tk-q', 'data-f': `card:${p.id}`, 'aria-expanded': String(on), onclick: () => { sel = on ? '' : key; draw(true); } }, h('b', {}, showBidi(p.title)), tag(p), age(p.opened)));
+        if (on)
+            box.append(body(p, s));
+        return box;
+    }
+    function body(p, s) {
+        const box = h('div', { class: 'tk-body' }, h('p', { class: 'tk-text' }, showBidi(p.context)));
+        if (p.meanwhile)
+            box.append(h('p', { class: 'mut' }, `Meanwhile: ${showBidi(p.meanwhile)}`));
+        const drop = (label, title) => h('button', { class: 'small', 'data-f': `drop:${p.id}`, disabled: !!busy, title, onclick: () => void post(p, 'dismiss') }, label);
+        if (p.state !== 'open') {
+            if (p.state !== 'withdrawn')
+                box.append(h('blockquote', { class: 'tk-text' }, showBidi(answerText(p))), h('p', { class: 'mut', role: 'status' }, answerState(p, s)));
+            if (typed(p)) { // the agent took it back, or another window answered it, while the human was writing here
+                box.append(h('p', { class: 'pwarn' }, `The question was ${p.state === 'withdrawn' ? 'closed' : 'answered elsewhere'} while you were writing. Your text was not sent.`), draftOf(p).box, h('div', { class: 'tk-acts' }, h('button', { class: 'small', 'data-f': `drop:${p.id}`, onclick: () => { drafts.delete(keyOf(p)); held.delete(keyOf(p)); draw(true); } }, 'Discard the text')));
+            }
+            return box;
+        }
+        if (p.by === 'scribe') {
+            box.append(h('p', { class: 'mut' }, 'Found in the text of a reply; the agent did not report it as a question. ', h('button', { class: 'link', 'data-f': `drop:${p.id}`, disabled: !!busy, title: 'it leaves the list and is not found again', onclick: () => void post(p, 'dismiss') }, 'Not a question')));
+        }
+        if (!s) {
+            box.append(h('p', { class: 'pwarn' }, 'The session that asked is no longer in Piper: an answer would reach nobody.'), p.by === 'scribe' ? '' : h('div', { class: 'tk-acts' }, drop('Remove from the list', 'the question stays in the log')));
+            return box;
+        }
+        const d = draftOf(p);
+        if (p.options.length) {
+            box.append(h('div', { class: 'tk-opts', role: 'group', 'aria-label': 'Options' }, ...p.options.map((o) => h('button', { class: `tk-opt${d.option === o.id ? ' on' : ''}`, 'data-f': `opt:${p.id}:${o.id}`, 'aria-pressed': String(d.option === o.id), disabled: !!busy,
+                onclick: () => { d.option = d.option === o.id ? '' : o.id; draw(true); } }, h('span', { class: 'mono mut' }, o.id), h('span', {}, showBidi(o.text), p.recommend === o.id ? h('small', { class: 'mut' }, 'The agent recommends it') : null)))));
+        }
+        d.box.disabled = busy === keyOf(p);
+        box.append(d.box, h('div', { class: 'tk-acts' }, h('button', { class: 'primary', 'data-f': `go:${p.id}`, disabled: !!busy || !written(p), onclick: () => answer(p) }, 'Send the answer', h('kbd', {}, kbd('⌘⏎', 'Ctrl'))), h('button', { class: 'small', 'data-f': `open:${p.id}`, onclick: () => deps.open(p.session) }, 'Open conversation'), p.by === 'scribe' ? null : drop('No longer needed', 'it leaves the list; the agent is not told')));
+        if (!s.live)
+            box.append(h('p', { class: 'mut' }, 'The session does not run. The agent gets the answer when you resume it.'));
+        return box;
+    }
+    function drawSide(points) {
+        const open = points.filter((p) => p.state === 'open').length, total = data?.over_total ?? 0;
+        const groups = groupPoints(points, oldest);
+        const titleOf = new Map((data?.tracks ?? []).map((t) => [t.id, t.title]));
+        sideEl.append(h('header', { class: 'tk-head' }, h('h3', {}, 'Questions'), h('span', { class: 'mut' }, `${open} open`), h('span', { class: 'grow' }), h('button', { class: `pill${oldest ? ' on' : ''}`, 'data-f': 'oldest', 'aria-pressed': String(oldest), title: 'the longest waiting first, not under their work', onclick: () => { oldest = !oldest; draw(true); } }, 'Oldest first'), h('button', { class: 'icon', 'data-f': 'close', 'aria-label': 'Close the questions', onclick: () => { ask(false); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' }))));
+        const list = h('div', { class: 'tk-list' });
+        if (!groups.length)
+            list.append(h('p', { class: 'mut' }, 'No question waits for you here.'));
+        for (const g of groups) {
+            const s = deps.session(g.session);
+            list.append(h('section', { class: 'tk-group' }, h('header', {}, h('span', { class: `st ${s?.glyph ?? 'off'}`, role: 'img', 'aria-label': s?.word ?? 'gone' }), h('div', { class: 'tk-name' }, h('b', {}, showBidi(titleOf.get(g.track) ?? s?.title ?? 'A session no longer in Piper')), g.track && s ? h('span', { class: 'mut' }, showBidi(s.title)) : null)), ...g.points.map(card)));
+        }
+        if (total) {
+            list.append(h('button', { class: 'pill tk-more', 'data-f': 'over', 'aria-expanded': String(over), onclick: () => { over = !over; draw(true); } }, over ? 'Hide answered' : `Show ${total} answered`));
+            if (over) {
+                list.append(h('ul', { class: 'tk-over' }, ...(data?.over ?? []).map((p) => h('li', {}, h('span', { class: 'mut' }, showBidi(p.title)), h('span', { class: 'tk-text' }, showBidi(answerText(p))), age(p.changed)))));
+                if (total > (data?.over.length ?? 0))
+                    list.append(h('p', { class: 'mut' }, `The newest ${data?.over.length} of ${total}.`));
+            }
+        }
+        sideEl.append(list);
+    }
+    // ---------------------------------------------------------------- the sessions
+    function drawMap(points) {
+        const waiting = points.filter((p) => p.state === 'open'), still = waiting.filter(blocks), sent = points.filter((p) => p.state === 'answered');
+        const repos = data?.repos ?? [];
+        const name = (r) => showBidi(r.project || 'A project no longer in Piper');
+        mapEl.append(h('header', { class: 'tk-top' }, h('h2', {}, 'Tracks'), repos.length > 1 ? h('select', { 'aria-label': 'Project', 'data-f': 'repo', onchange: (ev) => { repo = ev.target.value; sel = null; void load(); } }, ...repos.map((r) => h('option', { value: r.id, selected: r.id === data?.repo }, name(r) + (r.open ? ` (${r.open})` : ''))))
+            : repos[0] ? h('span', { class: 'mut' }, name(repos[0])) : null, h('span', { class: 'grow' }), h('button', { class: 'ghost', 'data-f': 'settings', title: 'projects without tracks, the search for unreported questions', onclick: () => deps.openSettings() }, 'Settings')));
+        if (repos.length) {
+            const to = (list) => () => reveal(list[0]);
+            mapEl.append(h('div', { class: 'tk-counts' }, still.length ? h('button', { class: 'pill warn', 'data-f': 'n-still', title: 'an agent cannot go on without your answer', onclick: to(still) }, `${still.length} ${still.length === 1 ? 'waits' : 'wait'} for you`) : null, h('button', { class: 'pill', 'data-f': 'n-open', title: 'questions where the work goes on', onclick: to(waiting.filter((p) => !p.blocking)) }, `${many(waiting.length - still.length, still.length ? 'more question' : 'question')}`), sent.length ? h('button', { class: 'pill', 'data-f': 'n-sent', title: 'answers no agent has taken yet', onclick: to(sent) }, `${many(sent.length, 'answer')} on the way`) : null));
+        }
+        if (error)
+            mapEl.append(h('p', { class: 'pwarn', role: 'alert' }, `Tracks could not be read: ${error}`));
+        if (data?.settings_error) {
+            mapEl.append(h('p', { class: 'pwarn' }, 'The settings of Tracks cannot be read, so nothing is recorded or shown. ', h('button', { class: 'link', onclick: () => deps.openSettings() }, 'Open the settings'), ' and save them again.'));
+        }
+        const scribe = data ? scribeWords(data.scribe) : '';
+        if (scribe)
+            mapEl.append(h('p', { class: 'mut' }, showBidi(scribe)));
+        if (data?.damaged)
+            mapEl.append(h('p', { class: 'pwarn' }, `${many(data.damaged, 'line')} of the log cannot be read and ${data.damaged === 1 ? 'was' : 'were'} left out.`));
+        if (!data) {
+            if (!error)
+                mapEl.append(h('p', { class: 'mut' }, 'Loading…'));
+            return;
+        }
+        const roots = trackRoots(data.tracks, points.filter((p) => p.state !== 'withdrawn'));
+        if (!roots.length) {
+            if (!data.settings_error)
+                mapEl.append(h('p', { class: 'mut' }, 'Nothing is open. A session records its questions here by itself, also those it only writes in a reply.'));
+            return;
+        }
+        const picked = points.find((p) => keyOf(p) === sel);
+        for (const r of roots)
+            mapEl.append(root(r, points, picked));
+    }
+    function root(r, points, picked) {
+        const s = deps.session(r.session);
+        const count = (list, f) => list.length ? h('button', { class: `pill${list.some(blocks) ? ' warn' : ''}`, 'data-f': f, onclick: () => reveal(list.find(blocks) ?? list[0]) }, many(list.length, 'question')) : null;
+        const open = points.filter((p) => p.session === r.session && p.state === 'open');
+        return h('section', { class: `tk-root${picked?.session === r.session ? ' sel' : ''}`, 'data-session': r.session }, h('header', {}, h('span', { class: `st ${s?.glyph ?? 'off'}`, role: 'img', 'aria-label': s?.word ?? 'gone' }), h('div', { class: 'tk-name' }, h('b', {}, showBidi(s?.title ?? 'A session no longer in Piper')), s ? h('span', { class: 'mut' }, `${showBidi(s.project)}, ${s.word}`) : null), count(open, `root:${r.session}`), s ? h('button', { class: 'small', 'data-f': `conv:${r.session}`, onclick: () => deps.open(r.session) }, 'Open conversation') : null), r.tracks.length ? h('ul', {}, ...r.tracks.map(({ track, depth }) => h('li', { class: picked?.track === track.id ? 'sel' : '', style: `--d:${Math.min(depth, 6)}` }, h('span', {}, showBidi(track.title)), age(track.opened), count(open.filter((p) => p.track === track.id), `track:${track.id}`)))) : null);
+    }
+    // ---------------------------------------------------------------- drawing
+    /** the panel: open by itself beside the sessions; over them (a narrow view) only when asked for */
+    function ask(on) {
+        el.classList.toggle('closed', !on);
+        el.classList.toggle('asked', on);
+        if (!on)
+            mapEl.querySelector('[data-f="n-still"], [data-f="n-open"]')?.focus();
+    }
+    function reveal(p) {
+        ask(true);
+        if (p)
+            sel = keyOf(p);
+        draw(true);
+        const at = p ? sideEl.querySelector(`[data-point="${p.id}"]`) : null;
+        at?.scrollIntoView({ block: 'nearest' });
+        (at?.querySelector('.tk-q') ?? sideEl).focus({ preventScroll: true });
+    }
+    function draw(force = false) {
+        const points = cards();
+        const waiting = points.filter((p) => p.state === 'open');
+        if (sel === null && data) {
+            const first = waiting.find(blocks) ?? waiting[0];
+            if (first)
+                sel = keyOf(first);
+        }
+        const people = [...new Set([...points, ...(data?.tracks ?? [])].map((x) => x.session))].map((id) => [id, deps.session(id)]);
+        const sig = JSON.stringify([data, points, people, error, busy, sel, oldest, over]);
+        if (force || (sig !== drawn && !composing)) {
+            composing = false;
+            drawn = sig;
+            redraw(points);
+        }
+        const now = document.activeElement;
+        for (const t of el.querySelectorAll('time[data-at]'))
+            if (!t.contains(now))
+                t.textContent = showBidi(ago(Number(t.dataset.at)));
+    }
+    /** everything again; the focus, the caret and both scroll positions stay */
+    function redraw(points) {
+        const at = document.activeElement instanceof HTMLElement && el.contains(document.activeElement) ? document.activeElement : null;
+        const name = at?.dataset.f ?? '', caret = at instanceof HTMLTextAreaElement ? [at.selectionStart, at.selectionEnd, at.scrollTop] : null;
+        const down = sideEl.querySelector('.tk-list')?.scrollTop ?? 0, top = mapEl.scrollTop;
+        clear(mapEl);
+        clear(sideEl);
+        drawMap(points);
+        drawSide(points);
+        mapEl.scrollTop = top;
+        const list = sideEl.querySelector('.tk-list');
+        if (list)
+            list.scrollTop = down;
+        if (!name)
+            return;
+        const next = [...el.querySelectorAll('[data-f]')].find((x) => x.dataset.f === name);
+        next?.focus({ preventScroll: true });
+        if (caret && next instanceof HTMLTextAreaElement) {
+            next.setSelectionRange(caret[0], caret[1]);
+            next.scrollTop = caret[2];
+        }
+    }
+    return {
+        el,
+        /** `to`: "repository:question", from its row in Needs you */
+        show(to = '') {
+            shown = true;
+            const [r = '', id = ''] = to.split(':');
+            if (r) {
+                repo = r;
+                sel = to;
+            }
+            draw(true);
+            void load().then(() => {
+                if (!id || !shown)
+                    return;
+                const p = cards().find((x) => keyOf(x) === to);
+                if (p)
+                    reveal(p);
+                else {
+                    sel = null;
+                    draw(true);
+                    deps.toast('The question is no longer open');
+                }
+            });
+        },
+        hide() {
+            shown = false;
+            mine.clear();
+        },
+        /** /api/state came: read the list again when something changed, else only the sessions' states and the ages */
+        sync(s) {
+            summary = s ?? null;
+            if (!shown)
+                return;
+            if (summary && summary.v !== seen)
+                void load();
+            else
+                draw();
+        },
+        count: () => summary?.open ?? 0,
+    };
+}
+//# sourceMappingURL=tracks.js.map

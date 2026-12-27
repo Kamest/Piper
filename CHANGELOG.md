@@ -155,26 +155,31 @@ running sessions survive it.
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
 - Tracks, an optional module in development (off by default, in no preset, also for an existing home): with it on, a
-  project session gets the tool `track`, except in the projects left out in Settings › Tracks, and records its questions
-  for you, with their context, options and what it does meanwhile, and the work they belong to. They are kept per
-  repository in `$PIPER_HOME/tracks/`, outside every sandbox, in an append-only log; the state is computed from it and
-  survives a crash in the middle of a write. The text is bounded, secrets are removed and hidden characters made
-  visible; a session cannot answer, reach another repository, close what another session opened, or see or propose the
-  switch and the left-out projects. A left-out project that is renamed in Settings › Projects stays left out. An answer
-  goes to the session that asked, once: a working Claude gets it from a hook after its next tool, any agent at its
-  prompt (never into a half-written one or during a quiet window), and an ended session when it runs again; it also
-  survives a restart of piperd. A question an agent only wrote in its reply is found too: when a turn of a Claude
-  session ends without a reported one, the host's `claude` sends the closing message to Claude Sonnet, with your last
-  prompt and the titles of recorded questions (after secrets are removed; no tools, no project), and records what the
-  message leaves to you, marked as found and not as the agent's word. It recognizes
-  what is recorded already, does not bring back what you dismissed, and settles what it found once you dealt with it in
-  the terminal. Settings › Tracks switches this off and limits it (200 messages a day); it costs about 0.01 USD a
-  message at list price, or your plan's limit. On 36 real closing messages it agreed with Opus on 34 about whether
-  something waits for the user and missed none. Codex sessions are not read. Nothing shows the questions or lets you
-  answer them in the GUI yet, so an agent is told to write them in its reply as well. Sessions started before the switch
-  do not have the tool. Off, there is no tool, thread, file, route or `/api/state` field. Verified by `test_tracks.py`,
-  `test_tracks_agent.py`, `test_tracks_answers.py`, `test_tracks_scribe.py` and the additions to `test_features.py`,
-  `test_mcp.py` and `test_sessioncfg.py`. Not tried with a real agent, nor with companion extensions.
+  project session gets the tool `track`, except in the projects left out in Settings › Tracks, and records its
+  questions for you, with their context, options and what it does meanwhile, and the work they belong to. They are
+  kept per repository in `$PIPER_HOME/tracks/`, outside every sandbox, in an append-only log; the state is computed
+  from it and survives a crash in the middle of a write. The text is bounded, secrets are removed and hidden
+  characters made visible; a session cannot answer, reach another repository, close what another session opened, or
+  see or propose the switch and the left-out projects. A left-out project that is renamed in Settings › Projects stays
+  left out. An answer goes to the session that asked, once: a working Claude gets it from a hook after its next tool,
+  any agent at its prompt (never into a half-written one or during a quiet window), and an ended session when it runs
+  again; it also survives a restart of piperd. A question an agent only wrote in its reply is found too: when a turn
+  of a Claude session ends without a reported one, the host's `claude` sends the closing message to Claude Sonnet,
+  with your last prompt and the titles of recorded questions (after secrets are removed; no tools, no project), and
+  records what the message leaves to you, marked as found and not as the agent's word. It recognizes what is recorded
+  already, does not bring back what you dismissed, and settles what it found once you dealt with it in the terminal.
+  Settings › Tracks switches this off and limits it (200 messages a day); it costs about 0.01 USD a message at list
+  price, or your plan's limit. On 36 real closing messages it agreed with Opus on 34 about whether something waits for
+  the user and missed none. Codex sessions are not read. The view **Tracks** shows the sessions of a repository with
+  their open work and, in a panel you can widen, their questions: you pick an option or write an answer and see it
+  saved, delivered and taken over; what you are writing survives a refresh, and also a question that is closed
+  meanwhile. A question that blocks an agent is in Needs you until you answer it. An agent is still told to write its
+  questions in its reply as well. Sessions started before the switch do not have the tool. Off, there is no tool,
+  thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
+  `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
+  `test_features.py`, `test_mcp.py`, `test_piperd.py` and `test_sessioncfg.py`; the view in headless Chromium against
+  `serve.py --tracks` (1440 and 390 px and the phone layout, dark and light, keyboard, typing during a refresh). Not tried with a real
+  agent, nor with companion extensions.
 
 ## 0.1.73 (2026-12-21)
 

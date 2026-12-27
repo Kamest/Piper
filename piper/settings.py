@@ -606,11 +606,11 @@ REGISTRY: list[Section] = [
     ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
             group="vcs", module="lines"),
     Section("tracks", "Tracks", "Sessions record the questions they have for you, in every project except those listed "
-            "here. In development: nothing shows or answers the questions in Piper yet. A session can neither read nor "
-            "propose anything here.", [
+            "here. You find and answer them in Tracks. In development. A session can neither read nor propose anything "
+            "here.", [
         Field("skip", "Projects without tracks", "list", store=tracks.STORE, default=[], apply="now",
               help="Project keys, one per line; the worktrees of a project belong to it. A running session of a project "
-                   "added here can no longer record anything; what it recorded stays."),
+                   "added here can no longer record anything; what it recorded stays, but Tracks does not show it."),
         Field("scribe", "Find questions nobody reported", "bool", store=tracks.STORE, default=True, apply="now",
               help="When a turn of a Claude session ends without a reported question, claude on this computer sends the "
                    "closing message to Claude Sonnet, with your last prompt and the titles of recorded questions, and "

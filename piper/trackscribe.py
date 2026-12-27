@@ -88,6 +88,12 @@ class TrackScribe:
     _scribe_running = 0
     _scribe_after = 0.0   # no reading before (monotonic)
 
+    @staticmethod
+    def scribe_status() -> dict:
+        """For the view: today's readings, the limit, and what went wrong last."""
+        raw = tracks._config() or {}
+        return dict(status(), daily=tracks.scribe_daily(), on=raw.get("scribe", True) is True)
+
     def _scribe_stop(self, s, e: dict, live: bool) -> None:
         """A turn ended (_events). Only remembers the message: sandbox-written, read later in a worker thread."""
         text = e.get("last")

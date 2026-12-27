@@ -164,8 +164,12 @@ session reads the answer with `track`; a crash of piperd while it types repeats 
 `trackscribe.py` finds the questions an agent only wrote: the Stop hook of a Claude session keeps the closing message
 (`--last-message`), a worker thread has a model (`claude -p`) list its points against a schema, and `tracks.found`
 stores them `by` the scribe in the session that wrote the message; it can settle only its own points there, and only
-after the human wrote again. An error or the daily limit (`tracks/scribe.json`) never holds up a session. Not built
-yet: the view and answering in the GUI.
+after the human wrote again. An error or the daily limit (`tracks/scribe.json`) never holds up a session. `trackview.py`
+is the GUI's side: `GET /api/tracks`, an answer and a dismissal, with the full GUI token only; a repository is named by
+the projects the host recorded for it, and one left out is not found. Of `/api/state` it takes the counts and a version,
+and the browser (`tracks.ts`) reads the list again only when that changed and its view is open. A question that blocks an
+agent is a row of Needs you (`feed._queue_all`) until it is answered. The view shows the work and sends nothing but an
+answer or a dismissal. Not built yet: the side conversation about a question.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

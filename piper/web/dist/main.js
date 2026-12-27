@@ -49,6 +49,7 @@ import { branchNameProblem, shortDir, worktreeLabel, worktreeNameProblem } from 
 import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
 import { createLines, lineBar, lineStrip } from './lines.js';
+import { createTracks } from './tracks.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -234,10 +235,10 @@ function switchWorkspace(id) {
     }
 }
 /** views that are not about one session (no context panel, no composer) */
-const GLOBAL_VIEWS = new Set(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines']);
+const GLOBAL_VIEWS = new Set(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines', 'tracks']);
 /** a view that belongs to a feature module: gone while the module is off */
 // D8: Audit is core (the security log) - its icon and palette row in every preset, no module
-const VIEW_MODULE = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], notes: ['notes'] };
+const VIEW_MODULE = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], tracks: ['tracks'], notes: ['notes'] };
 /** a view whose module is off has none (W23: the inbox lives while GitLab or GitHub is on) */
 function viewOn(v) {
     if (mobileLimited() && (v === 'settings' || v === 'setup'))
@@ -434,6 +435,7 @@ async function pollState() {
             inbox.sync(state.inbox);
             prod.sync(state.prod);
             linesView.sync(state.lines);
+            tracksView.sync(localState.tracks);
             feed.sync(state.feed);
             limits.sync(on('usage') ? state.limits : null, on('usage') && on('codex') ? state.codex_limits : null);
             restoreLast();
@@ -1602,6 +1604,7 @@ const ICONS = {
     agent: ['M20 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z', 'M9 10h.01', 'M12 10h.01', 'M15 10h.01'],
     usage: ['M4 20V11', 'M10 20V5', 'M16 20v-6', 'M3 20h18'],
     lines: ['M6 4v16', 'M6 6h.01', 'M6 12h.01', 'M6 18h.01', 'M11 6h8', 'M11 12h8', 'M11 18h5'],
+    tracks: ['M6 4v12a4 4 0 0 0 4 4h2', 'M6 9h6', 'M19 7a2 2 0 1 0-4 0c0 1.6 2 1.6 2 3.4', 'M17 13.500h.01', 'M15.500 20h.01'],
     time: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M12 7v5l3 2'],
     audit: ['M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6z', 'M9 12l2 2l4-4'],
     stacks: ['M12 3l9 5l-9 5l-9-5z', 'M3 13l9 5l9-5'],
@@ -1645,6 +1648,7 @@ function navigationTools() {
         on('http') && { id: 'http', label: 'HTTP', key: '', active: view === 'http', title: 'HTTP requests and environments', run: () => setView('http'), hint: httpFilesOf.get(session(active)?.project ?? '')?.has === false ? 'No requests' : '' },
         state.host_terms?.on && { id: 'host', label: 'Host shells', key: '⌥F12', active: view === 'host', title: 'login shells on this Mac, no sandbox', run: () => toggleHost(), danger: true },
         on('lines') && { id: 'lines', label: 'Lines', key: '', active: view === 'lines', title: 'a task from an issue to a merge request in fixed steps, with gates you decide at', run: () => setView('lines'), count: linesView.count() },
+        on('tracks') && { id: 'tracks', label: 'Tracks', key: '', active: view === 'tracks', title: 'the questions your sessions have for you, and the work they belong to', run: () => setView('tracks'), count: tracksView.count() },
         on('usage') && { id: 'usage', label: 'Usage', key: '', active: view === 'usage', title: 'tokens per day and project; plan limits under the sessions', run: () => setView('usage') },
         on('timesheet') && { id: 'time', label: 'Time', key: '', active: view === 'timesheet', title: 'timesheet: your time by issue and day', run: () => setView('timesheet') },
         { id: 'audit', label: 'Audit', key: '', active: view === 'audit', title: 'security and operations records of piperd', run: () => setView('audit') },
@@ -2108,6 +2112,8 @@ function openItem(it) {
         return setView('prod');
     if (subj?.type === 'line')
         return openLine(subj.key);
+    if (subj?.type === 'track')
+        return openTrack(subj.key);
     if (e && (subj?.type === 'issue' || subj?.type === 'mr'))
         return openGitlab(subj.key);
     if (it.session && session(it.session)) {
@@ -2637,7 +2643,7 @@ function sessionUrl(uri, source = session(active)) {
             linkTask(openDbReference(owner, target.table, target.connection));
         else if (target.commit && owner)
             linkTask(openReference(owner, { kind: 'commit', hash: target.commit }));
-        else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'lines'].includes(target.view))
+        else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'lines', 'tracks'].includes(target.view))
             setView(target.view);
         else if (url.pathname === '/' || target.session) {
             if (owner)
@@ -2800,6 +2806,8 @@ function setView(v, then) {
         hostView.hide();
     if (view === 'lines' && v !== 'lines')
         linesView.hide();
+    if (view === 'tracks' && v !== 'tracks')
+        tracksView.hide();
     composerDismissed = false;
     if (!viewOn(v))
         return; // a module that is off has no view (a key, an old link)
@@ -2833,6 +2841,8 @@ function setView(v, then) {
         usage.show();
     else if (v === 'lines')
         linesView.show();
+    else if (v === 'tracks')
+        tracksView.show();
     else if (v === 'timesheet')
         timesheet.show();
     else if (v === 'notes')
@@ -2964,7 +2974,7 @@ function renderMain() {
     if (!s && !GLOBAL_VIEWS.has(view))
         view = 'term';
     // the Database view is its own full-height workspace (its header line is in its left column)
-    const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
+    const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || view === 'tracks' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
     // the same header stays (a poll changed something else): no flicker, the spinner keeps turning
     nextHead.dataset.sid = s?.id ?? '';
     if (nextHead.outerHTML !== headEl.outerHTML) {
@@ -2993,7 +3003,7 @@ function renderMain() {
         if (view === 'quiet')
             quietView.update();
         const want = view === 'quiet' ? quietView.el : view === 'files' ? files.el : view === 'http' ? httpPanel.el : view === 'db' ? dbView.el : view === 'convo' ? convo.el : view === 'review' ? turnReview.el : view === 'gitlab' ? gitlabView : view === 'prod' ? prodView
-            : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
+            : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'tracks' ? tracksView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
         if (viewEl.firstChild !== want && !(view === 'settings' && settings.el.closest('.wk-project-settings'))) {
             clear(viewEl);
             viewEl.append(want);
@@ -3938,6 +3948,28 @@ function openLine(id) {
         setView('lines');
     linesView.show(id);
 }
+/** Tracks: its view, and the way from a question's row in Needs you to its card */
+const tracksView = createTracks({ on: () => on('tracks'), toast, open: (sid) => { select(sid); setView('convo'); },
+    session: (sid) => {
+        const s = session(sid);
+        if (!s)
+            return null;
+        const live = LIVE.has(s.state);
+        const special = { working: 'run', attention: 'wait', error: 'stuck', blocked: 'stuck' };
+        const glyph = special[s.state] ?? (live ? 'idle' : 'off');
+        return { title: sessionName(s), project: s.project, word: LABEL[s.state] ?? s.state, glyph, live };
+    },
+    openSettings: () => { settings.show('tracks'); setView('settings'); } });
+function openTrack(key) {
+    if (!on('tracks')) {
+        toast('Tracks is switched off (Settings › Features)');
+        return;
+    }
+    if (view !== 'tracks')
+        setView('tracks');
+    if (view === 'tracks')
+        tracksView.show(key);
+}
 const hostView = createHostView({
     state: () => state,
     makeTerm: (id, cwd) => new TermView(id, cwd, {
@@ -4336,6 +4368,7 @@ const feed = createFeed({
     openInbox: (key) => openGitlab(key),
     openProd: () => setView('prod'),
     openLine: (id) => openLine(id),
+    openTrack: (key) => openTrack(key),
     decide: async (id, ok, always, sessionAlways) => {
         if (ok && state?.pending.some((p) => p.id === id && (p.kind === 'http_cert_passphrase' || p.kind === 'http_auth_signin'))) {
             openCredentialCard(id);
@@ -8516,6 +8549,7 @@ function commands() {
     go({ label: 'Lines', hint: 'tasks in fixed steps with gates', run: () => setView('lines'), module: 'lines' });
     if (on('lines'))
         cmds.push({ label: 'Lines: start a line', hint: 'from a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
+    go({ label: 'Tracks', hint: 'the questions your sessions have for you', run: () => setView('tracks'), module: 'tracks' });
     go({ label: 'Timesheet', hint: 'time by issue and day', run: () => setView('timesheet'), module: 'timesheet' });
     { // Notes (module notes); the phone has the same screen (board 07)
         go({ label: 'Notes', hint: 'your own notes and stashed files on this computer', run: () => setView('notes'), module: 'notes' });

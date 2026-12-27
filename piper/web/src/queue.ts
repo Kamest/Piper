@@ -143,7 +143,7 @@ export function restoreToast(done: string[], failed: { path: string; error: stri
  *  item; without it only GitLab can (marked read in the inbox) and piperd's failed allowed start */
 export function canDismiss(it: QItem, feedOn: boolean): boolean {
   const a = it.action;
-  return !!a && a.source !== 'line' && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) && (feedOn || a.source === 'gitlab' || allowedFailed(a));
+  return !!a && !['line', 'track'].includes(a.source) && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) && (feedOn || a.source === 'gitlab' || allowedFailed(a));
 }
 const IDLE = ['ready', 'waiting', 'attention'];
 /** piperd sends KILL this long after the first TERM (sessions._stop_nudge) */
@@ -846,7 +846,7 @@ export function createQueue(deps: QueueDeps) {
         title: showBidi(`put the original of ${t.path} back from Piper's trash, over what git left there`), 'aria-label': showBidi(`Restore ${t.path}`),
         onclick: go([t]) }, restorable.length > 1 ? `Restore ${showBidi(base(t.path))}` : 'Restore')));
     }
-    const icon = !it.status && it.source !== 'session' && it.source !== 'agent' ? h('span', { class: 'qi-src', 'aria-hidden': 'true', title: it.source }, a ? LEVEL[a.level]?.icon ?? SOURCE_ICON[it.source] ?? '' : SOURCE_ICON[it.source] ?? '') : null;
+    const icon = !it.status && it.source !== 'session' && it.source !== 'agent' ? h('span', { class: 'qi-src', 'aria-hidden': 'true', title: it.source }, a && a.source !== 'track' ? LEVEL[a.level]?.icon ?? SOURCE_ICON[it.source] ?? '' : SOURCE_ICON[it.source] ?? '') : null;
     // ⌘1–9: the session's place in sessionOrder (the strip's numbers too), on its Needs you row as well
     const runIdx = it.session && (it.section === 'running' || it.section === 'needs') ? (deps.numberOf?.(it.session) ?? -1) : -1;
     // Overview: the tab number of another workspace that shows this session (only with 2+ workspaces)

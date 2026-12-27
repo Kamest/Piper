@@ -2,7 +2,7 @@
 
 Module `tracks` (features.py): off by default and in no preset. Off = nothing: no thread, no file, no field of
 /api/state, no route, no tool. On, the sessions of every project get the tool `track`, except the projects listed in
-Settings > Tracks. There is no view yet, and no way to answer from the GUI.
+Settings > Tracks. The GUI's view and its rows in Needs you are trackview.py.
 
 $PIPER_HOME/tracks/<repository>/log.jsonl is the record: one event a line, only ever appended, written only by
 piperd. state.json next to it is the state computed from the log, a cache: with another version or a hash that
@@ -358,6 +358,25 @@ def _read(repo: str) -> tuple[dict, bytes]:
 def load(repo: str) -> dict:
     """The current state of a repository; the empty one without a log. Writes nothing."""
     return _read(repo)[0]
+
+
+_looked: dict[str, tuple[tuple, dict]] = {}   # repository -> (what its log was, the state)
+
+
+def look(repo: str) -> dict:
+    """load(), read again only when the log changed: for /api/state, which asks all the time. The state is shared with
+    the next caller, who must not find it changed."""
+    try:
+        st = os.stat(_file(repo, "log.jsonl"))   # before reading: a line added meanwhile is read next time
+    except FileNotFoundError:
+        _looked.pop(repo, None)
+        return empty()
+    is_now = (st.st_ino, st.st_size, st.st_mtime_ns)
+    was, state = _looked.get(repo, ((), {}))
+    if was != is_now:
+        state = load(repo)
+        _looked[repo] = (is_now, state)
+    return state
 
 
 def _locked(path: str, flags: int = 0) -> int:

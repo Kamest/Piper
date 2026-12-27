@@ -185,6 +185,9 @@ Routes:
   GET  /api/feed                  open actions, events, seen, mutes   GET /api/feed/chat   the Global agent's chat
   POST /api/feed/seen {ts}        POST /api/feed/dismiss {key}   POST /api/feed/undismiss {}   POST /api/feed/mute {key, minutes} (0 = unmute)
   POST /api/feed/chat {text}      queue a message   POST /api/feed/chat/cancel {id}   POST /api/feed/chat/retry {id}   POST /api/feed/chat/start {}
+  Tracks (tracks.py, trackview.py; module off = 404 and no field; /api/state carries `tracks` {open, blocking, v}):
+  GET  /api/tracks ?repo=         the repositories, and one of them: its questions, tracks and answered questions
+  POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   "Not a question"
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
   GET  /api/mattermost            status (configured, quiet hours, GUI visible, last error)
   POST /api/mattermost/test {}    one test message   POST /api/presence {visible}   GUI heartbeat
@@ -285,6 +288,7 @@ import server_setup  # noqa: E402
 import providers  # noqa: E402
 import wsproto  # noqa: E402
 from ptyclient import PtyClient, PtyHostError, b64  # noqa: E402
+import tracks  # noqa: E402
 import ttyattach  # noqa: E402
 
 VERSION = 1
@@ -770,6 +774,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts[:2] == ["api", "lines"]:
             self._lines_api(parts, parse_qs(url.query))
             return
+        if parts[:2] == ["api", "tracks"]:
+            self._tracks_api(parts, parse_qs(url.query))
+            return
         if parts == ["api", "projects", "directories"]:
             if not self._gui_scope():
                 return
@@ -969,6 +976,9 @@ class Handler(BaseHTTPRequestHandler):
             line_state = None if tty else getattr(MANAGER, "lines_summary", lambda: None)()
             if line_state is not None:
                 st["lines"] = line_state
+            track_state = None if tty else getattr(MANAGER, "tracks_summary", lambda: None)()   # the module off: no field
+            if track_state is not None:
+                st["tracks"] = track_state
             raw = json.dumps(st, ensure_ascii=False, sort_keys=True).encode()
             etag = '"%s"' % hashlib.sha1(raw).hexdigest()[:16]
             if self.headers.get("If-None-Match") == etag:
@@ -1166,6 +1176,25 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError:
             self._err(404, "no such line")
         except ValueError as e:
+            self._err(409, str(e))
+
+    def _tracks_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
+        """/api/tracks* (trackview.py): the full GUI token, the module on (off: 404 like any unknown route)."""
+        if not self._gui_scope("tracks need the GUI token"):
+            return
+        if not features.on(tracks.MODULE):
+            self._err(404, "not found")
+            return
+        try:
+            if body is None and len(parts) == 2:
+                self._json(200, MANAGER.tracks_list(((q or {}).get("repo") or [""])[0]))
+            elif body is not None and parts[2:] in (["answer"], ["dismiss"]):
+                self._json(200, MANAGER.tracks_post(parts[2], body))
+            else:
+                self._err(404, "not found")
+        except KeyError:
+            self._err(404, "no such question")
+        except (ValueError, OSError) as e:
             self._err(409, str(e))
 
     def _notes_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
@@ -1491,6 +1520,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts[:2] == ["api", "lines"]:
             self._lines_api(parts, body=body)
+            return
+        if parts[:2] == ["api", "tracks"]:
+            self._tracks_api(parts, body=body)
             return
         if parts[:2] == ["api", "settings"]:
             self._settings_post(parts, body)

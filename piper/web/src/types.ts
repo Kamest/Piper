@@ -406,6 +406,8 @@ export interface State {
   prod?: ProdSummary;
   /** Lines (module `lines`): null / absent while the module is off or no project is enrolled */
   lines?: LinesSummary | null;
+  /** Tracks (module `tracks`): absent while the module is off; `v` changes with everything GET /api/tracks says */
+  tracks?: TracksSummary | null;
   /** Feed; `{on: false}` while the feature is off, absent on an older piperd */
   feed?: FeedSummary;
   /** the Overview queue's open actions (feed.derive_actions), also with the Feed off; absent on an older piperd */
@@ -464,7 +466,7 @@ export interface LimitsSummary {
   scoped?: (LimitWindow & { label: string })[];
 }
 
-export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines';
+export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines' | 'tracks';
 
 /** 9.141 a session's `interrupted`: reboot = the machine restarted, ptyhost = Piper's terminal host did, piperd = Piper
  *  restarted during its start; was = the state it had; resumes = Continue resumes its conversation (else it starts again) */
@@ -1459,6 +1461,43 @@ export interface GrepHit { path: string; line: number; text: string; hidden?: bo
 /** GET /api/git/status?project= (K2): a project's git state without a session; `root` = the repository
  *  root when the project is a subdirectory (paths are repository-relative then) */
 export interface ProjectGitStatus { root?: string; branch: string; files: GitFile[] }
+
+// ---- Tracks (module `tracks`): the questions the sessions have for the human (tracks.py, trackview.py)
+export interface TracksSummary { open: number; blocking: number; v: string }
+
+/** a piece of work of a session */
+export interface Track { id: string; title: string; parent: string; state: 'open' | 'closed'; session: string; opened: string }
+
+/** a question; withdrawn ones are not sent */
+export interface TrackPoint {
+  id: string;
+  title: string;
+  context: string;
+  kind: 'decision' | 'action' | 'review';
+  track: string;
+  session: string;
+  by: 'agent' | 'host' | 'scribe';
+  options: { id: string; text: string }[];
+  recommend: string;
+  blocking: boolean;
+  meanwhile: string;
+  state: 'open' | 'answered' | 'delivered' | 'resolved' | 'withdrawn';
+  opened: string;
+  changed: string;
+  answers: { text: string; option: string; at: string }[];
+}
+
+export interface TracksList {
+  repos: { id: string; project: string; open: number; blocking: number }[];
+  repo: string;
+  tracks: Track[];
+  points: TrackPoint[];
+  over: TrackPoint[];
+  over_total: number;
+  damaged: number;
+  settings_error: boolean;
+  scribe: { on: boolean; calls: number; daily: number; error: string; at: number };
+}
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
 export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean }

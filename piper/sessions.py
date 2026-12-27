@@ -85,6 +85,7 @@ import settings
 import timesheet
 import tracks
 import trackscribe
+import trackview
 import transfer
 import workbench
 from common import audit, read_json, write_json
@@ -944,7 +945,7 @@ class Session:
 
 
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
-              trackscribe.TrackScribe, feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
+              trackscribe.TrackScribe, trackview.TrackView, feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
 
