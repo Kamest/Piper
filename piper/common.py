@@ -1356,10 +1356,17 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
     through, after they are open and before a byte is written (a new file: pin(dir fd, None) before it is
     created; an existing one is never created then); it raises NotPinned to refuse.
     """
-    # Directory descriptors anchor every lookup. Keep absolute paths and
-    # directory aliases from turning into a different, writable file name.
-    name = os.path.basename(rel)
-    if os.path.isabs(rel) or name in ("", ".", "..") or "\0" in rel:
+    if not isinstance(rel, str) or os.path.isabs(rel) or "\0" in rel:
+        raise UnsafePath("a relative file name is required")
+    # Check the whole path with a directory boundary, including the separator.
+    # Never use the normalized path for I/O. Walk the original components
+    # without following links and reject '..' even if it stays under root.
+    base = os.path.join(os.path.abspath(root), "")
+    target = os.path.normpath(os.path.join(base, rel))
+    if not target.startswith(base):
+        raise UnsafePath("file must be inside the destination directory")
+    name = os.path.basename(target)
+    if not name or name != os.path.basename(rel):
         raise UnsafePath("a relative file name is required")
     parents = _parts(os.path.dirname(rel))
     dfd = _open_dir(root, parents)

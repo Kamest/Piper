@@ -3616,32 +3616,35 @@ class ManagerHttpTest(unittest.TestCase):
         self.assertTrue([e for e in ev if e.get("event") == "gui-write" and e.get("path") == rel and e.get("hidden")])
 
     def test_test_connection_needs_an_answer_from_behind_the_tunnel(self):
-        import socket
+        import socketserver
         import threading
         self.tunnel_project()
         env = next(iter(self.TUN_ENV))
 
         def server(reply: bytes):
-            so = socket.socket()
+            class Probe(socketserver.BaseRequestHandler):
+                def handle(self):
+                    self.request.settimeout(5)
+                    self.request.recv(64)
+                    if reply:
+                        self.request.sendall(reply)
+
             try:
-                so.bind(("127.0.0.1", 0))
+                srv = socketserver.TCPServer(("127.0.0.1", 0), Probe)
             except OSError as e:
                 self.skipTest("cannot bind a socket here: %s" % e)
-            so.listen(2)
+            self.addCleanup(srv.server_close)
+            # A TLS probe may finish without the second, plain HTTP request.
+            # Stop accepting before another test can reuse the listener's fd.
+            worker = threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True, name="tunnel-probe-test")
+            worker.start()
 
-            def serve():
-                for _ in range(2):
-                    try:
-                        c, _a = so.accept()
-                    except OSError:
-                        return
-                    c.recv(64)
-                    if reply:
-                        c.sendall(reply)
-                    c.close()
-            threading.Thread(target=serve, daemon=True).start()
-            self.addCleanup(so.close)
-            return so.getsockname()[1]
+            def stop():
+                srv.shutdown()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+            self.addCleanup(stop)
+            return srv.server_address[1]
         dead, alive = server(b""), server(b"HTTP/1.0 400 Bad Request\r\n\r\n")
         self.m._db_ssh_open = lambda c, session: dead      # ssh accepts locally, the forward goes nowhere
         r = self.m.http_gui_tunnel(self.key, "tun/http-client/t.http", env, "test")

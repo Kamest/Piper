@@ -51,7 +51,8 @@ class SafeFsTest(unittest.TestCase):
 
     def test_write_only_accepts_a_named_file_relative_to_the_open_root(self):
         target = Path(self.cfg, "units")
-        for rel in ("/units", "units/", "units/.", "", ".", "../units", "units\0"):
+        for rel in ("/units", "units/", "units/.", "", ".", "../units", "units\0",
+                    "dir/../units", "../" + Path(self.cfg).name + "/units", str(target), b"units"):
             with self.subTest(rel=rel):
                 target.write_bytes(b"16")
                 with self.assertRaises(common.UnsafePath):
@@ -59,6 +60,19 @@ class SafeFsTest(unittest.TestCase):
                 self.assertEqual(target.read_bytes(), b"16")
         common.safe_write(self.cfg, "./units", b"17", expected=target.stat())
         self.assertEqual(target.read_bytes(), b"17")
+
+    def test_write_preserves_a_nested_name_inside_the_reviewed_directory(self):
+        root = Path(self.cfg, "project")
+        (root / "nested").mkdir(parents=True)
+        sibling = Path(self.cfg, "project-other")
+        sibling.mkdir()
+        name = "data..1.txt"
+        for opts in ({"create": True}, {"in_place": True, "create": True}):
+            with self.subTest(opts=opts), self.assertRaises(common.UnsafePath):
+                common.safe_write(str(root), "../project-other/" + name, b"wrong", **opts)
+        self.assertEqual(list(sibling.iterdir()), [])
+        common.safe_write(str(root) + "/.", "nested/./" + name, b"ok", create=True)
+        self.assertEqual((root / "nested" / name).read_bytes(), b"ok")
 
     def test_change_at_publication_is_preserved(self):
         target = Path(self.cfg, "units")
