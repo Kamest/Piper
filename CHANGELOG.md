@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- File saves reject absolute paths, empty names and directory aliases before
+  opening a destination. Git checks the checkout root and sets the process
+  working directory separately from arguments. Tests cover ambiguous names,
+  nested directories, spaces and an executable search path with relative entries.
 - Approval cards require an explicit boolean decision and expire under the
   same lock that accepts a decision. Tested local and forwarded requests,
   denials, duplicate fields and late replies.

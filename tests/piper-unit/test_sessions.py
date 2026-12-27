@@ -9424,14 +9424,16 @@ class SessionsTest(unittest.TestCase):
                 s, git, run, future = self._pull_timing_fixture("push-snapshot-%d" % drift)
                 original_url = git("remote", "get-url", "--push", "origin")
                 observed = []
-                def transport(cmd, env, data, guard):
+                def transport(cmd, env, data, guard, *, cwd):
                     # Only replace the transport. Read and update the very repository Git sees.
+                    self.assertEqual(cwd, s.path)
+                    self.assertNotIn(cwd, cmd)
                     with guard():
                         if drift:
                             git("branch", "-f", "future", "main")
                             git("remote", "set-url", "--push", "origin", s.path + "-moved")
                         def snapshot(*a):
-                            return subprocess.check_output(["git", "-C", s.path, *a], env=env, text=True).strip()
+                            return subprocess.check_output(["git", *a], cwd=cwd, env=env, text=True).strip()
                         observed.append((snapshot("rev-parse", "future"), snapshot("remote", "get-url", "--push", "origin")))
                         snapshot("update-ref", "refs/remotes/origin/future", future)
                         snapshot("branch", "--set-upstream-to=origin/future", "future")

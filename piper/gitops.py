@@ -66,6 +66,12 @@ def _closed() -> list[str]:
 def _closed_env(env: dict) -> dict:
     """piperd's own environment must not re-open what _closed() shuts: GIT_ALLOW_PROTOCOL overrides every
     protocol.*.allow, GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT add config after the -c options."""
+    # Git and its helpers run with cwd set to the checkout. Relative or empty
+    # search entries would let the checkout supply an executable.
+    search = [p for p in os.get_exec_path(env) if os.path.isabs(p)]
+    if not search:
+        raise GitError("Git needs an absolute directory in PATH.")
+    env["PATH"] = os.pathsep.join(search)
     if FAIL_CLOSED:
         for k in ("GIT_ALLOW_PROTOCOL", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
             env.pop(k, None)
@@ -118,9 +124,9 @@ def _git(cwd: str, *args: str, timeout: int = TIMEOUT, ok=(0,), session: bool = 
     if prepared is not None:
         return _ref_transaction(cwd, args, env, input, prepared, timeout)
     try:
-        cmd = ["git", *SAFE, *_closed(), "-C", cwd, *args]
-        r = (_session_process(cmd, env, input, guard, timeout=timeout) if guard else
-             subprocess.run(cmd, capture_output=True, timeout=timeout, env=env,
+        cmd = ["git", *SAFE, *_closed(), *args]
+        r = (_session_process(cmd, env, input, guard, cwd=cwd, timeout=timeout) if guard else
+             subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env,
                             stdin=subprocess.DEVNULL if input is None else None, input=input))
     except subprocess.TimeoutExpired:
         raise GitError("git %s timed out" % args[0]) from None
@@ -139,7 +145,7 @@ def _git_head(cwd: str, *args: str, limit: int, timeout: int = TIMEOUT, session:
     env = _closed_env({**os.environ, **(SESSION_ENV if session else ENV), **_pins(cwd, env), **(env or {})})
     with tempfile.TemporaryFile() as err:
         try:
-            proc = subprocess.Popen(["git", *SAFE, *_closed(), "-C", cwd, *args], stdout=subprocess.PIPE, stderr=err,
+            proc = subprocess.Popen(["git", *SAFE, *_closed(), *args], cwd=cwd, stdout=subprocess.PIPE, stderr=err,
                                     stdin=subprocess.DEVNULL, env=env)
         except OSError as e:
             raise GitError("git not available: %s" % e) from None
@@ -171,7 +177,7 @@ def read_blob(top: str, oid: str, env: dict | None = None, limit: int = 2 << 20)
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid):
         raise GitError("invalid blob id")
     child_env = _closed_env({**os.environ, **ENV, **_pins(top, env), **(env or {})})
-    with subprocess.Popen(["git", *SAFE, *_closed(), "-C", top, "cat-file", "blob", oid],
+    with subprocess.Popen(["git", *SAFE, *_closed(), "cat-file", "blob", oid], cwd=top,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           stdin=subprocess.DEVNULL, env=child_env) as proc:
         try:
@@ -545,7 +551,10 @@ def commit_target(top: str) -> dict:
         st = os.stat(path)
         return os.path.realpath(path), st.st_dev, st.st_ino
 
-    dirs = (identity(top), identity(pinned_env(top)["GIT_DIR"]), identity(_common_dir(top)))
+    checkout = toplevel(top, session=True)
+    if not os.path.isabs(checkout) or os.path.realpath(top) != os.path.realpath(checkout):
+        raise GitError("Expected the checkout root. Refresh and review again.")
+    dirs = (identity(checkout), identity(pinned_env(top)["GIT_DIR"]), identity(_common_dir(top)))
     ref = _git(top, "symbolic-ref", "-q", "--no-recurse", "HEAD", ok=(0, 1)).rstrip("\n")
     head = _git(top, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1)).strip()
     if ref and _git(top, "symbolic-ref", "-q", "HEAD").rstrip("\n") != ref:
@@ -636,7 +645,7 @@ def selection_versions(top, rows, staging=None):
 def _ref_transaction(top, args, env, request, prepared, timeout):
     """Check symbolic identity *after* Git locks HEAD and its referent. EOF aborts a prepared transaction."""
     with tempfile.TemporaryFile() as err, subprocess.Popen(
-            ["git", *SAFE, *_closed(), "-C", top, *args], env=env,
+            ["git", *SAFE, *_closed(), *args], cwd=top, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as process:
         timer = threading.Timer(timeout, process.kill)
         timer.start()
@@ -4884,11 +4893,11 @@ def session_commit(top: str, args: list[str], hidden, approved: dict, guard) -> 
         return result
 
 
-def _session_process(cmd, env, data, guard, *, timeout=RUN_TIMEOUT):
+def _session_process(cmd, env, data, guard, *, cwd, timeout=RUN_TIMEOUT):
     # Stop and the actual process launch are ordered, without holding the
     # session lock across a slow fetch, LFS upload or merge.
     with guard():
-        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+        p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     with p:
         try:
@@ -4909,14 +4918,14 @@ def session_run(top: str, args: list[str], hidden, input: bytes | None = None, e
     elif _sub(args)[0] == "grep":   # N4: -C / -c / --no-pager before it skipped the hidden-file scope
         raise GitError(_GREP_GLOBAL)
     # no colour whatever the repository's config says (sandbox-writable): strict_filter parses plain headers
-    cmd = ["git", *SAFE, "-c", "core.hooksPath=/dev/null", *NO_COLOR, *_closed(), "-C", top, *args]
+    cmd = ["git", *SAFE, "-c", "core.hooksPath=/dev/null", *NO_COLOR, *_closed(), *args]
     lfs = _run_lfs_prepush(top, args, env=env if guard else None, guard=guard, push=push)
     if lfs is not None and lfs["rc"]:
         return dict(lfs, state=repo_state(top))
     try:
         process_env = _closed_env({**os.environ, **RUN_ENV, **pinned_env(top), **(env or {})})
-        r = (_session_process(cmd, process_env, input, guard) if guard else
-             subprocess.run(cmd, capture_output=True, timeout=RUN_TIMEOUT, env=process_env,
+        r = (_session_process(cmd, process_env, input, guard, cwd=top) if guard else
+             subprocess.run(cmd, cwd=top, capture_output=True, timeout=RUN_TIMEOUT, env=process_env,
                             stdin=subprocess.DEVNULL if input is None else None, input=input))
     except subprocess.TimeoutExpired:
         raise GitError("git %s timed out after %d s" % (_sub(args)[0] or args[0], RUN_TIMEOUT)) from None

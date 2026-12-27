@@ -1356,14 +1356,19 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
     through, after they are open and before a byte is written (a new file: pin(dir fd, None) before it is
     created; an existing one is never created then); it raises NotPinned to refuse.
     """
-    parts = _parts(rel)
-    dfd = _open_dir(root, parts[:-1])
+    # Directory descriptors anchor every lookup. Keep absolute paths and
+    # directory aliases from turning into a different, writable file name.
+    name = os.path.basename(rel)
+    if os.path.isabs(rel) or name in ("", ".", "..") or "\0" in rel:
+        raise UnsafePath("a relative file name is required")
+    parents = _parts(os.path.dirname(rel))
+    dfd = _open_dir(root, parents)
     try:
         def verify(fd=None):
             if expected is None:
                 return
             try:
-                current = os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False)
+                current = os.stat(name, dir_fd=dfd, follow_symlinks=False)
             except FileNotFoundError:
                 raise NotPinned("the file was removed before writing") from None
             if (file_version(current) != file_version(expected) or
@@ -1373,7 +1378,7 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
         if in_place:
             if expected is None and not create:
                 try:
-                    expected = os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False)
+                    expected = os.stat(name, dir_fd=dfd, follow_symlinks=False)
                 except FileNotFoundError:
                     if pin is not None:
                         raise
@@ -1388,12 +1393,12 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
             try:
                 # After the truncate (or exclusive create) start at EOF for each
                 # write. A racing writer's bytes must survive for reconciliation.
-                fd = os.open(parts[-1], os.O_RDWR | os.O_APPEND | _NOFOLLOW | os.O_NONBLOCK |
+                fd = os.open(name, os.O_RDWR | os.O_APPEND | _NOFOLLOW | os.O_NONBLOCK |
                              (os.O_CREAT | os.O_EXCL if create else 0), mode, dir_fd=dfd)
             except PermissionError:
                 if create:
                     raise
-                fd, expected = _open_unwritable(dfd, parts[-1], rel, expected, on_guard)
+                fd, expected = _open_unwritable(dfd, name, rel, expected, on_guard)
             try:
                 if not _stat.S_ISREG(os.fstat(fd).st_mode):
                     raise OSError(errno.EINVAL, "%s is not a regular file" % rel)
@@ -1405,7 +1410,7 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
                 # change its permissions or risk truncating a late reply.
                 if not create and (expected_sha is not None or expected.st_size):
                     digest = expected_sha if expected_sha is not None else _file_digest(fd, expected.st_size)
-                    _truncate_checked(dfd, parts[-1], os.path.join(root, *parts), fd, expected, digest, on_guard)
+                    _truncate_checked(dfd, name, os.path.join(root, *parents, name), fd, expected, digest, on_guard)
                 if os.fstat(fd).st_size:
                     raise WriteInterference("the file changed before the in-place write; check recovery before retrying")
                 if exact_mode and _stat.S_IMODE(os.fstat(fd).st_mode) != mode & 0o7777:
@@ -1417,7 +1422,7 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
                 written = os.fstat(fd)
                 try:
                     if (written.st_size != len(data) or _file_digest(fd, len(data)) != _sha(data)
-                            or file_version(written) != file_version(os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False))):
+                            or file_version(written) != file_version(os.stat(name, dir_fd=dfd, follow_symlinks=False))):
                         raise WriteInterference("the file changed during the in-place write and may contain mixed content; "
                                                 "check the file and recovery before retrying")
                 except FileNotFoundError as exc:
@@ -1433,12 +1438,12 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
                 os.fchmod(fd, mode & 0o7777)
             _write_all(fd, data)
             if create:   # link, not rename: fails when the name appeared meanwhile
-                os.link(tmp, parts[-1], src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+                os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
                 os.unlink(tmp, dir_fd=dfd)
             elif expected is not None:
-                _publish_checked(dfd, parts[-1], tmp, fd, expected, data)
+                _publish_checked(dfd, name, tmp, fd, expected, data)
             else:
-                os.replace(tmp, parts[-1], src_dir_fd=dfd, dst_dir_fd=dfd)
+                os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         except (OSError, NotPinned):
             try:
                 if os.path.samestat(os.fstat(fd), os.stat(tmp, dir_fd=dfd, follow_symlinks=False)):

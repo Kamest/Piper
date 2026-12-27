@@ -429,7 +429,10 @@ class NotesTest(unittest.TestCase):
             return real_read(root, rel, *args, **kwargs)
 
         policy.setiopolicy_np.side_effect = set_policy
-        with mock.patch.object(sys, "platform", "darwin"), \
+        # Simulate File Provider only during reads. The subsequent atomic
+        # exchange must still use the real host's filesystem primitives.
+        cloud_read = mock.patch.object(sys, "platform", "darwin")(common.with_dataless_retry)
+        with mock.patch.object(common, "with_dataless_retry", cloud_read), \
                 mock.patch.object(common, "_dataless_iopolicy", return_value=policy, create=True), \
                 mock.patch.object(common, "safe_read", side_effect=read):
             code, editor = get("/api/fs/read?" + editor_query, gui)

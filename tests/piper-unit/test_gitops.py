@@ -52,6 +52,33 @@ class GitOpsTest(unittest.TestCase):
             else:
                 os.environ[k] = v
 
+    def test_commit_identity_requires_the_actual_checkout_root(self):
+        self.assertEqual(gitops.commit_target(self.root)["ref"], "refs/heads/main")
+        with self.assertRaisesRegex(gitops.GitError, "root"):
+            gitops.commit_target(os.path.join(self.root, "src"))
+
+    def test_checkout_is_process_cwd_and_never_part_of_the_command_line(self):
+        import contextlib
+        top = self.root + " with spaces"
+        os.rename(self.root, top)
+        self.addCleanup(os.rename, top, self.root)
+        for gate in (None, contextlib.nullcontext):
+            with self.subTest(guarded=bool(gate)), mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch:
+                self.assertEqual(gitops._git(top, "rev-parse", "--show-toplevel", guard=gate).strip(), top)
+                result = gitops.session_run(top, ["rev-parse", "--show-toplevel"], lambda p: False, guard=gate)
+                self.assertEqual((result["rc"], result["output"].strip()), (0, top))
+                commands = [c for c in launch.call_args_list if c.args and c.args[0][-1:] == ["--show-toplevel"]]
+                self.assertGreaterEqual(len(commands), 2)
+                for call in commands:
+                    self.assertEqual(call.kwargs.get("cwd"), top)
+                    self.assertNotIn(top, call.args[0])
+
+    def test_changing_cwd_cannot_select_git_or_helpers_from_the_checkout(self):
+        search = os.pathsep.join((".", "", "tools", "/usr/bin", "/bin"))
+        self.assertEqual(gitops._closed_env({"PATH": search})["PATH"], os.pathsep.join(("/usr/bin", "/bin")))
+        with self.assertRaises(gitops.GitError):
+            gitops._closed_env({"PATH": "."})
+
     def change(self):
         write(self.root, "src/A.java", "class A { int x; }\n")
         write(self.root, "src/B.java", "class B {}\n")

@@ -49,6 +49,17 @@ class SafeFsTest(unittest.TestCase):
             common.safe_write(self.cfg, "piper-mailbox/in/x.json", b"{}")
         self.assertEqual(sorted(os.listdir(self.outside)), ["secret"])
 
+    def test_write_only_accepts_a_named_file_relative_to_the_open_root(self):
+        target = Path(self.cfg, "units")
+        for rel in ("/units", "units/", "units/.", "", ".", "../units", "units\0"):
+            with self.subTest(rel=rel):
+                target.write_bytes(b"16")
+                with self.assertRaises(common.UnsafePath):
+                    common.safe_write(self.cfg, rel, b"17", expected=target.stat())
+                self.assertEqual(target.read_bytes(), b"16")
+        common.safe_write(self.cfg, "./units", b"17", expected=target.stat())
+        self.assertEqual(target.read_bytes(), b"17")
+
     def test_change_at_publication_is_preserved(self):
         target = Path(self.cfg, "units")
         for change in ("replace", "edit", "remove", "link"):
@@ -628,38 +639,41 @@ else:
         import errno
         import struct
 
-        # Linux UAPI linux/posix_acl{,_xattr}.h. Named users keep their rights
-        # in the ACL and are limited by the effective group mask.
-        def acl(user, mask):
-            entries = [(1, mask, -1), (2, 6, user), (4, 4, -1), (16, mask, -1), (32, 0, -1)]
+        # Linux UAPI linux/posix_acl{,_xattr}.h. A user namespace may
+        # map only our own IDs. Switch the named user to a named group
+        # with masked write access, leaving the protected mode unchanged.
+        def acl(named, mask):
+            entries = sorted([(1, mask, -1), named, (4, 4, -1), (16, mask, -1), (32, 0, -1)])
             return struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
 
         attr = "system.posix_acl_access"
+        original = acl((2, 6, os.getuid()), 6)
+        changed = acl((8, 6, os.getgid()), 4)
         target = Path(self.f)
         target.write_bytes(b"16")
         try:
-            os.setxattr(target, attr, acl(90210, 6))
+            os.setxattr(target, attr, original)
         except OSError as exc:
             if exc.errno == errno.ENOTSUP:
                 self.skipTest("this filesystem does not support POSIX ACLs")
             raise
         common.overwrite_in_place(self.root, target.name, b"17", b"16")
-        self.assertEqual(os.getxattr(target, attr), acl(90210, 6))
+        self.assertEqual(os.getxattr(target, attr), original)
         chmod = os.fchmod
 
         def intervene(fd, mode):
             chmod(fd, mode)
             if mode == 0o440:
-                os.setxattr(fd, attr, acl(90211, 4))
+                os.setxattr(fd, attr, changed)
 
         with mock.patch.object(os, "fchmod", side_effect=intervene), \
                 mock.patch.object(common, "_truncate_pinned", wraps=common._truncate_pinned) as truncate, \
                 self.assertRaises(common.WriteInterference):
             common.overwrite_in_place(self.root, target.name, b"18", b"17")
         truncate.assert_not_called()
-        self.assertEqual(os.getxattr(target, attr), acl(90211, 4))
+        self.assertEqual(os.getxattr(target, attr), changed)
         self.assertEqual([x["outcome"] for x in common.journal_recover()], ["kept"])
-        self.assertEqual(os.getxattr(target, attr), acl(90211, 4))
+        self.assertEqual(os.getxattr(target, attr), changed)
         self.assertEqual(target.read_bytes(), b"17")
 
     def test_no_truncate_when_exclusive_access_is_unavailable(self):
