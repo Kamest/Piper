@@ -8,6 +8,7 @@ fresh copy plus Piper's own pieces:
   piper/piper-mcp.py, piper/piper-event.py, piper/mcp.json   (MCP server + hook writer)
   settings.json hooks -> piper-events.jsonl              (state without a network)
   piper-mailbox/{in,out}                                 (GitLab + advisor tools)
+  piper-mailbox/answers                                  (module `tracks`: the user's answers for a hook)
   CLAUDE.md block "orchestrated session"                (git rules, GitLab via tools)
 
 Login: the template's .credentials.json (the last one any session saved) is what a session
@@ -775,7 +776,9 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     settings.json}, piper-mailbox/{in,out}, piper-drop. `box_in` is where box_dir appears in the
     container: the session's ~/.claude, or ~/.piper when the sandbox uses the host's ~/.claude.
     `idea` (idea-bridge.py args, policy idea_in_sessions) adds IntelliJ's MCP server as `idea`.
-    The github module on (W23): piper-mcp also lists the github_* tools (--github)."""
+    The github module on (W23): piper-mcp also lists the github_* tools (--github).
+    `tracks` (the module, and the project is not left out): the tool `track`, piper-mailbox/answers with the
+    PostToolUse hook TrackAnswers, and a Stop hook that keeps the closing message."""
     piper = os.path.join(box_dir, "piper")
     os.makedirs(piper, exist_ok=True)
     for f in ("piper-mcp.py", "piper-event.py", "idea-bridge.py"):

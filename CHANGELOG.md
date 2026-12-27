@@ -164,8 +164,9 @@ running sessions survive it.
   goes to the session that asked, once: a working Claude gets it from a hook after its next tool, any agent at its
   prompt (never into a half-written one or during a quiet window), and an ended session when it runs again; it also
   survives a restart of piperd. A question an agent only wrote in its reply is found too: when a turn of a Claude
-  session ends without a reported one, Claude Sonnet on the host reads the closing message (after secrets are removed;
-  no tools, no project) and records what it leaves to you, marked as found and not as the agent's word. It recognizes
+  session ends without a reported one, the host's `claude` sends the closing message to Claude Sonnet, with your last
+  prompt and the titles of recorded questions (after secrets are removed; no tools, no project), and records what the
+  message leaves to you, marked as found and not as the agent's word. It recognizes
   what is recorded already, does not bring back what you dismissed, and settles what it found once you dealt with it in
   the terminal. Settings › Tracks switches this off and limits it (200 messages a day); it costs about 0.01 USD a
   message at list price, or your plan's limit. On 36 real closing messages it agreed with Opus on 34 about whether

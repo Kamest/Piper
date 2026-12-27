@@ -2,6 +2,7 @@
 its prompt through the terminal, and also when piperd or the session was restarted in between."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -91,7 +92,7 @@ class AnswerBase(TrackToolBase):
 
     def restart(self):
         """A new piperd: nothing of the delivery is left in memory."""
-        self.s.answers, self.s.answers_offered, self.s.answers_next = None, set(), 0.0
+        self.s.answers, self.s.answers_offered, self.s.answers_next, self.s.answers_off = None, set(), 0.0, False
 
 
 class HookTest(AnswerBase):
@@ -159,18 +160,25 @@ class HookTest(AnswerBase):
         for name, text in (("q1.json", "{"), ("q2.json", "[]"), ("notes.txt", "x")):
             with open(os.path.join(self.folder(), name), "w") as f:
                 f.write(text)
-        self.assertEqual(self.hook(), "")
+        with open(os.path.join(self.folder(), "q3.json"), "w") as f:
+            f.write('{"text": "kept"}')
+        self.assertEqual((self.hook(), self.hook()), ("kept", ""))
+        self.assertEqual(self.files(), ["notes.txt", "q1.json", "q2.json", "q3.taken"])
 
     def test_a_session_cannot_mark_what_is_not_its_own_answer(self):
         other = self.session()
         self.live(other)
         self.ask()
         self.ask("of the other", other)
+        self.ask("answered, but not handed over")
         self.answer("q2")
+        self.answer("q3")
+        self.poll()
+        self.assertEqual(self.files(), ["q3.json"])
         for name in ("q1.taken", "q2.taken"):
             open(os.path.join(self.folder(), name), "w").close()
         self.poll()
-        self.assertEqual((self.point("q1")["state"], self.point("q2")["state"]), ("open", "answered"))
+        self.assertEqual([self.point(q)["state"] for q in ("q1", "q2", "q3")], ["open", "answered", "answered"])
         self.assertEqual(tracks.delivered(self.repo, self.s.id, ["q1", "q2", "q9"]), [])
         self.assertEqual(tracks.delivered(self.repo, other.id, ["q2", "q2"]), ["q2"])
 
@@ -197,6 +205,64 @@ class PromptTest(AnswerBase):
         self.live(self.s, "waiting")
         self.poll()
         self.assertEqual((len(self.pty.typed), self.hook(), self.deliveries()), (1, "", 1))
+
+    def test_short_answers_are_typed_together(self):
+        self.ask()
+        self.ask("Which rate?")
+        self.answer("q1")
+        self.answer("q2")
+        self.live(self.s, "waiting")
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.deliveries("q1"), self.deliveries("q2")), (1, 1, 1))
+        for title in ("Which currency?", "Which rate?"):
+            self.assertIn(title, self.pty.typed[0])
+
+    def test_long_answers_are_typed_one_after_the_other_and_each_once(self):
+        idents = [self.ask("question %d" % n) for n in range(3)]
+        for ident in idents:
+            self.answer(ident, "x" * tracks.ANSWER_MAX)
+        self.poll()
+        self.live(self.s, "waiting")
+        self.poll()
+        self.assertEqual("".join(self.pty.typed).count("x" * tracks.ANSWER_MAX), 1)
+        for _ in range(3):
+            self.live(self.s, "waiting")
+            self.poll()
+        typed = "".join(self.pty.typed)
+        self.assertEqual([typed.count('"question %d"' % n) for n in range(3)], [1, 1, 1])
+        self.assertEqual(([self.deliveries(i) for i in idents], self.hook()), ([1, 1, 1], ""))
+
+    def test_an_answer_that_could_not_be_typed_is_offered_to_the_hook_again(self):
+        self.ask()
+        self.answer()
+        self.poll()
+        self.live(self.s, "waiting")
+        with mock.patch.object(self.m, "type_text", return_value=False):   # a key of the human at the last moment
+            self.poll()
+        self.assertEqual((self.point()["state"], self.deliveries()), ("answered", 0))
+        self.live(self.s, "working")
+        self.poll()
+        self.assertIn("The second one.", self.hook())
+
+    def test_a_session_without_the_folder_gets_it_only_at_its_prompt(self):
+        shutil.rmtree(self.folder())   # started before the module was on
+        self.ask()
+        self.answer()
+        self.poll()
+        self.assertEqual((os.path.exists(self.folder()), self.pty.typed), (False, []))
+        self.s.state, self.s.idle = "waiting", True
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.point()["state"]), (1, "delivered"))
+
+    def test_a_line_that_waits_for_the_human_hears_of_the_answer(self):
+        self.ask()
+        self.answer()
+        self.live(self.s, "waiting")
+        with mock.patch.object(self.m, "_line_human_prompt", side_effect=RuntimeError("line")) as line:
+            self.poll()
+        line.assert_called_once_with(self.s, self.pty.typed[0], mock.ANY, live=True)
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.deliveries()), (1, 1))
 
     def test_what_the_hook_took_at_the_last_moment_is_not_typed(self):
         self.ask()
@@ -232,6 +298,19 @@ class PromptTest(AnswerBase):
         self.poll()
         self.assertEqual((len(self.pty.typed), self.point()["state"]), (1, "delivered"))
 
+    def test_after_an_error_it_waits_unless_a_new_answer_comes(self):
+        self.ask()
+        self.ask("Which rate?")
+        self.live(self.s, "waiting")
+        self.answer("q1")
+        with mock.patch.object(self.m, "type_text", side_effect=ValueError("refused")):
+            self.m._deliver_answers(self.s)
+        self.m._deliver_answers(self.s)
+        self.assertEqual(self.pty.typed, [])
+        self.answer("q2")
+        self.m._deliver_answers(self.s)
+        self.assertEqual((len(self.pty.typed), self.deliveries("q1"), self.deliveries("q2")), (1, 1, 1))
+
     def test_codex_gets_it_only_at_its_prompt(self):
         self.s.agent = "codex"
         self.ask()
@@ -241,6 +320,33 @@ class PromptTest(AnswerBase):
         self.live(self.s, "waiting")
         self.poll()
         self.assertEqual((len(self.pty.typed), self.point()["state"]), (1, "delivered"))
+
+    def test_a_turn_snapshot_or_a_revert_under_way_does_not_hold_up_the_poll_loop(self):
+        self.ask()
+        self.answer()
+        self.poll()
+        self.live(self.s, "waiting")
+        held, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def hold():
+            with self.s.turn_action_lock:
+                held.set()
+                go.wait(10)
+        holder, poll = threading.Thread(target=hold), threading.Thread(target=self.poll)
+        holder.start()
+        held.wait(10)
+        poll.start()
+        poll.join(1)
+        blocked = poll.is_alive()
+        seen = (list(self.pty.typed), self.files())
+        go.set()
+        holder.join(10)
+        poll.join(10)
+        self.assertFalse(blocked)
+        self.assertEqual(seen, ([], ["q1.json"]))   # still there for the hook
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.deliveries(), self.files()), (1, 1, []))
 
     def test_a_permission_dialog_gets_no_text(self):
         self.ask()
@@ -254,9 +360,12 @@ class RestartTest(AnswerBase):
     def test_a_restart_before_the_delivery_loses_nothing(self):
         self.ask()
         self.answer()
-        self.restart()
+        self.poll()
+        self.restart()   # the offer lies in the box, nobody remembers it
         self.poll()
         self.assertIn("The second one.", self.hook())
+        self.poll()
+        self.assertEqual((self.point()["state"], self.deliveries(), self.files()), ("delivered", 1, []))
 
     def test_a_restart_after_the_hook_took_it_does_not_repeat_it(self):
         self.ask()
@@ -354,17 +463,49 @@ class HandoverTest(AnswerBase):
             self.answer()
         self.assertEqual(self.point()["state"], "answered")
 
+    def test_an_offer_is_withdrawn_also_when_another_answer_or_a_restart_came_before_the_switch(self):
+        self.ask()
+        self.ask("Which rate?")
+        for way in (lambda: self.answer("q2"), self.restart):
+            settings.update("tracks", {"skip": []})
+            if self.point()["state"] == "open":
+                self.answer()
+            self.poll()
+            self.assertIn("q1.json", self.files())
+            way()
+            settings.update("tracks", {"skip": ["team-x/trackshop"]})
+            self.poll()
+            self.assertEqual((self.files(), self.hook()), ([], ""))
+        with mock.patch.object(common, "safe_listdir", side_effect=AssertionError("looked again")):
+            self.poll()   # off, the box is looked at only once
+
     def test_without_an_answer_the_poll_does_not_read_the_log_again(self):
         self.ask()
         self.poll()
         with mock.patch.object(tracks, "load", side_effect=AssertionError("read again")):
             self.poll()
 
-    def test_a_session_without_a_repository_is_looked_at_once(self):
+    def test_a_session_without_a_repository_is_looked_at_rarely(self):
         with mock.patch.object(self.m, "_tracks_repo", side_effect=ValueError("no trusted repository")) as repo:
             self.poll()
-            self.poll()
+            self.m._deliver_answers(self.s)
         self.assertEqual(repo.call_count, 1)
+        self.assertGreater(self.s.answers_next, time.monotonic() + 2 * self.m.ANSWERS_RETRY_S)
+
+    def test_a_failed_repository_check_loses_no_answer(self):
+        for n, offered in enumerate((False, True), 1):
+            with self.subTest(offered=offered):
+                ident = self.ask("question %d" % n)
+                self.live(self.s, "working")
+                self.answer(ident)
+                if offered:
+                    self.poll()
+                    self.assertEqual(self.files(), [ident + ".json"])
+                with mock.patch.object(self.m, "_git_ids", return_value=None):
+                    self.poll()
+                self.live(self.s, "waiting")
+                self.poll()
+                self.assertEqual((len(self.pty.typed), self.point(ident)["state"], self.files()), (n, "delivered", []))
 
     def test_an_answer_is_stored_and_delivered_when_the_audit_log_cannot_be_written(self):
         self.ask()
@@ -373,6 +514,21 @@ class HandoverTest(AnswerBase):
             self.assertEqual(self.answer()["state"], "answered")
             self.poll()
         self.assertEqual((len(self.pty.typed), self.point()["state"]), (1, "delivered"))
+
+    def test_the_audit_log_names_the_way_never_the_text(self):
+        for ident, state in (("q1", "waiting"), ("q2", "working")):
+            self.ask("planted-title " + ident, context="planted-context")
+            self.answer(ident, "planted-answer")
+            self.live(self.s, state)
+            self.poll()
+        self.hook()
+        self.poll()
+        self.m.track_dismiss(self.repo, self.ask("planted-title q3"))
+        rows = [e for e in reversed(common.audit_tail(50)) if str(e.get("event")).startswith("track-")][-5:]
+        self.assertEqual([(e["event"], e["id"], e.get("way")) for e in rows],
+                         [("track-answer", "q1", None), ("track-delivered", "q1", "prompt"), ("track-answer", "q2", None),
+                          ("track-delivered", "q2", "hook"), ("track-dismiss", "q3", None)])
+        self.assertNotIn("planted-", json.dumps(rows))
 
     def test_an_unwritable_log_does_not_repeat_the_answer(self):
         self.ask()

@@ -58,7 +58,7 @@ OPTION_RX = re.compile(r"[a-e]")
 LINE_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x1f\x7f-\x9f]+")
 TEXT_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x08\x0b-\x1f\x7f-\x9f]+")
 LINE_MAX, OPTION_MAX, CONTEXT_MAX, ANSWER_MAX = 160, 300, 2000, 4000
-LOG_MAX = 16 << 20   # a session writes no further than this; the human and the host still do
+LOG_MAX = 16 << 20   # a session writes no further than this; the human, the host and the scribe still do
 SCRIBE_DAILY = 200   # replies read a day, unless Settings say otherwise
 DAMAGED_MAX = 20     # damaged lines the state names
 
@@ -659,14 +659,11 @@ DISMISSED = "not a question"
 
 
 def known(repo: str, session: str) -> list[dict]:
-    """The session's points for the scribe: the awaited ones (`yours` = it found them) and those the human dismissed."""
+    """What the scribe is told about _scribe_points; `yours` = it found the point itself."""
     out = []
-    for p in by_age(load(repo)["points"]):
-        if p["session"] == session and p["state"] in AWAITED:
-            status = p["state"] + (", yours" if p["by"] == "scribe" else "")
-            out.append({"id": p["id"], "title": p["title"], "status": status})
-        elif p["session"] == session and _dismissed(p):
-            out.append({"id": p["id"], "title": p["title"], "status": DISMISSED})
+    for p in _scribe_points(load(repo)["points"], session):
+        status = DISMISSED if _dismissed(p) else p["state"] + (", yours" if p["by"] == "scribe" else "")
+        out.append({"id": p["id"], "title": p["title"], "status": status})
     return out[-KNOWN_MAX:]
 
 
@@ -674,24 +671,33 @@ def _dismissed(point: dict) -> bool:
     return point["state"] == "withdrawn" and point["moved_by"] == "human"
 
 
+def _scribe_points(points: dict, session: str) -> list[dict]:
+    """The session's points that must not be stored again: the awaited ones and those the human dismissed."""
+    return [p for p in by_age(points) if p["session"] == session and (p["state"] in AWAITED or _dismissed(p))]
+
+
+def _cut(v, limit: int):
+    return v[:limit - 1] + "\u2026" if isinstance(v, str) and len(v) > limit else v
+
+
 def _found_question(item: dict) -> dict:
-    """The `data` of point.opened from the model's words: cut to size and cleaned like an agent's."""
+    """The `data` of point.opened from the model's words, cleaned like an agent's. Texts that are too long are cut;
+    anything else that does not fit (too many options, no text) raises TrackError."""
     args = {"kind": item.get("kind"), "blocking": item.get("blocking") is True}
     for name, limit in (("title", LINE_MAX), ("context", CONTEXT_MAX)):
-        args[name] = item.get(name)
-        if isinstance(args[name], str) and len(args[name]) > limit:
-            args[name] = args[name][:limit - 1] + "\u2026"
+        args[name] = _cut(item.get(name), limit)
     options = item.get("options")
     if isinstance(options, list) and len(options) > 1:
-        args["options"] = options
+        args["options"] = [_cut(o, OPTION_MAX) for o in options]
         if item.get("recommend"):
             args["recommend"] = item["recommend"]
     return _question(args)
 
 
-def found(repo: str, session: str, doc: dict, spoke: float) -> tuple[list[str], list[str]]:
+def found(repo: str, session: str, doc: dict, spoke: float, at: float | None = None) -> tuple[list[str], list[str]]:
     """Store what the scribe read in a reply: (new points, settled ones). A point it cannot say properly is left out.
-    `spoke`: when the human last wrote to the session; only an older point of the scribe can be settled."""
+    `spoke`: when the human last wrote to the session; only an older point of the scribe can be settled.
+    `at`: when the reply came, by the host's clock - the human may have answered it before it was read; None = now."""
     points, settled = (doc.get(k) if isinstance(doc.get(k), list) else [] for k in ("points", "settled"))
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(spoke))
     new, over = [], []
@@ -705,8 +711,7 @@ def found(repo: str, session: str, doc: dict, spoke: float) -> tuple[list[str], 
             over.append(ident)
     for item in points[:FOUND_MAX]:
         def add(state, item=item):
-            mine = [p for p in state["points"].values()
-                    if p["session"] == session and (p["state"] in AWAITED or _dismissed(p))]
+            mine = _scribe_points(state["points"], session)
             if item.get("same_as") in [p["id"] for p in mine]:
                 return None
             data = _found_question(item)
@@ -715,7 +720,7 @@ def found(repo: str, session: str, doc: dict, spoke: float) -> tuple[list[str], 
             _room(_own_open(state["points"], session), "questions")
             return "point.opened", "", dict(data, point=next_id(state, "q"))
         try:
-            event = record(repo, "scribe", add, session=session) if isinstance(item, dict) else None
+            event = record(repo, "scribe", add, session=session, now=at) if isinstance(item, dict) else None
         except TrackError:   # not well formed, or no room: the others may still be
             continue
         if event:

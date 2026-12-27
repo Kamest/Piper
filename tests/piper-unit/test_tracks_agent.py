@@ -256,6 +256,7 @@ class LaunchTest(TrackToolBase):
                 out[place] = len(answers)
                 stop = [h["command"] for e in doc["hooks"]["Stop"] for h in e["hooks"]]
                 self.assertEqual([c.endswith("piper-events.jsonl --last-message") for c in stop], [bool(answers)], place)
+        self.assertEqual(os.path.isdir(os.path.join(s.box, "piper-mailbox", "answers")), bool(out["box"]))   # where they lie
         return out
 
     def flags(self, s, argv) -> dict:

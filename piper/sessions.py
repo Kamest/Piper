@@ -619,7 +619,7 @@ class Session:
               "review_pending", "review_summary", "reverts", "revert_note",
               "turn_failures",   # [{ts, event, reason}] turn snapshots that could not be taken (Review says so)
               "settings", "texts",   # the blocked settings files' hashes/texts: approve() after a restart
-              "scribe_seen",   # tracks: hash of the last closing message that was read for questions
+              "scribe_seen",   # tracks: hash of the last closing message that was read, given up, or whose turn asked
               "parent",   # handoff: id of the project session whose propose_session opened this one
               "handoff",  # handoff: {summary, reported, at, state, rc, facts} for the parent's handoff_result
               "handoff_notify",   # handoff: child ids the parent still has to be told about
@@ -851,11 +851,12 @@ class Session:
         self.agent_log: threading.Thread | None = None   # _capture_agent_log of this start
         self.handoff_sending = False
         self.track_asked = False                     # tracks: the agent reported a question itself in this turn
-        self.scribe_queue: list[dict] = []           # ... closing messages to be read for others (trackscribe.py)
+        self.scribe_queue: list[dict] = []           # ... closing messages waiting for the scribe (trackscribe.py)
         self.scribe_busy = False
         self.scribe_seen = str(kw.get("scribe_seen") or "")
         self.answers: dict[str, str] | None = None   # tracks: the user's answers to hand over; None = ask the log
         self.answers_offered: set[str] = set()       # ... those lying in the box for the agent's hook
+        self.answers_off = False                     # ... Tracks is off here, and nothing is left in the box
         self.answers_next = 0.0                      # ... not looked at before (monotonic)
         self.answers_lock = threading.Lock()         # taken before turn_action_lock and lock
         self.hold = ""            # 9.12: automatic text waits for the human's half-written prompt
@@ -2259,12 +2260,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     ANSWERS_MAX = 8000   # characters typed in one go
     ANSWERS_RETRY_S = 2.0
+    ANSWERS_ERROR_S = 30.0
 
     def _deliver_answers(self, s: Session) -> None:
         """Hand the user's answers to the session that asked, each one once. A working Claude gets it from its hook
         after the next tool: the text lies in the box as q1.json, and the hook that renames it to q1.taken has it. At
         the prompt it is typed, after its file was removed here - who removes or renames the file delivers. An answer
-        counts as delivered only then, so one that a crash cut short comes again. Poll loop only."""
+        counts as delivered only then: when piperd dies in the middle of typing it, it comes again. A hook that dies
+        after its rename has it delivered; `track` op `read` still shows it. Never waits for a turn snapshot or a
+        revert. Poll loop only."""
         if s.state not in ("ready", "working", "waiting", "attention"):
             s.answers = None   # the next start builds a new box
             return
@@ -2274,25 +2278,24 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             s.answers_next = time.monotonic() + self.ANSWERS_RETRY_S   # unless something is under way (below)
             try:
                 if not self._tracks_on(s):
-                    if s.answers:
+                    if not s.answers_off:   # once: what piperd remembers may not be all that lies there
+                        s.answers_offered |= {n[:-5] for n in self._answer_names(s) or [] if n.endswith(".json")}
                         self._withdraw_answers(s)
-                    s.answers = None
+                    s.answers, s.answers_off = None, True
                     return
+                s.answers_off = False
                 self._deliver_answers_locked(s)
             except (OSError, ValueError, PtyHostError) as e:
                 print("piperd: tracks: answers for %s wait (%s)" % (s.id, type(e).__name__), flush=True)
-                s.answers_next = time.monotonic() + 30
+                s.answers_next = time.monotonic() + self.ANSWERS_ERROR_S
 
     def _deliver_answers_locked(self, s: Session) -> None:
         try:
             repo = self._tracks_repo(s)
-        except ValueError:   # no trusted repository: `track` refuses there too, so nothing was ever asked
-            s.answers = {}
+        except ValueError:   # no trusted repository, or git failed just now: an answer may still wait
+            s.answers_next = time.monotonic() + self.ANSWERS_ERROR_S
             return
-        try:
-            names = common.safe_listdir(s.box, s.names["mailbox"] + "/answers")
-        except OSError:
-            names = None   # a session without the hook (Codex, or started before it existed): only at its prompt
+        names = self._answer_names(s)
         if s.answers is None:
             s.answers = tracks.undelivered(repo, s.id)
             s.answers_offered = {n[:-5] for n in names or [] if n.endswith(".json")}
@@ -2306,11 +2309,19 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             self._withdraw_answers(s)
         elif self._answers_typable(s):
             self._type_answers(s, repo)
-        elif s.agent == "claude" and names is not None:
+        elif s.agent == "claude" and names is not None:   # Codex has the folder but no hook: only at its prompt
             for ident in [i for i in s.answers if i not in s.answers_offered]:
                 common.safe_write(s.box, self._answer_file(s, ident), json.dumps({"text": s.answers[ident]}).encode())
                 s.answers_offered.add(ident)
             s.answers_next = 0.0   # the hook may take it any moment
+
+    @staticmethod
+    def _answer_names(s: Session) -> list[str] | None:
+        """The files in the box's folder for answers; None without one (a session started before it existed)."""
+        try:
+            return common.safe_listdir(s.box, s.names["mailbox"] + "/answers")
+        except OSError:
+            return None
 
     @staticmethod
     def _answer_file(s: Session, ident: str, end: str = "json") -> str:
@@ -2336,17 +2347,22 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             self._claim_answer(s, ident)
 
     def _type_answers(self, s: Session, repo: str) -> None:
-        told: list[str] = []
-        for ident, text in s.answers.items():
-            if told and sum(len(s.answers[i]) for i in told) + len(text) > self.ANSWERS_MAX:
-                break
-            if self._claim_answer(s, ident):
-                told.append(ident)
-        text = "\n\n".join(s.answers[i] for i in told)
-        # type_text, not send(): the prompt quotes the agent's own title, so it must not count as typed by the human
-        # (an issue number in it would become the session's)
-        if not told or not self.type_text(s, text, idle_only=True):
-            return   # offered again, or tried again at the prompt
+        if not s.turn_action_lock.acquire(blocking=False):
+            return   # a turn snapshot or a revert: type_text would wait for it, and all sessions with this thread
+        try:
+            told: list[str] = []
+            for ident, text in s.answers.items():
+                if told and sum(len(s.answers[i]) for i in told) + len(text) > self.ANSWERS_MAX:
+                    break
+                if self._claim_answer(s, ident):
+                    told.append(ident)
+            text = "\n\n".join(s.answers[i] for i in told)
+            # type_text, not send(): the prompt quotes the agent's own title, so it must not count as typed by the human
+            # (an issue number in it would become the session's)
+            if not told or not self.type_text(s, text, idle_only=True):
+                return   # offered again, or tried again at the prompt
+        finally:
+            s.turn_action_lock.release()
         self._answers_told(s, repo, told, "prompt")
         try:   # a line that waits for the human has heard from them
             self._line_human_prompt(s, text, time.time(), live=True)

@@ -612,9 +612,10 @@ REGISTRY: list[Section] = [
               help="Project keys, one per line; the worktrees of a project belong to it. A running session of a project "
                    "added here can no longer record anything; what it recorded stays."),
         Field("scribe", "Find questions nobody reported", "bool", store=tracks.STORE, default=True, apply="now",
-              help="When a turn of a Claude session ends without a reported question, Claude Sonnet on this computer reads "
-                   "the closing message and records what it leaves to you. It uses your Claude login: about 0.01 USD a "
-                   "message at list price, or your plan's limit."),
+              help="When a turn of a Claude session ends without a reported question, claude on this computer sends the "
+                   "closing message to Claude Sonnet, with your last prompt and the titles of recorded questions, and "
+                   "records what the message leaves to you. Secrets are removed before sending. It uses your Claude "
+                   "login: about 0.01 USD a message at list price, or your plan's limit."),
         Field("scribe_daily", "Messages read a day", "int", store=tracks.STORE, default=tracks.SCRIBE_DAILY, min=1, max=5000,
               apply="now", help="At the limit nothing more is read until midnight; the work goes on."),
     ], validate=lambda v: ({"skip": e} if (e := lines.check_setting_projects(   # a key in the list may be gone: renamed

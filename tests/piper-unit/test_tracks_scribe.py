@@ -2,6 +2,7 @@
 bounded, never twice, and never in the way of the session."""
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -18,6 +19,7 @@ import settings
 import tracks
 import trackscribe
 from test_tracks_agent import ASK, TrackToolBase
+from test_tracks_answers import TypingPty
 
 HOOK = os.path.join(common.PIPER_DIR, "sandbox", "piper-event.py")
 TOKEN = "glpat-" + "z" * 20
@@ -59,21 +61,34 @@ class ScribeBase(TrackToolBase):
         s = s or self.s
         self.m._events(s)
         self.m._scribe_tick(s)
+        self.join(s)
+
+    def join(self, s):
         for t in threading.enumerate():
             if t.name == "scribe-" + s.id:
                 t.join(10)
 
-    def read(self, text, *points, settled=()):
-        """One turn that ends with `text`, in which the model sees these points."""
+    def read(self, text, *points, settled=(), later=0):
+        """One turn that ends with `text` (`later` seconds from now), in which the model sees these points."""
         self.answer = {"points": list(points), "settled": list(settled)}
         self.stop(text)
+        self.m._events(self.s)
+        for q in self.s.scribe_queue:
+            q["at"] += later
         self.poll()
 
     def points(self):
         return tracks.load(self.repo)["points"]
 
-    def human(self, at):
-        self.s.turns.append({"n": 1, "prompt": "Take the euro.", "started": at, "ended": None, "from": None, "to": None, "human": True})
+    def human(self, at, prompt="Take the euro.", human=True):
+        self.s.turns.append({"n": 1, "prompt": prompt, "started": at, "ended": None, "from": None, "to": None,
+                             "human": human})
+
+    def restart(self):
+        """A new piperd reads the saved session and its whole events file again."""
+        again = self.sessions.Session(**json.loads(json.dumps(self.s.to_json())))
+        self.m.sessions[again.id] = self.s = again
+        self.poll()
 
 
 class HookTest(unittest.TestCase):
@@ -91,6 +106,9 @@ class HookTest(unittest.TestCase):
         self.assertIsNone(self.last("--last-message", last_assistant_message=["no text"]))
         self.assertIsNone(self.last("--last-message"))
 
+    def test_a_character_that_cannot_be_written_does_not_lose_the_stop(self):
+        self.assertEqual(self.last("--last-message", last_assistant_message="Push \ud83d now?"), "Push ? now?")
+
 
 class ReadingTest(ScribeBase):
     def test_a_question_only_written_in_the_reply_is_recorded_as_found(self):
@@ -104,6 +122,23 @@ class ReadingTest(ScribeBase):
         self.assertEqual(self.track({"op": "read"})["questions"][0]["id"], "q1")   # the agent sees it as its own
         self.assertEqual(self.track({"op": "close", "id": "q1"})["state"], "withdrawn")
 
+    def test_the_poll_loop_reads(self):
+        self.answer = {"points": [point()], "settled": []}
+        self.s.pid, self.s.state = 4242, "ready"
+        self.stop("EUR?")
+        stop = mock.Mock()
+        stop.is_set.side_effect = [False, True]
+        with mock.patch.object(self.m, "pty", TypingPty()), mock.patch.object(self.m, "_stop_event", stop):
+            self.m._poll_loop()
+            self.join(self.s)
+        self.assertEqual((len(self.calls), list(self.points())), (1, ["q1"]))
+
+    def test_the_audit_log_names_what_was_found_never_the_text(self):
+        self.read("planted-message", point("planted-title", context="planted-context"))
+        rows = [e for e in common.audit_tail(50) if e.get("event") == "track-scribe" and e.get("session") == self.s.id]
+        self.assertEqual([(e["new"], e["settled"], e["usd"]) for e in rows], [(["q1"], [], 0.01)])
+        self.assertNotIn("planted-", json.dumps(rows))
+
     def test_a_turn_in_which_the_agent_asked_itself_is_not_read(self):
         self.event("UserPromptSubmit")
         self.poll()
@@ -115,6 +150,28 @@ class ReadingTest(ScribeBase):
         self.stop("And now?")
         self.poll()
         self.assertEqual(len(self.calls), 1)
+
+    def test_a_turn_that_only_opened_a_track_is_read(self):
+        self.event("UserPromptSubmit")
+        self.poll()
+        self.track({"op": "open", "title": "Invoices"})
+        self.stop()
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_turn_that_no_human_started_settles_nothing(self):
+        self.read("EUR or CZK?", point())
+        self.human(time.time() + 2, "The next step of the line.", human=False)
+        self.read("Done.", settled=["q1"], later=4)
+        self.assertEqual(self.points()["q1"]["state"], "open")
+
+    def test_a_reply_older_than_the_humans_word_settles_nothing(self):
+        self.read("EUR or CZK?", point())
+        self.human(time.time() + 2)
+        self.read("I took EUR on my own.", settled=["q1"])   # read only after the human wrote
+        self.assertEqual(self.points()["q1"]["state"], "open")
+        self.read("EUR, as you say.", settled=["q1"], later=4)
+        self.assertEqual(self.points()["q1"]["state"], "withdrawn")
 
     def test_what_is_known_is_told_and_not_stored_twice(self):
         self.read("EUR or CZK?", point())
@@ -139,10 +196,45 @@ class ReadingTest(ScribeBase):
         self.human(time.time() + 2)
         other = self.session()
         self.assertEqual(tracks.found(self.repo, other.id, {"settled": ["q1"]}, time.time() + 2), ([], []))
-        self.read("EUR it is.", settled=["q1", own, "q99", None])
+        self.read("EUR it is.", settled=["q1", own, "q99", None], later=4)
         self.assertEqual((self.points()["q1"]["state"], self.points()[own]["state"]), ("withdrawn", "open"))
         self.read("EUR or CZK for the second one?", point())   # settled is not dismissed: it may be asked again
         self.assertEqual(len(self.points()), 3)
+
+    def test_a_point_answered_while_it_was_read_can_be_settled(self):
+        def slow(*_a, **_k):
+            time.sleep(1.01 - time.time() % 1)   # the log counts in seconds
+            self.human(time.time())
+            return json.dumps({"structured_output": {"points": [point()], "settled": []}})
+        with mock.patch.object(self.m, "_claude_p", side_effect=slow):
+            self.stop("EUR or CZK?")
+            self.poll()
+        self.assertEqual(self.points()["q1"]["state"], "open")
+        self.read("EUR it is.", settled=["q1"])
+        self.assertEqual(self.points()["q1"]["state"], "withdrawn")
+
+    def test_a_time_the_sandbox_wrote_makes_no_point_older(self):
+        self.human(time.time() - 60)
+        self.answer = {"points": [point()], "settled": []}
+        self.event("Stop", last="EUR or CZK?", ts=time.time() - 86400)
+        self.poll()
+        self.read("Done without you.", settled=["q1"])
+        self.assertEqual(self.points()["q1"]["state"], "open")
+
+    def test_only_what_the_human_wrote_before_the_message_is_given_as_their_words(self):
+        self.human(time.time() - 60)
+        self.stop("EUR or CZK?")
+        self.m._events(self.s)
+        self.human(time.time() + 60, "Now the tests.")
+        self.poll()
+        self.assertIn("Take the euro.", self.calls[0])
+        self.assertNotIn("Now the tests.", self.calls[0])
+        self.s.turns.clear()
+        self.human(time.time() - 60)
+        self.human(time.time() - 30, "The next step of the line.", human=False)
+        self.read("Step done. Push?")
+        self.assertIn("<user_last_message>\n(unknown)\n", self.calls[1])
+        self.assertNotIn("The next step", self.calls[1])
 
     def test_the_answer_to_a_found_question_reaches_the_session(self):
         self.read("EUR or CZK?", point())
@@ -170,6 +262,15 @@ class UntrustedTest(ScribeBase):
         for doc in ({}, {"points": "x", "settled": 7}, {"points": [None], "settled": [[1]]}):
             self.assertEqual(tracks.found(self.repo, self.s.id, doc, 0.0), ([], []), doc)
 
+    def test_a_long_option_is_cut_and_one_that_is_no_text_drops_the_point(self):
+        self.read("Which?", point(options=["x" * (tracks.OPTION_MAX + 1), "b"]), point("Other?", options=["a", 7]))
+        self.assertEqual([[len(o["text"]) for o in p["options"]] for p in self.points().values()], [[tracks.OPTION_MAX, 1]])
+
+    def test_a_character_that_cannot_be_encoded_does_not_reach_the_model(self):
+        self.read("Push \ud83d now?")
+        for prompt in (self.calls[0], trackscribe._prompt("Done.", "Push \ud83d now?", [])):
+            self.assertIn(b"Push ? now?", prompt.encode("utf-8"))
+
     def test_one_option_is_no_choice_and_is_left_out(self):
         self.read("Push?", point(options=["yes"], recommend="a"))
         self.assertEqual((self.points()["q1"]["options"], self.points()["q1"]["recommend"]), ([], ""))
@@ -181,6 +282,9 @@ class UntrustedTest(ScribeBase):
         self.event("Stop", last="  ", session_id="11111111-aaaa")
         self.poll()
         self.assertEqual(self.calls, [])
+        self.event("Stop", last="Push?", session_id="11111111-aaaa")
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
 
 
 class LimitTest(ScribeBase):
@@ -206,6 +310,68 @@ class LimitTest(ScribeBase):
         self.assertIn("no list of points", trackscribe.status()["error"])
         self.assertEqual(len(self.s.scribe_queue), 1)
 
+    def test_a_problem_of_one_session_does_not_hold_up_another(self):
+        other = self.session("team-x/trackblog")
+        os.makedirs(other.box, exist_ok=True)
+        real = self.m._tracks_repo
+
+        def repo(s):
+            if s is self.s:
+                raise ValueError("no trusted repository")
+            return real(s)
+        with mock.patch.object(self.m, "_tracks_repo", side_effect=repo):
+            self.stop()
+            self.poll()
+        self.assertEqual((trackscribe.status()["calls"], self.s.scribe_queue), (0, []))   # nothing was read
+        self.stop("Ship it?", other)
+        self.poll(other)
+        self.assertEqual((len(self.calls), trackscribe.status()["calls"]), (1, 1))
+        with mock.patch.object(self.m, "_claude_p", return_value='{"result": "none"}'):
+            self.stop("And now?")
+            self.poll()
+        self.stop("Ship that too?", other)
+        self.poll(other)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_note_that_cannot_be_stored_does_not_leave_the_session_unread(self):
+        real = common.write_json
+
+        def write(path, doc, *more):
+            if path == trackscribe.FILE and doc["error"]:
+                raise UnicodeEncodeError("ascii", "\u010d", 0, 1, "not in range")
+            return real(path, doc, *more)
+        self.answer = ValueError("claude failed")
+        with mock.patch.object(common, "write_json", side_effect=write):
+            self.stop()
+            self.poll()
+        self.assertFalse(self.s.scribe_busy)
+        trackscribe.TrackScribe._scribe_after = 0.0
+        self.read("Something else?")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_queue_emptied_at_the_last_moment_does_not_leave_the_session_unread(self):
+        class Emptied(list):
+            def remove(self, item):
+                self.clear()   # the poll loop, just before
+                super().remove(item)
+        self.s.scribe_queue = Emptied()
+        self.stop()
+        self.poll()
+        self.assertEqual((len(self.calls), self.s.scribe_busy), (1, False))
+
+    def test_a_thread_that_cannot_start_gives_its_place_back(self):
+        self.stop()
+        self.m._events(self.s)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.m._scribe_tick(self.s)
+        self.assertEqual((trackscribe.TrackScribe._scribe_running, self.s.scribe_busy, len(self.s.scribe_queue)),
+                         (0, False, 1))
+        self.poll()
+        self.assertEqual(self.calls, [])   # not tried again at every poll: each try is counted
+        trackscribe.TrackScribe._scribe_after = 0.0
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
+
     def test_the_daily_limit_stops_the_reading_and_says_so(self):
         settings.update("tracks", {"scribe_daily": 1})
         self.read("one?", point("one"))
@@ -219,12 +385,15 @@ class LimitTest(ScribeBase):
     def test_without_a_counter_nothing_is_read(self):
         with mock.patch.object(common, "write_json", side_effect=OSError(28, "No space left on device")):
             self.stop()
-            self.m._events(self.s)
-            self.m._scribe_tick(self.s)
-        self.assertEqual(self.calls, [])
+            self.poll()
+        self.assertEqual((self.calls, len(self.s.scribe_queue), self.s.scribe_busy), ([], 1, False))
+        trackscribe.TrackScribe._scribe_after = 0.0
+        self.poll()
+        self.assertEqual(len(self.calls), 1)
 
     def test_a_slow_reading_holds_up_nothing_and_only_two_run(self):
         go, started = threading.Event(), []
+        self.addCleanup(go.set)
 
         def slow(*_a, **_k):
             started.append(1)
@@ -275,6 +444,19 @@ class SwitchTest(ScribeBase):
         self.assertEqual((self.calls, self.s.scribe_queue), ([], []))
         self.assertFalse(os.path.exists(trackscribe.FILE))
 
+    def test_switched_off_during_the_reading_nothing_is_stored(self):
+        for values in ({"skip": ["team-x/trackshop"]}, {"scribe": False}):
+            with self.subTest(values=values):
+                settings.update("tracks", {"skip": [], "scribe": True})
+
+                def flip(*_a, values=values, **_k):
+                    settings.update("tracks", values)
+                    return json.dumps({"structured_output": {"points": [point()], "settled": []}})
+                with mock.patch.object(self.m, "_claude_p", side_effect=flip) as model:
+                    self.stop("Push? %s" % values)
+                    self.poll()
+                self.assertEqual((model.call_count, self.points()), (1, {}))
+
     def test_a_quiet_window_puts_the_reading_off(self):
         self.stop()
         with mock.patch.object(self.m.quiet, "blocked", return_value="Quiet window"):
@@ -288,17 +470,21 @@ class SwitchTest(ScribeBase):
             self.stop(text)
             self.poll()
         self.assertEqual(len(self.calls), 2)
-
-        def restart():
-            again = self.sessions.Session(**json.loads(json.dumps(self.s.to_json())))
-            self.m.sessions[again.id] = self.s = again
-            self.poll()
-        restart()
+        self.restart()
         self.assertEqual(len(self.calls), 2)
         self.stop("three, while piperd was down?")
-        restart()
+        self.restart()
         self.assertEqual(len(self.calls), 3)
         self.assertIn("three", self.calls[-1])
+
+    def test_a_restart_does_not_read_a_turn_in_which_the_agent_asked_itself(self):
+        self.event("UserPromptSubmit")
+        self.poll()
+        self.track(ASK)
+        self.stop("Which currency?")
+        self.poll()
+        self.restart()
+        self.assertEqual(self.calls, [])
 
     def test_the_human_alone_switches_it(self):
         for key in ("scribe", "scribe_daily"):
@@ -311,13 +497,14 @@ class SwitchTest(ScribeBase):
 class CommandTest(TrackToolBase):
     def test_the_model_runs_without_tools_project_or_piper_environment(self):
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
         exe, argv, env = (os.path.join(d, n) for n in ("claude", "argv", "env"))
         with open(exe, "w") as f:
             f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s\nenv > %s\npwd >> %s\ncat > /dev/null\n'
                     'echo \'{"structured_output": {"points": [], "settled": []}}\'\n' % (argv, env, env))
         os.chmod(exe, stat.S_IRWXU)
         with mock.patch.dict(os.environ, {"PIPER_CLAUDE_BIN": exe, "GITLAB_TOKEN": "planted"}):
-            self.m._scribe_read(self.s, "Push?")
+            self.m._scribe_read(self.s, self.m._tracks_repo(self.s), {"text": "Push?", "at": time.time()})
         with open(argv) as f:
             a = f.read().split("\n")
         self.assertEqual([a[a.index(o) + 1] for o in ("--model", "--effort", "--output-format", "--tools")],

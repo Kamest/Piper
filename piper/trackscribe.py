@@ -1,8 +1,9 @@
 """Tracks: the questions an agent only wrote in its reply. Module `tracks`; Settings > Tracks switches this reading off.
 
-At the end of a turn in which the agent reported no question itself, a small model on the host (`claude -p`, no tools, no
-project) reads the closing message and lists what it leaves to the user. What it finds is stored `by` the scribe, never
-as the agent's word. It also names the open points it found earlier that are settled: most questions are answered in the
+At the end of a turn in which the agent reported no question itself, the host's `claude -p` (no tools, no project) sends the
+closing message to a model (Claude Sonnet), which lists what it leaves to the user. The user's last prompt and the titles of
+the session's known points go with it; secrets are removed before. What it finds is stored `by` the scribe, never as the
+agent's word. It also names the open points it found earlier that are settled: most questions are answered in the
 terminal, and would stay in the list for ever.
 
 The message is untrusted and so is the model's answer to it: it can only add bounded points to the session that wrote the
@@ -76,8 +77,9 @@ def status() -> dict:
 
 def _prompt(message: str, said: str, known: list[dict]) -> str:
     rows = [json.dumps({k: p[k] for k in ("id", "title", "status")}, ensure_ascii=False) for p in known]
-    return "<known_points>\n%s\n</known_points>\n<user_last_message>\n%s\n</user_last_message>\n<message>\n%s\n</message>" % (
+    text = "<known_points>\n%s\n</known_points>\n<user_last_message>\n%s\n</user_last_message>\n<message>\n%s\n</message>" % (
         "\n".join(rows) or "(none)", said or "(unknown)", message)
+    return text.encode("utf-8", "replace").decode("utf-8")   # the sandbox can write half of a surrogate pair
 
 
 class TrackScribe:
@@ -90,14 +92,17 @@ class TrackScribe:
         """A turn ended (_events). Only remembers the message: sandbox-written, read later in a worker thread."""
         text = e.get("last")
         if not isinstance(text, str) or not text.strip() or e.get("session_id") not in (None, s.claude_session) \
-                or s.track_asked or s.kind != "project" or not tracks.scribe_on(s.project):
+                or s.kind != "project" or not tracks.scribe_on(s.project):
             return
         text = common.scrub(common.show_bidi(text[-MESSAGE_MAX:])).strip()
         digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
         if not live:   # piperd reads the whole file again after a restart: only the newest message counts
             s.scribe_queue.clear()
-        if digest != s.scribe_seen and all(q["digest"] != digest for q in s.scribe_queue):
-            s.scribe_queue.append({"text": text, "digest": digest, "tries": 0})
+        if s.track_asked:   # nothing to look for; remembered, because after a restart nobody knows that it asked
+            s.scribe_seen = digest
+        elif digest != s.scribe_seen and all(q["digest"] != digest for q in s.scribe_queue):
+            # `at` is not the event's `ts`: that is the sandbox's word
+            s.scribe_queue.append({"text": text, "digest": digest, "tries": 0, "at": time.time()})
             del s.scribe_queue[:-QUEUE_MAX]
 
     def _scribe_tick(self, s) -> None:
@@ -112,18 +117,24 @@ class TrackScribe:
         with self._scribe_lock:
             if TrackScribe._scribe_running >= RUNNING_MAX:
                 return
-            now = status()
-            if now["calls"] >= tracks.scribe_daily():
+            today = status()
+            if today["calls"] >= tracks.scribe_daily():
                 s.scribe_queue.clear()   # tomorrow they would be old news
-                if now["error"] != "limit":
-                    self._scribe_note(dict(now, error="limit", at=time.time()))
+                if today["error"] != "limit":
+                    self._scribe_note(dict(today, error="limit", at=time.time()))
                 return
-            if not self._scribe_note(dict(now, calls=now["calls"] + 1)):   # counted before it costs anything
+            if not self._scribe_note(dict(today, calls=today["calls"] + 1)):   # counted before it costs anything
                 TrackScribe._scribe_after = time.monotonic() + PAUSE_S
                 return
             TrackScribe._scribe_running += 1
             s.scribe_busy = True
-        threading.Thread(target=self._scribe_worker, args=(s, s.scribe_queue[0]), daemon=True, name="scribe-" + s.id).start()
+        try:
+            threading.Thread(target=self._scribe_worker, args=(s, s.scribe_queue[0]), daemon=True,
+                             name="scribe-" + s.id).start()
+        except RuntimeError as e:   # no thread to be had: a pause, because the next try is counted again
+            print("piperd: tracks: no reading could start (%s)" % common.brief_error(e), flush=True)
+            TrackScribe._scribe_after = time.monotonic() + PAUSE_S
+            self._scribe_end(s)
 
     @staticmethod
     def _scribe_note(doc: dict) -> bool:
@@ -131,43 +142,64 @@ class TrackScribe:
             os.makedirs(tracks.DIR, mode=0o700, exist_ok=True)
             common.write_json(FILE, doc)
             return True
-        except OSError as e:   # without a counter there is no limit: nothing is read
+        except (OSError, ValueError) as e:   # ValueError: a text the locale cannot encode
             print("piperd: tracks: scribe.json cannot be written (%s)" % type(e).__name__, flush=True)
-            return False
+            return False   # without a counter there is no limit: nothing is read
 
-    def _scribe_worker(self, s, item: dict) -> None:
-        error = ""
-        try:
-            self._scribe_read(s, item["text"])
-        except Exception as e:  # noqa: BLE001 - whatever the model or the CLI did, the session goes on
-            error = common.brief_error(e)
-            item["tries"] += 1
-            print("piperd: tracks: a reply of %s could not be read (%s)" % (s.id, error), flush=True)
+    def _scribe_end(self, s) -> None:
         with self._scribe_lock:
             TrackScribe._scribe_running -= 1
-            if error:
-                TrackScribe._scribe_after = time.monotonic() + PAUSE_S
-            now = status()
-            if error or now["error"]:
-                self._scribe_note(dict(now, error=error, at=time.time()))
-        if not error or item["tries"] >= TRIES:
-            if item in s.scribe_queue:
-                s.scribe_queue.remove(item)
-            s.scribe_seen = item["digest"]
-            s.save_activity()
         s.scribe_busy = False
 
-    def _scribe_read(self, s, text: str) -> None:
-        repo = self._tracks_repo(s)
-        last = s.turns[-1] if s.turns else {}
-        out = json.loads(self._claude_p(_prompt(text, str(last.get("prompt") or ""), tracks.known(repo, s.id)), PROMPT, MODEL,
-                                        ("--effort", "low", "--output-format", "json", "--json-schema", json.dumps(SCHEMA))))
+    def _scribe_worker(self, s, item: dict) -> None:
+        repo = error = ""
+        try:
+            try:
+                repo = self._tracks_repo(s)
+                self._scribe_read(s, repo, item)
+            except Exception as e:  # noqa: BLE001 - whatever the model or the CLI did, the session goes on
+                error = common.brief_error(e)
+                item["tries"] += 1
+                print("piperd: tracks: a reply of %s could not be read (%s)" % (s.id, error), flush=True)
+            with self._scribe_lock:
+                today = status()
+                if not repo:   # nothing was read, and it says nothing about the other sessions
+                    self._scribe_note(dict(today, calls=max(0, today["calls"] - 1)))
+                elif error or today["error"]:
+                    self._scribe_note(dict(today, error=error, at=time.time()))
+            if repo and error and item["tries"] < TRIES:
+                return
+            try:
+                s.scribe_queue.remove(item)
+            except ValueError:   # the poll loop emptied the queue meanwhile
+                pass
+            if repo:
+                s.scribe_seen = item["digest"]
+                s.save_activity()
+        finally:
+            self._scribe_end(s)
+
+    def _scribe_read(self, s, repo: str, item: dict) -> None:
+        # a turn that started after the message belongs to a later one; one that no human started has not their words
+        turns = [t for t in s.turns if t.get("started") and t["started"] <= item["at"]]
+        last = turns[-1] if turns else {}
+        said = str(last.get("prompt") or "") if last.get("human") is not False else ""
+        prompt = _prompt(item["text"], said, tracks.known(repo, s.id))
+        try:
+            raw = self._claude_p(prompt, PROMPT, MODEL,
+                                 ("--effort", "low", "--output-format", "json", "--json-schema", json.dumps(SCHEMA)))
+        except Exception:   # a plan limit, no login, no network: the other sessions would fail as well
+            TrackScribe._scribe_after = time.monotonic() + PAUSE_S
+            raise
+        out = json.loads(raw)
         doc = out.get("structured_output") if isinstance(out, dict) else None
         if not isinstance(doc, dict):
             raise ValueError("the model gave no list of points")
+        if not tracks.scribe_on(s.project):   # switched off, or the project left out, during the reading
+            return
         # only a prompt of the human can have settled a point: the agent alone does not make a question go away
-        spoke = max((t["started"] for t in s.turns if t.get("human") is not False and t.get("started")), default=0.0)
-        new, settled = tracks.found(repo, s.id, doc, spoke)
+        spoke = max((t["started"] for t in turns if t.get("human") is not False), default=0.0)
+        new, settled = tracks.found(repo, s.id, doc, spoke, item["at"])
         cost = out.get("total_cost_usd")
         common.audit({"event": "track-scribe", "session": s.id, "new": new, "settled": settled,
                       "usd": cost if isinstance(cost, (int, float)) else None})   # never a text

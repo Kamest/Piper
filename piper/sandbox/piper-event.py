@@ -5,7 +5,8 @@ Appends one JSON line per hook event to ~/.claude/piper-events.jsonl (the sessio
 config dir, read by piperd on the host), or to the file given as the 2nd argument.
 Direct Codex uses PIPER_EVENT_FILE when no path argument is supplied, keeping the
 hook definition stable across sessions for native hook trust.
-Usage in settings.json: `python3 <this> <Event> [events-file]`.
+Usage in settings.json: `python3 <this> <Event> [events-file] [--last-message]`; QuietCheckpoint and TrackAnswers are
+no events of Claude Code but tasks of this script.
 The hook input arrives on stdin as JSON; only a few fields are kept. Never fails the hook.
 
 As the PreToolUse hook of Bash it logs nothing: a git command that would drop the host's other
@@ -210,7 +211,8 @@ def main():
             if k in data:
                 rec[k] = data[k] if not isinstance(data[k], str) else data[k][:300]
         if ev == "Stop" and "--last-message" in sys.argv[3:] and isinstance(data.get("last_assistant_message"), str):
-            rec["last"] = data["last_assistant_message"][-LAST_MAX:]
+            # half of a surrogate pair cannot be written, and without its Stop the turn would never end
+            rec["last"] = data["last_assistant_message"][-LAST_MAX:].encode("utf-8", "replace").decode("utf-8")
         if ev == "PostToolUse":
             rec["file_paths"] = edited_paths(data)
         if ev in ("PermissionRequest", "PostToolUse"):
