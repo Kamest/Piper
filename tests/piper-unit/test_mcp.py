@@ -141,13 +141,30 @@ class McpTest(unittest.TestCase):
             self.assertNotIn('project', schema.get('required', []))
         self.assertNotIn('project', definitions['http_env_set']['inputSchema']['properties'])
 
+    def test_codex_session_argv_reaches_github_discovery(self):
+        import codexcfg
+        import tomllib
+        with mock.patch.object(codexcfg.sessioncfg.features, "on", side_effect=lambda name: name == "github"):
+            config = tomllib.loads(codexcfg.config_toml("", self.home, "session", "/project"))
+        args = config["mcp_servers"]["piper"]["args"]
+        result = self.run_mcp("session", [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], extra=args[3:])
+        names = {t["name"] for t in result[0]["result"]["tools"]}
+        self.assertLessEqual({"github_pr", "github_review_threads", "github_runs", "gitlab_mr"}, names)
+
     def test_github_tools_only_with_the_flag_and_never_for_prodcheck(self):
         # W23: piperd passes --github while the module is on; the tools carry no token, piperd's gh login answers
         lst = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
         names = lambda r: {t["name"] for t in r[0]["result"]["tools"]}
         self.assertFalse({n for n in names(self.run_mcp("session", [lst])) if n.startswith("github_")})
-        on = names(self.run_mcp("session", [lst], extra=["--github"]))
-        self.assertLessEqual({"github_issue", "github_pr", "github_inbox", "github_comment", "github_pr_create"}, on)
+        reply = self.run_mcp("session", [lst], extra=["--github"])
+        on = names(reply)
+        schemas = {t["name"]: t["inputSchema"] for t in reply[0]["result"]["tools"]}
+        for name in ("github_review_threads", "github_review_reply", "github_resolve"):
+            self.assertIn("cursor", schemas[name]["properties"])
+        self.assertIn("head_sha", schemas["github_runs"]["properties"])
+        self.assertLessEqual({"github_issue", "github_pr", "github_inbox", "github_comment", "github_pr_create",
+                              "github_review_threads", "github_review_reply", "github_resolve", "github_runs",
+                              "github_run_jobs", "github_job_log"}, on)
         self.assertIn("github_issue", names(self.run_mcp("advisor", [lst], extra=["--github"])))
         self.assertFalse({n for n in names(self.run_mcp("prodcheck", [lst], extra=["--github"])) if n.startswith("github_")})
 
@@ -158,7 +175,7 @@ class McpTest(unittest.TestCase):
             desc = {t["name"]: t["description"] for t in reply[0]["result"]["tools"]}
             self.assertIn("GitLab merge request (MR)", desc["gitlab_mr_create"])
             self.assertIn("github_pr_create", desc["gitlab_mr_create"])
-            self.assertIn("GitHub module is disabled", desc["gitlab_mr_create"])
+            self.assertIn("Settings > Features", desc["gitlab_mr_create"])
             self.assertIn("GitLab or GitHub", desc["git_run"])
             if enabled:
                 self.assertIn("GitHub pull request (PR)", desc["github_pr_create"])

@@ -58,7 +58,8 @@ class CodexCfgTest(unittest.TestCase):
         self.assertEqual(list(c["mcp_servers"]), ["piper"])
         self.assertEqual(c["mcp_servers"]["piper"]["args"],
                          ["/home/u/.piper/piper/piper-mcp.py", "--role", "session", "--mailbox", "/home/u/.piper/piper-mailbox"]
-                         + codexcfg.sessioncfg.notes_flag("session"))   # --notes: test_sessioncfg (module on / off)
+                         + (["--github"] if codexcfg.sessioncfg.features.on("github") else [])
+                         + codexcfg.sessioncfg.notes_flag("session") + codexcfg.sessioncfg.host_run_flag("session"))
         self.assertEqual(c["projects"], {"/p/proj": {"trust_level": "trusted"}})
         self.assertFalse(c["check_for_update_on_startup"])
         idea = tomllib.loads(codexcfg.config_toml("", "/home/u/.piper", "session", "/p/proj", ["--port", "64342"]))
@@ -81,6 +82,24 @@ class CodexCfgTest(unittest.TestCase):
         self.assertTrue(md.endswith("ISSUE\n"))
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "skills", "s1", "SKILL.md")))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "auth.json")))
+
+    def test_github_tools_and_instructions_in_both_hole_modes(self):
+        import tomllib
+        for enabled, role in ((True, "session"), (False, "session"), (True, "advisor"), (True, "prodcheck")):
+            want = enabled and role != "prodcheck"
+            with self.subTest(enabled=enabled, role=role), mock.patch.object(
+                    codexcfg.sessioncfg.features, "on", side_effect=lambda name: enabled and name == "github"):
+                private = tomllib.loads(codexcfg.config_toml("", "/box", role, "/project"))
+                argv = codexcfg.overrides("/box", role, "/project", "events")
+                host = tomllib.loads("\n".join(argv[1::2]))
+                server = next(v for k, v in host["mcp_servers"].items() if k.startswith("piper_session_"))
+                self.assertEqual(private["mcp_servers"]["piper"]["args"], server["args"])
+                self.assertEqual("--github" in server["args"], want)
+                self.assertEqual("github_review_threads" in host["developer_instructions"], want)
+                if role == "session":
+                    self.build()
+                    with open(os.path.join(self.dir, "AGENTS.md")) as f:
+                        self.assertEqual("github_review_threads" in f.read(), want)
 
     def test_configuration_guidance_reaches_private_and_host_codex(self):
         import tomllib

@@ -24,7 +24,18 @@ are offered unless Security › Block merge / CI actions is enabled.
 
 ## GitHub
 
-Turn the `github` module on (Setup → features) and run `gh auth login` on the host.
+Enable **Settings → Workspace → Features → GitHub** and use **Settings → Version Control →
+GitHub → Verify login**. This checks the daemon's login with a fresh `gh` lookup and a GitHub
+user request. If needed, run `gh auth login --hostname github.com` on the host as the service user.
+Check the service's PATH, HOME, GH_CONFIG_DIR and keychain access if only the terminal works.
+The module switch takes effect immediately on the daemon. Start a fresh session to refresh the MCP
+tool list. Neither a sandbox login nor an entry in `sandbox_env` is required.
+
+Use `github_pr` for conversation, reviews and inline comments. Page through `github_review_threads`
+with `next_cursor` to see which threads are resolved. Pass the PR number, thread ID and the same page
+cursor to `github_review_reply` (comment approval) or `github_resolve` (PR write approval).
+The daemon checks membership in that PR before requesting approval. For Actions, pass the PR's
+`head_sha` to `github_runs`, then the run ID to `github_run_jobs`.
 
 The module is on in the Everything preset, off in Basic and Developer. GitHub works like GitLab through
 your own `gh` login: piperd runs `gh auth token` on the host, keeps it in memory only, and no sandbox ever

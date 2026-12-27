@@ -4,16 +4,16 @@ The same contract as GitLab (11.3.4a): piperd holds the token, a sandbox gets a 
 operations - never a generic path proxy - each mapped to one API endpoint template:
 
   read   issues (detail + comments, list), pull requests (detail + conversation, review comments
-         with file/line and reviews, list, changed files with policy-matching files withheld),
+         with file/line, review threads and reviews, list, changed files with policy-matching files withheld),
          Actions workflow runs and their jobs, the tail of a FAILED job's log (scrubbed, on a card)
   write  comments (new, or edit an own one); issues (create, edit, close); pull requests (open,
-         edit) - each only after a human confirms it in the GUI
+         edit, reply to or resolve a review thread) under the corresponding Security approvals
 
 Denied by construction (no operation reaches them): contents, git blobs / trees, archives,
 releases' assets, gists, logs of jobs that did not fail. Every operation is confined to the
 repositories (`owner/repo`) mapped to the calling session (projects.json "github", or the
 checkout's trusted origin). The token is the host's own `gh auth token` (the user's GitHub CLI
-login, in the macOS keychain), read per call with a short in-memory cache: never written to a
+login), read per call with a short in-memory cache: never written to a
 file, logged, or passed to a sandbox. GitHub Enterprise: policy github_hosts.
 
 The shapes piperd hands on match gitlab.py's where the GUI and the inbox share code: a pull
@@ -40,6 +40,7 @@ from gitlab import (TRACE_DEADLINE, TRACE_KEEP, LOG_LINES, LOG_MAX_LINES, _bool,
 TIMEOUT = 20
 MAX_PER_PAGE = 50
 WRITE_TOOLS = {"github_comment": "github_comment",
+               "github_review_reply": "github_comment", "github_resolve": "github_pr_write",
                "github_issue_create": "github_issue_write", "github_issue_update": "github_issue_write",
                "github_pr_create": "github_pr_write", "github_pr_update": "github_pr_write"}
 # a failed job's log runs after a card like GitLab's: a job can print anything (K5)
@@ -49,6 +50,9 @@ TOOLS = {
     "github_issue": "Issue detail with all comments (they carry as much of the requirement as the description).",
     "github_issues": "List issues of a repository (state, search, labels, page).",
     "github_pr": "Pull request detail with its conversation, review comments (file/line) and reviews.",
+    "github_review_threads": "Review threads with resolution state and root comments.",
+    "github_review_reply": "Reply to a pull request review thread.",
+    "github_resolve": "Mark a pull request review thread as resolved.",
     "github_prs": "List pull requests of a repository (state).",
     "github_pr_files": "Changed files of a pull request; files matching the isolation policy are withheld.",
     "github_runs": "Recent GitHub Actions workflow runs of a repository (branch).",
@@ -180,6 +184,19 @@ class GitHub:
         except OSError as e:
             raise GitHubError(502, "GitHub %s %s: %s" % (method, path, type(e).__name__)) from None
 
+    def graphql(self, query: str, variables: dict) -> dict:
+        # Enterprise GraphQL lives at /api/graphql, outside the REST /api/v3 prefix.
+        base = self.base.removesuffix("/v3")
+        raw, _, _ = self._open("POST", base + "/graphql", body={"query": query, "variables": variables})
+        try:
+            result = _dict(json.loads(raw), "GraphQL")
+        except ValueError:
+            raise GitHubError(502, "GitHub GraphQL: invalid response") from None
+        if result.get("errors"):
+            # Never forward server diagnostics or treat partial data as success.
+            raise GitHubError(502, "GitHub GraphQL reported errors. Check access and refresh the PR before retrying.")
+        return _dict(result.get("data"), "GraphQL")
+
     def log(self, path: str, tail: int) -> bytes:
         """A job log: the API answers 302 to presigned storage - followed once, only to GitHub's
         storage hosts (or the GHE host itself), and without the token."""
@@ -246,6 +263,7 @@ def _shape(d: dict) -> dict:
            "created_at": d.get("created_at"), "updated_at": d.get("updated_at"), "web_url": d.get("html_url")}
     if "head" in d or d.get("pull_request"):
         out["source_branch"] = (d.get("head") or {}).get("ref")
+        out["head_sha"] = (d.get("head") or {}).get("sha")
         out["target_branch"] = (d.get("base") or {}).get("ref")
         out["draft"] = bool(d.get("draft"))
         if "requested_reviewers" in d:
@@ -351,6 +369,54 @@ def _log_tail(raw: bytes, lines: int) -> str:
 
 
 # ------------------------------------------------------------------ carded tools: plan -> card -> execute
+THREADS = """query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
+  repository(owner:$owner, name:$name) {
+    nameWithOwner
+    pullRequest(number:$number) {
+      reviewThreads(first:50, after:$cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id path line isResolved isOutdated viewerCanReply viewerCanResolve
+          comments(first:1) { nodes { fullDatabaseId body author { login } } }
+        }
+      }
+    }
+  }
+}"""
+REPLY = """mutation($id:ID!, $body:String!) {
+  addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id, body:$body}) { comment { id url } }
+}"""
+RESOLVE = """mutation($id:ID!) {
+  resolveReviewThread(input:{threadId:$id}) { thread { id isResolved } }
+}"""
+
+
+def _threads(gh: GitHub, repo: str, number: int, cursor) -> dict:
+    """Only traverse a scoped PR. A global node(id:) lookup could read another project's thread."""
+    owner, name = repo.split("/")
+    if cursor is not None and (not isinstance(cursor, str) or len(cursor) > 1024):
+        raise GitHubError(400, "invalid review cursor")
+    data = gh.graphql(THREADS, dict(owner=owner, name=name, number=number, cursor=cursor))
+    repository = _dict(data.get("repository"), "repository")
+    if str(repository.get("nameWithOwner")).lower() != repo.lower():
+        raise GitHubError(403, "GitHub returned a different repository")
+    pr = _dict(repository.get("pullRequest"), "pull request")
+    conn = _dict(pr.get("reviewThreads"), "review threads")
+    page = _dict(conn.get("pageInfo"), "page info")
+    rows = []
+    for t in _list(conn.get("nodes"), "review threads"):
+        comments = _list(_dict(t.get("comments"), "comments").get("nodes"), "comments")
+        root = comments[0] if comments else {}
+        comment_id = root.get("fullDatabaseId")
+        rows.append(dict(thread_id=t["id"], path=t.get("path"), line=t.get("line"),
+                         resolved=t["isResolved"], outdated=t["isOutdated"],
+                         can_reply=t["viewerCanReply"], can_resolve=t["viewerCanResolve"],
+                         first_comment=dict(id=int(comment_id) if comment_id is not None else None,
+                                            body=root.get("body"),
+                                            author=_login(root.get("author")))))
+    return {"threads": rows, "next_cursor": page["endCursor"] if page["hasNextPage"] else None}
+
+
 def plan(gh: GitHub, tool: str, args: dict, allowed: list[str]) -> dict:
     """gitlab.plan's twin: validated and looked up before the card; card_text shows every value sent."""
     if tool not in CARD_TOOLS:
@@ -370,7 +436,31 @@ def plan(gh: GitHub, tool: str, args: dict, allowed: list[str]) -> dict:
             show[key] = value if value not in ("", []) else "(cleared)"
         return value
 
-    if tool == "github_comment":
+    if tool in ("github_review_reply", "github_resolve"):
+        n = _num(args.get("number"))
+        tid = args.get("thread_id")
+        if not isinstance(tid, str) or not tid:
+            raise GitHubError(400, "thread_id is required")
+        page = _threads(gh, repo, n, args.get("cursor"))
+        thread = next((t for t in page["threads"] if t["thread_id"] == tid), None)
+        if not thread:
+            raise GitHubError(403, "thread not on this PR page. Use the same cursor as github_review_threads")
+        reply = tool == "github_review_reply"
+        if not thread["can_reply" if reply else "can_resolve"]:
+            raise GitHubError(403, "GitHub does not allow this action on the review thread")
+        action = "Reply to" if reply else "Resolve"
+        p["head"] = "%s GitHub review thread on %s #%d" % (action, entry, n)
+        show["thread_id"] = tid
+        put("path", thread["path"])
+        put("line", thread["line"])
+        variables = {"id": tid}
+        if reply:
+            body = str(args.get("body") or "").strip()
+            if not body or len(body) > 65000:
+                raise GitHubError(400, "body must be 1..65000 characters")
+            long["body"] = variables["body"] = body
+        step("GRAPHQL", REPLY if reply else RESOLVE, action, body=variables)
+    elif tool == "github_comment":
         kind = args.get("kind") or "issue"
         if kind not in ("issue", "pr"):
             raise GitHubError(400, "kind must be 'issue' or 'pr'")
@@ -482,7 +572,20 @@ def execute(gh: GitHub, p: dict) -> dict:
     out, done = dict(p["out"]), []
     for st in p["steps"]:
         try:
-            if st["m"] == "LOG":
+            if st["m"] == "GRAPHQL":
+                data = gh.graphql(st["path"], st["body"])
+                out["thread_id"] = st["body"]["id"]
+                if p["tool"] == "github_review_reply":
+                    result = _dict(data.get("addPullRequestReviewThreadReply"), "reply")
+                    comment = _dict(result.get("comment"), "reply comment")
+                    out.update(comment_node_id=comment["id"], web_url=comment["url"])
+                else:
+                    result = _dict(data.get("resolveReviewThread"), "resolve")
+                    thread = _dict(result.get("thread"), "resolved thread")
+                    if thread.get("id") != out["thread_id"] or thread.get("isResolved") is not True:
+                        raise GitHubError(502, "GitHub did not confirm thread resolution")
+                    out["resolved"] = True
+            elif st["m"] == "LOG":
                 out["log"] = _log_tail(gh.log(st["path"], TRACE_KEEP), p["lines"])
             else:
                 r = gh._req(st["m"], st["path"], st["query"], st["body"])
@@ -536,7 +639,9 @@ def call(gh: GitHub, tool: str, args: dict, allowed: list[str], hidden, scrub: b
         return execute(gh, plan(gh, tool, args, allowed))
     repo = split(_target(args, allowed))[1]
     per_page = max(1, min(_whole(args.get("per_page") or 20, "per_page"), MAX_PER_PAGE))
-    if tool in ("github_issue", "github_pr"):
+    if tool == "github_review_threads":
+        out = _threads(gh, repo, _num(args.get("number")), args.get("cursor"))
+    elif tool in ("github_issue", "github_pr"):
         n = _num(args.get("number"))
         item = _dict(gh._req("GET", "/repos/%s/%s/%d" % (repo, "issues" if tool == "github_issue" else "pulls", n)), "item")
         if tool == "github_issue" and item.get("pull_request"):
@@ -598,7 +703,8 @@ def call(gh: GitHub, tool: str, args: dict, allowed: list[str], hidden, scrub: b
             out["truncated"] = True
     elif tool == "github_runs":
         r = _dict(gh._req("GET", "/repos/%s/actions/runs" % repo,
-                          {"branch": args.get("branch") or args.get("ref"), "per_page": per_page}), "runs")
+                          {"branch": args.get("branch") or args.get("ref"), "head_sha": args.get("head_sha"),
+                           "per_page": per_page}), "runs")
         out = {"runs": [dict({k: x.get(k) for k in RUN_KEYS}, pipeline_status=run_status(x))
                         for x in _list(r.get("workflow_runs") or [], "runs")]}
     elif tool == "github_run_jobs":

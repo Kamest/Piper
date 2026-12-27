@@ -105,7 +105,7 @@ GITLAB = [
          dict(PROJECT, iid=I, target_iid=I, target_project=dict(S, description="default: the same project"),
               type={"type": "string", "enum": ["relates_to", "blocks", "is_blocked_by"]}), ["iid", "target_iid"]),
     tool("gitlab_mr_create", "Open a GitLab merge request (MR). For a GitHub pull request (PR), use github_pr_create "
-         "when listed; if absent, the GitHub module is disabled for this session, not unsupported by Piper. "
+         "when listed. If absent, check Settings > Features and start a fresh session with updated Piper. "
          "Push the branch first. source_branch defaults to the current "
          "branch, target_branch to the project's default branch." + CONFIRM,
          dict(PROJECT, title=S, description=S, source_branch=S, target_branch=S, draft={"type": "boolean"},
@@ -151,6 +151,7 @@ GIT = [
 REPO = {"repo": dict(S, description="GitHub repository owner/repo (host/owner/repo on GitHub Enterprise); optional "
                      "when the session has one")}
 NUM = {"number": dict(I, description="issue / pull request number")}
+REVIEW_CURSOR = dict(S, description="Same cursor used to list this page")
 GH_LABELS = dict(S, description="comma-separated label names")
 GITHUB = [   # W23: only with --github (the module on); every call goes through piperd's gh login, never a token here
     tool("github_issue", "GitHub issue with all its comments (they carry as much of the requirement as the description).",
@@ -160,11 +161,18 @@ GITHUB = [   # W23: only with --github (the module on); every call goes through 
               per_page=I, page=I)),
     tool("github_pr", "GitHub pull request with its conversation, review comments (path, line, in_reply_to) and reviews.",
          dict(REPO, **NUM), ["number"]),
+    tool("github_review_threads", "List PR review threads with IDs, resolution state and first comments. "
+         "Match first_comment.id to github_pr review_comments and in_reply_to for replies. Pass next_cursor as cursor.",
+         dict(REPO, **NUM, cursor=S), ["number"]),
+    tool("github_review_reply", "Reply to a PR review thread by thread_id from github_review_threads." + CONFIRM,
+         dict(REPO, **NUM, thread_id=S, body=S, cursor=REVIEW_CURSOR), ["number", "thread_id", "body"]),
+    tool("github_resolve", "Mark a PR review thread from github_review_threads as resolved." + CONFIRM,
+         dict(REPO, **NUM, thread_id=S, cursor=REVIEW_CURSOR), ["number", "thread_id"]),
     tool("github_prs", "List pull requests of the repository.", dict(REPO, state=dict(S, description="open | closed | all"), per_page=I)),
     tool("github_pr_files", "Changed files of a pull request with their diff (files matching the isolation policy are withheld).",
          dict(REPO, **NUM), ["number"]),
     tool("github_runs", "Recent GitHub Actions workflow runs (status, conclusion, pipeline_status in GitLab's words).",
-         dict(REPO, branch=S, per_page=I)),
+         dict(REPO, branch=S, head_sha=dict(S, description="Filter by github_pr head_sha"), per_page=I)),
     tool("github_run_jobs", "Jobs of a workflow run: status, conclusion, failed steps - which one failed.",
          dict(REPO, run_id=I), ["run_id"]),
     tool("github_job_log", "The tail of a FAILED Actions job's log (timestamps and ANSI stripped, secret-looking values "
@@ -520,7 +528,7 @@ CONFIRMED = {"gitlab_upload_file", "gitlab_comment", "gitlab_resolve", "gitlab_i
              "gitlab_pipelines", "gitlab_pipeline_jobs", "gitlab_job_log", "gitlab_upload",
              # W23: the carded GitHub tools
              "github_job_log", "github_comment", "github_issue_create", "github_issue_update", "github_pr_create",
-             "github_pr_update", "host_run", "delegate_session"} | \
+             "github_pr_update", "github_review_reply", "github_resolve", "host_run", "delegate_session"} | \
     {t["name"] for t in NOTES} | \
     {t["name"] for t in DB}   # notes_*: a session's first call waits for its card; any db_* may wait for a card (test/prod read, another project, a tunnel sign-in)   # a card each; git_run may then take minutes (fetch, rebase)
 

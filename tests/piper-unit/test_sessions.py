@@ -2988,6 +2988,31 @@ class SessionsTest(unittest.TestCase):
                 self.m.issues("both")        # GitLab module off: GitHub, and no gh login says so
             self.assertEqual(e.exception.status, 503)
 
+    def test_github_review_writes_stop_at_declined_card_or_disabled_module(self):
+        from unittest import mock
+        import features
+        import github
+        _env.make_project("reviews", {"src/a": "a"})
+        _env.register("reviews", os.path.join(_env.PP, "team-x", "reviews"), github=["acme/shop"])
+        with mock.patch.object(self.m, "_start", lambda *a: None):
+            s = self.m.create("reviews")
+        plan = dict(head="Review", show={}, long={})
+        with mock.patch.object(features, "on", return_value=True) as enabled, \
+                mock.patch.object(github, "token", return_value=None), \
+                mock.patch.object(github, "plan", return_value=plan) as prepare, \
+                mock.patch.object(self.m, "ask", return_value=False) as ask, \
+                mock.patch.object(github, "execute") as execute:
+            for tool, kind in (("github_review_reply", "github_comment"), ("github_resolve", "github_pr_write")):
+                with self.assertRaisesRegex(ValueError, "declined"):
+                    self.m.tool(s, tool, {"number": 9, "thread_id": "thread-A"})
+                self.assertEqual(ask.call_args.args[0], kind)
+            execute.assert_not_called()
+            enabled.return_value = False
+            prepare.reset_mock()
+            with self.assertRaisesRegex(ValueError, "GitHub module is off"):
+                self.m.tool(s, "github_resolve", {"number": 9, "thread_id": "thread-A"})
+            prepare.assert_not_called()
+
     def test_a_session_records_its_github_repositories_w23(self):
         """W23: the session panel's Network row - the GitHub scope at the start, only with the module on"""
         from unittest import mock

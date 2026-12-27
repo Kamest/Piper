@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- Hole Codex sessions now use the same GitHub MCP flag as Claude for both private and host Codex homes.
+  Added scoped review thread listing, replies and resolution, and Actions filtering by PR head commit.
+  Regression coverage includes both startup paths, tool discovery, simulated mutations and CI results.
+  Sandbox execution and live session verification remain pending.
+
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and
