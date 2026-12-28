@@ -383,3 +383,12 @@ test('on a phone a tapped line comes into view: it stands under the list in the 
   await new Promise(r => setTimeout(r, 20));
   assert.equal(went, 1, 'beside the list nothing scrolls');
 });
+
+test('closing a finished line asks about the sessions that still run', async () => {
+  const done = { ...base, id: 'l1', status: 'done', sessions: { writer: 'w', all: ['w', 'x'] }, lead_chat: [{ helper: 'h' }, { helper: 'h' }, {}] };
+  assert.deepEqual(L.runningSessions(done, id => id === 'h').map(t => t.id), ['h']);
+  assert.deepEqual(L.runningSessions(done, () => false), []);
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /onclick: \(\) => closeDialog\(run\) \}, 'Close'/);
+  assert.match(readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8'), /\.ln-list \.ln-pills \{ flex-wrap: wrap; \}/);
+});

@@ -5777,6 +5777,8 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-step.next > .ln-meta { color: var(--warn); }
 .ln-step > .ln-name { min-width: 0; text-align: left; overflow-wrap: break-word; }
 /* the head of a line: read first, so its text is the size of a text and no wider than a text reads */
+.ln-list .ln-pills { flex-wrap: wrap; }
+.ln-list .ln-pills > .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ln-list .fbar { grid-column: 2 / -1; margin-top: 5px; }
 .ln-list .fbar li { height: 3px; }
 .ln-detail > * { flex: none; margin: 0; }
