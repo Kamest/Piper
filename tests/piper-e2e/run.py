@@ -3201,7 +3201,7 @@ def line_play(rid, until="", findings_once=False, on_gate=None) -> dict:
             line_agent(rid, handoff={"brief.md": LINE_BRIEF}, report="The brief is written.")
         elif node in ("implement", "fix"):
             line_agent(rid, files={"export-%d.txt" % len(r["steps"]): "x\n"}, commit="Add the export (%s)" % node,
-                       report="Implemented and committed.")
+                       handoff={"try.md": "1. Open Orders and click Export.\n2. The file orders.csv is saved.\n"}, report="Implemented and committed.")
         elif node == "verify":
             line_agent(rid, handoff={"verify.txt": "exit: 0\n212 passed\n"}, report="The command ran.")
         elif node == "review":

@@ -272,6 +272,7 @@ import gitops  # noqa: E402
 import hostenv  # noqa: E402
 import hostterm  # noqa: E402
 import limits  # noqa: E402
+import lead  # noqa: E402
 import lines  # noqa: E402
 import notes  # noqa: E402
 import codexlimits  # noqa: E402
@@ -339,6 +340,8 @@ def _settings_changed(stores: set) -> None:
         MANAGER._db_invalidate_agent_results()
     if lines.STORE in stores and hasattr(MANAGER, "lines_settings_changed"):
         MANAGER.lines_settings_changed()
+    if lead.STORE in stores and hasattr(MANAGER, "lead_settings_changed"):
+        MANAGER.lead_settings_changed()
 
 
 _DOCTOR: dict = {}
@@ -867,6 +870,9 @@ class Handler(BaseHTTPRequestHandler):
             if self._gui_scope():
                 self._json(200, {"run": providers.origin_run(MANAGER, parts[2], parts[4])})
             return
+        if parts[:2] == ["api", "lead"]:
+            self._lead_api(parts)
+            return
         if parts[:2] == ["api", "lines"]:
             self._lines_api(parts, parse_qs(url.query))
             return
@@ -1071,6 +1077,9 @@ class Handler(BaseHTTPRequestHandler):
             line_state = None if tty or extensions.LOCAL_MVP else getattr(MANAGER, "lines_summary", lambda: None)()
             if line_state is not None:
                 st["lines"] = line_state
+            lead_state = None if tty else getattr(MANAGER, "lead_summary", lambda: None)()   # the same rule
+            if lead_state is not None:
+                st["lead"] = lead_state
             raw = json.dumps(st, ensure_ascii=False, sort_keys=True).encode()
             etag = '"%s"' % hashlib.sha1(raw).hexdigest()[:16]
             if self.headers.get("If-None-Match") == etag:
@@ -1226,6 +1235,36 @@ class Handler(BaseHTTPRequestHandler):
             self._err(409, str(e))
         return True
 
+    def _lead_api(self, parts: list[str], body: dict | None = None) -> None:
+        """/api/lead* (lead.py): the full GUI token, the module on (off: 404 like any unknown route)."""
+        if not self._gui_scope("the lead needs the GUI token"):
+            return
+        if not features.on(lead.MODULE):
+            self._err(404, "not found")
+            return
+        text = lambda k: str((body or {}).get(k) or "")   # noqa: E731
+        try:
+            if body is None and len(parts) == 2:
+                self._json(200, MANAGER.lead_list())
+            elif body is not None and parts[2:] == ["member"]:
+                self._json(200, MANAGER.lead_member(text("project"), text("kind"), text("id"), body.get("on") is True))
+            elif body is not None and parts[2:] == ["pause"]:
+                self._json(200, MANAGER.lead_pause(text("project"), body.get("on") is True))
+            elif body is not None and parts[2:] == ["say"]:
+                self._json(200, MANAGER.lead_say(text("project"), text("text")))
+            elif body is not None and parts[2:] == ["ask"]:
+                self._json(200, MANAGER.lead_ask(text("project"), text("line"), text("text"), body.get("sum") is True))
+            elif body is not None and parts[2:] == ["check"]:
+                self._json(200, MANAGER.lead_check(text("project"), text("line"), text("text")))
+            elif body is not None and parts[2:] == ["advice"]:
+                self._json(200, MANAGER.lead_judge(text("project"), text("id"), text("decision"), body.get("send") is True))
+            else:
+                self._err(404, "not found")
+        except KeyError:
+            self._err(404, "not found")
+        except ValueError as e:
+            self._err(409, str(e))
+
     def _lines_api(self, parts: list[str], q: dict | None = None, body: dict | None = None) -> None:
         """/api/lines* (lines.py): the full GUI token, the module on (off: 404 like any unknown route)."""
         if not self._gui_scope("lines need the GUI token"):
@@ -1245,13 +1284,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.line_get(parts[2]))
             elif body is not None and len(parts) == 2:
                 self._json(200, MANAGER.line_start(str(body.get("project") or ""), body.get("text") or "",
-                                                   body.get("issue"), str(body.get("title") or ""), str(body.get("branch") or "")))
+                                                   body.get("issue"), str(body.get("title") or ""), str(body.get("branch") or ""),
+                                                   body.get("setup")))
             elif body is not None and parts[2:] == ["project"]:
                 values = body.get("values")
                 self._json(200, MANAGER.line_project_set(str(body.get("project") or ""), values if isinstance(values, dict) else {}))
             elif body is not None and parts[2:] == ["conductor"]:
                 self._json(200, MANAGER.line_conductor_decide(str(body.get("proposal") or ""), str(body.get("decision") or ""),
                                                               str(body.get("branch") or "")))
+            elif body is not None and len(parts) == 4 and parts[3] == "setup":
+                self._json(200, MANAGER.line_setup_set(parts[2], body.get("setup")))
             elif body is not None and len(parts) == 4 and parts[3] == "continue":
                 self._json(200, MANAGER.line_continue(parts[2], body.get("text") or ""))
             elif body is not None and len(parts) == 4 and parts[3] == "gate":
@@ -1263,6 +1305,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.line_resume(parts[2]))
             elif body is not None and len(parts) == 4 and parts[3] == "stop":
                 self._json(200, MANAGER.line_stop(parts[2]))
+            elif body is not None and len(parts) == 4 and parts[3] == "tried":
+                self._json(200, MANAGER.line_tried(parts[2], body.get("text") or ""))
+            elif body is not None and len(parts) == 4 and parts[3] == "close":
+                self._json(200, MANAGER.line_close(parts[2], body.get("on") is not False))
             else:
                 self._err(404, "not found")
         except KeyError:
@@ -1591,6 +1637,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(502, 'The server answer was lost. Reconcile setup state before another write.')
             except remotes.Unavailable as e:
                 self._err(502, str(e))
+            return
+        if parts[:2] == ["api", "lead"]:
+            self._lead_api(parts, body)
             return
         if parts[:2] == ["api", "lines"]:
             self._lines_api(parts, body=body)

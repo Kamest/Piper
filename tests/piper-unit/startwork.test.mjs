@@ -288,7 +288,7 @@ test('Compact launcher preserves Resume, labelled agent, URL inference and workt
   assert.match(pane, /!parseForgeUrl\(task\.value, on\('github'\)\)/, 'an issue / MR URL stays with its project');
   assert.match(pane, /if \(!matchMedia\('\(pointer: coarse\)'\)\.matches\) filter\.focus/, 'a phone opens the project list without its keyboard');
   assert.match(pane, /Additional task:/, 'issue attachment does not replace the written task');
-  assert.match(pane, /Description and comments/);
+  assert.match(read('issuepick.ts'), /Description and comments/);
   assert.doesNotMatch(pane, /wk-shared|syncShared/);
   const where = m.slice(m.indexOf('function whereBox('), m.indexOf('const layers ='));
   assert.match(where, /h\('span', \{ 'aria-hidden': 'true' \}, '⑂ '\), h\('b', \{\}, markBidi\(info\?\.current \|\| 'HEAD'\)\)/);
@@ -335,7 +335,7 @@ test('F02c (9.143, board Kd1T9): New session speaks the app\'s language - tabs, 
   assert.match(box, /h\('summary', \{ tabindex: '-1', onclick: \(e: Event\) => e\.preventDefault\(\) \}/);
   // the issue action carries its key; issue rows show the number apart from the title
   assert.match(pane, /h\('kbd', \{\}, fromIssue \? 'Esc' : kbd\('⌥2'\)\)/);
-  assert.match(pane, /h\('span', \{ class: 'wk-iid' \}, `#\$\{it\.iid\}`\), h\('span', \{ class: 'name' \}, it\.title\)/);
+  assert.match(read('issuepick.ts'), /h\('span', \{ class: 'wk-iid' \}, `#\$\{it\.iid\}`\), h\('span', \{ class: 'name' \}, it\.title\)/);
   assert.match(pane, /class: 'wk-pop-keys'/);
   // Where is in the form from the start (disabled) - the dialog does not grow when a project is chosen
   assert.match(where, /h\('div', \{ class: 'where off' \}/);

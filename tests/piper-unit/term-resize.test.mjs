@@ -178,6 +178,72 @@ test('a path wrapped inside a CLI column joins its column cells, not the neighbo
   view.dispose();
 });
 
+test('attachments listed under each other are one link per row, also with names of the same length', () => {
+  // reported: four "[image] path (143KB)" rows with equally long names opened one path glued from all four
+  const open = (lines, cols = 100) => {
+    const refs = [];
+    const view = new TermView('attachment-rows', '/project', {onRefused() {}, onReference: ref => refs.push(ref.path)});
+    view.term.cols = cols;
+    view.term.buffer = {active:{getLine: row => lines[row] === undefined ? undefined : {
+      isWrapped: false, length: cols, translateToString: () => lines[row],
+      getCell: x => ({getChars: () => lines[row][x] || '', getWidth: () => 1}),
+    }}};
+    const out = lines.map((_, i) => {
+      refs.length = 0;
+      for (const link of view.fileLinks(i + 1)) link.activate({});
+      return [...refs];
+    });
+    view.dispose();
+    return out;
+  };
+  for (const dir of ['~/www/acme/shop/development/png/', '/Users/u/acme/shop/png/', 'development/png/']) {
+    const names = ['b-final.png', 'b-gates.png', 'a-final.png', 'c-final.png'].map(name => dir + name);
+    const sizes = ['(143KB)', '(131.6KB)', '(135.4 KB)', '(97.5KB)'];
+    assert.deepEqual(open([...names.map((name, i) => `  › [image] ${name} ${sizes[i]}`), '  ⎿  Allowed by auto mode']),
+      [...names.map(name => [name]), []], dir);
+  }
+  assert.deepEqual(open([' src/aa.ts | 12 ++', ' src/bb.ts |  3 +', ' README.md |  1 +']),
+    [['src/aa.ts'], ['src/bb.ts'], ['README.md']], 'aligned output of another tool');
+  // two wrapped attachments, three rows each: the full middle and last rows end at the column's edge too
+  const wrapped = (a, b, c) => [`  ›      ${a} (15`, `  [image]${b} 2.9`, `         ${c} KB)`];
+  const one = ['development/pan', 'el/transparent-', 'idle-m-1280.png'], two = ['development/pan', 'el/transparent-', 'busy-m-1280.png'];
+  assert.deepEqual(open([...wrapped(...one), ...wrapped(...two)]),
+    [...one.map(() => [one.join('')]), ...two.map(() => [two.join('')])], 'a wrapped path ends where its size ends');
+
+  // reported in a narrower pane (rows as shown): each column wraps on its own, the size after its leading space
+  const dir = '~/www/acme/shop/documentation/samples/design-draft/png/';
+  const cut = (text, width) => text.match(new RegExp(`.{1,${width}}`, 'g'));
+  const wrappedLabel = ['  ›       ', '  [image] '];
+  const layout = (name, size, width, sizeWidth, head = wrappedLabel) => {
+    const path = cut(dir + name, width);
+    const right = size.length + 1 <= sizeWidth ? [' ' + size] : size.length <= sizeWidth ? ['', size] : cut(' ' + size, sizeWidth);
+    return Array.from({ length: Math.max(path.length, right.length, 2) }, (_, i) =>
+      ((head[i] ?? '').padEnd(head[0].length) + (path[i] ?? '').padEnd(width) + (right[i] ?? '')).trimEnd());
+  };
+  assert.deepEqual(layout('b-gates.png', '(131.6KB)', 54, 8), [
+    '  ›       ~/www/acme/shop/documentation/samples/design-draft/png (131.6K', '  [image] /b-gates.png'.padEnd(64) + 'B)']);
+  const reported = [['b-final.png', '(143KB)', 55, 7], ['b-gates.png', '(131.6KB)', 54, 8], ['a-final.png', '(135.4KB)', 54, 8], ['c-final.png', '(97.5KB)', 55, 7]];
+  const expect = rows => rows.flatMap(([name, ...rest]) => layout(name, ...rest).map((row, i) => i < cut(dir + name, rest[1]).length ? [dir + name] : []));
+  assert.deepEqual(open([...reported.flatMap(r => layout(...r)), '  ⎿  Allowed by auto mode']), [...expect(reported), []]);
+  // reported next: the label's column lost its space, the path starts right after "[image]"
+  const glued = ['  › [image]'];
+  assert.deepEqual(layout('b-gates.png', '(176.3KB)', 57, 9, glued), [
+    '  › [image]~/www/acme/shop/documentation/samples/design-draft/png/b-', '           gates.png'.padEnd(68) + '(176.3KB)']);
+  assert.deepEqual(open([`  › [image]${dir}b-gates.png (131.6KB)`, `  › [image]${dir}a-final.png (135.4KB)`, '  ⎿  Allowed by auto mode']),
+    [[dir + 'b-gates.png'], [dir + 'a-final.png'], []], 'a whole path right after its label');
+  // an overlay of the CLI between the path and its size
+  const covered = layout('c-final.png', '(97.5KB)', 55, 7);
+  covered[1] = covered[1].slice(0, 30) + ' Jump to bottom (click) ↓ '.padEnd(35) + covered[1].slice(65);
+  assert.deepEqual(open(covered), [[dir + 'c-final.png'], [dir + 'c-final.png']]);
+  // every pair of column widths, down to a phone's
+  // and every shape of the label's column: whole, without its space, its last cell under the path, cut in two or three
+  for (const head of [['  › [image] '], glued, ['  › [image'], wrappedLabel, ['  ›      ', '  [image]'], ['  ›     ', '  [image', '  ]']])
+  for (let width = 14; width < (dir + 'b-final.png').length; width++) for (let sizeWidth = 4; sizeWidth <= 10; sizeWidth++) {
+    const rows = [['b-final.png', '(143KB)', width, sizeWidth, head], ['b-gates.png', '(131.6KB)', width, sizeWidth, head]];
+    assert.deepEqual(open([...rows.flatMap(r => layout(...r)), '  ⎿  Allowed by auto mode']), [...expect(rows), []], `${head[0]} | ${width} | ${sizeWidth}`);
+  }
+});
+
 test('prose rows above a wrapped path are not a path column', () => {
   // Text above a path used to combine with part of the path below and replace the real link.
   for (const [lines, expected] of [

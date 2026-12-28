@@ -781,6 +781,8 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     os.makedirs(os.path.join(box_dir, "piper-drop"), exist_ok=True)
     # hooks as a standalone settings file too (`claude --settings`), for the host-~/.claude mode
     s = {"hooks": {}, "permissions": {"ask": list(GIT_ASK) if guard_git else []}}
+    if role == "lead":   # --strict-mcp-config does not cover them: the account's mail, calendar, deployments...
+        s["disableClaudeAiConnectors"] = True
     for ev in EVENTS:
         s["hooks"][ev] = [{"hooks": [{"type": "command",
                                       "command": "python3 %s/piper/piper-event.py %s %s/piper-events.jsonl" % (box_in, ev, box_in)}]}]

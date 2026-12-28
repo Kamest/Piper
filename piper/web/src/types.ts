@@ -36,8 +36,10 @@ export interface Session {
   approvals?: string[];
   approval_grants?: { scope: string; description: string; project: string; expires_at: number }[];
   id: string;
-  /** 'prodcheck': the morning production check - no project, one report tool */
-  kind: 'project' | 'advisor' | 'prodcheck' | 'workspace';
+  /** 'prodcheck': the morning production check - no project, one report tool; 'lead': a project's lead (lead.py) */
+  kind: 'project' | 'advisor' | 'prodcheck' | 'workspace' | 'lead';
+  /** the conversation was compacted this often; null = not known (Codex), absent on an older piperd */
+  compactions?: number | null;
   project: string;
   path: string;
   title: string;
@@ -58,7 +60,7 @@ export interface Session {
   attest: { ok: boolean; failures: string[]; checks: number; skipped?: boolean } | null;
   rc: number | null;
   /** 'inbox': started by a GitLab inbox automation rule */
-  origin: 'gui' | 'advisor' | 'inbox' | 'handoff' | 'prod' | 'tty';
+  origin: 'gui' | 'advisor' | 'inbox' | 'handoff' | 'prod' | 'tty' | 'line' | 'lead';
   /** handoff: id of the project session that proposed this one */
   parent?: string | null;
   claude_session: string | null;
@@ -411,6 +413,8 @@ export interface State {
   prod?: ProdSummary;
   /** Lines (module `lines`): null / absent while the module is off or no project is enrolled */
   lines?: LinesSummary | null;
+  /** Lead (module `lead`): null / absent while the module is off or no project has one */
+  lead?: LeadSummary | null;
   /** Feed; `{on: false}` while the feature is off, absent on an older piperd */
   feed?: FeedSummary;
   /** the Overview queue's open actions (feed.derive_actions), also with the Feed off; absent on an older piperd */
@@ -469,7 +473,7 @@ export interface LimitsSummary {
   scoped?: (LimitWindow & { label: string })[];
 }
 
-export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines';
+export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines' | 'lead';
 
 /** 9.141 a session's `interrupted`: reboot = the machine restarted, ptyhost = Piper's terminal host did, piperd = Piper
  *  restarted during its start; was = the state it had; resumes = Continue resumes its conversation (else it starts again) */
@@ -1468,8 +1472,69 @@ export interface GrepHit { path: string; line: number; text: string; hidden?: bo
  *  root when the project is a subdirectory (paths are repository-relative then) */
 export interface ProjectGitStatus { root?: string; branch: string; files: GitFile[] }
 
+// ---- Lead (module `lead`): one lead per project recommends the next step of the work put under it
+export interface LeadAdvice {
+  id: string;
+  /** the one moment it judged: `turn:…`, `ask:…` or `gate:<line>:<opening of the gate>` */
+  key: string;
+  what: 'turn' | 'question' | 'gate';
+  kind: 'session' | 'line';
+  ref: string;
+  title: string;
+  gate?: string | null;
+  session?: string | null;
+  verdict: string;
+  text: string;
+  reason: string;
+  at: number;
+  outcome?: 'same' | 'different' | 'stale' | 'open' | null;
+  decision?: string | null;
+  decided?: number | null;
+}
+export interface LeadTask {
+  kind: 'session' | 'line';
+  id: string;
+  title: string;
+  state: string;
+  session: string;
+  since: number;
+  compactions: number | null;
+  /** every session of the task: they are shown under it, not in Running */
+  sessions: string[];
+  at?: string;
+  step?: string;
+  issue?: number | null;
+  fix?: number;
+  project?: string;
+  /** a line's sessions: what each did for it */
+  labels?: Record<string, string>;
+}
+export interface LeadCheck { text: string; state: 'reported' | 'failed' | 'open'; evidence: string }
+export interface LeadChat { id: string; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
+export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number }
+export interface LeadProject {
+  project: string;
+  session: string;
+  state: string;
+  /** its own session needs you: a permission, or Claude's trust question at the first start */
+  asks?: boolean;
+  paused: boolean;
+  /** why it rests although something waits for it ('' = it does not) */
+  hold: string;
+  tasks: LeadTask[];
+  advice: LeadAdvice[];
+  /** GET /api/lead only */
+  history?: LeadAdvice[];
+  score?: LeadScore;
+  wakes?: number;
+  wakes_max?: number;
+  waiting?: number;
+}
+export interface LeadSummary { projects: LeadProject[] }
+export type LeadList = LeadSummary;
+
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
-export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean }
+export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[] }
 
 /** a node of the line's straight path, for the strip in its session's header */
 export interface LineStripStep { node: string; kind: string; label: string; state: 'done' | 'skipped' | 'failed' | 'now' | 'todo'; extra?: boolean }
@@ -1518,10 +1583,14 @@ export interface LineGate {
 }
 
 export interface LineRun {
+  /** what the line works with; `own`: the keys chosen for this line, the rest is the project's */
+  setup?: { agent: string; review_agent: string; runtime: 'hole' | 'direct'; opts: (keyof StartOpts)[]; target: string; deploy: string; own: string[] };
   id: string;
   project: string;
   title: string;
   status: LineStatus;
+  /** what a paused line was before; `takeover`: you took it over */
+  paused_from?: string | null;
   at: string;
   created: number;
   updated: number;
@@ -1535,10 +1604,10 @@ export interface LineRun {
   stalled?: string;
   mr?: { iid?: number; web_url?: string; title?: string; state?: string } | null;
   mr_draft?: { title?: string; target?: string; source?: string; description?: string } | null;
-  source: { kind?: string; issue?: { gl: string; iid: number; type: string; web_url: string } };
+  source: { kind?: string; issue?: { key?: string; gl: string; iid: number; type: string; web_url: string; title?: string } };
   step: { node: string; kind: string; label: string };
-  /** the running step; blocked: its session waits for the human, ask: with what (absent: before its start) */
-  current?: { session?: string | null; blocked?: boolean; ask?: string } | null;
+  /** the running step; blocked: its session waits for the human, ask: with what (absent: before its start, held: with what then) */
+  current?: { session?: string | null; blocked?: boolean; ask?: string; held?: string } | null;
   /** the project's test branch, when it has one; what of the line is in it, current: nothing was pushed since */
   deploy_to?: string;
   deployed?: { to: string; at: number; sha: string; mr?: { iid?: number; web_url?: string } | null; current?: boolean };
@@ -1546,6 +1615,32 @@ export interface LineRun {
   waiting: string;
   rail: LineRailRow[];
   proposals?: LineProposal[];
+  /** the lead's last summary of the line, written at the opening `gate` of a gate */
+  lead_note?: { text: string; at: number; gate: string; end?: number | null; checks?: LeadCheck[] } | null;
+  /** how a person tries the change by hand, step by step, as the agent that made it wrote it */
+  howto?: string | null;
+  /** when the finished line's last part was over */
+  ended?: number;
+  /** what you said after trying the finished part by hand */
+  tried?: { at: number; text: string } | null;
+  /** the lead's draft of the comment for the issue; you send it */
+  message?: Pick<LeadChat, 'id' | 'at' | 'state' | 'answer' | 'answered'> | null;
+  /** when a comment went from Piper to the issue after the end of this part (0 = none did) */
+  commented?: number;
+  gates?: LineGate[];
+  /** what you asked the lead about the line, oldest first */
+  lead_chat?: LeadChat[];
+  /** what came out of the line's current part (lines.facts) */
+  facts?: {
+    branch: string; test_url: string;
+    issue?: { iid: number; web_url: string };
+    merge_request?: { iid: number; web_url?: string; title?: string };
+    build?: { ok: boolean; exit?: number | null; by: 'host' | 'agent'; skipped?: string };
+    pipeline?: { ok: boolean; status: string; skipped: string };
+    test?: { branch: string; at?: number; current: boolean };
+  };
+  /** when the human closed the finished line: out of the list, its record stays */
+  closed?: number | null;
   /** which part runs, or ran last: 1, one more each time the line was continued; the earlier ones */
   part?: number;
   history?: { part: number; status: string; branch: string; mr?: { iid?: number; web_url?: string; state?: string } | null; ended?: number; next?: number; deployed?: { to: string; at: number } | null }[];
@@ -1574,9 +1669,13 @@ export interface LineProject {
   agent: string;
   review_agent: string;
   runtime: string;
+  /** what its Hole sessions start with */
+  opts?: (keyof StartOpts)[];
   verify: string;
   target?: string;
   deploy?: string;
+  /** where the test branch runs: a link for you and the lead */
+  test_url?: string;
   model_intake?: string;
   model_write?: string;
   model_review?: string;

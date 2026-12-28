@@ -337,7 +337,7 @@ class Notifier:
         """Every prompt that waits for the human now; `key` identifies that one prompt."""
         out = []
         for s in list(self.m.sessions.values()):
-            if s.hidden or s.pid is None:
+            if s.hidden or s.pid is None or s.kind == "lead" and s.state == "waiting":   # an idle lead waits for an event
                 continue
             asked = getattr(s, "questions", None) or []
             if s.state == "attention" and not s.idle and s.detail == feed.QUESTION_DETAIL and asked:

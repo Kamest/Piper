@@ -197,6 +197,67 @@ running sessions survive it.
 - Verified adjacent BIGINT keys in SQLite, MySQL and PostgreSQL. Browser regressions cover delayed responses,
   competing approval cards, filesystem conflicts and a Git repository with different checked and staged paths.
 
+- **Lines: the overview of a line answers what one looks for.** The summary, six phases (a step that failed stays red also
+  when you went on), the open gate in plain words, then issue, branch, merge request, pipeline, build and test environment as
+  the line recorded them, with "not checked" where nothing was. Steps, brief and timeline are folded, rare actions are under
+  ⋯, and a row of the list carries the same phases. A failed build, a pipeline or review findings go back to the agent with
+  one click; a note is optional there.
+- **Lines: every line says how to try the change by hand.** The implementation and each fix write `.piper-line/try.md`:
+  numbered steps, where to open it, what to click, what to see, what has to run first - or why it cannot be tried. The line
+  keeps it, shows it at its end, and the project's new Test environment address (`test_url`) stands beside it.
+- **Lines: after you tried it, the message for the issue.** A finished line from an issue asks what you saw
+  (`POST /api/lines/<id>/tried`). When it works, the lead drafts the comment and you read, change and send it in the comment
+  dialog; without a lead you write it there. When it does not, the line goes on with your words. Nothing is sent by itself.
+- **Lead: a chat beside each line.** A question about a line, open or finished, is answered next to it (`POST /api/lead/ask`,
+  the tool `lead_answer`); one the lead left unanswered is asked once more and then said to be lost, and a lead that rests
+  says why. A led line that ended gets a last summary with a list of what is to be tried on the test environment; what
+  nobody wrote down stands as not checked.
+- **Lead: it hands over what has to be looked at.** `lead_delegate` starts a session of the line for a question you asked, and
+  its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
+  token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A
+  running lead with the older tools is replaced before it hears anything new.
+- Terminal links: attachments the agent lists under each other (`[image] path (143KB)`) open one by one. Names of the
+  same length were taken for one path wrapped over several rows, so a click said that the glued path does not exist.
+  In a narrow pane, where the path and its size wrap each in its own column, both rows open the whole path.
+- **Lines: the brief at the first gate reads in the order of the decision.** The Summary, then the questions for the human,
+  each with its recommended answer in front and the reasons folded, then Requirements, files, verification and notes under
+  their headings with counts. It was raw text in a box 200 px high. Answer differently starts the reply in the note that
+  Return sends. A question without a recommendation says that it needs an answer, a brief longer than the card says it is
+  cut, and one written with other headings is shown whole. The intake step is told to write it so, and the implementation
+  that Continue accepted the recommended answers.
+- **Lines: a session opens next to its line.** A step's name and the header's Session show the session's own terminal beside
+  the rail, half and half, with a splitter as in the grid (double-click evens it). The list of lines stays and folds to a
+  strip like the session queue (its button, ⌘B). The line's other sessions are one click away, Open on its own leads to the
+  whole session view. On a phone the session opens on its own.
+- **Lines: a line starts with where it stands.** The lead writes one paragraph of three to five sentences with every
+  recommendation (`lead_recommend` takes `summary`): what happened, what is happening now, what is left. Under it stands
+  what moved since. A line without a lead says the same from its record.
+- **Lines: an open line is one row in the session queue.** Its sessions unfold under it, named by their step; they have no
+  rows of their own and a finished turn of theirs is not your turn, unless the agent asks or you took the line over. The
+  line stands where it waits for you, else under its lead, else in Running (`/api/state` `lines.items`).
+- **Lines: a finished line can be closed** (its row's ×, Close in its header, `POST /api/lines/<id>/close`). It leaves the
+  list, its record, branch and sessions stay; "show them" at the end of the list brings it back, and so does its next part.
+- Lines: next to a session the names of the steps stay whole; what happened goes under them.
+- Lead: a record without one of its fields is read with an empty one; it stopped the lead.
+- **Lines: a start that waits or cannot work says so.** A question Hole asks in the terminal before the agent runs (trust
+  this project, an update, a rebuild) puts the line among what waits for you and names the question; it looked like work.
+  A target branch the server does not have is refused in Start a line instead of stalling the first step, the message says
+  whether the line or the project's settings named it, and a line without a worktree yet can have its target corrected.
+  The running step opens its session from the rail and from the header, also before the line has a writer.
+- **Lines: a project's settings can be reached to the end.** The dialog cut its form off at the window's height, so the
+  branches, the models and Save could not be reached. It scrolls now, Save stays in sight and the branches come before the gates.
+- **Lines: Start a line offers what New session does.** The issue comes from the same list (search, `#number`, a pasted
+  address, also of another project with lines), the text next to it is what the human adds, and the agent, the review
+  agent, Hole or Direct, the Hole options and the target branch are chosen for that line, prefilled from the project.
+  The host reads a picked issue itself, so its title and address never come from the browser, and refuses at the start
+  what cannot run (an agent switched off or not installed, Hole options in Direct, Direct under Strict security).
+  A line shows what it works with and lets it be changed between steps (`POST /api/lines/<id>/setup`); another agent or
+  sandbox starts a new writer session. The sandbox and its options are also a project's defaults, and the empty view
+  leads to the first line. Only the GUI token can choose them; an accepted proposal works as its project is set.
+- **Lines: what real lines in Hole and in Direct found.** A step that reports without the file it should leave (the brief,
+  the findings, the build's result) is asked for it once instead of ending with nothing. A Direct session that stops at
+  the CLI's login or trust question says that the line waits for you; it looked like work. The empty view no longer
+  stays at "Loading…".
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and
@@ -345,6 +406,22 @@ running sessions survive it.
   set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+- Lead, an optional module (off by default, in no preset): one lead per project watches the sessions and lines you put
+  under it and recommends what to do when a turn ends, an agent asks or a gate waits. **It only recommends**: nothing
+  is sent, decided or stopped by it, and a gate never waits for it. The queue has the group **Led projects** with the
+  lead and its work beneath; its view shows the open recommendations (Agree, Disagree, Send it), the led work and how
+  often your decision matched, and a gate in Lines shows the recommendation above its evidence. A recommendation is
+  tied to the turn or gate it judged and disappears when that is over. The lead is an ordinary Claude session with
+  three tools (overview, read, recommend) and nothing else: no built-in tools, none of your MCP servers, account
+  connectors, plugins, hooks or CLAUDE.md; it reads the conversation and the Markdown documents of the led work, not
+  the code. It is woken by events only, batched, at most a set number of times a day, and Piper replaces its session
+  after a limit. It takes no session slot and a Quiet window does not wait for it. A session of its own that ends by itself keeps the work, says why and is tried again later. The
+  switch, the projects and the model are set by a human only (`settings.AGENT_DENY`).
+- Sessions: Piper counts how often a Claude conversation was compacted (`compactions`; for Codex it is not known and
+  not shown as 0). Verified, with the lead, by `test_lead.py`, `lead.test.mjs`, `test_feed.py` and on a separate
+  instance with real direct sessions: a question, finished turns and three gates judged, a recommendation sent, a
+  decision scored, headless screenshots at 1280 and 390 px. Not exercised: the lead in a Hole session, its replacement
+  after a real plan limit.
 
 ## 0.1.73 (2026-12-21)
 

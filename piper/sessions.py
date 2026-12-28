@@ -67,6 +67,7 @@ import httpclient
 import inbox
 import m2settings
 import issuestate
+import lead
 import lineconductor
 import lineevents
 import linesched
@@ -232,11 +233,16 @@ RUNNING = ACTIVE - {"preflight", "preparing", "spawning"}
 LOGIN_LOCK = threading.Lock()   # one login copy-back at a time: the template and <session>/*-auth.sha256 agree
 # who asked for a session: the GUI, the Global agent, an inbox rule, a handoff, the production check,
 # or `piper attach` in a native terminal
-ORIGINS = ("gui", "advisor", "inbox", "handoff", "prod", "tty", "line")
+ORIGINS = ("gui", "advisor", "inbox", "handoff", "prod", "tty", "line", "lead")
 # the GUI polls /api/state every 1.5 s (6 s in a hidden tab); none for this long = it is closed,
 # so piperd tells the terminal user itself (a desktop notification on the host)
 GUI_GONE_S = 90   # a long-hidden tab: Chrome throttles its chained timers to one a minute
 DESKTOP_NOTIFY = os.environ.get("PIPER_DESKTOP_NOTIFY", "1") != "0"
+
+
+def takes_slot(s) -> bool:
+    """Counts against max_sessions(). A project's lead does not: it only watches, and must not cost the work a slot."""
+    return s.state in ACTIVE and getattr(s, "kind", "") != "lead"
 
 
 class Unreadable:
@@ -664,10 +670,11 @@ class Session:
               "handed_warning",   # ... or that this start got none, unlike the one before it
               "delegated_from",    # server side: SSH delegation id, approved base and output directory
               "storage_error", "log_error", "questions",
+              "compactions", "compacted_at",   # how often this conversation was compacted (None = not known: Codex, or it began before Piper counted)
               "agent_wt")   # the linked worktree under .claude/worktrees the agent last edited in (Files follows it)   # independent of activity; never authorizes input
     LISTED = tuple(f for f in FIELDS if f not in ("turns", "turn_failures", "reverts", "revert_note", "settings", "texts", "handoff", "handoff_notify", "idle",
                                                   "notif_ts", "stop_ts", "activity_ts", "layout", "hole_home", "hole_legacy", "native_title", "auto_title",
-                                                  "submit_at", "clear_at", "pending_input", "hole_cli_approvals",
+                                                  "submit_at", "clear_at", "pending_input", "hole_cli_approvals", "compacted_at",
                                                   "agent_wt", "delegated_from", "handed_env",
                                                   # mount bookkeeping (attestation, L5 watch): no client reads it, and
                                                   # it was ~3/4 of /api/state over a few hundred ended sessions
@@ -728,6 +735,10 @@ class Session:
         self.compact_first = kw.get("compact_first") is True
         cw = kw.get("compact_wait")
         self.compact_wait = float(cw) if isinstance(cw, (int, float)) and not isinstance(cw, bool) and math.isfinite(cw) else 0.0
+        n = kw.get("compactions", None if "state" in kw or kw.get("agent") == "codex" else 0)   # a stored record without it: not known
+        self.compactions = n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+        ca = kw.get("compacted_at")
+        self.compacted_at = float(ca) if isinstance(ca, (int, float)) and not isinstance(ca, bool) and math.isfinite(ca) else 0.0
         self.network = kw.get("network") or {}
         self.watch = kw.get("watch") or []
         self.coverage = kw.get("coverage") or []
@@ -940,7 +951,7 @@ class Session:
                 self.storage_dirty = False
 
 
-class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, prodcheck.ProdCheck, timesheet.Timesheet,
+class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, lead.Lead, prodcheck.ProdCheck, timesheet.Timesheet,
               feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
@@ -1042,6 +1053,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     self._prod_start_thread()
                     self.mm.start()
                     self._feed_start_thread()
+                    self._lead_wake()
                     self._lines_wake()   # open lines go on after a restart; nothing while Lines are off
                 self._reap_start_thread()
                 extensions.call("start", self)
@@ -1708,8 +1720,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.kind == "workspace":   # the folders as they are now; a project added since the last start is included
             s.path, dirs = projects.workspace_roots(PROJECT_PATH)
             extra = WORKSPACE_MD % "\n".join("- " + d for d in [s.path, *dirs])
-        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s),
-                                          add_dirs=dirs)
+        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.lead_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s),
+                                          add_dirs=dirs, options=lead.LEAD_ARGS if s.kind == "lead" else None)
         env.update(self._env_files(s))
         self._place_handoff(s)
         if s.task and not s.task_sent and not s.task_held and argv[-1:] != [s.task]:
@@ -1924,6 +1936,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             out.append(common.ADVISOR_DIR)
         elif s.kind == "prodcheck":
             out.append(prodcheck.WORK_DIR)
+        elif s.kind == "lead":
+            out.append(lead.WORK_DIR)
         return out
 
     def _host_claude_dir(self, s: Session | None) -> bool:
@@ -1954,7 +1968,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     def _idea_args(self, s: Session) -> list | None:
         """idea-bridge.py args for this session's mcp.json (not the morning check: it reads logs only)."""
         pp = self._idea_port_path(s)
-        if pp is None or s.kind == "prodcheck":
+        if pp is None or s.kind in ("prodcheck", "lead"):
             return None
         return ["--port", str(pp[0]), "--path", pp[1]]
 
@@ -2072,7 +2086,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     def _maven_plan(self, s: Session, personal: dict | None = None) -> list[tuple[str, str, str]]:
         """m2settings.plan for this session (policy maven_settings, default "auto"); the morning check
         builds nothing."""
-        if s.kind == "prodcheck":
+        if s.kind in ("prodcheck", "lead"):
             return []
         if personal is None:
             personal = read_json(PERSONAL_SETTINGS, {})
@@ -2186,8 +2200,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         api = ("\n- The user granted this project's tests these environment variables: %s. "
                "They also reach commands in worktrees. Use them without printing values, cookies or "
                "authorization headers. Other credentials remain unavailable.\n" % ", ".join(names)) if names else ""
-        return (self._lang_md(s) + self.issue_md(s) + api + ("\n" + s.git_note + "\n" if s.git_note else "") +
-                "".join(extensions.call("session_md", self, s)) + self._hidden_md(s) + self._notes_md(s) + self._host_run_md(s))
+        return (self._lang_md(s) + self.lead_md(s) + self.issue_md(s) + api + ("\n" + s.git_note + "\n" if s.git_note else "") +
+                "".join(extensions.call("session_md", self, s)) + ("" if s.kind == "lead" else self._hidden_md(s)) + self._notes_md(s) + self._host_run_md(s))
 
     def _host_run_md(self, s: Session) -> str:
         """host_run exists (piper-mcp --host-run, sessioncfg.host_run_flag): a project session, both modules on."""
@@ -2656,7 +2670,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """piper-mcp's tool set: the advisor's, the production check's (9.12 C) or a project session's."""
         if extensions.LOCAL_MVP:
             return "local-mvp"
-        return {"advisor": "advisor", "prodcheck": "prodcheck", "workspace": "workspace"}.get(s.kind, "session")
+        return {"advisor": "advisor", "prodcheck": "prodcheck", "workspace": "workspace", "lead": "lead"}.get(s.kind, "session")
 
     def _canceled(self, s: Session) -> bool:
         if not s.cancel:
@@ -2722,6 +2736,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.kind == "prodcheck":   # 9.12 C: its report tool and the observability plugin without asking
             box = s.box if s.claude_mode in ("host", "none") else s.cfg   # where build_box wrote mcp.json
             argv += prodcheck.claude_args(os.path.join(box, "piper", "mcp.json"))
+        if s.kind == "lead":   # its own tools, no settings of the user's, no other MCP server
+            argv += lead.LEAD_ARGS
+            if "--settings" not in argv:   # the session's own settings and CLAUDE.md are user sources: not read here
+                argv += ["--settings", "%s/piper/settings.json" % self.box_in(s), "--append-system-prompt", self._extra_md(s).strip()]
         if self._unrestricted(s):   # opt-in: hole -u, no egress filter
             argv.insert(argv.index("--"), "-u")
         if s.opts.get("docker"):   # opt-in per session: the DinD sidecar (attest checks its mounts too)
@@ -5185,6 +5203,28 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         return gitlab.call(gl, "gitlab_issue", {"project": gl_project or self._issue_default(p, allowed), "iid": iid},
                            allowed, self.project_hidden(p), scrub=False)   # the human's picker (L1)
 
+    def issue_head(self, key: str, iid: int, gl_project: str = "") -> dict:
+        """One issue's title, address and the forge project as the inbox names it (`gl`), in one request: what a
+        line is bound to. The scope is issue()'s."""
+        p = self.gui_project(key)
+        self._trusted_origin(p["path"], refresh=True)
+        pick = self._gh_issues_pick(p, gl_project)
+        if pick:
+            gh, entry, allowed = pick
+            rows = github.call(gh, "github_issues", {"repo": entry, "number": iid, "state": "all"}, allowed, self.project_hidden(p), scrub=False)["issues"]
+            gl = "gh:" + entry.lower()
+        else:
+            if not features.on("gitlab"):
+                raise ValueError("GitLab module is off (Settings -> Features)")
+            allowed = self._gl_projects(p)
+            gl = next((a for a in allowed if a.casefold() == gl_project.casefold()), gl_project) or self._issue_default(p, allowed)
+            rows = gitlab.call(gitlab.GitLab(self.gitlab_host(), gitlab.token()), "gitlab_issues",
+                               {"project": gl, "iid": iid, "state": "all", "page": 1}, allowed, self.project_hidden(p), scrub=False)["issues"]
+        row = next((r for r in rows if r.get("iid", r.get("number")) == iid), None)
+        if row is None:
+            raise ValueError("%s has no issue #%d" % (gl, iid))
+        return {"gl": gl, "title": row.get("title"), "web_url": row.get("web_url")}
+
     def _fork_unwritten(self, s: Session) -> bool:
         """A fork keeps its copied context until the native child has readable history."""
         if not s.fork_pending:
@@ -7304,7 +7344,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError(why)
         limit = self.max_sessions()
         with self.lock:
-            running = [x for x in self.sessions.values() if x.state in ACTIVE and x is not s]
+            running = [x for x in self.sessions.values() if takes_slot(x) and x is not s]
         if len(running) >= limit and not self._lines_yield(running, limit):   # Lines: sessions waiting at a gate give way
             raise ValueError("limit of %d concurrent sessions reached (Settings → Sessions)" % limit)
 
@@ -9190,6 +9230,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 human = self._note_submit(s, e)   # the prompt is empty again (a compaction is no submit)
                 if ev == "UserPromptSubmit":
                     e["_human"] = human
+            if ev == "SessionStart" and s.agent == "claude":
+                self._count_compaction(s, e, ts)
             if ev == "SessionStart" and e.get("source") == "compact" and s.compact_wait and live:
                 compacted = True   # W8: the task waits for this (after the loop: the state lines come first)
             # Native Codex may run SessionStart before the user reviews new hooks.
@@ -9278,6 +9320,18 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if compacted:
             self._compact_done(s)
         self._flush_handoff_notes(s)
+
+    @staticmethod
+    def _count_compaction(s: Session, e: dict, ts) -> None:
+        """One SessionStart hook: a compaction counts once (a restarted piperd may read the line again), a new
+        conversation starts at 0. A resumed one keeps its number."""
+        if e.get("source") in ("startup", "clear"):
+            s.compactions, s.compacted_at = 0, 0.0
+        elif e.get("source") == "resume" and s.fork_from and s.compactions == 0:
+            s.compactions = None   # a copied or imported conversation: how often it was compacted before is not known
+        elif e.get("source") == "compact" and s.compactions is not None and isinstance(ts, (int, float)) \
+                and not isinstance(ts, bool) and math.isfinite(ts) and ts > s.compacted_at:
+            s.compactions, s.compacted_at = s.compactions + 1, float(ts)
 
     def _mailbox(self, s: Session, busy: set[str]) -> None:
         with self.lock:
@@ -9407,6 +9461,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("Strict requires a new, successfully verified Hole session; this session retains its old sandbox")
         if self.policy.get("security_strict") and tool == "piper_allow_domain":
             raise ValueError("Strict does not let agents expand the network allow-list; change it in Settings")
+        if s.kind == "lead" or tool.startswith("lead_"):   # nothing else, and only there
+            return self.lead_tool(s, tool, args)
         if s.kind == "prodcheck" or tool == "report_production":   # 9.12 C: nothing else, and only there
             return self.prod_tool(s, tool, args)
         if tool == "local_provider":
@@ -9950,6 +10006,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if tool == "report_result":
             if not s.parent and not s.delegated_from:
                 reported = self._line_report(s, args)   # a step of a line (Lines); None while nothing of it exists
+                if reported is None:
+                    reported = self.lead_report(s, str(args.get("summary") or ""))   # a check for the lead's chat
                 if reported is not None:
                     return reported
                 raise ValueError("this session was not proposed by another one")

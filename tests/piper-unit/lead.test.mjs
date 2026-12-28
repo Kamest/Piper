@@ -1,0 +1,163 @@
+// Lead (module `lead`): the queue's group Led projects, the words of a recommendation, and the view's requests.
+import './_sandbox.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+class Text { constructor(data) { this.data = data; } get textContent() { return this.data; } remove() { this.parent?.drop(this); } }
+class Element {
+  constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.className = ''; this.dataset = {}; this.listeners = {}; this.value = ''; this.disabled = false; }
+  append(...nodes) { for (const x of nodes.filter(n => n !== null && n !== undefined)) { const n = typeof x === 'string' ? new Text(x) : x; n.parent = this; this.children.push(n); } }
+  drop(c) { this.children.splice(this.children.indexOf(c), 1); }
+  remove() { this.parent?.drop(this); }
+  setAttribute(k, v) { this.attrs[k] = v; if (k === 'disabled') this.disabled = true; }
+  addEventListener(k, f) { this.listeners[k] = f; }
+  get classList() { return { add: c => { this.className += ' ' + c; } }; }
+  get firstChild() { return this.children[0] ?? null; }
+  removeChild(c) { this.children.splice(this.children.indexOf(c), 1); }
+  replaceChildren() { this.children = []; }
+  contains() { return false; }
+  querySelector() { return null; }
+  focus() {}
+  setSelectionRange() {}
+  get textContent() { return this.children.map(c => c.textContent).join(''); }
+  set textContent(v) { this.children = [new Text(v)]; }
+}
+globalThis.HTMLElement = Element;
+globalThis.HTMLTextAreaElement = class extends Element {};
+globalThis.HTMLInputElement = class extends Element {};
+globalThis.document = { createElement: tag => new Element(tag), createTextNode: text => new Text(text), activeElement: null };
+const asked = [];
+let answer = {};
+globalThis.fetch = async (url, opts = {}) => { asked.push([opts.method ?? 'GET', String(url), opts.body ? JSON.parse(opts.body) : null]); return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } }); };
+globalThis.location = { origin: 'http://127.0.0.1:1', protocol: 'http:', host: '127.0.0.1:1', hash: '', search: '' };
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.sessionStorage = globalThis.localStorage;
+
+const D = '../../piper/web/dist/';
+const { buildQueue, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
+const M = await import(D + 'lead.js');
+const { createLead } = await import(D + 'leadview.js');
+const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
+const buttons = n => walk(n).filter(e => e.tagName === 'button');
+const press = (n, text) => { const b = buttons(n).find(e => e.textContent === text); assert.ok(b, 'button ' + text); return b.listeners.click(); };
+const settle = () => new Promise(r => setTimeout(r, 10));
+
+const NOW = 1_800_000_000;
+const sess = (id, extra = {}) => ({ id, kind: 'project', project: 'acme/shop', path: '/p/shop', title: id, task: '', state: 'working', phase: '', detail: '',
+  created: NOW - 3600, pid: 1, instance: null, blocks: [], attest: null, rc: null, origin: 'gui', claude_session: null, gitlab: [], profile: null,
+  hidden: false, notice: '', claude_mode: 'session', task_sent: true, network: {}, watch: [], since: NOW - 60, ...extra });
+const task = (kind, id, extra = {}) => ({ kind, id, title: id, state: 'working', session: id, since: NOW - 60, compactions: 0, sessions: [id], ...extra });
+const advice = (extra = {}) => ({ id: 'a1', what: 'turn', kind: 'session', ref: 's1', title: 's1', gate: '', session: 's1', verdict: 'continue', text: 'Go on.', reason: 'Inside the task.', at: NOW - 30, ...extra });
+const proj = (extra = {}) => ({ project: 'acme/shop', session: 'ld', state: 'waiting', paused: false, hold: '', tasks: [], advice: [], ...extra });
+const input = (over = {}) => ({ sessions: [], actions: [], events: [], seen: 0, board: new Map(), unseen: new Set(), pins: new Set(), order: [], label: s => s, now: NOW, ...over });
+const turn = sid => ({ key: 'w:' + sid, kind: 'action', level: 'waiting', source: 'session', title: sid, body: '', quote: null, subject: { type: 'session', key: sid, label: sid, session: sid }, since: NOW - 100, actions: [] });
+
+test('led work is under its lead and not in Running; the lead itself is no session row', () => {
+  const sessions = [sess('ld', { kind: 'lead', state: 'waiting' }), sess('s1'), sess('w1', { origin: 'line' }), sess('free')];
+  const lead = { projects: [proj({ tasks: [task('session', 's1', { compactions: 2 }), task('line', 'l1', { title: 'Add export', state: 'gate', at: 'G2', step: 'Scope', sessions: ['w1'], issue: 482, compactions: null })] })] };
+  const q = buildQueue(input({ sessions, lead }));
+  assert.deepEqual(q.led.map(x => [x.led.kind, x.title]), [['lead', 'Lead · acme/shop'], ['session', 's1'], ['line', 'Line · Add export']]);
+  assert.deepEqual(q.running.map(x => x.session), ['free']);
+  assert.equal(q.led[2].sub, 'G2 Scope · waits for you');
+  assert.deepEqual([rowSummary(q.led[0]), rowSummary(q.led[2])], [q.led[0].sub, 'G2 Scope · waits for you'], 'the row really shows it');
+  assert.deepEqual(q.led[1].chips.map(c => c.label).slice(0, 1), ['2 compactions']);
+  assert.ok(!q.led[2].chips.some(c => /compaction/.test(c.label)), 'not known is not said as 0');
+  assert.equal(new Set(Object.values(q).flat().filter(x => x?.key).map(x => x.key)).size, 4);
+  assert.deepEqual(sessionOrder(sessions, new Set(), []).map(s => s.id).sort(), ['free', 's1', 'w1'], 'led sessions keep their ⌘1–9');
+  assert.deepEqual(laterSessions(sessions, new Set(['ld'])), []);
+  assert.equal(menuSession(q.led[0]), '');
+  assert.equal(menuSession(q.led[1]), 's1');
+  assert.ok(matchesText(q.led[1], 's1'));
+});
+
+test('what waits for you stays in Your turn and says what the lead recommends; ended work leaves the group', () => {
+  const lead = { projects: [proj({ tasks: [task('session', 's1', { state: 'waiting' }), task('session', 's2', { state: 'exited' }), task('line', 'l2', { state: 'done' })], advice: [advice()] })] };
+  const q = buildQueue(input({ sessions: [sess('s1', { state: 'waiting' }), sess('s2', { state: 'exited', pid: null })], actions: [turn('s1')], lead }));
+  assert.deepEqual(q.needs.map(x => [x.session, x.chips[0].label]), [['s1', 'lead: continue']]);
+  assert.deepEqual(q.led.map(x => x.key), ['led:acme/shop', 'led:s:s1']);
+  assert.equal(q.led[0].glyph, 'wait');
+  assert.match(q.led[0].sub, /^1 recommendation for you/);
+  assert.deepEqual(q.ended.map(x => x.session), ['s2']);
+});
+
+test('an open line is one row, wherever it stands, and its sessions are under it', () => {
+  const sessions = [sess('w1', { origin: 'line', state: 'waiting' }), sess('r1', { origin: 'line' }), sess('a1', { origin: 'line', state: 'exited', pid: null }), sess('free')];
+  const line = (over = {}) => ({ ...task('line', 'l1', { title: 'Add export', state: 'active', at: 'review', step: 'Review by another agent', session: 'r1', sessions: ['a1', 'w1', 'r1'], issue: 482 }),
+    project: 'acme/shop', labels: { a1: 'Intake and analysis', w1: 'Implementation', r1: 'Review by another agent' }, ...over });
+  const all = q => ['needs', 'new', 'led', 'running', 'later', 'ended'].flatMap(k => q[k].map(x => [k, x.title]));
+  // the writer finished its turn long ago: that is no turn of yours, and nobody but the line lists its sessions
+  let q = buildQueue(input({ sessions, actions: [turn('w1')], lines: [line()] }));
+  assert.deepEqual(all(q), [['running', 'free'], ['running', 'Line · Add export']].sort((a, b) => q.running.findIndex(x => x.title === a[1]) - q.running.findIndex(x => x.title === b[1])));
+  const row = q.running.find(x => x.line);
+  assert.deepEqual(row.line.kids.map(k => [k.title, k.session, k.glyph]), [['Review by another agent', 'r1', 'run'], ['Implementation', 'w1', 'idle'], ['Intake and analysis', 'a1', 'off']]);
+  assert.ok(matchesText(row, 'implementation'));
+  assert.match(row.line.kids[1].status, /^turn finished /);   // the line goes on by itself: nobody waits for you there
+  assert.deepEqual(row.chips.map(c => c.label), ['#482']);
+  // under its lead: there, and nowhere else
+  const lead = { projects: [proj({ tasks: [line()] })] };
+  q = buildQueue(input({ sessions, actions: [turn('w1')], lines: [line()], lead }));
+  assert.deepEqual(all(q).filter(x => /Line/.test(x[1])), [['led', 'Line · Add export']]);
+  assert.equal(q.needs.length, 0);
+  // at a gate: only among what waits for you
+  const gate = { key: 'line:l1:g04', kind: 'action', level: 'confirm', source: 'line', title: 'Gate G4 · Review findings', body: 'x', quote: null, since: NOW - 60, subject: { type: 'line', key: 'l1', label: 'acme/shop', project: 'acme/shop' }, actions: [] };
+  q = buildQueue(input({ sessions, actions: [turn('w1'), gate], lines: [line({ state: 'gate', at: 'G4', step: 'Review findings' })], lead }));
+  assert.deepEqual(all(q).filter(x => /Line/.test(x[1])), [['needs', 'Line · Add export']]);
+  assert.match(rowSummary(q.needs[0]), /^G4 Review findings · waits for you · /);
+  assert.equal(q.needs[0].line.kids.length, 3);
+  // what an agent asks, and a line you took over, still reach you by the session
+  const ask = { ...turn('w1'), key: 'question:w1:q1', body: 'Which one?' };
+  assert.deepEqual(buildQueue(input({ sessions, actions: [ask], lines: [line()] })).needs.map(x => x.session), ['w1']);
+  assert.deepEqual(buildQueue(input({ sessions, actions: [turn('w1')], lines: [line({ state: 'paused' })] })).needs.map(x => x.session), ['w1']);
+  // over: its sessions are ordinary ones again
+  assert.deepEqual(buildQueue(input({ sessions, actions: [turn('w1')], lines: [] })).needs.map(x => x.session), ['w1']);
+});
+
+test('without a lead nothing of it is in the queue', () => {
+  const q = buildQueue(input({ sessions: [sess('s1')] }));
+  assert.deepEqual([q.led, q.running.length], [[], 1]);
+});
+
+test('the same gate opened again is another moment: an old recommendation is not on its card', () => {
+  const old = advice({ what: 'gate', kind: 'line', ref: 'l1', gate: 'G5', key: 'gate:l1:g05' });
+  assert.deepEqual([M.atGate(old, 'l1', 'g05'), M.atGate(old, 'l1', 'g09'), M.atGate(old, 'l2', 'g05'), M.atGate(undefined, 'l1', 'g05')], [true, false, false, false]);
+});
+
+test('the words: compactions, outcomes, agreement, the lead row', () => {
+  assert.deepEqual([0, 1, 2, null, undefined].map(M.compactionWord), ['0 compactions', '1 compaction', '2 compactions', 'compactions not known', 'compactions not known']);
+  assert.equal(M.outcomeWord(advice({ outcome: 'stale' })), 'outdated before you decided');
+  assert.equal(M.outcomeWord(advice({ outcome: 'different', decision: 'return' })), 'you returned it, not as recommended');
+  assert.equal(M.outcomeWord(advice({ outcome: 'different', decision: 'different' })), 'you disagreed');
+  assert.equal(M.outcomeWord(advice({ outcome: 'same', decision: 'sent' })), 'you sent it');
+  assert.equal(M.scoreWord({ same: 0, different: 0, judged: 0, asked: 1, stale: 2 }), '');
+  assert.equal(M.scoreWord({ same: 9, different: 1, judged: 10, asked: 0, stale: 0 }), '9 of 10 as recommended');
+  assert.deepEqual([proj(), proj({ paused: true }), proj({ hold: 'the plan limit' }), proj({ state: 'error' })].map(p => [M.leadGlyph(p), M.leadSub(p)]),
+    [['idle', 'leads nothing yet'], ['off', 'paused by you'], ['idle', 'rests: the plan limit'], ['stuck', 'leads nothing yet']]);
+  assert.equal(M.leadOf({ projects: [proj()] }, 'acme/shop@wt').project, 'acme/shop');
+  assert.equal(M.leadOf({ projects: [proj()] }, 'acme/shop2'), undefined);
+});
+
+test('the view: a session recommendation is judged or sent here, a gate is decided in the line, off asks nothing', async () => {
+  let on = false;
+  const opened = [];
+  const v = createLead({ on: () => on, toast: t => opened.push('toast ' + t), select: id => opened.push(id), hasSession: () => true, openLine: id => opened.push('line ' + id), openSettings() {}, changed() {} });
+  v.show('acme/shop');
+  await settle();
+  assert.deepEqual(asked, []);
+  on = true;
+  const gate = advice({ id: 'a2', what: 'gate', kind: 'line', ref: 'l1', title: 'Add export', gate: 'G2', verdict: 'return', text: 'The test is missing.' });
+  answer = { projects: [proj({ tasks: [task('session', 's1', { state: 'waiting' })], advice: [advice(), gate], history: [advice({ id: 'a0', outcome: 'same', decision: 'same' })], score: { same: 1, different: 0, judged: 1, asked: 0, stale: 0 }, wakes: 3, wakes_max: 60, waiting: 0 })] };
+  v.show('acme/shop');
+  await settle();
+  assert.match(v.el.textContent, /1 of 1 as recommended/);
+  assert.match(v.el.textContent, /3 of 60 wake-ups today/);
+  press(v.el, 'Decide at the gate');
+  assert.deepEqual(opened, ['line l1']);
+  asked.length = 0;
+  press(v.el, 'Send it');
+  await settle();
+  assert.deepEqual(asked[0].slice(1), ['/api/lead/advice', { project: 'acme/shop', id: 'a1', decision: 'same', send: true }]);
+  press(v.el, 'Take out');
+  await settle();
+  assert.deepEqual(asked.find(a => a[1] === '/api/lead/member')[2], { project: 'acme/shop', kind: 'session', id: 's1', on: false });
+  assert.equal(buttons(v.el).filter(b => ['Continue', 'Return'].includes(b.textContent)).length, 0, 'no gate is decided in the lead view');
+});

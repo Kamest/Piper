@@ -63,7 +63,7 @@ test('a finished line with an open proposal waits for the human; a decided one d
 
 test('durations and the second line of a row read as words', () => {
   assert.deepEqual([12, 192, 360, 1440, 6120, 7200].map(L.dur), ['12 s', '3 min 12 s', '6 min', '24 min', '1 h 42 min', '2 h']);
-  assert.equal(L.lineSub({ ...base, status: 'gate', at: 'G3', step: { node: 'G3', kind: 'gate', label: 'Build and tests' } }), 'G3 Build and tests · waits for you');
+  assert.equal(L.lineSub({ ...base, status: 'gate', at: 'G3', step: { node: 'G3', kind: 'gate', label: 'Build and tests' } }), 'Build and tests · waits for you');
   assert.equal(L.lineSub({ ...base, status: 'queued', wait: 'no free session slot' }), 'Build and tests · waits: no free session slot');
   assert.equal(L.lineSub({ ...base, status: 'stalled', stalled: 'the session ended' }), 'Stalled at Build and tests: the session ended');
   assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 218 } }), 'Done · merge request !218');
@@ -182,12 +182,27 @@ test('module off: the view asks piperd nothing and holds nothing', async () => {
   assert.equal(cls(v.el, 'qi').length, 1, 'the line is listed');
   assert.equal(cls(v.el, 'ln-step').length, 2);
   const card = cls(v.el, 'ln-gate')[0];
-  assert.ok(card, 'the open gate\'s card sits in the rail');
+  assert.ok(card, 'the open gate\'s card is in the overview');
+  assert.ok(!cls(v.el, 'ln-rail').some(r => cls(r, 'ln-gate').length), 'and not among the folded steps');
   const buttons = walk(card).filter(e => e.tagName === 'button');
-  assert.deepEqual(buttons.map(b => [b.textContent, b.disabled]), [['Stop the line', false], ['Take over', false], ['Continue', true], ['Return', true]]);
+  assert.deepEqual(buttons.map(b => [b.textContent, b.disabled]), [['Stop the line', false], ['Take over', false], ['Go on although it failed', true], ['Let the agent fix it', false]]);
   on = false;
   v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
   assert.equal(v.count(), 0);
+});
+
+test('a change right after a load is loaded too, once', async () => {
+  const v = L.createLines({ on: () => true, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {} });
+  const state = { projects: ['acme/shop'], open: 1, waiting: 1, shadow: false };
+  asked.length = 0;
+  v.show();
+  await new Promise(r => setTimeout(r, 20));
+  v.sync(state);
+  v.sync(state);
+  assert.equal(asked.length, 1);
+  await new Promise(r => setTimeout(r, 1600));
+  assert.equal(asked.length, 2);
+  v.hide();
 });
 
 test("a conductor's proposal has its own selection key and says why", () => {
@@ -213,4 +228,116 @@ test('a finished line says what is on the test branch, and whether it is the new
   assert.equal(L.lineSub(run), 'Done · merge request !7 · on test');
   assert.equal(L.lineSub({ ...run, mr: null, deployed: { ...run.deployed, current: false } }), 'Done · an older state is on test');
   assert.equal(L.lineSub({ ...base, status: 'done' }), 'Done');
+});
+
+test('the project dialog scrolls, keeps Save in sight and asks for the branches before the gates', () => {
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(css, /\.settings\.ln-project \{[^}]*display: block;[^}]*overflow-y: auto;/);
+  assert.match(css, /\.ln-project > \.ln-save \{[^}]*position: sticky; bottom: 0;/);
+  const form = src.slice(src.indexOf("class: 'settings ln-project'"));
+  const at = ["field('Level'", "field('Target branch'", "field('Test branch'", "'Gates'", 'ln-save'].map((x) => form.indexOf(x));
+  assert.ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), String(at));
+});
+
+test('Start a line takes the project defaults and says in words where a line works', () => {
+  const p = { key: 'acme/shop', agent: 'codex', review_agent: 'codex', runtime: '', opts: ['docker'] };
+  assert.deepEqual(L.lineSetup(p, 'hole', true), { agent: 'codex', review_agent: 'codex', runtime: 'hole', opts: ['docker'] });
+  assert.deepEqual(L.lineSetup(p, 'direct', false), { agent: 'claude', review_agent: '', runtime: 'direct', opts: [] });
+  assert.equal(L.setupText({ agent: 'claude', runtime: 'hole', opts: ['docker'] }, () => 'Docker'), 'Claude · Hole + Docker');
+  assert.equal(L.setupText({ agent: 'codex', runtime: 'direct', opts: ['docker'] }, () => 'Docker'), 'Codex · Direct');
+});
+
+test('every setting of a project has a control in its dialog', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  const py = readFileSync(new URL('../../piper/lines.py', import.meta.url), 'utf8');
+  const keys = [...py.slice(py.indexOf('PROJECT_DEFAULTS = {'), py.indexOf('HOLE_OPTS =')).matchAll(/"([a-z_]+)":/g)].map((m) => m[1]);
+  assert.ok(keys.includes('opts') && keys.length >= 14, String(keys));
+  const dialog = src.slice(src.indexOf('function projectDialog'), src.indexOf('function draw(force'));
+  for (const k of keys) assert.match(dialog, new RegExp(k.startsWith('model_') ? `'${k}'` : `v\\.${k}\\b`), k);
+});
+
+test('a line that did not start says what holds it and lets its target branch be corrected', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /ask \|\| run\.current\?\.held \|\| 'The session waits/);
+  const dialog = src.slice(src.indexOf('function setupDialog'), src.indexOf('function startDialog'));
+  assert.match(dialog, /run\.worktree \? \{\} : \{ target: target\.value\.trim\(\) \}/);
+  assert.match(dialog, /run\.worktree \? null : h\('div', \{ class: 'wk-task' \}/);
+  assert.match(src, /setupDialog\(run\) \}, 'Change the target branch'/);
+  assert.match(src, /const worker = String\(run\.current\?\.session \?\? ''\) \|\| \(run\.sessions\?\.writer/);   // the first step has no writer yet
+});
+
+test('both start dialogs share one issue list', () => {
+  for (const f of ['main.ts', 'lines.ts']) assert.match(readFileSync(new URL(`../../piper/web/src/${f}`, import.meta.url), 'utf8'), /issueList\(\{ project/);
+});
+
+test('the empty view is drawn again when the list arrives, and leads to a first line', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  const draw = src.slice(src.indexOf('function drawDetail'), src.indexOf('function drawDetail') + 1600);
+  assert.match(draw, /: data && !data\.lines\.length \? data\.projects : !!data\]\)/);   // "Loading…" stayed for good
+  assert.match(draw, /data && !data\.lines\.length \? firstLine\(\)/);
+});
+
+test('beside a line stands the chat with its lead: it is no session, stays closed once closed, and is alone on a phone', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /pane: \(\) => \(shown && pane !== LEAD \? pane : ''\)/);   // the app would look for its terminal
+  assert.match(src, /pref\?\.get\('piper\.lines\.chat'\) !== 'closed' && !deps\.phone\(\)/);
+  assert.match(src, /if \(pane === LEAD\) deps\.pref\?\.set\('piper\.lines\.chat', 'closed'\)/);
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ln-view\.with-session > :is\(\.ln-main, \.ln-list, \.ln-split\) \{ display: none; \}/);
+});
+
+test("a line's sessions open next to it, each once and named by its first step", () => {
+  const rail = [{ node: 'intake', kind: 'agent', label: 'Intake and analysis', session: 'a1' }, { node: 'G1', kind: 'gate', label: 'G1' },
+    { node: 'implement', kind: 'agent', label: 'Implementation', session: 'b2' }, { node: 'fix', kind: 'agent', label: 'Fix', session: 'b2' },
+    { node: 'verify', kind: 'agent', label: 'Build and tests' }];
+  assert.deepEqual(L.lineSessions({ rail }).map((x) => x.id), ['a1', 'b2']);
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /if \(id !== LEAD && \(deps\.phone\(\) \|\| !deps\.sessionPane\)\) \{ deps\.select\(id\); return; \}/);
+  assert.match(src, /onclick: \(\) => openPane\(worker\) \}, 'Session'\)/);
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  // the terminal is lent: not hidden while the line shows it, kept alive, and put back by the session view
+  assert.match(main, /classList\.toggle\('hidden', t\.id !== lent\)/);
+  assert.match(main, /new Set\(\[active, linesView\.pane\(\)/);
+  assert.match(main, /if \(t\.el\.parentElement !== bodyEl\) \{/);
+  assert.match(main.slice(main.indexOf('function lendSession'), main.indexOf('function openLine')), /'gcell'\);\s*Object\.assign\(t\.el\.style, \{ left: '', top: '', width: '', height: '' \}\)/);   // out of the grid's cell
+  assert.equal(main.split('new TermView(v.id').length, 2);   // one terminal per session
+});
+
+test('a finished line can be closed; it is listed again when it goes on or asks', () => {
+  const run = { status: 'done', proposals: [] };
+  assert.deepEqual([L.canClose(run), L.lineClosed(run)], [true, false]);
+  assert.deepEqual([L.canClose({ ...run, closed: 5 }), L.lineClosed({ ...run, closed: 5 })], [false, true]);
+  assert.deepEqual([L.canClose({ status: 'gate' }), L.lineClosed({ status: 'active', closed: 5 })], [false, false]);
+  const asks = { status: 'done', closed: 5, proposals: [{ id: 'p1' }] };
+  assert.deepEqual([L.canClose(asks), L.lineClosed(asks)], [false, false]);
+});
+
+test('the line and its session share the width half and half, never less than a quarter; the list folds, the names of the steps stay whole', () => {
+  assert.deepEqual([0.5, 0.1, 0.9, NaN].map(L.lineShare), [0.5, 0.25, 0.75, 0.5]);
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /pref\?\.get\('piper\.lines\.split'\) \|\| 0\.5/);
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /\.ln-view\.with-session > \.ln-list \{ display: none/);   // the list stays next to an open session
+  assert.match(css, /\.ln-step > \.ln-name \{[^}]*overflow-wrap: break-word/);        // button.link breaks anywhere
+  assert.match(css, /\.ln-step \{[^}]*fit-content\(60%\)/);   // however much happened, the name keeps its width
+  assert.match(css, /@container lnrail \(max-width: 620px\) \{ \.ln-step:not\(\.todo\) > \.ln-meta \{ grid-column: 2 \/ -1/);
+});
+
+test('where the line stands: what is done, what is on, what is left', () => {
+  const r = (node, kind, label, state) => ({ node, kind, label, state });
+  const rail = [r('intake', 'agent', 'Intake and analysis', 'done'), r('G1', 'gate', 'Brief', 'done'), r('implement', 'agent', 'Implementation', 'done'), r('verify', 'fixed', 'Build and tests', 'bad'),
+    r('G3', 'gate', 'Build and tests', 'done'), r('review', 'agent', 'Review by another agent', 'done'), r('G4', 'gate', 'Review findings', 'now'), r('push', 'fixed', 'Push', 'todo'), r('ci', 'fixed', 'Pipeline', 'todo')];
+  assert.deepEqual(L.lineFacts({ status: 'gate', step: { label: 'Review findings' }, rail }),
+    { done: 'Analysis, Implementation, Review; not passed: Build', now: 'G4 Review findings waits for your decision', left: 'Push, Pipeline' });
+  // built again and green: the red one is history
+  const again = [...rail.slice(0, 6), r('fix', 'agent', 'Fix', 'done'), r('verify', 'fixed', 'Build and tests', 'done'), r('push', 'fixed', 'Push', 'now')];
+  assert.deepEqual(L.lineFacts({ status: 'active', step: { label: 'Push' }, rail: again }), { done: 'Analysis, Implementation, Review, Fix, Build', now: 'Push is running', left: '' });
+  // a continued line speaks of its current part, a finished one has nothing left
+  assert.equal(L.lineFacts({ status: 'done', step: { label: '' }, rail: [...rail, r('part', 'part', 'Part 2', 'done'), r('intake', 'agent', 'Intake and analysis', 'done')] }).done, 'Analysis');
+  assert.equal(L.lineFacts({ status: 'done', step: { label: '' }, rail }).left, '');
+  // nothing runs in shadow, and a line pauses also when Lines is switched off
+  const at = (o) => L.lineFacts({ step: { label: 'Intake and analysis' }, rail: [r('intake', 'agent', 'Intake and analysis', 'now')], ...o });
+  assert.deepEqual(at({ status: 'shadow' }), { done: '', now: 'a record only, nothing was started', left: '' });
+  assert.deepEqual([at({ status: 'paused', paused_from: 'takeover' }).now, at({ status: 'paused', paused_from: 'active' }).now], ['you took the line over', 'the line is paused']);
 });

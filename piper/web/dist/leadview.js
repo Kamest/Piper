@@ -1,0 +1,153 @@
+// Lead (module `lead`), the view of one project's lead: its open recommendations, the led work, what it
+// recommended before and how often the human agreed, and a line to tell it something. The human's
+// decisions go through POST /api/lead/*; nothing here asks piperd while the module is off.
+import { call } from './api.js';
+import { ago, clear, h } from './dom.js';
+import { compactionWord, leadGlyph, outcomeWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
+import { stamp } from './lines.js';
+import { showBidi } from './text.js';
+const errText = (e) => String(e instanceof Error ? e.message : e);
+export function createLead(deps) {
+    const el = h('div', { class: 'ln-main ld-view' });
+    let summary = null;
+    let data = null;
+    let project = '';
+    let shown = false;
+    let busy = false;
+    let error = '';
+    let say = '';
+    let sig = '';
+    let asked = '';
+    const current = () => data?.projects.find((p) => p.project === project);
+    async function load() {
+        if (!deps.on()) {
+            data = null;
+            return;
+        }
+        try {
+            data = (await call('GET', '/api/lead')).data;
+            error = '';
+        }
+        catch (e) {
+            error = errText(e);
+        }
+        if (shown)
+            draw();
+    }
+    async function post(op, body) {
+        if (busy || !deps.on())
+            return false;
+        busy = true;
+        draw();
+        let ok = true;
+        try {
+            await call('POST', `/api/lead/${op}`, body);
+        }
+        catch (e) {
+            ok = false;
+            deps.toast(`Lead: ${errText(e)}`);
+        }
+        busy = false;
+        deps.changed();
+        await load();
+        return ok;
+    }
+    function openRef(a) {
+        if (a.kind === 'line')
+            deps.openLine(a.ref);
+        else if (deps.hasSession(a.ref))
+            deps.select(a.ref);
+    }
+    function card(p, a) {
+        const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send });
+        const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
+        const send = a.what === 'turn' && !!a.text;
+        const buttons = a.what === 'gate'
+            ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
+            : [h('button', { class: 'small', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
+                h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
+                h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, 'Agree'),
+                send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, 'Send it') : null];
+        return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)))), h('div', { class: 'row pbtns' }, ...buttons));
+    }
+    function task(p, t) {
+        const over = taskOver(t), waits = taskWaits(t);
+        const bad = t.state === 'stalled' || t.state === 'error';
+        const name = (t.kind === 'line' || deps.hasSession(t.id)) ? h('button', { class: 'link ln-name', onclick: () => openRef({ kind: t.kind, ref: t.id }) }, showBidi(t.title)) : h('span', { class: 'ln-name' }, showBidi(t.title));
+        return h('li', { class: `ln-step ${bad ? 'bad' : over ? 'done' : waits ? 'next' : ''}${t.state === 'gate' ? ' gate' : ''}` }, h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, bad ? '✗' : over ? '✓' : waits ? '→' : '·'), name, h('span', { class: 'ln-meta' }, [t.kind, t.issue ? `#${t.issue}` : '', taskWord(t), t.kind === 'line' && t.compactions === null ? '' : compactionWord(t.compactions), t.since ? ago(t.since) : ''].filter(Boolean).join(' · '), ' ', h('button', { class: 'link small mut', disabled: busy, title: 'the work goes on, the lead no longer watches it', 'aria-label': showBidi(`Take ${t.title} from the lead`),
+            onclick: () => void post('member', { project: p.project, kind: t.kind, id: t.id, on: false }) }, 'Take out')));
+    }
+    function draw(force = false) {
+        const p = current();
+        const next = JSON.stringify([project, p, busy, error]);
+        if (!force && next === sig)
+            return;
+        sig = next;
+        const typing = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement);
+        const top = el.querySelector('.ln-detail')?.scrollTop ?? 0;
+        clear(el);
+        if (!p) {
+            el.append(h('div', { class: 'ln-detail' }, h('p', { class: 'mut' }, error || (data ? 'This project has no lead. Projects with one are listed in Settings › Lead.' : 'Loading…')), h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings'))));
+            return;
+        }
+        const open = p.tasks.filter((t) => !taskOver(t));
+        const score = scoreWord(p.score);
+        el.append(h('header', { class: 'head detail one', 'data-state': p.state || 'exited' }, h('div', { class: 'dh-top' }, h('span', { class: `st ${leadGlyph(p)}`, role: 'img', 'aria-label': p.paused ? 'paused' : p.advice.length ? 'waits for you' : p.state === 'working' ? 'working' : 'idle' }), h('div', { class: 'title session-identity', title: `${showBidi(p.project)} · Lead` }, h('span', { class: 'session-project' }, showBidi(p.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, 'Lead')), h('div', { class: 'dh-chips' }, h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'), score ? h('span', { class: 'chip', title: 'recommendations you followed, of those you decided about; outdated ones do not count' }, score) : null, h('span', { class: 'chip', title: 'wake-ups today and their daily limit (Settings › Lead)' }, `${p.wakes ?? 0} of ${p.wakes_max ?? 0} wake-ups today`), p.paused ? h('span', { class: 'chip warn' }, 'paused') : null), h('span', { class: 'grow' }), h('div', { class: 'actions' }, p.session && deps.hasSession(p.session) ? h('button', { class: 'small', title: 'what the lead reads and writes', onclick: () => deps.select(p.session) }, 'Session') : null, h('button', { class: 'small', disabled: busy, title: p.paused ? 'the lead watches again' : 'ends the lead’s session; the led work goes on', onclick: () => void post('pause', { project: p.project, on: !p.paused }) }, p.paused ? 'Resume the lead' : 'Pause the lead'), h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings')))));
+        const input = h('input', { class: 'ld-say', 'aria-label': 'message to the lead', placeholder: 'Tell the lead what to do or what changed', disabled: p.paused });
+        input.value = say;
+        input.addEventListener('input', () => { say = input.value; });
+        input.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' || e.isComposing || !say.trim())
+                return;
+            e.preventDefault();
+            const text = say;
+            void post('say', { project: p.project, text }).then((ok) => { if (ok && say === text) {
+                say = '';
+                draw(true);
+            } });
+        });
+        const past = (p.history ?? []).filter((a) => a.outcome);
+        const detail = h('div', { class: 'ln-detail' }, p.hold ? h('p', { class: 'pwarn' }, p.asks ? 'The lead’s own session waits for your answer in its terminal. ' : `The lead rests: ${showBidi(p.hold)}. `, p.asks && deps.hasSession(p.session)
+            ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null, ...p.advice.map((a) => card(p, a)), h('div', { class: 'prop-h' }, 'Led work'), p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
+            : h('p', { class: 'mut' }, 'Nothing yet. Right click a session of this project › Put under the lead, or use the button in a line’s header.'), past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null, past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' ? ' risk-push' : '') }, h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })), h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)), h('span', { class: 'aproj' }, ''))))) : null, p.waiting ? h('p', { class: 'mut small' }, 'Your message waits for the lead’s next turn.') : null, input);
+        el.append(detail);
+        detail.scrollTop = top;
+        if (typing) {
+            input.focus();
+            input.setSelectionRange(say.length, say.length);
+        }
+    }
+    return {
+        el,
+        project: () => project,
+        show(key = '') {
+            shown = true;
+            if (key && key !== project) {
+                project = key;
+                say = '';
+            }
+            if (!project)
+                project = summary?.projects[0]?.project ?? '';
+            draw(true);
+            void load();
+        },
+        hide() { shown = false; },
+        /** every state poll: /api/state `lead`; the full record is asked for only when it changed and the view is open */
+        sync(s) {
+            summary = deps.on() ? s ?? null : null;
+            if (!deps.on()) {
+                data = null;
+                asked = '';
+                return;
+            }
+            const now = JSON.stringify(summary);
+            if (shown && now !== asked) {
+                asked = now;
+                void load();
+            }
+        },
+        summary: () => summary,
+        member: (key, kind, id, on) => post('member', { project: key, kind, id, on }),
+    };
+}
+//# sourceMappingURL=leadview.js.map

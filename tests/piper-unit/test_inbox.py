@@ -998,6 +998,20 @@ class InboxTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.m.inbox_comment(key, body)
 
+    def test_a_comment_on_the_issue_of_a_line_needs_no_inbox_item_and_no_session(self):
+        import lines   # noqa: PLC0415
+        _env.set_modules(self, lines=True)
+        key = "grp/app#issue#8"
+        run = {"id": "l0123456789", "status": "done", "source": {"kind": "issue", "issue": {"gl": "grp/app", "type": "issue", "iid": 8}}}
+        with mock.patch.object(lines, "config", return_value={"projects": ["grp/app"]}), mock.patch.object(lines, "load_runs", return_value=[run]) as runs:
+            self.assertIsInstance(self.m.inbox_comment(key, "Done.")["note_id"], int)
+            self.assertEqual(self.gl.calls[-1][:2], ("POST", "/projects/grp/app/issues/8/notes"))
+            with self.assertRaisesRegex(ValueError, "neither in the inbox"):   # another issue of the same project
+                self.m.inbox_comment("grp/app#issue#9", "Done.")
+            runs.return_value = []
+            with self.assertRaisesRegex(ValueError, "neither in the inbox"):
+                self.m.inbox_comment(key, "Once more.")
+
     # ------------------------------------------------------------ rules + automation
     def test_rules_validation(self):
         bad = [{"id": "a", "gl": "../x", "on": ["assigned"], "enabled": True},

@@ -76,6 +76,7 @@ class RunBase(unittest.TestCase):
         s = sessions.Session(project=key, path=self.m.gui_project(key)["path"], state="working", title=title,
                              origin=origin, agent=agent or "claude")
         s.pid, s.task, s.issue = os.getpid(), task, issue
+        s.asked = {"runtime": runtime, "opts": _kw.get("opts")}
         self.m.sessions[s.id] = s
         self.started.append(s)
         return s
@@ -174,9 +175,11 @@ class RunBase(unittest.TestCase):
             git(top, "add", "-A")
             git(top, "commit", "-q", "-m", commit)
         s.state, s.idle = "waiting", True
-        if report:
-            return self.m.handoff_tool(s, "report_result", {"summary": report})
-        return None
+        return self.report(s, report) if report else None
+
+    def report(self, s, summary="done") -> dict:
+        got = self.m.handoff_tool(s, "report_result", {"summary": summary})
+        return got if got.get("reported") else self.m.handoff_tool(s, "report_result", {"summary": summary})   # asked once for the step's file
 
     def decide(self, rid, decision="continue", note="", values=None, code=200) -> dict:
         r = self.line(rid)
@@ -379,7 +382,7 @@ class LineRunTest(RunBase):
         # the writer pushes by itself: on the server before G5
         self.agent(rid, files={"a.txt": "x\n"}, commit="work", report="")
         git(self.top(rid), "push", "-q", "origin", "HEAD")
-        self.m.handoff_tool(self.started[-1], "report_result", {"summary": "done"})
+        self.report(self.started[-1], "done")
         r = self.settle(rid)
         self.assertEqual(r["gate"]["gate"], "GX")
         self.assertIn("is on the server", json.dumps(r["gate"]["evidence"]))
@@ -651,7 +654,7 @@ class LineExtensionTest(RunBase):
             seen.append(("evidence", gate))
             return [{"title": "Team check", "rows": [{"text": "ticket linked", "chips": ["OK"]}], "state": "ready"}]
 
-        self.hooks(LINE_TEMPLATES=[{"intake": "TEAM INTAKE: write the brief the team way."}], LINE_VERIFY=[verify],
+        self.hooks(LINE_TEMPLATES=[{"intake": "TEAM INTAKE: write the brief the team way.", "implement": "TEAM IMPLEMENT."}], LINE_VERIFY=[verify],
                    LINE_MR_TARGET=[lambda manager, run: "release"], LINE_EVIDENCE=[evidence_of])
         self.enroll()
         rid = self.start()
@@ -660,6 +663,8 @@ class LineExtensionTest(RunBase):
         self.assertIn("Do not push", self.started[0].task)         # the scope is the core's, whatever the text
         r = self.to_gate(rid, "G3")
         self.assertIn(("verify", rid, True), seen)
+        told = next(t for t in [s.task for s in self.started] + [t[1] for t in self.typed] if t and "TEAM IMPLEMENT" in t)
+        self.assertIn("try.md", told)                              # nor the steps to try it by hand
         box = next(b for b in r["gate"]["evidence"]["boxes"] if b["title"] == "Build and tests")
         self.assertEqual((r["gate"]["ctx"]["host_verified"], box["rows"][0]["chips"]), (True, ["OK"]))
         self.assertIn("the team build", box["rows"][0]["text"])
@@ -830,6 +835,75 @@ class LinePartsTest(unittest.TestCase):
 class LineReviewedTest(RunBase):
     """What the independent review of the branch found (each a state the line read wrongly)."""
 
+    def test_a_direct_session_that_waits_at_the_trust_question_waits_for_you(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        s.runtime, s.state, s.since, s.detail = "direct", "starting", time.time(), "direct session: answer login/trust prompts in the terminal"
+        self.assertFalse(self.tick(rid)["current"].get("blocked"))          # an ordinary start
+        with mock.patch.object(linerun, "START_HELD_S", -1):
+            r = self.tick(rid)
+            self.assertTrue(r["current"]["blocked"])
+            self.assertIn("login/trust prompts", r["timeline"][-1]["text"])
+            s.state = "working"
+            self.assertFalse(self.tick(rid)["current"].get("blocked"))
+
+    def test_a_question_of_hole_before_the_start_waits_for_you_and_says_which(self):
+        """The states and texts are sessions.py's own for TRUST_PROMPT and UPDATE_PROMPT; a real line said "the agent is working"."""
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.assertEqual([x["session"] for x in self.tick(rid)["rail"] if x["state"] == "now"], [s.id])   # its link in the rail
+        s.runtime, s.state, s.detail = "hole", "trust", "hole asks whether to trust this project's settings - answer in the terminal"
+        r = self.tick(rid, 2)
+        self.assertEqual((r["status"], r["waiting"], r["current"]["blocked"], r["current"]["held"]), ("active", "you", True, s.detail))
+        self.assertEqual([t["kind"] for t in r["timeline"]].count("blocked"), 1)
+        s.detail = "hole asks whether to update agents - answer Y, n or s in the terminal"
+        self.assertEqual(self.tick(rid)["current"]["held"], s.detail)
+        s.state = "working"
+        r = self.tick(rid)
+        self.assertEqual((r["waiting"], r["current"]["held"]), ("the agent", ""))
+
+    def test_a_step_that_left_no_file_is_asked_for_it_once(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        got = self.m.handoff_tool(s, "report_result", {"summary": "placeholder"})   # what a small model did in a real line
+        self.assertFalse(got["reported"])
+        self.assertIn("brief.md is missing or empty", got["note"])
+        self.assertEqual(self.settle(rid)["status"], "active")
+        self.agent(rid, handoff={"brief.md": "# Summary\nx\n"})
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "G1")
+        rid = self.start("Another task")
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.m.handoff_tool(s, "report_result", {"summary": "x"})
+        self.assertTrue(self.m.handoff_tool(s, "report_result", {"summary": "The issue cannot be read"})["reported"])   # it may give up
+        self.assertIn("missing", json.dumps(self.settle(rid)["gate"]["evidence"]))
+
+    def test_another_sandbox_starts_a_new_writer_and_the_push_before_it_still_works(self):
+        self.enroll(project={"runtime": "hole", "opts": ["docker"]})
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        first = lines.load_run(rid)["sessions"]["writer"]
+        self.assertEqual(self.m.sessions[first].asked, {"runtime": "hole", "opts": {"docker": True}})
+        code, _h, body = post("/api/lines/%s/setup" % rid, {"setup": {"runtime": "direct", "opts": []}}, token=self.gui)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(lines.load_run(rid)["sessions"]["writer"], first)   # G5 pushes through it
+        self.decide(rid, "return", "again")
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"]), ("active", "implement"), r)
+        second = lines.load_run(rid)["sessions"]["writer"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.m.sessions[second].asked, {"runtime": "direct", "opts": {}})
+        self.assertIn(first, self.stopped)                          # one writer in the worktree
+        self.assertNotIn("fresh_writer", lines.load_run(rid))
+        code, _h, body = post("/api/lines/%s/setup" % rid, {"setup": {"runtime": "hole"}}, token=self.gui)
+        self.assertEqual(code, 409, body)                           # a step is running
+
     def test_a_push_by_the_agent_after_the_lines_own_push_opens_the_scope_gate(self):
         self.enroll()
         rid = self.start()
@@ -842,7 +916,7 @@ class LineReviewedTest(RunBase):
         self.assertEqual((r["status"], r["at"]), ("active", "fix"))
         self.agent(rid, files={"fix.txt": "x\n"}, commit="fix the pipeline", report="")
         git(self.top(rid), "push", "-q", "origin", "HEAD")         # the agent pushes by itself: before G5 asked
-        self.m.handoff_tool(self.m.sessions[lines.load_run(rid)["step"]["session"]], "report_result", {"summary": "done"})
+        self.report(self.m.sessions[lines.load_run(rid)["step"]["session"]], "done")
         r = self.settle(rid)
         self.assertEqual(r["gate"]["gate"], "GX")
         self.assertIn("changed on the server without the push gate", json.dumps(r["gate"]["evidence"]))
@@ -1058,6 +1132,87 @@ class LineCompletionTest(RunBase):
         self.agent(rid, files={"f.txt": "x\n"}, commit="more")
         self.assertEqual(self.box(self.settle(rid))["rows"][0]["text"], "Written before the last changes")
 
+    def test_a_step_that_changed_nothing_is_not_asked_how_to_try_it(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.assertTrue(self.m.handoff_tool(s, "report_result", {"summary": "Nothing has to change."})["reported"])
+
+    def test_the_line_keeps_how_a_person_tries_the_change(self):
+        self.enroll({"test_url": "https://test.example.com"})
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        self.assertIn("try.md", self.started[-1].task)
+        self.assertIn("https://test.example.com", self.started[-1].task)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.agent(rid, files={"e.txt": "x\n"}, commit="work", report="")
+        self.assertIn("try.md", self.m.handoff_tool(s, "report_result", {"summary": "done"})["note"])   # asked for it once
+        self.agent(rid, handoff={"try.md": "1. Open Orders.\n2. Click Export.\n"})
+        r = self.settle(rid)
+        self.assertEqual(r["howto"], "1. Open Orders.\n2. Click Export.")
+        self.assertEqual(r["facts"]["test_url"], "https://test.example.com")
+
+    def test_an_answer_in_the_returned_note_replaces_the_recommendation(self):
+        run = dict(lines.new_run(KEY, "t", {"kind": "text", "text": "t"}, shadow=False, now=100.0), pending_note="Question 2: yes")
+        said = self.m._line_prompt(run, "intake", {})
+        self.assertIn("Question 2: yes", said)
+        self.assertIn("take the question out of Open questions", said)
+        self.assertNotIn("take the question out", self.m._line_prompt(run, "implement", {}))
+        run["pending_note"] = ""
+        self.assertNotIn("take the question out", self.m._line_prompt(run, "intake", {}))
+
+    def test_the_state_names_each_open_line_once_with_its_sessions(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        [t] = self.m.lines_summary()["items"]
+        run = lines.load_run(rid)
+        self.assertEqual((t["id"], t["state"], t["at"], t["sessions"]), (rid, "gate", "G2", run["sessions"]["all"]))
+        self.assertEqual([t["labels"][x] for x in t["sessions"]], ["Intake and analysis", "Implementation"])
+
+    def test_a_finished_line_is_closed_and_comes_back_when_it_goes_on(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        url = "/api/lines/%s/close" % rid
+        self.assertEqual(post(url, {"on": True}, token=self.gui)[0], 409)      # it still runs
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual(self.m.lines_summary()["items"], [])
+        before = lines.load_run(rid)
+        self.assertEqual(post(url, {"on": True}, token=self.gui)[0], 200)
+        run = lines.load_run(rid)
+        self.assertTrue(run.pop("closed"))
+        self.assertEqual(run, before)                                         # only the mark, nothing else
+        self.assertTrue(json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]["closed"])
+        self.assertEqual(post(url, {"on": False}, token=self.gui)[0], 200)
+        self.assertNotIn("closed", lines.load_run(rid))
+        run["closed"], run["proposals"] = None, [{"id": "p1", "opened": 1.0}]
+        lines.save_run(run)
+        self.assertEqual(post(url, {"on": True}, token=self.gui)[0], 409)      # it asks you something
+        run.update(closed=5.0, status="queued")
+        lines.save_run(run)
+        self.m._line_update(rid, lambda r: None)
+        self.assertNotIn("closed", lines.load_run(rid))
+        self.assertIn(post(url, {"on": True}, token=self.plain if hasattr(self, "plain") else "x")[0], (401, 403))
+
+    def test_a_brief_longer_than_the_card_says_it_is_cut(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        with mock.patch.object(linerun, "BRIEF_MAX", 40):
+            self.agent(rid, handoff={"brief.md": "# Summary\nAdds it.\n\n# Requirements\n1. export\n\n# Open questions\nWhich?\n"})
+            r = self.settle(rid)
+        ev = r["gate"]["evidence"]
+        self.assertEqual(len(ev["text"]), 40)
+        cut = next(b for b in ev["boxes"] if b["title"] == "The brief is cut")
+        self.assertIn(".piper-line/brief.md", cut["rows"][0]["text"])
+        self.assertIn("approved with the recommended answers", linerun.TEMPLATES["implement"])   # what Continue at G1 means
+
     def test_a_brief_without_numbered_requirements_is_said_and_holds_nothing(self):
         self.enroll()
         rid = self.start()
@@ -1092,7 +1247,7 @@ class LineCompletionTest(RunBase):
                 self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
                 top, sid = self.top(rid), lines.load_run(rid)["step"]["session"]
                 self.m.git_push(sid, by=by)
-                self.m.handoff_tool(self.m.sessions[sid], "report_result", {"summary": "done"})
+                self.report(self.m.sessions[sid], "done")
                 self.assertEqual(self.settle(rid)["gate"]["gate"], gate)
                 self.decide(rid)
                 self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")   # asked once
@@ -1107,7 +1262,7 @@ class LineCompletionTest(RunBase):
         self.m.git_push(lines.load_run(rid)["step"]["session"], by="gui")
         self.agent(rid, files={"q.txt": "x\n"}, commit="more", report="")
         git(self.top(rid), "push", "-q", "origin", "HEAD")              # and then the agent pushes by itself
-        self.m.handoff_tool(self.started[-1], "report_result", {"summary": "done"})
+        self.report(self.started[-1], "done")
         self.assertEqual(self.settle(rid)["gate"]["gate"], "GX")
         head = git(self.top(rid), "rev-parse", "HEAD").strip()
         common.audit({"event": "git-push", "session": "s", "branch": "b", "head": head, "by": "gui"})
@@ -1164,7 +1319,7 @@ class LineCompletionTest(RunBase):
         self.settle(rid)
         self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
         git(self.top(rid), "push", "-q", "upstream", "HEAD")
-        self.m.handoff_tool(self.m.sessions[lines.load_run(rid)["step"]["session"]], "report_result", {"summary": "done"})
+        self.report(self.m.sessions[lines.load_run(rid)["step"]["session"]], "done")
         self.assertEqual(self.settle(rid)["gate"]["gate"], "GX")
 
     def test_a_session_is_either_given_to_you_or_gets_the_next_step_never_both(self):

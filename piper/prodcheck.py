@@ -387,7 +387,7 @@ class ProdCheck:
 
     def _prod_free(self) -> int:
         import sessions   # noqa: PLC0415
-        return self.max_sessions() - sum(1 for s in list(self.sessions.values()) if s.state in sessions.ACTIVE)
+        return self.max_sessions() - sum(1 for s in list(self.sessions.values()) if sessions.takes_slot(s))
 
     # ------------------------------------------------------------ schedule
     def _prod_due(self, now: datetime | None = None) -> bool:

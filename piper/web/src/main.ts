@@ -28,6 +28,7 @@ import { showMobilePushWelcome } from './mobilesettings.js';
 import { hasHttpEnvDraft } from './httpview.js';
 import { classBadge, createDbView, dbApi, dbCard, type DbCardData, type DbObjects } from './dbview.js';
 import { createDbSection } from './dbsection.js';
+import { issueList } from './issuepick.js';
 import { blockGroupKey, startupStatus, startupElapsed, attachLabel, deniedDomain, exitReason, issueTask, plural, protectedText, showBidi, markBidi } from './text.js';
 import { changeMark, createGitPanel, projectRel, type ChangeMark } from './gitpanel.js';
 import { createTurnReview } from './turnreview.js';
@@ -49,6 +50,8 @@ import { LayerStack } from './layers.js';
 import { branchNameProblem, shortDir, worktreeLabel, worktreeNameProblem } from './gitwindow.js';
 import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
+import { adviceFor, isLed, leadOf } from './lead.js';
+import { createLead } from './leadview.js';
 import { createLines, lineBar, lineStrip } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
@@ -64,14 +67,14 @@ import { filesKeymapFor, filterShortcuts, keyChips, keyGate, type KeyGate, type 
 import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, layoutReduce, LEGACY_KEYS, migrateLayout, persisted, queueShown as layQueueShown, stripShown,
   type Layout, type LayoutAction, type LayoutResult, FOLD_VIEWS, QUEUE_VIEWS, overviewElsewhere } from './layout.js';
 import { openPalette, type Command } from './palette.js';
-import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, missingIssueTracker, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
+import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows, type HeadBit, type Tone } from './inspector.js';
-import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type QItem } from './queue.js';
+import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type QItem } from './queue.js';
 import { NavHistory, type Place } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
 import { fileMatches, fileUrlReference, markdownText, mentionedProjects, onGithub, piperTarget, piperUrl, projectFileTargets, referenceProjects, referenceUrl, relativeFile, sessionScope, type Mention, type Reference, type TerminalLinkTarget } from './references.js';
-import type { InitialImage, Agent, BoardCard, GitBranches, HostTerm, Issue, IssueRow, Module, Pending, Project, Session, SessionIssue, SessionStartResult, SessionUnlock, StartOpts, State } from './types.js';
+import type { InitialImage, Agent, BoardCard, GitBranches, HostTerm, Module, Pending, Project, Session, SessionIssue, SessionStartResult, SessionUnlock, StartOpts, State } from './types.js';
 
 const POLL_MS = 1500;
 const BOARD_MS = 5000;
@@ -137,7 +140,7 @@ function closeAsk(key: string): void {
 }
 let pendingSelect = '';   // a session just started from the GUI: switch to it once /api/state lists it
 let addStarted = '';   // that session joins an open grid as another pane (it replaces none)
-type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines';
+type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines' | 'lead';
 let view: View = 'term';
 let grid = false;               // ⌘G: up to 9 panes at once (sessions, host shells, Database - W26), in the layout the user picked (W3) - the grid (or a zoomed pane, 9.45) is the center
 let gridAdd = false;   // 9.38: the "Add to grid" cell shows (gridSlot)
@@ -193,10 +196,10 @@ function switchWorkspace(id: string): void {
   }
 }
 /** views that are not about one session (no context panel, no composer) */
-const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines']);
+const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines', 'lead']);
 /** a view that belongs to a feature module: gone while the module is off */
 // D8: Audit is core (the security log) - its icon and palette row in every preset, no module
-const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], notes: ['notes'] };
+const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], lead: ['lead'], notes: ['notes'] };
 
 /** a view whose module is off has none (W23: the inbox lives while GitLab or GitHub is on) */
 function viewOn(v: View): boolean {
@@ -386,6 +389,7 @@ async function pollState(): Promise<void> {
       extensionRequests();
       inbox.sync(state.inbox);
       prod.sync(state.prod);
+      leadView.sync(state.lead);
       linesView.sync(state.lines);
       feed.sync(state.feed);
       limits.sync(on('usage') ? state.limits : null, on('usage') && on('codex') ? state.codex_limits : null);
@@ -994,7 +998,7 @@ function render(): void {
   // Historical terminals can be replayed; keep only eight recent renderers.
   // Live sessions and panes the user is looking at retain their buffers and input.
   const ended = [...terms].filter(([id]) => ['exited', 'error', 'blocked'].includes(session(id)?.state ?? ''));
-  const keep = new Set([active, ...(view === 'term' && grid ? gridIdsShown() : [])]);
+  const keep = new Set([active, linesView.pane(), ...(view === 'term' && grid ? gridIdsShown() : [])]);
   let excess = ended.length - 8;
   for (const [id, t] of ended) {
     if (excess <= 0) break;
@@ -1069,7 +1073,7 @@ function renderQueueMini(): void {
   // (a crash = exited with a Needs you item) - it must not drop off the rail
   const onRail = new Set(list.map((s) => s.id));
   for (const s of state.sessions) {
-    if (s.hidden || s.kind === 'prodcheck' || onRail.has(s.id)) continue;
+    if (!ownRow(s) || onRail.has(s.id)) continue;
     if (s.state === 'error' || s.state === 'blocked' || waits.has(s.id)) { list.push(s); onRail.add(s.id); }
   }
   const aside = laterSessions(state.sessions, laterIds()).filter((s) => !onRail.has(s.id));
@@ -1837,6 +1841,8 @@ function openItem(it: QItem): void {
   const subj = a?.subject ?? e?.subject;
   if (a && (a.level === 'gitlab' || a.subject.type === 'issue' || a.subject.type === 'mr')) return openGitlab(a.subject.key);
   if (a?.level === 'prod' || subj?.type === 'prod') return setView('prod');
+  if (it.led?.kind === 'lead') return openLead(it.led.id);
+  if (it.led?.kind === 'line') return openLine(it.led.id);
   if (subj?.type === 'line') return openLine(subj.key);
   if (e && (subj?.type === 'issue' || subj?.type === 'mr')) return openGitlab(subj.key);
   if (it.session && session(it.session)) {
@@ -1864,6 +1870,9 @@ function openGitlab(key: string): void {
 function isSelected(it: QItem): boolean {
   if (view === 'gitlab') return !!it.action && it.action.subject.key === glKey && (it.source === 'gitlab');
   if (view === 'prod') return it.source === 'prod';
+  if (it.led?.kind === 'lead') return view === 'lead' && leadView.project() === it.led.id;
+  // a folded line stands for its session on screen
+  if (it.line) return view === 'lines' ? linesView.line() === it.line.id : QUEUE_VIEWS.has(view) && !queue.lineOpen(it.line.id) && it.line.kids.some((k) => k.session === active);
   if (!QUEUE_VIEWS.has(view) || !it.session || it.session !== active) return false;
   // the item it was opened from; when that one is gone (answered), every item of the session
   return !selKey || selKey === it.key || !queue.has(selKey);
@@ -1939,10 +1948,11 @@ function railEntries(s: Session): MenuEntry[] {
       disabled: moveTarget(order, railPins, s.id, -1) < 0 && 'already at the top (pinned sessions stay on top)' } : false,
     inList ? { label: 'Move down', icon: 'fi-down', run: () => moveInRail(s.id, 1), keys: kbd('⌘⇧↓'),
       disabled: moveTarget(order, railPins, s.id, 1) < 0 && 'already at the bottom (pinned sessions stay on top)' } : false,
-    s.kind !== 'prodcheck' && (ACTIVE.has(s.state) || ended) && s.state !== 'stopping' && !sshOnly(s.id) ? (isLater(s.id)
+    s.kind !== 'prodcheck' && s.kind !== 'lead' && (ACTIVE.has(s.state) || ended) && s.state !== 'stopping' && !sshOnly(s.id) ? (isLater(s.id)
       ? { label: ended ? 'Back to Ended' : 'Back to Running', icon: 'fi-later', run: () => setLater(s, false), title: ended ? 'Back to Ended without resuming the agent' : 'into Running again: ⌘1–9, the rail and Your turn' }
       : { label: 'Set aside for later', icon: 'fi-later', run: () => setLater(s, true),
         title: ended ? 'Move to Later without resuming the agent. Opening it shows Conversation.' : 'Keeps it running but out of the way: off the rail, ⌘1–9, the grid and Your turn, folded under Later in the Overview. Its finished turns and questions wait there quietly; approval cards and permission requests still reach you. A click on it there brings it back.' }) : false,
+    leadEntry(s),
     s.kind !== 'advisor' ? { label: 'Rename…', icon: 'fi-pen', run: () => renameSession(s) } : false,
     null,
     on('quiet') && s.kind !== 'prodcheck' && !refHost(s.id) && live ? { label: 'Request a quiet window…', icon: 'fi-settings', run: () => openQuiet(s.id, true), title: 'Ask other sessions to pause for heavy work',
@@ -2251,7 +2261,7 @@ function sessionUrl(uri: string, source = session(active)): boolean {
     if (target.path && owner) linkTask(openReference(owner, { kind: 'file', path: target.path, line: target.line }, target.view === 'files'));
     else if (target.table && owner) linkTask(openDbReference(owner, target.table, target.connection));
     else if (target.commit && owner) linkTask(openReference(owner, { kind: 'commit', hash: target.commit }));
-    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'quiet', 'notes', 'lines'].includes(target.view)) setView(target.view as View);
+    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'quiet', 'notes', 'lines', 'lead'].includes(target.view)) setView(target.view as View);
     else if (url.pathname === '/' || target.session) { if (owner) setView('term'); }
     else toast('This Piper link has no supported destination');
   } catch { toast('Invalid Piper link'); }
@@ -2397,6 +2407,7 @@ function setView(v: View, then?: () => void): void {
   if (view === 'convo') convo.hide();
   if (view === 'host') hostView.hide();
   if (view === 'lines' && v !== 'lines') linesView.hide();
+  if (view === 'lead' && v !== 'lead') leadView.hide();
   composerDismissed = false;
   if (!viewOn(v)) return;   // a module that is off has no view (a key, an old link)
   // into Files / HTTP: the whole queue folds to the strip while there (the code gets the width) - not stored (W12 #5)
@@ -2414,6 +2425,7 @@ function setView(v: View, then?: () => void): void {
   else if (v === 'prod') prod.redraw();
   else if (v === 'usage') usage.show();
   else if (v === 'lines') linesView.show();
+  else if (v === 'lead') leadView.show();
   else if (v === 'timesheet') timesheet.show();
   else if (v === 'notes') notes.show();
   else if (v === 'settings') settings.show();
@@ -2530,9 +2542,46 @@ let panelEl: HTMLElement | null = null;
 const sessionPanels = new Map<string, HTMLElement>();
 bodyEl.append(viewEl);
 
+/** the one terminal of a session, made when it is first shown */
+function sessionTerm(v: Session): TermView {
+  const have = terms.get(v.id);
+  if (have) return have;
+  const t = new TermView(v.id, v.path, {
+    startupLocked: () => {
+      const current = session(v.id);
+      return !!current && current.runtime !== 'direct' && ['spawning', 'starting', 'attesting'].includes(current.state);
+    },
+    onCopyFailed: (message, retry) => toast(message, retry),
+    onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
+    onExit: () => undefined,
+    onConnection: () => undefined,
+    onImage: (f) => dropImage(v.id, f),
+    onOutside: (path, line) => (path.startsWith('/tmp/') ? void sandboxFile(v.id, path, line)
+      : toast(`${path} is outside the project - ⇧+click opens it in IntelliJ if it is on this Mac.`)),
+    onUrl: (uri) => sessionUrl(uri, v),
+    onLinkChoice: chooseTerminalLink,
+    onReference: (ref, e, chosen) => {
+      // session C (board P5b): on the phone a tapped path:line asks first - Open in Files or Copy path, as a sheet;
+      // a path without a line (an image, a folder) still opens at once
+      if (!chosen && ref.kind === 'file' && ref.line && phoneShell()) { refSheet(v, ref); return; }
+      linkTask(openReference(v, ref, e.metaKey || e.ctrlKey));
+    },
+    onOpenFile: (path, line, full) => openTermFile(v, path, line, full),
+    onPathMenu: (e, rel, abs, line) => pathMenu(e, v, rel, abs, line),
+    onFocus: () => { if (view === 'term' && grid && active !== v.id) makeActive(v.id); },
+    onConversation: () => {
+      if (active !== v.id) select(v.id);
+      setView('convo');
+    },
+  });
+  terms.set(v.id, t);
+  t.el.dataset.sid = v.id;
+  return t;
+}
+
 function renderHeader(s: Session | undefined): void {
   // the Database view is its own full-height workspace (its header line is in its left column)
-  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
+  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || view === 'lead' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
   // the same header stays (a poll changed something else): no flicker, the spinner keeps turning
   nextHead.dataset.sid = s?.id ?? '';
   if (nextHead.outerHTML !== headEl.outerHTML) {
@@ -2550,7 +2599,8 @@ function renderMain(): void {
   renderHeader(s);
   bodyEl.classList.toggle('flush', view === 'db');
   if (view !== 'term') {
-    for (const t of terms.values()) t.el.classList.add('hidden');
+    const lent = view === 'lines' ? linesView.pane() : '';
+    for (const t of terms.values()) t.el.classList.toggle('hidden', t.id !== lent);
     for (const el of sessionPanels.values()) el.classList.add('hidden');
     hideGridExtras([]);
     // G-N11-6: the grid's splitters (z-index 3) and Add cell stayed over the view (Database's Add, Settings' sections)
@@ -2563,12 +2613,13 @@ function renderMain(): void {
     panelEl = null;
     if (view === 'quiet') quietView.update();
     const want = view === 'quiet' ? quietView.el : view === 'files' ? files.el : view === 'http' ? httpPanel.el : view === 'db' ? dbView.el : view === 'convo' ? convo.el : view === 'review' ? turnReview.el : view === 'gitlab' ? gitlabView : view === 'prod' ? prodView
-      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
+      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'lead' ? leadView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
     if (viewEl.firstChild !== want && !(view === 'settings' && settings.el.closest('.wk-project-settings'))) {
       clear(viewEl);
       viewEl.append(want);
     }
     viewEl.classList.remove('hidden');
+    if (view === 'lines') linesView.drawPane();
     if (view === 'files') files.resumeHttp();
     else if (view === 'review') {   // the agent entered / left its worktree: Review follows it, as Git and Files do
       if (s && s.kind === 'project' && turnReview.shown() !== gitId(s)) turnReview.show(gitId(s)); else turnReview.sync();
@@ -2592,37 +2643,12 @@ function renderMain(): void {
   const shownIds = grid ? gridIdsShown() : [];
   // the focused pane: a host shell / Database pane the keyboard is in, else the active session
   const focusId = shownIds.includes(gridFocus) && paneKind(gridFocus) !== 'session' ? gridFocus : active;
-  for (const v of visible) if (!terms.has(v.id)) {
-    const t = new TermView(v.id, v.path, {
-      startupLocked: () => {
-        const current = session(v.id);
-        return !!current && current.runtime !== 'direct' && ['spawning', 'starting', 'attesting'].includes(current.state);
-      },
-      onCopyFailed: (message, retry) => toast(message, retry),
-      onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
-      onExit: () => undefined,
-      onConnection: () => undefined,
-      onImage: (f) => dropImage(v.id, f),
-      onOutside: (path, line) => (path.startsWith('/tmp/') ? void sandboxFile(v.id, path, line)
-        : toast(`${path} is outside the project - ⇧+click opens it in IntelliJ if it is on this Mac.`)),
-      onUrl: (uri) => sessionUrl(uri, v),
-      onLinkChoice: chooseTerminalLink,
-      onReference: (ref, e, chosen) => {
-        // session C (board P5b): on the phone a tapped path:line asks first - Open in Files or Copy path, as a sheet;
-        // a path without a line (an image, a folder) still opens at once
-        if (!chosen && ref.kind === 'file' && ref.line && phoneShell()) { refSheet(v, ref); return; }
-        linkTask(openReference(v, ref, e.metaKey || e.ctrlKey));
-      },
-      onOpenFile: (path, line, full) => openTermFile(v, path, line, full),
-      onPathMenu: (e, rel, abs, line) => pathMenu(e, v, rel, abs, line),
-      onFocus: () => { if (grid && active !== v.id) makeActive(v.id); },
-      onConversation: () => {
-        if (active !== v.id) select(v.id);
-        setView('convo');
-      },
-    });
-    terms.set(v.id, t);
-    t.el.dataset.sid = v.id;
+  for (const v of visible) {
+    const t = sessionTerm(v);
+    if (t.el.parentElement !== bodyEl) {   // new, or back from a line's pane: shown and fitted below
+      bodyEl.append(t.el);
+      t.el.classList.add('hidden');
+    }
     t.mount(bodyEl);
   }
   // Map order is the last time a terminal was shown, not its creation time.
@@ -2760,8 +2786,9 @@ function holdStrip(s: Session): HTMLElement {
 
 /** Selection and process state, not retained scrollback or WebSocket lifetime, own mobile input. */
 function syncTerminalKeys(): void {
-  const shown = view === 'term' ? grid ? gridIdsShown() : [active] : [];
-  const focus = grid && shown.includes(gridFocus) ? gridFocus : active;
+  const lent = view === 'lines' ? linesView.pane() : '';
+  const shown = view === 'term' ? grid ? gridIdsShown() : [active] : lent ? [lent] : [];
+  const focus = lent ? lent : grid && shown.includes(gridFocus) ? gridFocus : active;
   for (const [id, term] of terms) {
     const s = session(id);
     term.setInputState(!!s && !s.moved && hasPty(s) && !['exited', 'error', 'stopping', 'blocked'].includes(s.state),
@@ -3568,9 +3595,53 @@ const globalStacks = createStackOverview({ toast, modal, closeModal, dashboard: 
   changed: () => { actSig = ''; renderActbar(); } });
 const dbSection = createDbSection({ pending: () => state.pending, open: (connection) => openDb(connection), openPane: (connection) => openDbPane(connection) });   // 9.37: the beside pair needs no grid module
 const usage = createUsage();
+/** Lead: one project's lead, opened from its row in Led projects */
+const leadView = createLead({ on: () => on('lead'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), openLine: (id) => openLine(id),
+  openSettings: () => { settings.show('lead'); setView('settings'); }, changed: () => { etag = ''; } });
+function openLead(project: string): void {
+  if (!on('lead')) { toast('Lead is switched off (Settings › Features)'); return; }
+  leadView.show(project);
+  if (view !== 'lead') setView('lead');
+}
+/** a session's menu: under its project's lead, or out again. A line's session goes with its line. */
+function leadEntry(s: Session): MenuEntry {
+  const p = on('lead') && s.kind === 'project' && !refHost(s.id) && s.origin !== 'line' ? leadOf(state.lead, s.project) : undefined;
+  if (!p) return false;
+  const led = isLed(p, 'session', s.id);
+  return { label: led ? 'Take from the lead' : 'Put under the lead', icon: 'fi-later', run: () => void leadView.member(p.project, 'session', s.id, !led),
+    title: led ? 'the session goes on; the lead no longer watches it' : 'the lead reads its conversation and recommends the next step; it sends nothing by itself' };
+}
 /** Lines: its view, and the way from a queue row, a session's chip or the inbox to one line */
-const linesView = createLines({ on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
-  openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); } });
+const linesView = createLines({ projects: () => state.projects, forge: () => ({ any: on('gitlab') || on('github'), github: on('github') }), codex: () => on('codex'), phone: () => phoneShell(),
+  defaultRuntime: () => localState.default_runtime ?? 'hole', modalOver,
+  startOpt: (k) => ({ label: k === 'docker' ? 'Docker' : START_OPT_TEXT[k].label, hint: START_OPT_TEXT[k].hint, enforced: !!localState.start_opts_enforced?.includes(k) }),
+  on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
+  openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); },
+  sessionPane: lendSession, focusSession: (sid) => terms.get(sid)?.focus(),
+  freeze: (on) => { for (const t of terms.values()) t.freeze(on); }, foldIcon: () => icon('panel-close'), pref: { get: (k) => readStore(k), set: writeStore },
+  advice: (id) => on('lead') ? adviceFor(state.lead, 'line', id) : undefined,
+  phase: (sid) => session(sid)?.state ?? '', leadOn: () => on('lead'), leader: (project) => on('lead') ? leadOf(state.lead, project) : undefined, leadSettings: () => { settings.show('lead'); setView('settings'); },
+  led: (project, id) => { const p = on('lead') ? leadOf(state.lead, project) : undefined; return p ? isLed(p, 'line', id) : null; },
+  lead: (project, id, yes) => leadView.member(project, 'line', id, yes),
+  comment: (issue, text, onSent) => inbox.comment(issue, text, onSent) });
+/** a session next to its line: the session view's own terminal, moved there while the line shows it (one terminal, one size) */
+function lendSession(sid: string, into: HTMLElement): boolean {
+  const v = session(sid);
+  if (!v) return false;
+  if (!hasPty(v)) {
+    const next = statePanel(v) ?? h('p', { class: 'mut' }, 'No terminal yet');
+    if (into.childElementCount !== 1 || into.firstElementChild?.outerHTML !== next.outerHTML) into.replaceChildren(next);
+    return true;
+  }
+  const t = sessionTerm(v);
+  const was = t.el.parentElement === into && !t.el.classList.contains('hidden');
+  if (into.childElementCount !== 1 || into.firstElementChild !== t.el) into.replaceChildren(t.el);
+  t.mount(into);
+  t.el.classList.remove('hidden', 'focused', 'gcell');
+  Object.assign(t.el.style, { left: '', top: '', width: '', height: '' });   // its place in the grid, which sets it again
+  if (!was) { syncTerminalKeys(); t.refit(); }
+  return true;
+}
 function openLine(id: string): void {
   if (!on('lines')) { toast('Lines are switched off (Settings › Features)'); return; }
   if (view !== 'lines') setView('lines');
@@ -4043,6 +4114,8 @@ const queue = createQueue({
     later: laterIds(),
     label: (st) => LABEL[st] ?? st,
     gone: state.pending_gone ?? [],
+    lead: on('lead') ? state.lead ?? null : null,
+    lines: on('lines') ? localState.lines?.items ?? [] : [],
   }),
   feedOn: () => !!state.feed?.on,
   legacy: () => !state.queue && state.sessions.length > 0,
@@ -5753,94 +5826,37 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     if (issuesOf === chosen && issueBox.firstChild) { issueBox.querySelector<HTMLElement>('input')?.focus(); return; }
     issuesOf = chosen;
     const project = chosen;
-    const details = new Map<number, Promise<Issue | null>>();
-    const detail = (it: IssueRow) => {
-      if (!details.has(it.iid)) details.set(it.iid, api.issue(project, it.iid, glProject).then((r) => r.data));
-      return details.get(it.iid)!;
-    };
-    const si = h('input', { type: 'search', placeholder: 'Search issues, #number or URL…', autocomplete: 'off', 'aria-label': 'Search issues' }) as HTMLInputElement;
-    si.value = issueSearch; issueSearch = '';
-    const rows = h('div', { class: 'plist' });
-    const note = h('p', { class: 'mut small' });
-    issueBox.replaceChildren(si, rows, note);
-    let items: IssueRow[] = [];
-    let glProject: string | undefined;
-    let at = -1;
-    let seq = 0;
-    let typing = 0;
-    const mark = () => rows.querySelectorAll('.pitem').forEach((b, i) => b.classList.toggle('cursor', i === at));
-    const preview = (it: IssueRow) => {
-      const body = h('div', { class: 'ipreview' }, h('p', { class: 'mut' }, 'Loading issue…'));
-      modalOver(`#${it.iid} ${it.title}`, body, button('Back', closeModal));
-      void detail(it).then((d) => {
-        if (!d) return;
-        const meta = [d.author && `author ${d.author}`, d.assignees?.length && `assigned to ${d.assignees.join(', ')}`,
-          d.labels?.length && d.labels.join(', '), d.updated_at && `updated ${d.updated_at.slice(0, 10)}`].filter(Boolean).join(' · ');
-        clear(body);
-        if (d.web_url) body.append(h('a', { href: d.web_url, target: '_blank', rel: 'noopener' }, d.forge === 'github' ? 'GitHub ↗' : 'GitLab ↗'));
-        if (meta) body.append(h('p', { class: 'mut small' }, meta));
-        body.append(h('div', { class: 'body' }, d.description?.trim() || '(no description)'),
-          ...(d.notes ?? []).map((n) => h('div', { class: 'inote' }, h('p', { class: 'mut small' }, `${n.author ?? '?'} · ${n.created_at?.slice(0, 10) ?? ''}`), h('div', { class: 'body' }, n.body))));
-      }).catch((e: unknown) => body.replaceChildren(h('p', { class: 'bad' }, String(e instanceof Error ? e.message : e))));
-    };
-    const chooseIssue = (i: number) => {
-      const it = items[i];
-      if (!it) return;
-      const replaceTask = !task.value.trim() || task.value === attachedTask || !!parseForgeUrl(task.value, on('github'));
-      attachedTask = issueTask(it, glProject);
-      attachedTitle = title = `#${it.iid} ${it.title}`.slice(0, 200);
-      const initialTask = attachedTask;
-      if (replaceTask) task.value = attachedTask;
-      refTitle = false; refUrl = ''; ++refSeq;
-      resumeId = glProject ? resumableFor(glProject, it.iid)?.id ?? '' : '';
-      syncAttachment();
-      void detail(it).then((d) => {
-        const last = d?.notes?.at(-1)?.id;
-        if (!last || chosen !== project || attachedTask !== initialTask) return;
-        attachedTask = issueTask(it, glProject, last);
-        if (task.value === initialTask) task.value = attachedTask;
-      }).catch(() => { /* a list result remains usable without a preview */ });
-      setIssues(false);
-    };
-    const load = async () => {
-      const mine = ++seq;
-      rows.classList.add('busy');
-      if (!items.length) rows.replaceChildren(h('p', { class: 'mut small' }, 'Loading issues…'));
-      try {
-        const d = (await api.issues(project, si.value.trim())).data;
-        if (mine !== seq || project !== chosen) return;
-        items = d?.issues ?? []; glProject = d?.projects?.[0]; at = -1;
-        clear(rows);
-        items.forEach((it, i) => rows.append(h('div', { class: 'wk-issue-row' },
-          h('button', { class: 'pitem', type: 'button', onclick: () => chooseIssue(i) }, h('span', { class: 'wk-iid' }, `#${it.iid}`), h('span', { class: 'name' }, it.title),
-            it.mine?.length ? h('span', { class: 'mut small' }, it.mine.includes('assigned') ? 'assigned to me' : 'mention') : null),
-          h('button', { class: 'icon wk-issue-preview', type: 'button', title: 'Description and comments', 'aria-label': `Preview issue #${it.iid}`, onclick: () => preview(it) }, h('i', { class: 'fi fi-file', 'aria-hidden': 'true' })))));
-        if (!items.length) rows.append(h('p', { class: 'mut small' }, si.value.trim() ? 'No matching issue.' : 'No open issues.'));
-        note.textContent = phoneShell() ? '' : kbd('↑↓ select · ⏎ choose', 'Ctrl');   // no arrow keys on a phone
-      } catch (e) {
-        if (mine !== seq || project !== chosen) return;
-        if (e instanceof ApiError && missingIssueTracker(e.status, e.message)) {
-          unmapped.add(project);
-          rows.replaceChildren(h('p', { class: 'mut small' }, 'No issue tracker linked to this project.'));
-        } else rows.replaceChildren(h('p', { class: 'bad' }, String(e instanceof Error ? e.message : e)));
-      } finally { if (mine === seq) rows.classList.remove('busy'); }
-    };
-    si.addEventListener('input', () => {
-      clearTimeout(typing);
-      // an issue URL of another project: its project, with the URL as the search there
-      const ref = parseForgeUrl(si.value, on('github'));
-      const other = ref ? refSwitch(ref, projects, project, picked) : '';
-      if (other) { issueSearch = si.value; chooseProject(other, true); openIssues(); issueSearch = ''; return; }
-      typing = window.setTimeout(() => void load(), 300);
-    });
-    si.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault(); if (!items.length) return;
-        at = Math.max(0, Math.min(items.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)));
-        mark(); rows.querySelectorAll('.pitem')[at]?.scrollIntoView({ block: 'nearest' });
-      } else if (e.key === 'Enter') { e.preventDefault(); chooseIssue(Math.max(0, at)); }
-    });
-    void load(); si.focus();
+    const list = issueList({ project, search: issueSearch, phone: phoneShell(), current: () => project === chosen,
+      unmapped: () => unmapped.add(project),
+      over: (heading, body) => modalOver(heading, body, button('Back', closeModal)),
+      moved: (text) => {
+        // an issue URL of another project: its project, with the URL as the search there
+        const ref = parseForgeUrl(text, on('github'));
+        const other = ref ? refSwitch(ref, projects, project, picked) : '';
+        if (!other) return false;
+        issueSearch = text; chooseProject(other, true); openIssues(); issueSearch = '';
+        return true;
+      },
+      choose: (it, glProject, detail) => {
+        const replaceTask = !task.value.trim() || task.value === attachedTask || !!parseForgeUrl(task.value, on('github'));
+        attachedTask = issueTask(it, glProject);
+        attachedTitle = title = `#${it.iid} ${it.title}`.slice(0, 200);
+        const initialTask = attachedTask;
+        if (replaceTask) task.value = attachedTask;
+        refTitle = false; refUrl = ''; ++refSeq;
+        resumeId = glProject ? resumableFor(glProject, it.iid)?.id ?? '' : '';
+        syncAttachment();
+        void detail().then((d) => {
+          const last = d?.notes?.at(-1)?.id;
+          if (!last || chosen !== project || attachedTask !== initialTask) return;
+          attachedTask = issueTask(it, glProject, last);
+          if (task.value === initialTask) task.value = attachedTask;
+        }).catch(() => { /* a list result remains usable without a preview */ });
+        setIssues(false);
+      } });
+    issueSearch = '';
+    issueBox.replaceChildren(...list.nodes);
+    list.focus();
   }
   function launch(): void {
     opts.load(chosen);
@@ -6642,7 +6658,7 @@ function globalKeys(e: KeyboardEvent): void {
     if (document.activeElement?.closest('#pending') || !focusPending()) nextWaiting();
     e.preventDefault();
   } else if (e.key === 'b') {
-    toggleStrip();
+    if (view === 'lines' && !phoneShell()) linesView.toggleList(); else toggleStrip();
     e.preventDefault();
   } else if (e.key.toLowerCase() === 'e' && e.shiftKey && view === 'files') {   // ⌘⇧E with the keyboard outside Files (after a tab click)
     files.focusTree();
@@ -7607,7 +7623,7 @@ function commands(): Command[] {
   go({ label: 'Piper audit', hint: 'audit.log', run: () => setView('audit') });
   go({ label: 'Token usage', hint: 'per day and project', run: () => setView('usage'), module: 'usage' });
   go({ label: 'Lines', hint: 'tasks in fixed steps with gates', run: () => setView('lines'), module: 'lines' });
-  if (on('lines')) cmds.push({ label: 'Lines: start a line', hint: 'from a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
+  if (on('lines')) cmds.push({ label: 'Lines: start a line', hint: 'from an issue or a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
   go({ label: 'Timesheet', hint: 'time by issue and day', run: () => setView('timesheet'), module: 'timesheet' });
   {   // Notes (module notes); the phone has the same screen (board 07)
     go({ label: 'Notes', hint: 'your own notes and stashed files on this computer', run: () => setView('notes'), module: 'notes' });

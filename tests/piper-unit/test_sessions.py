@@ -2953,6 +2953,24 @@ class SessionsTest(unittest.TestCase):
             self.m.issues("glnum", "pdf 42")
             self.assertEqual(seen, [("grp/glnum", None, "pdf 42", "opened")])
 
+    def test_a_lines_issue_is_read_in_one_request_and_named_as_the_inbox_names_it(self):
+        from unittest import mock
+        import gitlab
+        _env.make_project("glhead", {"src/a": "a"})
+        _env.register("glhead", os.path.join(_env.PP, "team-x", "glhead"), gitlab=["grp/glhead", "grp/lib"])
+        seen = []
+
+        def fake(gl, tool, args, scope, hidden, scrub=True):
+            seen.append((tool, args["project"], args["iid"], args["state"], args["page"]))
+            return {"issues": [{"iid": 42, "title": "T", "web_url": "https://gitlab.example.com/x"}] if args["iid"] == 42 else [], "page": 1}
+        with mock.patch.object(gitlab, "token", return_value="t"), mock.patch.object(gitlab, "call", fake):
+            for given, want in (("", "grp/glhead"), ("Grp/Lib", "grp/lib")):
+                seen.clear()
+                self.assertEqual(self.m.issue_head("glhead", 42, given)["gl"], want)
+                self.assertEqual(seen, [("gitlab_issues", want, 42, "all", 1)])
+            with self.assertRaisesRegex(ValueError, "no issue #7"):
+                self.m.issue_head("glhead", 7, "")
+
     def test_the_github_issue_picker_finds_an_issue_by_number_or_url(self):
         from unittest import mock
         import github
