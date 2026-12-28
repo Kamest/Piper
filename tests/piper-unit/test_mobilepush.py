@@ -216,6 +216,22 @@ class MobilePushTest(unittest.TestCase):
 
 
 class NotificationSnapshotTest(unittest.TestCase):
+    def test_an_open_gate_is_a_card_of_its_session_for_an_older_bridge(self):
+        import threading
+        import types
+        s = types.SimpleNamespace(id="w", kind="project", state="waiting", since=1, title="Export", hidden=False)
+        ask = {"key": "line:l1:g2", "line": "l1", "title": "Export", "session": "w"}
+        m = types.SimpleNamespace(lock=threading.Lock(), sessions={"w": s}, pending={}, lines_asks=lambda: [ask, dict(ask, key="lead:q1", session="gone")])
+        got = mobilepush.snapshot(m)
+        self.assertEqual((got["pending"], got["pending_sessions"]), (["line:l1:g2", "lead:q1"], {"line:l1:g2": "w"}))
+
+    def test_an_open_gate_of_a_line_is_one_event(self):
+        e, state = mobilepush.Events(), {"sessions": [], "pending": [], "lines": []}
+        self.assertFalse(e.changed(state))
+        gate = dict(state, pending=["line:l1:g2"], lines=[{"key": "line:l1:g2", "title": "Export"}])
+        self.assertEqual((e.changed(gate), e.session_title), (True, "Export"))
+        self.assertFalse(e.changed(gate))
+
     def test_snapshot_never_calls_gui_list_or_presence_and_contains_no_titles_or_payloads(self):
         manager = types.SimpleNamespace(lock=threading.RLock(), sessions={
             'one': types.SimpleNamespace(id='one', state='attention', kind='project', hidden=False, since=10),
@@ -223,7 +239,7 @@ class NotificationSnapshotTest(unittest.TestCase):
             'provider-1': types.SimpleNamespace(id='provider-1', state='waiting', kind='project', hidden=False, since=12)},
             pending={'p1': {'id': 'p1', 'session': 'one', 'payload': 'PRIVATE'},
                      'p2': {'id': 'p2', 'session': 'provider-1', 'payload': 'PRIVATE'}})
-        self.assertEqual(mobilepush.snapshot(manager), {'sessions': [{'id': 'one', 'state': 'attention', 'since': 10, 'title': '', 'quiet': False}], 'pending': ['p1'], 'pending_sessions': {'p1': 'one'}})
+        self.assertEqual(mobilepush.snapshot(manager), {'sessions': [{'id': 'one', 'state': 'attention', 'since': 10, 'title': '', 'quiet': False}], 'lines': [], 'pending': ['p1'], 'pending_sessions': {'p1': 'one'}})
 
     def test_a_session_set_aside_does_not_push_its_finished_turn_but_its_card(self):
         """9.157: set aside for later = its finished turn (waiting, an idle attention) waits quietly; a card, trust or

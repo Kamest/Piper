@@ -185,7 +185,7 @@ test('module off: the view asks piperd nothing and holds nothing', async () => {
   assert.ok(card, 'the open gate\'s card is in the overview');
   assert.ok(!cls(v.el, 'ln-rail').some(r => cls(r, 'ln-gate').length), 'and not among the folded steps');
   const buttons = walk(card).filter(e => e.tagName === 'button');
-  assert.deepEqual(buttons.map(b => [b.textContent, b.disabled]), [['Stop the line', false], ['Take over', false], ['Go on although it failed', true], ['Let the agent fix it', false]]);
+  assert.deepEqual(buttons.map(b => [b.textContent.replace(/ \S*⏎$| Ctrl.*$/, ''), b.disabled]), [['Stop the line', false], ['Take over', false], ['Go on although it failed', true], ['Let the agent fix it', false]]);
   on = false;
   v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
   assert.equal(v.count(), 0);
@@ -343,4 +343,39 @@ test('where the line stands: what is done, what is on, what is left', () => {
   const at = (o) => L.lineFacts({ step: { label: 'Intake and analysis' }, rail: [r('intake', 'agent', 'Intake and analysis', 'now')], ...o });
   assert.deepEqual(at({ status: 'shadow' }), { done: '', now: 'a record only, nothing was started', left: '' });
   assert.deepEqual([at({ status: 'paused', paused_from: 'takeover' }).now, at({ status: 'paused', paused_from: 'active' }).now], ['you took the line over', 'the line is paused']);
+});
+
+test('a gate\'s button asks piperd for what it says', async () => {
+  const { gateWords } = await import('../../piper/web/dist/lineover.js');
+  const w = (g, ctx) => gateWords({ gate: { gate: g, ctx }, deploy_to: '' }, 'x');
+  assert.deepEqual([w('G4', { findings: 2 }).cont, w('G4', { findings: 2 }).go], ['Go on without fixing', 'skip']);
+  assert.equal(w('G6', { ok: false }).go, 'skip');
+  assert.deepEqual([w('G3', { ok: false }).go, w('G4', { findings: 0 }).go, w('G5', {}).go], ['continue', 'continue', 'continue']);
+  assert.equal(w('G3', { ok: true, skipped: 'no image' }).title, 'Build and tests did not run');
+});
+
+test('a gate is announced once, and after a decision the longest waiting line is next', () => {
+  const a = [{ key: 'line:l1:g1' }, { key: 'line:l2:g1' }];
+  assert.deepEqual(L.lineNews(null, a), [], 'a load announces nothing');
+  assert.deepEqual(L.lineNews(new Set(['line:l1:g1']), a), [a[1]]);
+  const r = (id, opened, status = 'gate') => ({ ...base, id, status, gate: { ...gate, opened } });
+  assert.equal(L.nextWaiting([r('a', 1), r('b', 9), r('c', 5), r('d', 2, 'active')], 'a').id, 'c');
+  assert.equal(L.nextWaiting([r('a', 1)], 'a'), null);
+});
+
+test('on a phone a tapped line comes into view: it stands under the list in the same column', async () => {
+  let phone = true, went = 0;
+  const v = L.createLines({ on: () => true, phone: () => phone, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {} });
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
+  v.show();
+  await new Promise(r => setTimeout(r, 20));
+  const main = cls(v.el, 'ln-main')[0];
+  main.offsetTop = 500; main.scrollIntoView = () => { went++; };
+  const row = cls(v.el, 'qi')[0];
+  row.listeners.click({ stopPropagation() {} });
+  assert.equal(went, 1);
+  phone = false;
+  v.show('nope');
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(went, 1, 'beside the list nothing scrolls');
 });

@@ -3,7 +3,7 @@
 const VERDICT = { continue: 'continue', return: 'return', handover: 'new session', done: 'finished', finish: 'finish',
     answer: 'answer', ask_user: 'your decision' };
 const DECIDED = { same: 'you agreed', different: 'you disagreed', sent: 'you sent it', continue: 'you continued', return: 'you returned it',
-    takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it' };
+    takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it', skip: 'you went on without the fix', again: 'you ran the build again' };
 export const verdictWord = (v) => VERDICT[v] ?? v;
 /** what came of a recommendation, for the history */
 export function outcomeWord(a) {
@@ -62,5 +62,15 @@ export function adviceFor(s, kind, id) {
             if (a.kind === kind && a.ref === id)
                 return a;
     return undefined;
+}
+/** the question for the steps; the answer to these words stands on the line's card (lead.py HOW) */
+export const HOW = 'How do I try this change by hand, step by step: where do I open it and what do I click?';
+/** How to try a line by hand: the lead's steps when they are newer than the end of its last part, else the agent's own. */
+export function tryOf(run) {
+    const lead = run.lead_howto;
+    const asked = (run.lead_chat ?? []).some((c) => c.text === HOW && ['new', 'told', 'checking'].includes(c.state));
+    if (lead && (!run.howto || lead.at >= (run.ended ?? 0)))
+        return { text: lead.text, by: 'lead', at: lead.at, asked };
+    return { text: run.howto ?? '', by: run.howto ? 'agent' : '', at: 0, asked };
 }
 //# sourceMappingURL=lead.js.map

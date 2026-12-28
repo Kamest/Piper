@@ -254,6 +254,23 @@ class SubmitRetryTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertFalse(self.m.auto_type_ok(self.s))
 
+    def test_lead_confirmation_only_allows_one_paste_at_the_reviewed_input_version(self):
+        self.failure = None
+        self.pty.keys(self.s.id, b'x\x7f')
+        self.assertFalse(self.m.auto_type_ok(self.s))
+        shown = self.m.input_hold(self.s)
+        self.assertTrue(shown)
+        self.pty.keys(self.s.id, b'y\x7f')   # even between Lead's check and type_text
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.m.type_text(self.s, 'Message', expected_hold=shown)
+        self.assertEqual(self.calls, [])
+        fresh = self.m.input_hold(self.s)
+        self.assertTrue(self.m.type_text(self.s, 'Message', expected_hold=fresh))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.m.type_text(self.s, 'Message', expected_hold=fresh)
+        self.assertEqual(self.calls, [b'\x1b[200~Message\x1b[201~', b'\r'])
+        self.assertFalse(self.s.clear_at)
+
     def test_send_now_never_releases_new_input_or_a_new_run(self):
         self.m.sessions[self.s.id] = self.s
         self.pty.keys(self.s.id, b'first')

@@ -4722,7 +4722,7 @@ def navigation_pins(widths: list[int]) -> None:
         expect("pin survives poll", js("!!document.querySelector('.nav-tools')"), "poll closed the tools picker")
         ab("click", pin("db"))
         # An unavailable Dev stacks tool retains its default pin; unpinning Database must not erase it.
-        expect("pin persists", pinned() == ["inbox", "host", "audit", "stacks", "notes"], "wrong saved pins/order: %r" % pinned())
+        expect("pin persists", pinned() == ["inbox", "host", "audit", "stacks", "notes", "lines"], "wrong saved pins/order: %r" % pinned())
         ab("press", "Escape")
         expect("escape focus", js("!document.querySelector('.nav-tools') && document.activeElement.getAttribute('aria-label')==='All tools' && document.activeElement.getAttribute('aria-expanded')==='false'"), "Escape did not restore trigger focus")
         reload()

@@ -222,11 +222,14 @@ With a recommendation for a line it stores a `summary` for the user; `lines_list
 record (`lead.line_notes`) for the head of the line, also after the line left the lead. Open lines of the project join the lead by
 themselves, as does a finished one whose sessions the human goes on in; a finished one stays until the human closes it. `_lead_watch` compares each led line and its sessions with what it
 counted last (`w` of the member, host facts only, no model) and leaves one entry `note` per line, which the lead turns into a
-message with `lead_tell` or lets go. `lead.waiting()` gives Needs you and Mattermost the fact that it asks, never its words. The same record holds the chat beside a line (`chat`): a
+message with `lead_tell` or lets go. `lead.waiting()` gives Needs you and Mattermost the fact that it asks, never its words. `lines_asks()` is the one
+list of what of a line is announced (an open gate, a stalled step, the lead's question), each once by its key: the client, mobile
+push and Mattermost read it. What the human sent to a line's session from the chat is followed to the end of that turn (`_lead_sent`). The same record holds the chat beside a line (`chat`): a
 question of the human, or Piper's own when a led line ends, and `lead_answer`. What must be looked at goes to a helper, a
 project session of origin `lead` in the line's worktree whose `report_result` is the answer (`lead_report`): the lead may
 start one (`lead_delegate`) only for a question that waits, with the runtime of the line. Without a sandbox it starts from
-`lead_check` alone, behind the GUI token and not under Strict security. A comment for the issue is
+`lead_check` alone, behind the GUI token and not under Strict security; with `about` it verifies an answer of the lead,
+which goes into its task quoted, as claims to check. A comment for the issue is
 the lead's draft only (`lead_message`, after the human said what they tried); it leaves Piper through `inbox_comment`, by the
 human's click. The lead session itself, which reads what agents and
 issues wrote, never gets more tools.

@@ -6986,7 +6986,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("Submission unconfirmed. Check the terminal before sending again.")
 
     def type_text(self, s: Session, text: str, *, idle_only: bool = False, _quiet_control: bool = False,
-                  expected_run=None) -> bool:
+                  expected_run=None, expected_hold: str = "") -> bool:
         """Paste `text` and press Enter; False when the human typed meanwhile (left in the prompt, not submitted)."""
         expected_run = expected_run or s.request_run
         with s.turn_action_lock:
@@ -6995,9 +6995,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 raise ValueError("The target session changed before sending.")
             if extensions.LOCAL_MVP and not self.verified_hole(s):
                 raise ValueError("local MVP requires verified Hole")
-            return self._type_text(s, text, idle_only=idle_only, _quiet_control=_quiet_control, run=expected_run)
+            return self._type_text(s, text, idle_only=idle_only, _quiet_control=_quiet_control, run=expected_run,
+                                   expected_hold=expected_hold)
 
-    def _type_text(self, s: Session, text: str, *, idle_only: bool, _quiet_control: bool, run: str) -> bool:
+    def _type_text(self, s: Session, text: str, *, idle_only: bool, _quiet_control: bool, run: str, expected_hold: str) -> bool:
         if not _quiet_control and hasattr(self, "quiet") and (why := self.quiet.blocked(s.id)):
             raise ValueError(why)
         t0 = time.time()
@@ -7011,6 +7012,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("The target session changed before sending.")
         if not before or "input_epoch" not in before or "input_version" not in before:
             raise ValueError("Cannot verify terminal input. Check the terminal and its host version before sending.")
+        # A Lead confirmation covers only this paste. Compare the same snapshot
+        # the PTY will check at write time, without clearing other pending work.
+        if expected_hold and (s.pending_input or s.task_held or self.input_hold(s, keys=before) != expected_hold):
+            raise ValueError("Waiting input changed. Check the terminal and confirm again.")
+
         def deliver(data, keys):
             self._check_request()
             bound = {k: keys[k] for k in ("input_epoch", "input_version")}
@@ -7037,7 +7043,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         else:
             # The first preflight may predate a keypress. Check the *same*
             # version the PTY will compare atomically to the paste.
-            if before["key_at"] > max(s.submit_at, s.clear_at):
+            if not expected_hold and before["key_at"] > max(s.submit_at, s.clear_at):
                 self.auto_type_ok(s)
                 return False
             # A lost paste reply is just as ambiguous as a lost Enter. Keep
@@ -7157,12 +7163,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         s.hold_try = 0.0   # re-check the badge on the next poll
         return human
 
-    def input_hold(self, s: Session) -> str:
+    def input_hold(self, s: Session, *, keys: dict | None = None) -> str:
         """Identity of the waiting operation and the precise terminal state shown to the user."""
         move = s.transfer or {}
         if s.state not in ACTIVE or not (s.hold or s.task_held or move.get("phase") == "waiting_send"):
             return ""
-        keys = self._last_key(s)
+        if keys is None:
+            keys = self._last_key(s)
         if not keys or "input_epoch" not in keys or "input_version" not in keys:
             return ""
         state = (s.id, s.request_run, s.hold, keys, s.submit_at, s.clear_at, s.pending_input,

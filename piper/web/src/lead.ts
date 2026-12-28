@@ -1,12 +1,12 @@
 // Lead (module `lead`), the pure part: what the queue, a line's gate and the lead's view say about
 // the led work. piperd owns the record (lead.py); a lead recommends, answers and hands work over; the human decides.
 
-import type { LeadAdvice, LeadProject, LeadScore, LeadSummary, LeadTask } from './types.js';
+import type { LeadAdvice, LeadProject, LeadScore, LeadSummary, LeadTask, LineRun } from './types.js';
 
 const VERDICT: Record<string, string> = { continue: 'continue', return: 'return', handover: 'new session', done: 'finished', finish: 'finish',
   answer: 'answer', ask_user: 'your decision' };
 const DECIDED: Record<string, string> = { same: 'you agreed', different: 'you disagreed', sent: 'you sent it', continue: 'you continued', return: 'you returned it',
-  takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it' };
+  takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it', skip: 'you went on without the fix', again: 'you ran the build again' };
 
 export const verdictWord = (v: string): string => VERDICT[v] ?? v;
 
@@ -65,4 +65,15 @@ export const atGate = (a: LeadAdvice | undefined, run: string, gate: string): bo
 export function adviceFor(s: LeadSummary | null | undefined, kind: LeadTask['kind'], id: string): LeadAdvice | undefined {
   for (const p of s?.projects ?? []) for (const a of p.advice) if (a.kind === kind && a.ref === id) return a;
   return undefined;
+}
+
+/** the question for the steps; the answer to these words stands on the line's card (lead.py HOW) */
+export const HOW = 'How do I try this change by hand, step by step: where do I open it and what do I click?';
+
+/** How to try a line by hand: the lead's steps when they are newer than the end of its last part, else the agent's own. */
+export function tryOf(run: LineRun): { text: string; by: 'agent' | 'lead' | ''; at: number; asked: boolean } {
+  const lead = run.lead_howto;
+  const asked = (run.lead_chat ?? []).some((c) => c.text === HOW && ['new', 'told', 'checking'].includes(c.state));
+  if (lead && (!run.howto || lead.at >= (run.ended ?? 0))) return { text: lead.text, by: 'lead', at: lead.at, asked };
+  return { text: run.howto ?? '', by: run.howto ? 'agent' : '', at: 0, asked };
 }

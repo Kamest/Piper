@@ -234,7 +234,7 @@ class LineRunTest(RunBase):
         self.assertIn(intake.id, self.stopped)                     # a read-only step frees its slot
         q = [a for a in self.m.queue_summary()["actions"] if a["source"] == "line"]
         self.assertEqual([(a["title"], a["subject"]["type"], a["actions"][0]["op"]) for a in q],
-                         [("Gate G1 · " + lines.GATES["G1"], "line", "line")])
+                         [("Decide: " + lines.GATES["G1"], "line", "line")])
         self.assertEqual(self.m.lines_summary()["waiting"], 1)
 
         r = self.to_gate(rid, "G2")
@@ -821,7 +821,7 @@ class LinePartsTest(unittest.TestCase):
     def test_the_model_of_a_step_goes_only_to_the_agent_it_belongs_to(self):
         d = lines.PROJECT_DEFAULTS
         got = lambda node, agent, **kw: lines.step_model(dict(d, **kw), node, agent)   # noqa: E731
-        self.assertEqual([got(n, "claude") for n in ("intake", "implement", "verify", "fix", "review")], ["opus", "", "", "", "opus"])
+        self.assertEqual([got(n, "claude") for n in ("intake", "implement", "verify", "fix", "review")], ["opus"] * 5)
         self.assertEqual([got(n, "codex") for n in ("intake", "implement", "review")], ["", "", ""])
         self.assertEqual(got("review", "claude", model_review="inherit"), "")
         self.assertEqual([got("review", a, model_review="gpt-5.1-codex") for a in ("claude", "codex")], ["", "gpt-5.1-codex"])
@@ -926,6 +926,85 @@ class LineReviewedTest(RunBase):
         self.agent(rid, handoff={"verify.txt": "exit: 0\nok\n"})
         r = self.settle(rid)
         self.assertEqual(r["gate"]["gate"], "G3", json.dumps(r["gate"])[:600])   # no second scope gate for the same push
+
+    def to_findings(self, rid):
+        self.to_gate(rid, "G3")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "review")
+        self.agent(rid, handoff={"findings.md": "- [high] The export loses rows\n"})
+        r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "G4")
+
+    def test_go_on_without_fixing_starts_no_fix_and_is_said_before_the_push(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G3")
+        self.decide(rid, "skip", code=409)                         # nothing to leave out here
+        self.to_findings(rid)
+        self.decide(rid, "again", code=409)
+        self.decide(rid, "skip")
+        r = self.settle(rid)
+        self.assertEqual((r["gate"]["gate"], lines.load_run(rid)["rounds"]["fix"]), ("G5", 0))
+        self.assertIn("1 finding(s) of the review", json.dumps(r["gate"]["evidence"]))
+        self.assertNotIn("fix", [s["node"] for s in r["steps"]])
+
+    def test_a_fix_by_a_note_counts_as_a_round(self):
+        self.enroll()
+        rid = self.start()
+        self.to_findings(rid)
+        self.decide(rid, "return", note="Fix the first one.")
+        self.assertEqual((self.settle(rid)["at"], lines.load_run(rid)["rounds"]["fix"]), ("fix", 1))
+
+    def test_a_red_pipeline_can_be_left_and_the_merge_request_gate_says_it(self):
+        self.enroll()
+        rid = self.start()
+        self.ci = {"status": "failed"}
+        self.to_gate(rid, "G6")
+        self.decide(rid, "skip")
+        r = self.settle(rid)
+        self.assertEqual((r["gate"]["gate"], lines.load_run(rid)["rounds"]["ci"]), ("G7", 0))
+        self.assertIn("The pipeline is red", json.dumps(r["gate"]["evidence"]))
+
+    def test_a_build_that_could_not_start_is_not_a_failed_one_and_runs_again_on_your_word(self):
+        import projectbuild
+        self.enroll({"verify": ""})
+        rid = self.start()
+        with mock.patch.object(projectbuild, "tool", return_value={"ok": False, "stage": "setup", "error": "Docker image x is missing."}) as build:
+            r = self.to_gate(rid, "G3")
+            self.assertEqual((r["gate"]["ctx"]["ok"], r["gate"]["ctx"]["trouble"]), (True, True))      # it still asks
+            self.assertIn("Docker image x is missing", r["gate"]["ctx"]["skipped"])
+            self.assertIn("could not start", r["facts"]["build"]["skipped"])
+            self.decide(rid, "again")
+            self.assertEqual((self.settle(rid)["gate"]["gate"], build.call_count), ("G3", 2))
+            build.return_value = {"ok": False, "stage": "build", "code": 1, "output": "boom"}
+            self.decide(rid, "again")
+            self.assertEqual(self.settle(rid)["gate"]["ctx"]["ok"], False)                             # this one did run
+
+    def test_an_open_gate_is_announced_once_by_its_key_and_a_pause_is_not(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        a = self.m.lines_summary()["asks"]
+        self.assertEqual([(x["line"], x["what"], x["kind"]) for x in a], [(rid, lines.GATES["G1"] + ": your decision", "line")])
+        self.assertEqual(self.m.lines_summary()["asks"][0]["key"], a[0]["key"])
+        self.assertNotIn("Adds the export", json.dumps(a))
+        self.decide(rid, "takeover")
+        self.assertEqual(self.m.lines_summary()["asks"], [])
+
+    def test_the_test_command_is_proposed_from_the_projects_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            put = lambda n, t: open(os.path.join(d, n), "w").write(t)   # noqa: E731
+            self.assertEqual(lines.suggest_verify(d), "")
+            put("Makefile", "build:\n\ttrue\ntest: build\n\ttrue\n")
+            self.assertEqual(lines.suggest_verify(d), "make test")
+            put("package.json", '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
+            self.assertEqual(lines.suggest_verify(d), "make test")
+            put("package.json", '{"scripts": {"test": "vitest"}}')
+            put("pnpm-lock.yaml", "x")
+            self.assertEqual(lines.suggest_verify(d), "pnpm test")
+            put("package.json", "[broken")
+            self.assertEqual(lines.suggest_verify(d), "make test")
 
     def test_findings_survive_the_scope_gate_and_a_take_over(self):
         self.enroll()

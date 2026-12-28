@@ -53,7 +53,7 @@ import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
 import { adviceFor, isLed, leadOf } from './lead.js';
 import { createLead } from './leadview.js';
-import { createLines, lineBar, lineStrip } from './lines.js';
+import { createLines, lineBar, lineNews, lineStrip } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -130,6 +130,7 @@ let inspector = false;   // the right column shows the context panel
 let lastActive = '';   // what ⌘\ pairs with
 let prevStates = new Map<string, string>();
 let prevHistoryWarnings = new Map<string, string>();
+let prevAsks: Set<string> | null = null;   // gates and questions of lines already announced
 let prevPending: Set<string> | null = null;   // confirmation ids already announced (null = not seeded yet)
 // `${session id}:${detail}` of permission cards closed with × - N9: kept for the tab (sessionStorage), a reload brought
 // every closed card back
@@ -700,6 +701,12 @@ function notifyTransitions(): void {
     }
   }
   prevPending = ids;
+  const asks = state.lines?.asks ?? [];
+  for (const a of lineNews(prevAsks, asks)) {
+    if (document.hasFocus() && view === 'lines' && linesView.line() === a.line) continue;
+    notify(`${a.title}: ${a.what}`, rawProjectKey(a.project), a.session || a.key, () => openLine(a.line), a.session || undefined);
+  }
+  prevAsks = new Set(asks.map((a) => a.key));
 }
 
 /** G3: one "needs you" number - the queue's Needs you (queue.needs()) - in the title, the app badge, the Overview
@@ -1474,7 +1481,7 @@ function renderActbar(): void {
   const tools = navigationTools();
   const hidden = hiddenToolState(tools, toolPins);
   const sig = JSON.stringify([needs, !!adv, adv?.state, chat, view, grid, overviewOn, overviewStep, onAgent, dash, state.inbox?.new, state.prod?.new,
-    state.features?.modules, state.stack_up, globalStacks.count(), globalStacks.isOpen(), notices.unread, !!closeNotices, !!state.host_terms?.on, !!state.prod?.on, toolPins, !!toolsMenu, queueShown() && !stripOn(),
+    state.features?.modules, state.stack_up, globalStacks.count(), globalStacks.isOpen(), notices.unread, !!closeNotices, !!state.host_terms?.on, !!state.prod?.on, toolPins, !!toolsMenu, linesView.count(), queueShown() && !stripOn(),
     phoneShell(), !!closeMoreSheet, mobileLimited()]);
   // Phone: a session's detail has ‹ Sessions in its header (S4), so the tab bar gives it the room (phase 1 decision)
   document.body.classList.toggle('phone-detail', phoneShell() && PHONE_DETAIL.has(view) && !overviewOn && !onAgent && !closeNotices && !!session(active));

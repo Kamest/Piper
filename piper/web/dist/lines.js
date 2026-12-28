@@ -9,7 +9,7 @@ import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
 import { issueList } from './issuepick.js';
-import { atGate, verdictWord } from './lead.js';
+import { atGate, HOW, tryOf, verdictWord } from './lead.js';
 import { briefView } from './linebrief.js';
 import { chatWaits, createLineChat } from './linechat.js';
 import { checkRows, factGrid, gateWords, lineFactRows, linePhases, phaseBar } from './lineover.js';
@@ -58,7 +58,7 @@ export function dur(secs) {
     return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.floor(m / 60)} h`;
 }
 const AGENT = { claude: 'Claude', codex: 'Codex' };
-const DECIDED = { continue: 'continued by you', return: 'returned by you', takeover: 'taken over by you', stop: 'stopped by you', finish: 'finished by you' };
+const DECIDED = { continue: 'continued by you', return: 'returned by you', takeover: 'taken over by you', stop: 'stopped by you', finish: 'finished by you', skip: 'went on without the fix', again: 'run once more by you' };
 const WAITS = { queued: 'waits for a free slot', you: 'waits for you', stalled: 'stalled', paused: 'paused' };
 /** the list row's second line */
 export function lineSub(run) {
@@ -215,7 +215,7 @@ export function gateWhy(run, mandatory) {
     if (!g)
         return '';
     if (mandatory.includes(g.gate))
-        return `${g.gate} always asks: no level and no setting passes it.`;
+        return 'This always asks: no level and no setting passes it.';
     if (g.gate === 'GX')
         return 'Asks because a step did more than its scope allows.';
     if (g.gate === 'GM')
@@ -232,6 +232,11 @@ export function gateWhy(run, mandatory) {
         return 'Asks because the result is reported by the agent only.';
     return 'Asks at this project’s level.';
 }
+/** what of a line asks now and was not announced yet; the first state after a load announces nothing */
+export const lineNews = (seen, asks) => seen ? asks.filter((a) => !seen.has(a.key)) : [];
+/** the line that waits for you longest, besides the one you just decided */
+export const nextWaiting = (list, id) => list.filter((r) => r.id !== id && r.status === 'gate' && !lineClosed(r))
+    .sort((a, b) => (a.gate?.opened ?? 0) - (b.gate?.opened ?? 0))[0] ?? null;
 /** what the card's buttons may do now */
 export function gateCan(run, note, busy, fix = '') {
     const open = run.status === 'gate' && !!run.gate && !busy;
@@ -280,6 +285,17 @@ export function createLines(deps) {
     const stripEl = h('nav', { class: 'ln-strip', 'aria-label': 'lines' });
     const splitEl = h('div', { class: 'gsplit v ln-split', role: 'separator', 'aria-orientation': 'vertical', title: 'drag to resize, double-click = half and half' });
     const el = h('div', { class: 'ln-view' }, listEl, stripEl, mainEl);
+    /** narrow: the line stands under the list in one scrolling column, so choosing it goes there */
+    const toDetail = () => { if (mainEl.offsetTop > 0 && deps.phone())
+        mainEl.scrollIntoView({ block: 'start' }); };
+    let decided = ''; // the line decided last: from there you go on to the next one that waits
+    let gateGo = null; // the main answer of the gate on screen, for its key
+    mainEl.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.repeat || !gateGo || !(e.target instanceof HTMLElement) || !e.target.closest('.ln-gate'))
+            return;
+        e.preventDefault();
+        gateGo();
+    });
     let folded = deps.pref?.get('piper.lines.fold') === '1';
     let share = lineShare(Number(deps.pref?.get('piper.lines.split') || 0.5));
     let pane = ''; // the session open next to the line, and the line it belongs to
@@ -396,6 +412,7 @@ export function createLines(deps) {
             paneOf = id;
         }
         draw(true);
+        toDetail();
     }
     /** a step's session opens beside its line (on a phone it opens on its own) */
     function openPane(id) {
@@ -529,7 +546,7 @@ export function createLines(deps) {
     }
     function proposalRow(p) {
         const id = conductorSel(p.id);
-        const pick = () => { sel = id; draw(true); };
+        const pick = () => { sel = id; draw(true); toDetail(); };
         return h('div', { class: `qi g-wait${id === sel ? ' sel' : ''}`, tabindex: '0', role: 'button', 'data-proposal': p.id,
             onclick: pick, onkeydown: (ev) => { const e = ev; if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -610,6 +627,10 @@ export function createLines(deps) {
         detail.append(standBox(run));
         if (run.status !== 'shadow')
             detail.append(phaseBar(linePhases(run), true));
+        gateGo = null;
+        const next = decided === run.id && run.status !== 'gate' ? nextWaiting(runs(), run.id) : null;
+        if (next)
+            detail.append(h('div', { class: 'row ln-next' }, h('span', { class: 'grow mut' }, 'Decided. Another line waits for you.'), h('button', { class: 'primary', 'data-f': 'next', title: showBidi(next.title), onclick: () => { decided = ''; sel = next.id; draw(true); toDetail(); mainEl.querySelector('.ln-gate')?.focus(); } }, `Next: ${showBidi(next.title.length > 40 ? next.title.slice(0, 39) + '…' : next.title)}`)));
         if (run.status === 'stalled')
             detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`, run.worktree || !run.setup ? null : h('span', {}, ' ', h('button', { class: 'small', disabled: busy, onclick: () => setupDialog(run) }, 'Change the target branch'))));
         if (asks)
@@ -669,16 +690,18 @@ export function createLines(deps) {
     /** a line that ended: how a person tries the change, step by step; the agent that made it wrote it */
     function tryBox(run) {
         const lead = deps.leader?.(run.project);
-        if (!run.howto) {
+        const how = tryOf(run);
+        const ask = (label) => h('button', { class: 'link small', disabled: !!lead?.paused, onclick: () => { openPane(LEAD); chat.draft(HOW); } }, label);
+        if (!how.text) {
             if (run.status !== 'done' || !lead)
                 return null;
-            return h('section', { class: 'pevidence ln-try' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand')), h('div', { class: 'pe-row mut' }, 'The agent of this line left no steps.'), h('div', { class: 'pe-row' }, h('button', { class: 'link small', onclick: () => { openPane(LEAD); chat.draft('How do I try this change by hand, step by step: where do I open it and what do I click?'); } }, 'Ask the lead for them')));
+            return h('section', { class: 'pevidence ln-try' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand')), h('div', { class: 'pe-row mut' }, how.asked ? 'The lead is writing them; they will stand here.' : 'The agent of this line left no steps.'), how.asked ? null : h('div', { class: 'pe-row' }, ask('Ask the lead for them')));
         }
-        const body = () => renderMarkdown(parseMarkdown(showBidi(run.howto ?? '')), { openRel: () => undefined });
+        const body = () => renderMarkdown(parseMarkdown(showBidi(how.text)), { openRel: () => undefined });
         if (run.status !== 'done')
             return fold(run, 'try', 'How to try it by hand', () => [body()]);
         const site = run.facts?.test_url && /^https?:\/\//.test(run.facts.test_url) ? run.facts.test_url : '';
-        return h('section', { class: 'pevidence ln-try', 'aria-label': 'how to try it by hand' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand'), site ? h('a', { href: site, target: '_blank', rel: 'noopener' }, 'Open the test environment ↗') : null), body(), h('p', { class: 'mut small' }, 'Written by the agent that made the change.'));
+        return h('section', { class: 'pevidence ln-try', 'aria-label': 'how to try it by hand' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand'), site ? h('a', { href: site, target: '_blank', rel: 'noopener' }, 'Open the test environment ↗') : null), body(), h('p', { class: 'mut small' }, how.by === 'agent' ? 'Written by the agent that made the change.' : `Written by the lead, ${new Date(how.at * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. `, how.asked ? 'The lead is writing them anew.' : how.by === 'lead' && lead ? ask('Ask for them anew') : null));
     }
     /** a finished line: what is to be tried on the test environment and what somebody already tried */
     function triedBox(run) {
@@ -773,8 +796,11 @@ export function createLines(deps) {
         const body = h('div', { class: 'pbody' });
         if (typeof g.ctx.command === 'string' && g.ctx.command)
             body.append(h('div', { class: 'pfact' }, showBidi(g.ctx.command)));
-        if (g.gate === 'G3' && g.ctx.host_verified === false)
+        if (g.gate === 'G3' && g.ctx.host_verified === false && !g.ctx.skipped)
             body.append(h('div', { class: 'pwarn' }, 'Reported by the agent, not verified by the host'));
+        if (words.title === 'Build and tests did not run')
+            body.append(h('div', { class: 'pwarn' }, showBidi(String(g.ctx.skipped))), h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => { const p = data?.projects.find((x) => x.key === run.project); if (p)
+                    projectDialog(p); } }, 'Set the test command…'), h('button', { class: 'small', disabled: busy, onclick: () => void decide(run, 'again') }, 'Run it again')));
         const brief = g.gate === 'G1' && !!ev?.text;
         if (ev?.summary && !brief)
             body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
@@ -817,7 +843,7 @@ export function createLines(deps) {
             ? h('button', { title: 'Nothing has to change in the repository: the line is finished as before', onclick: () => stopDialog(run) }, 'Close this part')
             : h('button', { title: 'Stop the line: its branch and session stay', onclick: () => stopDialog(run) }, 'Stop the line');
         const take = h('button', { title: 'Work in the session by hand; the line waits until you resume it', onclick: () => void decide(run, 'takeover') }, 'Take over');
-        const cont = h('button', { title: ev ? 'Go on to the next step' : 'Waits for the host’s facts', onclick: () => void decide(run, 'continue') }, words.cont);
+        const cont = h('button', { title: ev ? 'Go on to the next step' : 'Waits for the host’s facts', onclick: () => void decide(run, words.go) }, words.cont);
         const finish = g.can_finish && !closesPart(run)
             ? h('button', { title: g.gate === 'G8' ? 'The line is done; nothing is merged into the test branch' : 'Nothing has to change in the repository: the line is done without a push and a merge request',
                 onclick: () => void decide(run, 'finish') }, g.gate === 'G8' ? 'Finish without it' : 'Finish without a change') : null;
@@ -825,6 +851,9 @@ export function createLines(deps) {
         const ret = h('button', { title: words.fix ? `Sends your note to the agent; without one: ${words.fix}` : 'Send the note to the agent and repeat the step', onclick: () => void decide(run, 'return', words.fix) }, words.ret);
         const first = same && finish ? finish : words.fix || g.ctx.ok === false ? ret : ['GX', 'GM'].includes(g.gate) ? null : cont; // never the one that cannot be pressed
         first?.classList.add('primary');
+        first?.append(' ', h('kbd', {}, kbd('⌘⏎', 'Ctrl')));
+        gateGo = () => { const b = note.value.trim() ? ret : first; if (b && !b.disabled)
+            b.click(); }; // a note you wrote is for the agent
         const sync = () => {
             const can = gateCan(run, note.value, busy, words.fix);
             cont.disabled = !can.cont;
@@ -838,7 +867,7 @@ export function createLines(deps) {
         if (!['GX', 'GM'].includes(g.gate))
             scroll.append(h('label', { class: 'pctx' }, words.fix ? 'Note to the agent (optional)' : `Note to the agent, sent with “${words.ret}”`, note));
         scroll.append(h('div', { class: 'pwhy' }, gateWhy(run, mandatory())));
-        return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Gate ${g.gate}: ${label}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), h('span', { class: 'mut', title: `gate ${g.gate}: ${label}` }, g.gate), loop ? h('span', { class: 'mut' }, loop) : null, h('span', { class: 'grow' }), g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : trouble ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null), scroll, h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, finish, cont, ret));
+        return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Gate ${g.gate}: ${label}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), loop ? h('span', { class: 'mut' }, loop) : null, h('span', { class: 'grow' }), g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : trouble ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null), scroll, h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, finish, cont, ret));
     }
     /** the head of the line: the lead's summary; what moved since it, or without a lead the facts alone */
     function standBox(run) {
@@ -852,7 +881,7 @@ export function createLines(deps) {
     /** the lead's word at the gate: it presses nothing, its text only goes into the note when you say so */
     function adviceBox(a, run) {
         const words = gateWords(run, '');
-        return h('section', { class: 'pevidence' }, h('div', { class: 'pe-head' }, h('span', {}, `The lead recommends: ${a.verdict === 'continue' ? words.cont : a.verdict === 'return' ? words.ret : verdictWord(a.verdict)}`), h('time', {}, ago(a.at))), h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.reason))), a.text ? h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.text)), a.verdict === 'return' ? h('button', { class: 'link small', title: 'puts this text into the note below; nothing is sent',
+        return h('section', { class: 'pevidence' }, h('div', { class: 'pe-head' }, h('span', {}, `The lead recommends: ${a.verdict === 'continue' ? (words.go === 'skip' && !run.gate?.ctx.exhausted ? words.ret : words.cont) : a.verdict === 'return' ? words.ret : verdictWord(a.verdict)}`), h('time', {}, ago(a.at))), h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.reason))), a.text ? h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.text)), a.verdict === 'return' ? h('button', { class: 'link small', title: 'puts this text into the note below; nothing is sent',
             onclick: () => { draftOf(run).note = a.text; draw(true); } }, 'Use as the note') : null) : null);
     }
     /** an event's proposal (lineevents.py): what happened, and the two answers; nothing moves before one */
@@ -915,8 +944,12 @@ export function createLines(deps) {
         const d = draftOf(run);
         const values = g.gate === 'G7' && decision === 'continue' ? { title: d.title ?? '', target: d.target ?? '', description: d.description ?? '' } : undefined;
         const done = await post(run, 'gate', { gate: g.id, decision, note: d.note.trim() ? d.note : fix, ...(values ? { values } : {}) });
-        if (done)
-            drafts.delete(`${run.id}:${g.id}`);
+        if (!done)
+            return;
+        drafts.delete(`${run.id}:${g.id}`);
+        decided = run.id;
+        draw(true);
+        mainEl.querySelector('[data-f="next"]')?.focus(); // one key decides, another one moves on: never two gates by one press
     }
     /** the next part of a finished line: what is asked now, and where it will work */
     function continueDialog(run, first = '') {
@@ -1326,11 +1359,11 @@ export function createLines(deps) {
                 draw(true);
             }, (e) => { save.disabled = false; deps.toast(`Not saved: ${errText(e)}`); });
         });
-        deps.modal(`Lines › ${p.key}`, h('div', { class: 'settings ln-project' }, h('p', { class: 'mut' }, 'Set by you only. A session can neither read nor propose anything here.'), field('Level', 'L0 shadow: the line only records what it would do. L1 every gate asks. L2 and L3 skip the gates switched off below when nothing is wrong.', choices('Level', (data?.levels ?? ['L0', 'L1', 'L2', 'L3']).map((l) => [l, l]), () => v.level, (x) => { v.level = x; })), field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch, unless most merged merge requests went elsewhere - then the line waits until you set it.', target), field('Test branch', 'After the merge request, G8 asks whether to merge the line’s branch into this one too, for a test by the client. The line’s branch stays; the deployment is up to the project’s pipeline. Empty: no such step.', deploy), field('Test environment', 'The address where the test branch runs. It stands in the overview of a line and the lead names it when you ask where to try the change. No login in it.', testUrl), field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', verify), h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Gates'), ...gates.map(([id, label]) => {
+        deps.modal(`Lines › ${p.key}`, h('div', { class: 'settings ln-project' }, h('p', { class: 'mut' }, 'Set by you only. A session can neither read nor propose anything here.'), field('Level', 'L0 shadow: the line only records what it would do. L1 every gate asks. L2 and L3 skip the gates switched off below when nothing is wrong.', choices('Level', (data?.levels ?? ['L0', 'L1', 'L2', 'L3']).map((l) => [l, l]), () => v.level, (x) => { v.level = x; })), field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch, unless most merged merge requests went elsewhere - then the line waits until you set it.', target), field('Test branch', 'After the merge request, G8 asks whether to merge the line’s branch into this one too, for a test by the client. The line’s branch stays; the deployment is up to the project’s pipeline. Empty: no such step.', deploy), field('Test environment', 'The address where the test branch runs. It stands in the overview of a line and the lead names it when you ask where to try the change. No login in it.', testUrl), field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', p.verify_hint ? h('div', { class: 'row' }, verify, h('button', { type: 'button', class: 'small', title: 'found in the project’s files; nothing is saved before Save', onclick: () => { verify.value = p.verify_hint; verify.focus(); } }, `Use “${p.verify_hint}”`)) : verify), h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Gates'), ...gates.map(([id, label]) => {
             const locked = mandatory().includes(id);
             return field(`${id} ${label}`, locked ? 'Always asks.' : 'Asks; switched off it is passed at L2 and L3 when nothing is wrong.', sw(`${id} ${label}`, !v.disabled_gates.includes(id), locked, (on) => { v.disabled_gates = v.disabled_gates.filter((g) => g !== id).concat(on ? [] : [id]); }, ['asks', 'skipped']), 'sc-option');
         })), field('Shadow', 'The lines of this project only record their plan.', sw('Shadow', v.shadow, false, (on) => { v.shadow = on; }, ['on', 'off'])), field('Keep the session at a gate', 'Off: a session waiting at a gate is stopped after the timeout and resumed when you continue.', sw('Keep the session at a gate', v.hold, false, (on) => { v.hold = on; }, ['kept', 'stopped'])), field('Agent', 'Who writes: implementation and fixes.', choices('Agent', [['', 'Default'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; })), field('Review agent', 'Who reviews, in a fresh read-only session.', choices('Review agent', [['', 'The other one'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.review_agent, (x) => { v.review_agent = x; })), field('Sandbox', 'Where the line’s sessions run. In Hole the agents have no login to push with. Direct runs them in your account with your own git login. Start a line can choose otherwise for one line.', choices('Sandbox', [['', `Default (${deps.defaultRuntime() === 'direct' ? 'Direct' : 'Hole'})`], ['hole', 'Hole'], ['direct', 'Direct']], () => v.runtime, (x) => { v.runtime = x; if (x === 'direct')
-            v.opts = []; holeOpts(); })), field('Hole options', 'What the line’s Hole sessions start with, as in New session.', optBox), field('Model for the analysis', 'A model name or alias for the agent’s --model. Empty: opus with Claude, which uses more of the plan than a smaller model; Codex keeps its own. “inherit”: the agent’s own default.', model('model_intake', 'Model for the analysis', 'opus')), field('Model for the implementation', 'Implementation, fixes and an agent-run build share one session and so one model. Empty: the agent’s own default. A change counts from the session’s next start.', model('model_write', 'Model for the implementation', 'the agent’s own')), field('Model for the review', 'As for the analysis. A name that belongs to the other agent is not used.', model('model_review', 'Model for the review', 'opus')), h('div', { class: 'row ln-save' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
+            v.opts = []; holeOpts(); })), field('Hole options', 'What the line’s Hole sessions start with, as in New session.', optBox), field('Model for the analysis', 'A model name or alias for the agent’s --model. Empty: opus with Claude, which uses more of the plan than a smaller model; Codex keeps its own. “inherit”: the agent’s own default.', model('model_intake', 'Model for the analysis', 'opus')), field('Model for the implementation', 'Implementation, fixes and an agent-run build share one session and so one model. Empty: opus with Claude, always the newest one; Codex keeps its own. A change counts from the session’s next start.', model('model_write', 'Model for the implementation', 'opus')), field('Model for the review', 'As for the analysis. A name that belongs to the other agent is not used.', model('model_review', 'Model for the review', 'opus')), h('div', { class: 'row ln-save' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
     }
     function draw(force = false) {
         if (pane || paneSig)
@@ -1348,8 +1381,10 @@ export function createLines(deps) {
                 project = '';
             }
             draw(true);
-            void load().then(() => { if (id && (current() || currentProposal()))
-                draw(true); });
+            void load().then(() => { if (id && (current() || currentProposal())) {
+                draw(true);
+                toDetail();
+            } });
         },
         hide() { shown = false; },
         /** every state poll: /api/state `lines`. Off or absent: the view forgets what it had and asks nothing. */

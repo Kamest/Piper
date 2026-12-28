@@ -50,6 +50,13 @@ def sess(sid="s1", state="waiting", idle=True, since=0.0, **kw):
 
 
 class NotifierTest(unittest.TestCase):
+    def test_an_open_gate_is_said_once_and_not_a_second_time_by_its_session(self):
+        self.m.sessions = {"s1": sess("s1")}
+        self.m.lines_asks = lambda: [{"key": "line:l1:g2", "line": "l1", "project": "acme/shop", "title": "Export", "what": "Review findings: your decision", "since": 0.0, "kind": "line", "session": "s1"}]
+        w = self.n._waits()
+        self.assertEqual([x["key"] for x in w], ["line:l1:g2"])
+        self.assertIn("Review findings: your decision", self.n.text(mattermost.load_config(), w[0], 120.0))
+
     def setUp(self):
         self.files = (mattermost.WEBHOOK_FILE, mattermost.CONFIG_FILE, mattermost.STATE_FILE)
         for f in self.files:

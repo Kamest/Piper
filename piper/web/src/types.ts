@@ -1510,7 +1510,7 @@ export interface LeadTask {
   labels?: Record<string, string>;
 }
 export interface LeadCheck { text: string; state: 'reported' | 'failed' | 'open'; evidence: string }
-export interface LeadChat { id: string; /** ask: your words with the answer; note: the lead spoke first */ kind?: 'ask' | 'note' | null; /** it waits for your word */ needs?: boolean | null; /** the words it prepared for the line's session */ send?: string | null; sent?: number | null; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; /** what the lead said at once when it handed the question over */ said?: string | null; told?: number | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
+export interface LeadChat { id: string; /** ask: your words with the answer; note: the lead spoke first */ kind?: 'ask' | 'note' | null; /** it waits for your word */ needs?: boolean | null; /** the words it prepared for the line's session */ send?: string | null; sent?: number | null; /** the session it went to, and when that was done with it */ to?: string | null; back?: number | null; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; /** the answer of the lead that this check verifies */ about?: string | null; /** what the lead said at once when it handed the question over */ said?: string | null; told?: number | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
 export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number }
 export interface LeadProject {
   project: string;
@@ -1537,7 +1537,8 @@ export interface LeadSummary { projects: LeadProject[] }
 export type LeadList = LeadSummary;
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
-export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[] }
+export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[]; /** open gates, stalled steps, the lead's questions: each is announced once */ asks?: LineAsk[] }
+export interface LineAsk { key: string; line: string; project: string; title: string; what: string; kind: 'line' | 'lead'; session: string }
 
 /** a node of the line's straight path, for the strip in its session's header */
 export interface LineStripStep { node: string; kind: string; label: string; state: 'done' | 'skipped' | 'failed' | 'now' | 'todo'; extra?: boolean }
@@ -1622,6 +1623,8 @@ export interface LineRun {
   lead_note?: { text: string; at: number; gate: string; end?: number | null; checks?: LeadCheck[] } | null;
   /** how a person tries the change by hand, step by step, as the agent that made it wrote it */
   howto?: string | null;
+  /** the newest such steps the lead wrote */
+  lead_howto?: { text: string; at: number } | null;
   /** when the finished line's last part was over */
   ended?: number;
   /** what you said after trying the finished part by hand */
@@ -1665,6 +1668,8 @@ export interface LineProposal {
 
 export interface LineProject {
   key: string;
+  /** a test command the project's files point at, while none is set */
+  verify_hint?: string;
   level: string;
   shadow: boolean;
   disabled_gates: string[];

@@ -109,14 +109,14 @@ test('Redraw claims its size; another focused window follows a claimed size inst
   view.redraw();
   flush();
   const sent = ws.sent.filter((m) => m.t === 'resize');
-  assert.deepEqual(sent, [{ t: 'resize', c: 124, r: 46, claim: true }, { t: 'resize', c: 124, r: 47, claim: true }],
+  assert.deepEqual(sent, [{ t: 'resize', c: 124, r: 46, claim: true }, { t: 'resize', c: 124, r: 47, used: true, claim: true }],
     'both Redraw resizes carry the claim');
   ws.sent.length = 0;
   globalThis.PANE = { cols: 124, rows: 47 };
   view.lastSize = '';   // a later ordinary fit claims nothing
   view.scheduleFit();
   flush();
-  assert.deepEqual(ws.sent.filter((m) => m.t === 'resize'), [{ t: 'resize', c: 124, r: 47 }], 'the claim is one-shot');
+  assert.deepEqual(ws.sent.filter((m) => m.t === 'resize'), [{ t: 'resize', c: 124, r: 47, used: true }], 'the claim is one-shot');
   view.dispose();
 
   // the phone, focused too: a claimed foreign size is followed, an unclaimed one answered once (9.55)
@@ -126,6 +126,9 @@ test('Redraw claims its size; another focused window follows a claimed size inst
   flush();
   assert.deepEqual(phone.ws.resizes(), [], 'no answer to a claim');
   assert.equal(phone.view.term.cols, 200, 'it follows the claimed PTY size');
+  win.dispatchEvent(new Event('pointerdown'));
+  flush();
+  phone.ws.sent.length = 0;
   phone.view.reassertAt = 0;
   phone.ws.server({ t: 'size', c: 90, r: 30 });
   flush();

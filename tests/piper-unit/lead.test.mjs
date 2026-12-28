@@ -1,6 +1,7 @@
 // Lead (module `lead`): the queue's group Led projects, the words of a recommendation, and the view's requests.
 import './_sandbox.mjs';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
 class Text { constructor(data) { this.data = data; } get textContent() { return this.data; } remove() { this.parent?.drop(this); } }
@@ -37,6 +38,7 @@ const D = '../../piper/web/dist/';
 const { buildQueue, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
 const M = await import(D + 'lead.js');
 const { createLead } = await import(D + 'leadview.js');
+const { createTalk, sentWord, sendPrepared } = await import(D + 'linechat.js');
 const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
 const buttons = n => walk(n).filter(e => e.tagName === 'button');
 const press = (n, text) => { const b = buttons(n).find(e => e.textContent === text); assert.ok(b, 'button ' + text); return b.listeners.click(); };
@@ -154,11 +156,94 @@ test('the view: a session recommendation is judged or sent here, a gate is decid
   press(v.el, 'Decide at the gate');
   assert.deepEqual(opened, ['line l1']);
   asked.length = 0;
-  press(v.el, 'Send it');
+  press(v.el, 'Agree and send');
   await settle();
   assert.deepEqual(asked[0].slice(1), ['/api/lead/advice', { project: 'acme/shop', id: 'a1', decision: 'same', send: true }]);
   press(v.el, 'Take out');
   await settle();
   assert.deepEqual(asked.find(a => a[1] === '/api/lead/member')[2], { project: 'acme/shop', kind: 'session', id: 's1', on: false });
   assert.equal(buttons(v.el).filter(b => ['Continue', 'Return'].includes(b.textContent)).length, 0, 'no gate is decided in the lead view');
+});
+
+test('Verify this answer sends the answer it stands under, and a failed one is tried again with it', () => {
+  const sent = [];
+  const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, again: (...a) => sent.push(a), send: async () => true, redraw() {} });
+  const draw = (c) => { const el = new Element('div'); el.append(...talk.entry({ id: 'q1', kind: 'ask', text: 'Is it on test?', at: 1, state: 'done', answer: 'Yes.', answered: 2, ...c }, proj())); return el; };
+  press(draw({}), 'Verify this answer');
+  press(draw({ id: 'q2', state: 'failed', by: 'direct', about: 'q1', answer: 'No report.' }), 'Try again');
+  assert.deepEqual(sent, [['Is it on test?', 'check', 'q1'], ['Is it on test?', 'check', 'q1']]);
+  assert.match(draw({ id: 'q2', state: 'checking', by: 'direct', about: 'q1' }).textContent, /VERIFY THE ANSWER.*verifies the answer/);
+  assert.equal(buttons(draw({ helper: 's9' })).filter(b => b.textContent === 'Verify this answer').length, 0, 'a check is not checked again');
+});
+
+test('under the sent words stands what became of them', () => {
+  assert.match(sentWord({ back: null }, 'working'), /works on it/);
+  assert.match(sentWord({ back: null }, 'attention'), /waits for you/);
+  assert.match(sentWord({ back: 1 }, 'working'), /was done with it/);
+  const talk = createTalk({ hasSession: () => true, phase: () => 'working', open() {}, send: async () => true, redraw() {} });
+  const el = new Element('div');
+  el.append(...talk.entry({ id: 'n1', kind: 'note', text: '', at: 1, state: 'done', answer: 'Post it?', answered: 2, send: 'Post the comment.', sent: 3, to: 's1' }, proj()));
+  assert.match(el.textContent, /you sent it to the session.*Post the comment\..*works on it/);
+});
+
+test('the lead\'s view scrolls on a narrow screen, so its card never covers the way out', () => {
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  const narrow = css.slice(css.indexOf('.ln-detail { padding: var(--s3); overflow-y: visible; }'));
+  assert.match(narrow.slice(0, 400), /\.ld-view > \.ln-detail \{ overflow-y: auto; \}/);
+});
+
+test('refused for keys in the prompt: the card says why and sends once you say that it is empty', async () => {
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select() {}, hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  answer = { projects: [proj({ advice: [advice()] })] };
+  v.show('acme/shop');
+  await settle();
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => (opts.method === 'POST' ? (asked.push([opts.method, String(url), JSON.parse(opts.body)]),
+    new Response(JSON.stringify({ error: 'keys were pressed', typed: true, confirmation: 'reviewed' }), { status: 409, headers: { 'content-type': 'application/json' } })) : real(url, opts));
+  press(v.el, 'Agree and send');
+  await settle();
+  globalThis.fetch = real;
+  assert.match(v.el.textContent, /Nothing was sent\. If its prompt is empty/);
+  asked.length = 0;
+  press(v.el, 'It is empty, send');
+  await settle();
+  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true, empty: 'reviewed' });
+});
+
+test('a prepared message echoes only the confirmation on its own button and drops it on refusal', async () => {
+  const project = 'acme/shop';
+  const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, redraw() {},
+    send: (id, text, empty) => sendPrepared(project, id, text, () => {}, empty) });
+  const draw = id => {
+    const el = new Element('div');
+    el.append(...talk.entry({ id, kind: 'note', text: '', at: 1, state: 'done', answer: 'Ready?', send: 'Proceed.' }, proj()));
+    return el;
+  };
+  const real = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, opts) => {
+    requests.push(JSON.parse(opts.body));
+    const body = requests.length === 1 ? { error: 'keys', typed: true, confirmation: 'first' } : { error: 'changed' };
+    return new Response(JSON.stringify(body), { status: 409, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    press(draw('n1'), 'Send to the session');
+    await settle();
+    assert.match(draw('n2').textContent, /Send to the session/);
+    press(draw('n1'), 'It is empty, send');
+    await settle();
+    assert.match(draw('n1').textContent, /Send to the session/);
+    assert.deepEqual(requests, [{ project, id: 'n1', text: 'Proceed.' }, { project, id: 'n1', text: 'Proceed.', empty: 'first' }]);
+  } finally { globalThis.fetch = real; }
+});
+
+test('how to try a line: the newer steps win, and a question for them is seen', () => {
+  const lead = { text: 'by the lead', at: 50 };
+  assert.deepEqual(M.tryOf({}), { text: '', by: '', at: 0, asked: false });
+  assert.equal(M.tryOf({ howto: 'own', ended: 40 }).by, 'agent');
+  assert.equal(M.tryOf({ howto: 'own', ended: 40, lead_howto: lead }).text, 'by the lead');
+  assert.equal(M.tryOf({ howto: 'own', ended: 60, lead_howto: lead }).text, 'own', 'a later part of the line wrote its own');
+  assert.equal(M.tryOf({ ended: 60, lead_howto: lead }).text, 'by the lead');
+  assert.equal(M.tryOf({ lead_chat: [{ text: M.HOW, state: 'told' }] }).asked, true);
+  assert.equal(readFileSync(new URL('../../piper/lead.py', import.meta.url), 'utf8').includes(`HOW = "${M.HOW}"`), true, 'both sides use the same words');
 });

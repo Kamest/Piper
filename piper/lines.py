@@ -30,6 +30,7 @@ the Manager mixin `Lines` persists it, audits every transition and - from F1 - r
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -66,7 +67,8 @@ GATE_MANUAL = "GM"   # the human typed into the line's session
 EXTRA_GATES = {GATE_SCOPE: "A step exceeded its scope", GATE_MANUAL: "The state changed by hand"}
 FIX_ROUNDS = 2
 CI_ROUNDS = 2
-DECISIONS = ("continue", "return", "takeover", "stop", "finish")   # finish: the line is done without what the gate asks for
+DECISIONS = ("continue", "return", "takeover", "stop", "finish", "skip", "again")
+# finish: the line is done without what the gate asks for; skip: on without the fix that Continue would start; again: the build once more
 
 # node id -> (kind, label). kind: agent | fixed | gate | end
 NODES: dict[str, tuple[str, str]] = {
@@ -116,7 +118,7 @@ SETUP_KEYS = ("agent", "review_agent", "runtime", "opts", "target")
 # an agent-run verify) is one process, so its three steps share one model.
 MODEL_KEYS = ("model_intake", "model_write", "model_review")
 MODEL_OF = {"intake": "model_intake", "review": "model_review"}
-MODEL_DEFAULTS = {("model_intake", "claude"): "opus", ("model_review", "claude"): "opus"}
+MODEL_DEFAULTS = {(k, "claude"): "opus" for k in MODEL_KEYS}   # an alias: always the newest one
 INHERIT = "inherit"
 _CLAUDE_MODEL = re.compile(r"claude|^(opus|sonnet|haiku|fable|opusplan|best|default)(\[|$)", re.I)
 TARGET_RX = re.compile(r"^(?!-)[A-Za-z0-9._/-]{1,200}$")
@@ -434,6 +436,7 @@ def after_gate(run: dict, gate: str, decision: str, ctx: dict) -> str:
         raise LineError("only continue moves the line on")
     nxt = _after_gate(run, gate, ctx)
     if nxt == "fix":
+        run.pop("unfixed", None)
         run["rounds"]["ci" if run.get("loop") == "ci" else "fix"] += 1
     return nxt
 
@@ -474,6 +477,32 @@ def return_target(gate: str, ctx: dict) -> str:
     if gate in EXTRA_GATES:
         return ctx.get("from") if NODES.get(ctx.get("from") or "", ("",))[0] == "agent" else "implement"
     return "implement" if gate == "G2" else "fix"
+
+
+def fixes(gate: str, ctx: dict) -> bool:
+    """Continue at this gate starts a fix: findings of a review or a red pipeline while there are rounds left."""
+    return gate == "G4" and bool(ctx.get("findings")) and not ctx.get("exhausted") or gate == "G6" and not ctx.get("exhausted")
+
+
+def meant(gate: str, ctx: dict, decision: str) -> str:
+    """What a decision does: at a gate where Continue fixes, Continue and Return are the same answer."""
+    if gate in ("G4", "G6"):
+        if decision == "return" or decision == "continue" and fixes(gate, ctx):
+            return "fix"
+        if decision == "skip":
+            return "continue"
+    return decision
+
+
+def after_skip(run: dict, gate: str, ctx: dict) -> str:
+    """The node after "Go on without fixing"; what stays unfixed is kept for the gates before the push and the merge request."""
+    if gate == "G4" and ctx.get("findings"):
+        run["unfixed"] = dict(run.get("unfixed") or {}, findings=int(ctx["findings"]))
+        return "G5"
+    if gate == "G6":
+        run["unfixed"], run["loop"] = dict(run.get("unfixed") or {}, pipeline=True), ""
+        return past_ci(run)
+    raise LineError("there is no fix to leave out at this gate")
 
 
 def can_finish(run: dict, gate: dict | None) -> bool:
@@ -675,6 +704,33 @@ def load_runs() -> list[dict]:
     return sorted(out, key=lambda r: r.get("created") or 0)
 
 
+def suggest_verify(top: str) -> str:
+    """The test command the files in the project's root point at ("" = none). A proposal for the settings, never run by itself."""
+    def read(name: str) -> str:
+        p = os.path.join(top, name)
+        try:
+            if os.path.islink(p) or not os.path.isfile(p) or os.path.getsize(p) > 400_000:
+                return ""
+            with open(p, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+    try:
+        scripts = json.loads(read("package.json") or "{}").get("scripts") or {}
+        test = scripts.get("test") if isinstance(scripts, dict) else ""
+    except (ValueError, AttributeError):
+        test = ""
+    if isinstance(test, str) and test.strip() and "no test specified" not in test:
+        return "pnpm test" if read("pnpm-lock.yaml") else "yarn test" if read("yarn.lock") else "npm test"
+    if read("pom.xml"):
+        return "./mvnw test" if read("mvnw") else "mvn test"
+    if read("build.gradle") or read("build.gradle.kts"):
+        return "./gradlew test" if read("gradlew") else "gradle test"
+    if re.search(r"^test\s*:", read("Makefile"), re.M):
+        return "make test"
+    return "python3 -m pytest" if read("pytest.ini") or "[tool.pytest" in read("pyproject.toml") else ""
+
+
 def facts(run: dict) -> dict:
     """What came out of the line, for the head of its view and for the lead: only what the line recorded."""
     steps = [s for s in run.get("steps") or [] if (s.get("started") or 0) >= (run.get("part_at") or 0)]   # of this part
@@ -752,7 +808,7 @@ class Lines:
                 "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled") or r.get("status") == "active" and (r.get("step") or {}).get("blocked")
                                or any(not p.get("decided") for p in r.get("proposals") or []))
                 + len(lineconductor.open_proposals()),
-                "shadow": cfg["shadow"], "items": [self._line_task(r) for r in runs if r.get("status") in OPEN]}
+                "shadow": cfg["shadow"], "asks": self.lines_asks(), "items": [self._line_task(r) for r in runs if r.get("status") in OPEN]}
 
     def _line_task(self, r: dict) -> dict:
         """An open line as one row of the session queue and of its lead, with the sessions that stand under it."""
@@ -812,9 +868,9 @@ class Lines:
         """GET /api/lines: every line (of one project), newest first, with the enrolled projects' settings."""
         import lead            # noqa: PLC0415 - it imports this module
         import lineconductor   # noqa: PLC0415 - it imports this module
-        cfg, notes, chats, drafts = config(), lead.line_notes(), lead.line_chats(), lead.line_messages()
+        cfg, notes, chats, drafts, hows = config(), lead.line_notes(), lead.line_chats(), lead.line_messages(), lead.line_hows()
         with self._lines_lock:
-            runs = [dict(public(r), lead_note=notes.get(r["id"]), lead_chat=chats.get(r["id"], [])) for r in load_runs() if not project or r.get("project") == project]
+            runs = [dict(public(r), lead_note=notes.get(r["id"]), lead_chat=chats.get(r["id"], []), lead_howto=hows.get(r["id"])) for r in load_runs() if not project or r.get("project") == project]
         for r in runs:
             issue = r["source"].get("issue") or {}
             if r.get("status") == "done" and issue.get("iid"):   # a comment written before this part ended says nothing about it
@@ -824,10 +880,18 @@ class Lines:
         return {"lines": runs[::-1],
                 "conductor": [lineconductor.public(p) for p in lineconductor.open_proposals()
                               if not project or p.get("project") == project],
-                "projects": [dict(project_settings(cfg, k), key=k, shadow_effective=is_shadow(cfg, k),
+                "projects": [dict(project_settings(cfg, k), key=k, shadow_effective=is_shadow(cfg, k), verify_hint=self._line_verify_hint(cfg, k),
                                   plan=plan(project_settings(cfg, k))) for k in cfg["projects"]],
                 "shadow": cfg["shadow"], "gates": dict(GATES, **EXTRA_GATES), "mandatory": list(MANDATORY_GATES),
                 "skippable": list(SKIPPABLE_GATES), "levels": list(LEVELS)}
+
+    def _line_verify_hint(self, cfg: dict, key: str) -> str:
+        if project_settings(cfg, key).get("verify"):
+            return ""
+        try:
+            return suggest_verify(self.gui_project(key)["path"])
+        except (KeyError, ValueError, TypeError):
+            return ""
 
     def line_get(self, rid: str) -> dict:
         with self._lines_lock:

@@ -292,6 +292,12 @@ class LinesAutomatonTest(unittest.TestCase):
         nxt, ctx = lines.after_step(run, "ci", {"status": "failed"})
         self.assertEqual((nxt, ctx["exhausted"], ctx["trouble"]), ("G6", True, True))
 
+    def test_at_a_gate_with_a_fix_continue_and_return_are_one_answer(self):
+        some, used = {"findings": 2}, {"findings": 2, "exhausted": True}
+        self.assertEqual([lines.meant("G4", some, d) for d in ("continue", "return", "skip")], ["fix", "fix", "continue"])
+        self.assertEqual([lines.meant("G4", used, d) for d in ("continue", "return", "skip")], ["continue", "fix", "continue"])
+        self.assertEqual([lines.meant("G2", {}, d) for d in ("continue", "return")], ["continue", "return"])
+
     def test_trouble_opens_its_own_gate(self):
         run = self.run_doc()
         self.assertEqual(lines.after_step(run, "implement", {"ok": True, "scope": ["pushed the branch"]})[0], lines.GATE_SCOPE)
@@ -334,7 +340,7 @@ class LinesShadowTest(LinesBase):
         self.assertEqual(events[0]["subject"], {"type": "line", "key": run["id"], "label": "team-x/lineapp", "project": "team-x/lineapp"})
         self.assertIn("(shadow)", events[0]["title"])
         self.assertIn("would run", events[0]["body"])
-        self.assertEqual(self.state()["lines"], {"projects": ["team-x/lineapp"], "open": 0, "waiting": 0, "shadow": True, "items": []})
+        self.assertEqual(self.state()["lines"], {"projects": ["team-x/lineapp"], "open": 0, "waiting": 0, "shadow": True, "asks": [], "items": []})
         listing = json.loads(get("/api/lines?project=team-x/lineapp", token=self.gui)[2])
         self.assertEqual([x["id"] for x in listing["lines"]], [run["id"]])
         self.assertTrue(listing["projects"][0]["shadow_effective"])

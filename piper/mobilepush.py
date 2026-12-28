@@ -191,6 +191,7 @@ def send(peer: str, expected: str, identity: str, *, kind='attention', session_t
 
 def snapshot(manager) -> dict:
     """Cheap local state, under the existing manager lock; never read transcripts/files/GUI presence."""
+    asks = getattr(manager, 'lines_asks', lambda: [])()   # reads the lines' records: before the lock
     with manager.lock:
         visible = {s.id: s for s in manager.sessions.values() if not s.hidden and not s.id.startswith('provider-')}
         return {'sessions': [{'id': s.id, 'state': 'waiting' if s.state == 'attention' and getattr(s, 'idle', False) else s.state,
@@ -198,8 +199,11 @@ def snapshot(manager) -> dict:
                               'title': clean_title(getattr(s, 'title', '')),
                               'quiet': bool(getattr(s, 'later', 0)) and (s.state == 'waiting' or (s.state == 'attention' and bool(getattr(s, 'idle', False))))}
                              for s in visible.values() if s.kind == 'project'],
-                'pending': [p['id'] for p in manager.pending.values() if p.get('session') in visible],
-                'pending_sessions': {p['id']: p['session'] for p in manager.pending.values() if p.get('session') in visible}}
+                'lines': [{'key': a['key'], 'title': clean_title(a['title'])} for a in asks],
+                # an open gate is a card too: a bridge running an older copy of this file knows only cards
+                'pending': [p['id'] for p in manager.pending.values() if p.get('session') in visible] + [a['key'] for a in asks],
+                'pending_sessions': {**{p['id']: p['session'] for p in manager.pending.values() if p.get('session') in visible},
+                                     **{a['key']: a['session'] for a in asks if a['session'] in visible}}}
 
 
 class Events:
@@ -221,6 +225,7 @@ class Events:
         owners = [value.get('pending_sessions', {}).get(card) for card in sorted(new_cards)]
         candidate = next((sid for sid in owners if sid), changed[-1] if changed else None)
         self.session_title = next((clean_title(s.get('title')) for s in value['sessions'] if s['id'] == candidate), '')
+        self.session_title = next((clean_title(a.get('title')) for a in value.get('lines', []) if a['key'] in new_cards), self.session_title)
         return bool(new_cards or changed)
 
 

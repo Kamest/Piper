@@ -5,7 +5,7 @@ import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
 import { compactionWord, leadGlyph, outcomeWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
-import { createTalk, keepEdit, sendPrepared, toEnd } from './linechat.js';
+import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
 const errText = (e) => String(e instanceof Error ? e.message : e);
 export function createLead(deps) {
@@ -20,6 +20,7 @@ export function createLead(deps) {
     let sig = '';
     let asked = '';
     let talked = '';
+    let typed;
     const current = () => data?.projects.find((p) => p.project === project);
     async function load() {
         if (!deps.on()) {
@@ -47,7 +48,13 @@ export function createLead(deps) {
         }
         catch (e) {
             ok = false;
-            deps.toast(`Lead: ${errText(e)}`);
+            const confirmation = op === 'advice' && inputConfirmation(e);
+            if (confirmation)
+                typed = { id: String(body.id), confirmation };
+            else {
+                typed = undefined;
+                deps.toast(`Lead: ${errText(e)}`);
+            }
         }
         busy = false;
         deps.changed();
@@ -61,21 +68,22 @@ export function createLead(deps) {
             deps.select(a.ref);
     }
     const talk = createTalk({ hasSession: deps.hasSession, phase: () => '', open: (sid) => deps.select(sid), redraw: () => draw(true),
-        send: async (id, text) => { const ok = await sendPrepared(project, id, text, deps.toast); if (ok) {
+        send: async (id, text, empty) => { const ok = await sendPrepared(project, id, text, deps.toast, empty); if (ok === true) {
             deps.changed();
             await load();
         } return ok; } });
     function card(p, a) {
-        const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send });
+        const empty = typed?.id === a.id ? typed.confirmation : '';
+        const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send, ...(send && empty ? { empty } : {}) });
         const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
         const send = a.what === 'turn' && !!a.text;
         const buttons = a.what === 'gate'
             ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
             : [h('button', { class: 'small', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
                 h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
-                h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, 'Agree'),
-                send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, 'Send it') : null];
-        return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)))), h('div', { class: 'row pbtns' }, ...buttons));
+                h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, send ? 'Agree, send nothing' : 'Agree'),
+                send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, empty ? EMPTY : 'Agree and send') : null];
+        return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)), empty ? h('div', { class: 'pwarn' }, TYPED) : null)), h('div', { class: 'row pbtns' }, ...buttons));
     }
     function task(p, t) {
         const over = taskOver(t), waits = taskWaits(t);
@@ -87,7 +95,7 @@ export function createLead(deps) {
     const draw = (force = false) => keepEdit(el, () => drawAll(force));
     function drawAll(force) {
         const p = current();
-        const next = JSON.stringify([project, p, busy, error, talk.state()]);
+        const next = JSON.stringify([project, p, busy, error, typed, talk.state()]);
         if (!force && next === sig)
             return;
         sig = next;

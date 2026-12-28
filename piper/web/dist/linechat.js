@@ -1,6 +1,6 @@
 // The chat with the project's lead about one line, beside the line. A question is kept with the line
 // (POST /api/lead/ask, lead.py); the lead answers it in its own session, so the answer comes with a later poll.
-import { call } from './api.js';
+import { ApiError, call } from './api.js';
 import { clear, h } from './dom.js';
 import { checkRows } from './lineover.js';
 import { parseMarkdown, renderMarkdown } from './markdown.js';
@@ -10,7 +10,7 @@ export function chatWaits(c, lead) {
     if (c.state === 'failed')
         return c.answer || 'The lead ended its turn twice without an answer.';
     if (c.state === 'checking')
-        return c.by === 'direct' ? 'It looks for itself, in a session without a sandbox…' : 'Handed to a session of the line, which looks at it…';
+        return c.about ? 'A session without a sandbox verifies the answer…' : c.by === 'direct' ? 'It looks for itself, in a session without a sandbox…' : 'Handed to a session of the line, which looks at it…';
     if (!lead)
         return 'The project has no lead now.';
     if (lead.paused)
@@ -21,13 +21,28 @@ export function chatWaits(c, lead) {
         return 'The lead reads the line…';
     return lead.hold ? `The lead rests: ${lead.hold}` : 'Sent. The lead answers when it is free…';
 }
+/** what became of the words you sent to the session; the facts, also while the lead rests */
+export function sentWord(c, phase) {
+    if (c.back)
+        return `The session was done with it ${time(c.back)}.`;
+    return ['trust', 'attention'].includes(phase) ? 'The session waits for you in its terminal.' : phase === 'waiting' ? 'The session stopped; the lead reads what came of it.' : 'The session works on it; the lead tells you what came of it.';
+}
 /** a report longer than this is folded under its first lines */
 const LONG = 1200;
 const time = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+export function inputConfirmation(e) {
+    if (!(e instanceof ApiError) || e.status !== 409)
+        return '';
+    const body = e.json;
+    return body?.typed === true && typeof body.confirmation === 'string' ? body.confirmation : '';
+}
+export const TYPED = 'You pressed keys in that session since its last prompt, so text may be left there. Nothing was sent. If its prompt is empty, send it now.';
+export const EMPTY = 'It is empty, send';
 /** The conversation with a lead, drawn the same beside a line and in the lead's own view. */
 export function createTalk(deps) {
     const opened = new Set();
     const edits = new Map();
+    const typed = new Map();
     let busy = '';
     function bubble(who, ts, text, extra = {}) {
         const long = who !== 'you' && text.length > LONG && !!extra.id;
@@ -40,12 +55,17 @@ export function createTalk(deps) {
             else
                 opened.delete(extra.id); deps.redraw(); } }, folded ? 'Show all' : 'Show less') : null, ...(extra.more ?? []));
     }
-    async function send(id, text) {
+    async function send(id, text, empty = '') {
         if (busy)
             return;
         busy = id;
         deps.redraw();
-        if (await deps.send(id, text))
+        const sent = await deps.send(id, text, empty);
+        if (typeof sent === 'string')
+            typed.set(id, sent);
+        else
+            typed.delete(id);
+        if (sent === true)
             edits.delete(id);
         busy = '';
         deps.redraw();
@@ -55,7 +75,8 @@ export function createTalk(deps) {
         if (!c.send)
             return null;
         if (c.sent)
-            return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `you sent it to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)));
+            return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `you sent it to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)), c.to ? h('div', { class: 'mut small' }, sentWord(c, deps.phase(c.to)), ' ', deps.hasSession(c.to) ? h('button', { class: 'link small', onclick: () => deps.open(c.to) }, 'Open the session') : null) : null);
+        const empty = typed.get(c.id);
         const edit = edits.get(c.id);
         const area = edit === undefined ? null : h('textarea', { class: 'feed-input', rows: '4', 'aria-label': 'the text for the session' });
         if (area) {
@@ -63,28 +84,28 @@ export function createTalk(deps) {
             area.dataset.edit = c.id;
             area.addEventListener('input', () => edits.set(c.id, area.value));
         }
-        return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)), h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send) }, 'Send to the session'), area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send); deps.redraw(); } }, 'Edit')));
+        return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)), empty ? h('p', { class: 'pwarn' }, TYPED) : null, h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send, empty) }, empty ? EMPTY : 'Send to the session'), area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send); deps.redraw(); } }, 'Edit')));
     }
     function entry(c, lead, about = () => null) {
         const end = [prepared(c), c.needs ? h('button', { class: 'link small', disabled: !!busy, title: 'it stops waiting for you; nothing is sent', onclick: () => void send(c.id, null) }, 'Leave it be') : null];
         const chip = c.needs ? h('span', { class: 'pe-chip warn' }, 'NEEDS YOU') : null;
         if (c.kind === 'note')
             return [bubble('lead', c.answered ?? 0, c.answer ?? '', { id: c.id, head: [about(), chip], more: end })];
-        const out = [bubble('you', c.at, c.text, { head: [about()] })];
+        const out = [bubble('you', c.at, c.text, { head: [about(), c.about ? h('span', { class: 'pe-chip' }, 'VERIFY THE ANSWER') : null] })];
         if (c.said)
             out.push(bubble('lead', c.told ?? 0, c.said));
         if (c.state === 'done') {
             out.push(bubble(c.helper ? 'checked' : 'lead', c.answered ?? 0, c.answer ?? '', { id: c.id, head: [chip], more: [
                     c.checks?.length ? h('div', { class: 'ln-chatchecks' }, ...checkRows(c.checks, !!c.helper)) : null, ...end,
-                    c.helper || !deps.again ? null : h('button', { class: 'link small', title: 'a Claude session without a sandbox looks for itself and answers here', onclick: () => deps.again(c.text, 'check') }, 'Check it yourself')
+                    c.helper || !deps.again ? null : h('button', { class: 'link small', title: 'a Claude session without a sandbox starts at once: it gets your question and this answer, looks for itself whether it holds, changes no code and reports here', onclick: () => deps.again(c.text, 'check', c.id) }, 'Verify this answer')
                 ] }));
             return out;
         }
-        out.push(h('p', { class: 'mut small' }, showBidi(chatWaits(c, lead)), ' ', c.helper && deps.hasSession(c.helper) ? h('button', { class: 'link small', onclick: () => deps.open(c.helper) }, ['trust', 'attention'].includes(deps.phase(c.helper)) ? 'It waits for you: open the session' : 'Open the session') : null, c.helper && c.state === 'failed' ? ' · ' : ' ', c.state === 'failed' && deps.again ? h('button', { class: 'link small', onclick: () => deps.again(c.text, c.by === 'direct' ? 'check' : 'ask') }, c.by === 'direct' ? 'Try again' : 'Ask again') : null, lead.asks && deps.hasSession(lead.session) ? h('button', { class: 'link small', onclick: () => deps.open(lead.session) }, 'Open its session') : null));
+        out.push(h('p', { class: 'mut small' }, showBidi(chatWaits(c, lead)), ' ', c.helper && deps.hasSession(c.helper) ? h('button', { class: 'link small', onclick: () => deps.open(c.helper) }, ['trust', 'attention'].includes(deps.phase(c.helper)) ? 'It waits for you: open the session' : 'Open the session') : null, c.helper && c.state === 'failed' ? ' · ' : ' ', c.state === 'failed' && deps.again ? h('button', { class: 'link small', onclick: () => deps.again(c.text, c.by === 'direct' ? 'check' : 'ask', c.about ?? undefined) }, c.by === 'direct' ? 'Try again' : 'Ask again') : null, lead.asks && deps.hasSession(lead.session) ? h('button', { class: 'link small', onclick: () => deps.open(lead.session) }, 'Open its session') : null));
         return out;
     }
     /** what a redraw depends on besides the record */
-    const state = () => [[...opened], [...edits.keys()], busy];
+    const state = () => [[...opened], [...edits.keys()], [...typed], busy];
     return { entry, state };
 }
 /** News redraws the conversation; the text you are just changing keeps the cursor. */
@@ -106,12 +127,15 @@ export function toEnd(el) {
     requestAnimationFrame(go);
 }
 /** POST /api/lead/send, for both views */
-export async function sendPrepared(project, id, text, toast) {
+export async function sendPrepared(project, id, text, toast, empty = '') {
     try {
-        await call('POST', '/api/lead/send', text === null ? { project, id, leave: true } : { project, id, text });
+        await call('POST', '/api/lead/send', text === null ? { project, id, leave: true } : { project, id, text, ...(empty ? { empty } : {}) });
         return true;
     }
     catch (e) {
+        const confirmation = inputConfirmation(e);
+        if (confirmation)
+            return confirmation;
         toast(`Lead: ${String(e instanceof Error ? e.message : e)}`);
         return false;
     }
@@ -129,17 +153,20 @@ export function createLineChat(deps) {
     let busy = false;
     const ready = () => { const l = run && deps.lead(run.project); return !!l && !l.paused; };
     const sync = () => { send.disabled = busy || !input.value.trim() || !ready(); check.disabled = busy || !input.value.trim() || !run || !deps.lead(run.project); };
-    async function ask(text, op = 'ask') {
+    /** `typed`: the words come from the field, which is then empty; a click under a message leaves your draft */
+    async function ask(text, op = 'ask', typed = true, about) {
         if (!run || busy || !text.trim())
             return;
         const at = run;
         busy = true;
         sync();
         try {
-            await call('POST', `/api/lead/${op}`, { project: at.project, line: at.id, text });
-            drafts.delete(at.id);
-            if (run?.id === at.id)
-                input.value = '';
+            await call('POST', `/api/lead/${op}`, { project: at.project, line: at.id, text, ...(about ? { about } : {}) });
+            if (typed) {
+                drafts.delete(at.id);
+                if (run?.id === at.id)
+                    input.value = '';
+            }
             await deps.reload();
         }
         catch (e) {
@@ -158,9 +185,9 @@ export function createLineChat(deps) {
     send.addEventListener('click', () => void ask(input.value));
     check.addEventListener('click', () => void ask(input.value, 'check'));
     const talk = createTalk({ hasSession: deps.hasSession, phase: deps.phase, open: (sid) => (run && deps.lead(run.project)?.session === sid ? deps.select(sid) : deps.open(sid)),
-        again: (text, op) => void ask(text, op), redraw: () => { if (run)
+        again: (text, op, about) => void ask(text, op, false, about), redraw: () => { if (run)
             draw(run); },
-        send: async (id, text) => { const ok = !!run && await sendPrepared(run.project, id, text, deps.toast); if (ok)
+        send: async (id, text, empty) => { const ok = !!run && await sendPrepared(run.project, id, text, deps.toast, empty); if (ok === true)
             await deps.reload(); return ok; } });
     const draw = (next) => keepEdit(scroll, () => drawAll(next));
     function drawAll(next) {

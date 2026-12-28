@@ -2180,6 +2180,47 @@ class PiperdWebSocketTest(unittest.TestCase):
         self.addCleanup(lambda: setattr(h, "sessions", {k: v for k, v in h.sessions.items() if k != s.id}))
 
     @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
+    def test_only_accepted_keystrokes_can_take_the_size_from_another_window(self):
+        control = self.ph.client()
+        self.addCleanup(control.close)
+        sid = "input-size"
+        self.assertTrue(control.call("spawn", id=sid, argv=["/bin/cat"], env={"PATH": "/usr/bin:/bin"}, locked=False)["ok"])
+        self.addCleanup(lambda: control.call("signal", id=sid, sig=15))
+        self.addCleanup(piperd._SIZE_HOLDER.pop, sid, None)
+
+        def send(sock, **msg):
+            sock.sendall(ws_frame(json.dumps(msg).encode()))
+
+        def read(sock):
+            while True:
+                op, data = ws_read(sock)
+                if op == wsproto.OP_TEXT:
+                    return json.loads(data)
+
+        with mock.patch.object(piperd.MANAGER, "get", return_value=object()):
+            pc, phone = self.open(sid=sid)[0], self.open(sid=sid)[0]
+            for sock in (pc, phone):
+                send(sock, auth=self.tok)
+                epoch = read(sock)["info"]["input_epoch"]
+            send(pc, t="resize", c=128, r=40, used=True)
+            for sock in (pc, phone):
+                self.assertEqual(read(sock)["c"], 128)
+            send(phone, t="in", seq=1, epoch="old", d="x")
+            self.assertEqual(read(phone)["t"], "refused")
+            send(phone, t="resize", c=36, r=30)
+            self.assertEqual(read(phone)["c"], 128)
+            # DEC focus reports are not typing, including when sent as base64.
+            send(phone, t="in", seq=2, epoch=epoch, binary=True, d=base64.b64encode(b"\x1b[I").decode())
+            self.assertEqual(read(phone), {"t": "input-ack", "seq": 2})
+            send(phone, t="resize", c=36, r=30)
+            self.assertEqual(read(phone)["c"], 128)
+            send(phone, t="in", seq=3, epoch=epoch, d="x")
+            self.assertEqual(read(phone), {"t": "input-ack", "seq": 3})
+            send(phone, t="resize", c=36, r=30)
+            for sock in (pc, phone):
+                self.assertEqual(read(sock)["c"], 36)
+
+    @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
     def test_input_receipt_rejects_replayed_or_skipped_sequence(self):
         control = self.ph.client()
         self.addCleanup(control.close)
@@ -2649,14 +2690,17 @@ class PiperdWebSocketTest(unittest.TestCase):
         self.assertEqual(next_size(phone), {"t": "size", "c": 140, "r": 40, "claim": True})
         self.assertEqual(next_size(pc), {"t": "size", "c": 139, "r": 40, "claim": True})
         self.assertEqual(next_size(pc), {"t": "size", "c": 140, "r": 40, "claim": True})
-        phone.sendall(ws_frame(json.dumps({"t": "resize", "c": 50, "r": 30}).encode()))   # an ordinary fit
+        piperd._SIZE_CLAIMS.clear()
+        phone.sendall(ws_frame(json.dumps({"t": "resize", "c": 60, "r": 30}).encode()))   # nobody is at that window
+        self.assertEqual(next_size(phone), {"t": "size", "c": 140, "r": 40}, "refused: it is told the size to follow")
+        phone.sendall(ws_frame(json.dumps({"t": "resize", "c": 50, "r": 30, "used": True}).encode()))   # an ordinary fit
         self.assertEqual(next_size(pc), {"t": "size", "c": 50, "r": 30})
         self.assertEqual(next_size(phone), {"t": "size", "c": 50, "r": 30})
         with mock.patch.object(piperd, "CLAIM_S", 0.0):   # an expired claim is a plain size again
             pc.sendall(ws_frame(json.dumps({"t": "resize", "c": 120, "r": 40, "claim": True}).encode()))
             self.assertEqual(next_size(phone), {"t": "size", "c": 120, "r": 40})
         piperd._SIZE_CLAIMS.clear()
-        pc.sendall(ws_frame(json.dumps({"t": "resize", "c": 110, "r": 40, "claim": "yes"}).encode()))
+        pc.sendall(ws_frame(json.dumps({"t": "resize", "c": 110, "r": 40, "claim": "yes", "used": True}).encode()))
         self.assertEqual(next_size(phone), {"t": "size", "c": 110, "r": 40}, "only a boolean claim counts")
         self.assertNotIn("s1", piperd._SIZE_CLAIMS)
         pc.close(); phone.close()
@@ -2881,3 +2925,28 @@ class GuiBuildTest(unittest.TestCase):
                 self.assertNotEqual(before, piperd.gui_build())
                 target.unlink()
                 self.assertEqual("", piperd.gui_build())
+
+
+class SizeHolderTest(unittest.TestCase):
+    """The terminal's one size belongs to the window somebody is at (a phone next to a computer left open)."""
+    def setUp(self):
+        piperd._SIZE_HOLDER.clear()
+        self.addCleanup(piperd._SIZE_HOLDER.clear)
+
+    def test_a_window_nobody_is_at_cannot_take_the_size_back(self):
+        phone, mac = object(), object()
+        ask = lambda conn, cols, used: piperd.size_refused("s1", conn, cols, 40, used)   # noqa: E731
+        self.assertIsNone(ask(mac, 128, False))             # nobody holds it: as before
+        self.assertIsNone(ask(phone, 36, True))
+        self.assertEqual(ask(mac, 128, False), (36, 40))
+        self.assertIsNone(ask(phone, 38, False))            # its own later change
+        self.assertEqual(ask(mac, 128, False), (38, 40))
+        self.assertIsNone(piperd.size_refused("s2", mac, 128, 40, False))   # another session
+        self.assertIsNone(ask(mac, 128, True))              # somebody came to it
+        self.assertEqual(ask(phone, 36, False), (128, 40))
+
+    def test_only_what_a_person_does_counts_as_input(self):
+        for typed in (b"a", b"\xc4\x8d", b"\r", b"\x03", b"\x1b", b"\x1b[A", b"\x1bOB", b"\x1b[1;5C", b"\x1b[<0;3;4M", b"\x1b[200~x", b"\x1bb"):
+            self.assertTrue(piperd._TYPED.match(typed), typed)
+        for report in (b"\x1b[I", b"\x1b[O", b"\x1b[?1;2c", b"\x1b[>0;276;0c", b"\x1b[3;5R", b"\x1b[?2026;2$y", b"\x1b]11;rgb:0/0/0\x1b\\", b"\x1bP1$r0m\x1b\\"):
+            self.assertFalse(piperd._TYPED.match(report), report)

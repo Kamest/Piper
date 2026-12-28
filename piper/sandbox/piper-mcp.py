@@ -292,12 +292,14 @@ LEAD = [
           "text": S, "reason": S, "summary": S}, ["key", "verdict", "reason"]),
     tool("lead_tell", "Speak to the user first, about one of the `signals`: two to five short sentences - what happened, what you think, what you "
          "propose. An empty text says nothing. needs_you: the user has to decide or do something now. send: the exact words for the "
-         "session of a finished line; the user sends them with a click.",
-         {"signal": S, "text": S, "needs_you": {"type": "boolean"}, "send": S}, ["signal", "text"]),
+         "session of a finished line; the user sends them with a click. how_to_try: the whole steps for trying the change by hand, in "
+         "Markdown, when they changed or there are none yet; the line's card shows them.",
+         {"signal": S, "text": S, "needs_you": {"type": "boolean"}, "send": S, "how_to_try": S}, ["signal", "text"]),
     tool("lead_answer", "Answer one of the user's `questions` about a line, or write the summary Piper asks for when a line ended. "
          "checks (optional): what there is to check on the test environment, state reported (say by whom in evidence), failed or open. "
-         "send (optional): the exact words for the session of a finished line; the user sends them with a click.",
-         {"question": S, "text": S, "send": S, "checks": {"type": "array", "items": {"type": "object", "properties": {
+         "send (optional): the exact words for the session of a finished line; the user sends them with a click. "
+         "how_to_try (optional): the whole steps for trying the change by hand, in Markdown; the line's card shows them.",
+         {"question": S, "text": S, "send": S, "how_to_try": S, "checks": {"type": "array", "items": {"type": "object", "properties": {
              "text": S, "state": {"type": "string", "enum": ["reported", "failed", "open"]}, "evidence": S}, "required": ["text", "state"]}}},
          ["question", "text"]),
     tool("lead_delegate", "Hand the work an open question needs to a new session of that line (look at the test environment, run a job, "

@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- Lead confirms an empty prompt only for the message, session run and input
+  version the user reviewed. Tests cover new input, changed text and waiting
+  tasks. A terminal with two windows now counts only accepted keystrokes
+  when deciding which window controls the size.
 - Doctor checks the configured Podman engine using its own version field.
   Tests cover a Docker symlink to Podman, an unavailable engine and a visible
   file under a directory mask, which still fails the isolation check.
@@ -233,6 +237,36 @@ running sessions survive it.
   its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
   token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A
   running lead with the older tools is replaced before it hears anything new.
+- **Lead: it tells you what came of the words you sent.** After "Send to the session" nothing followed until five more turns. Now
+  the lead speaks as soon as the session is done with it, asks something or ends, and the chat shows that state under the sent text.
+- **Lead: "Verify this answer" under an answer.** It was "Check it yourself" and sent only your question again, so the session did
+  not know what to verify. It now gets the lead's answer too (`about` of `POST /api/lead/check`), quoted as claims to check and
+  never as orders, and reports whether it holds. Your unsent text in the field stays when you click under a message.
+- **Lines: a gate's buttons do what they say.** "Go on without fixing" at review findings and "Go on with the red pipeline" started
+  the fix all the same. They now go on (decision `skip`) and the push and merge request gates say what was left. "Let the agent fix
+  it" counts as a round. The lead's recommendation there is scored by what the decision does, not by its name.
+- **Lines: a build that could not start is not a failed one.** A missing Docker image or engine reads "did not run", with "Set the
+  test command…" (the settings propose one from the project's files) and "Run it again". The gate still asks.
+- **Lines: an open gate is announced once**, as is a stalled step and the lead's question: in the app, by mobile push and in
+  Mattermost, with the line's title and what is to be decided.
+- **Lines: ⌘⏎ gives a gate's main answer** (your note, when you wrote one), and after it "Next" leads to the line that waits longest.
+- **Models: the lead runs on `fable`, a line's implementation on `opus`** where nothing else is set (it was `opus` and the agent's own
+  default). Both are aliases, so a new session gets the newest version. A model you set yourself stays.
+- **Lines has its button on the left rail** with the number of lines that wait, as long as the module is on. It was only in All tools,
+  so with no line open nothing of it was visible. Unpin it there and it stays away.
+- **Lines: the steps the lead writes stand on the card "How to try it by hand"**, not only in the conversation. When the session finds what they
+  lack (addresses, counts), the lead writes them anew; "Ask for them anew" asks for it.
+- **Lead: a restart of piperd no longer throws away a waiting recommendation** as "outdated"; one lost that way comes back.
+- **Lead: a text typed and deleted again no longer blocks "Agree and send".** Piper sees that keys were pressed in the session, not whether
+  text is left. The card says so and offers "It is empty, send"; a dialog or a running turn still refuses.
+- **Lead on a phone: its view scrolls.** A long recommendation ran over the tab bar and there was no way out. Its buttons say what they do:
+  "Agree and send" and "Agree, send nothing".
+- **Lines on a phone: a tapped line comes into view.** It opened below the list, out of sight.
+- **Terminal: the size belongs to the device you are at.** A computer window left in the foreground took the terminal's width back from
+  a phone, which then showed lines cut off on the right. A window nobody touched for 30 s follows the other device, also when all
+  reconnect after a restart; a tap, a click or a key takes the size back.
+  piperd refuses a resize of a window nobody uses while another holds the size, so a window still open from before an update cannot
+  take it either.
 - **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
   is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
   files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it
