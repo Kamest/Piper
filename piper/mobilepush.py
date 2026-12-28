@@ -200,8 +200,10 @@ def snapshot(manager) -> dict:
                               'quiet': bool(getattr(s, 'later', 0)) and (s.state == 'waiting' or (s.state == 'attention' and bool(getattr(s, 'idle', False))))}
                              for s in visible.values() if s.kind == 'project'],
                 'lines': [{'key': a['key'], 'title': clean_title(a['title'])} for a in asks],
-                'pending': [p['id'] for p in manager.pending.values() if p.get('session') in visible],
-                'pending_sessions': {p['id']: p['session'] for p in manager.pending.values() if p.get('session') in visible}}
+                # an open gate is a card too: a bridge running an older copy of this file knows only cards
+                'pending': [p['id'] for p in manager.pending.values() if p.get('session') in visible] + [a['key'] for a in asks],
+                'pending_sessions': {**{p['id']: p['session'] for p in manager.pending.values() if p.get('session') in visible},
+                                     **{a['key']: a['session'] for a in asks if a['session'] in visible}}}
 
 
 class Events:
@@ -212,7 +214,7 @@ class Events:
 
     def changed(self, value):
         states = {s['id']: (s['state'], s['since']) for s in value['sessions']}
-        cards = set(value['pending']) | {a['key'] for a in value.get('lines', [])}
+        cards = set(value['pending'])
         before = self.previous; self.previous = states, cards
         self.session_title = ''
         if before is None:
