@@ -395,6 +395,10 @@ test('the focused window answers a foreign resize once, then yields (two focused
   view.dispose();
 });
 
+test('a window just opened answers the older one that takes the size back', () => {
+  assert.match(readFileSync(new URL('../../piper/web/src/term.ts', import.meta.url), 'utf8'), /let usedAt = Date\.now\(\);/, 'no tap needed first');
+});
+
 test('a focused window nobody is at leaves the size to the phone, also over a reconnect; a tap takes it back', () => {
   doc.focused = true;
   const { view, ws } = connected();

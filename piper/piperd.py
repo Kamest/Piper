@@ -353,6 +353,23 @@ _DOCTOR_LOCK = threading.Lock()
 _SIZE_CLAIMS: dict[str, dict[tuple[int, int], float]] = {}
 CLAIM_S = 5.0
 
+# The PTY has one size and the window somebody is at decides it: session -> (connection, cols, rows) of the last resize sent
+# from use (`used`, a Redraw's claim, or keys typed on that connection). While it stays connected, a resize of a window
+# nobody is at is refused - one with an older client, still open after an update, sends its own on every repaint.
+_SIZE_HOLDER: dict[str, tuple[object, int, int]] = {}
+IN_USE_S = 30.0
+_TYPED = re.compile(rb"[^\x1b]|\x1b(?:$|[^\[\]PO_^]|O.|\[(?:<|[A-DFHZ~]|\d+(?:;\d+)*[A-DFH~u]))", re.S)   # not a report the terminal itself sends
+
+
+def size_refused(sid: str, conn: object, cols: int, rows: int, used: bool) -> tuple[int, int] | None:
+    """Whether a window's resize is not to be done: the size to follow instead, or None (do it)."""
+    held = _SIZE_HOLDER.get(sid)
+    if held and held[0] is not conn and not used:
+        return held[1], held[2]
+    if used or held:
+        _SIZE_HOLDER[sid] = (conn, cols, rows)
+    return None
+
 
 CONTENT_SCOPE = "file content needs the GUI token"
 # what `piper attach` (ttyattach.py) reads of a session in /api/state - a whitelist: the task, the prompts,
@@ -2654,7 +2671,8 @@ class Handler(BaseHTTPRequestHandler):
         gate_lock = threading.Lock()
         replay_done = threading.Event()
         checkpoint_enabled = False
-        stopped = threading.Event()
+        stopped = threading.Event()   # also this connection's identity in _SIZE_HOLDER
+        typed_at = 0.0
 
         def require_auth():
             if not authorized():
@@ -2799,6 +2817,8 @@ class Handler(BaseHTTPRequestHandler):
                     msg = json.loads(payload)
                     data = str(msg.get("d", "")).encode() if msg.get("t") == "in" else b""
                 if msg.get("t") == "in" and data:
+                    if _TYPED.match(data):
+                        typed_at = time.time()
                     rr = pc.call("input", id=sid, data=b64(data))
                     if not rr.get("ok"):
                         ws.send_text(json.dumps({"t": "refused", "error": rr.get("error")}))
@@ -2816,11 +2836,18 @@ class Handler(BaseHTTPRequestHandler):
                             fresh = {k: t for k, t in _SIZE_CLAIMS.get(sid, {}).items() if now - t < CLAIM_S}
                             fresh[(cols, rows)] = now
                             _SIZE_CLAIMS[sid] = fresh
-                        pc.call("resize", id=sid, cols=cols, rows=rows)
+                        follow = size_refused(sid, stopped, cols, rows, msg.get("used") is True or msg.get("claim") is True
+                                              or time.time() - typed_at < IN_USE_S)
+                        if follow:
+                            ws.send_text(json.dumps({"t": "size", "c": follow[0], "r": follow[1]}))
+                        else:
+                            pc.call("resize", id=sid, cols=cols, rows=rows)
         except (wsproto.WSClosed, wsproto.WSProtocolError, OSError, ValueError, PtyHostError, remotes.Unavailable):
             pass
         finally:
             stopped.set()
+            if _SIZE_HOLDER.get(sid, (None,))[0] is stopped:
+                _SIZE_HOLDER.pop(sid, None)
             try:
                 pc.close()
             except RuntimeError as e:   # its socket is already shut down; the reader exits on its next turn

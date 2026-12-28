@@ -94,7 +94,7 @@ const COPY_WAIT_MS = 1500;
 const REASSERT_MS = 10_000;
 /** a window nobody touched for this long keeps its focus but not the size: it follows the device you are at */
 const IN_USE_MS = 30_000;
-let usedAt = 0;
+let usedAt = Date.now(); // opening Piper here is using it
 const inUse = () => Date.now() - usedAt < IN_USE_MS;
 /** 9.55: the PTY has one size and the last GUI window to send one wins (another tab, a second window, a
  *  phone). Coming back to this window - focus, visible again, back from the bfcache - takes it back. */
@@ -1204,7 +1204,7 @@ export class TermView {
                 this.lastSize = size;
                 const claim = this.claimNext;
                 this.claimNext = false;
-                this.send(claim ? { t: 'resize', c: this.term.cols, r: this.term.rows, claim } : { t: 'resize', c: this.term.cols, r: this.term.rows });
+                this.send({ t: 'resize', c: this.term.cols, r: this.term.rows, ...(inUse() ? { used: true } : {}), ...(claim ? { claim } : {}) });
             }
         }, 50);
     }
