@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+- Terminal links: attachments the agent lists under each other (`[image] path (143KB)`) open one by one. Names of the
+  same length were taken for one path wrapped over several rows, so a click said that the glued path does not exist.
 - **Lines: the brief at the first gate reads in the order of the decision.** The Summary, then the questions for the human,
   each with its recommended answer in front and the reasons folded, then Requirements, files, verification and notes under
   their headings with counts. It was raw text in a box 200 px high. Answer differently starts the reply in the note that

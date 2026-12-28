@@ -322,6 +322,28 @@ class CrossProjectReferenceBrowserTest(unittest.TestCase):
         self.ready('document.querySelector(".files .cm-editor")?.textContent.includes("fallback = 1")')
         self.shot("split-segment-prose-fallback")
 
+    def test_attachments_with_equally_long_names_open_one_by_one(self):
+        # reported: the agent showed four images, "[image] ~/…/b-final.png (143KB)" under each other; a click said that
+        # one path glued from all four does not exist
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        home = Path(os.path.expanduser("~"), "shots")
+        home.mkdir(exist_ok=True)
+        names = ["b-final.png", "b-gates.png", "a-final.png", "c-final.png"]
+        for name in names:
+            (home / name).write_bytes(png)
+        paths = ["~/shots/" + name for name in names]
+        rows = ["  \u203a [image] %s (%s)" % row for row in zip(paths, ("143KB", "131.6KB", "135.4KB", "97.5KB"))]
+        self.write_rows(rows + ["  \u23bf  Allowed by auto mode"], cols=70)
+        self.assertEqual(self.cli("eval", '[1,2,3,4,5].map(y=>referenceView.fileLinks(y).map(l=>l.text))'), [[p] for p in paths] + [[]])
+        for row in (0, 2):
+            self.click_cell(20, row)
+            self.ready('document.querySelector(".imageview-title")?.textContent.startsWith(%s)' % json.dumps(names[row]))
+            self.assertFalse(self.cli("eval", '[...document.querySelectorAll(".toast")].some(t=>t.textContent.includes("does not exist"))'))
+            if not row:
+                self.shot("attachment-rows")
+            self.cli("press", "Escape")
+            self.ready('!document.querySelector(".imageview-title")?.checkVisibility()')
+
     def test_bare_screenshot_name_under_a_development_line_opens(self):
         # reported: "Screenshoty jsou v development/:" then a bare "- 156-test-dic-abc.png"; a nested worktree
         # filled the 20000-file listing the link used, so development/ was never reached ("File not found")

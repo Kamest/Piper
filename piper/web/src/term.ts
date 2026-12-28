@@ -760,8 +760,10 @@ export class TermView {
   }
 
   /** Claude Code lays an attachment out in columns ("[image]" | path | "(152.9 KB)"): a long path continues on
-   * the next row below its own first cell while the neighbouring columns keep their text. Join only those cells;
-   * require the right-hand column to stay aligned on every row so ordinary prose is never stitched together. */
+   * the next row below its own first cell while the neighbouring columns keep their text. Join only those cells.
+   * The size wraps along with the path: still open at the end of the first row ("(152.9" | "KB)"), and the row that
+   * closes it is the last one. A row with its whole size ("(143KB)") is an attachment of its own, however well the
+   * next one lines up below it; so are prose and other tools' columns. */
   private columnLinks(y: number): TermLink[] {
     const buffer = this.term.buffer.active;
     const cells = (row: number): string[] | null => {
@@ -788,9 +790,7 @@ export class TermView {
         if (!blank(first, e + 1) || blank(first, right)) continue;
         // the start of a path column contains a slash, unlike the prose above it
         if (!first.slice(col, e + 1).join('').includes('/')) continue;
-        // the cell above must not be a part of the same column, otherwise the longer chain from above wins
-        const above = cells(top - 1);
-        if (above && solid(above[col]) && solid(above[e]) && blank(above, e + 1) && !blank(above, right)) continue;
+        if (!/^\([^)]*$/.test(first.slice(right).join(''))) continue;
         for (let row = top + 1; row < top + 8; row++) {
           const r = cells(row);
           if (!r || !solid(r[col])) break;
@@ -803,7 +803,7 @@ export class TermView {
           for (let x = end + 1; x < right; x++) if (!blank(r, x)) { segments.length = 0; break; }
           if (!segments.length || blank(r, right)) { segments.length = 0; break; }
           segments.push({ row, start: col, end });
-          if (end < e) break;
+          if (end < e || r.includes(')', right)) break;
         }
         if (segments.length < 2 || segments.at(-1)!.row < y - 1 || top > y - 1) continue;
         const rowsText = segments.map(g => cells(g.row)!.slice(g.start, g.end + 1).join(''));

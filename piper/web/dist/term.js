@@ -785,8 +785,10 @@ export class TermView {
         return [...out.filter(l => !columns.some(c => covers(l, c))), ...columns];
     }
     /** Claude Code lays an attachment out in columns ("[image]" | path | "(152.9 KB)"): a long path continues on
-     * the next row below its own first cell while the neighbouring columns keep their text. Join only those cells;
-     * require the right-hand column to stay aligned on every row so ordinary prose is never stitched together. */
+     * the next row below its own first cell while the neighbouring columns keep their text. Join only those cells.
+     * The size wraps along with the path: still open at the end of the first row ("(152.9" | "KB)"), and the row that
+     * closes it is the last one. A row with its whole size ("(143KB)") is an attachment of its own, however well the
+     * next one lines up below it; so are prose and other tools' columns. */
     columnLinks(y) {
         const buffer = this.term.buffer.active;
         const cells = (row) => {
@@ -822,9 +824,7 @@ export class TermView {
                 // the start of a path column contains a slash, unlike the prose above it
                 if (!first.slice(col, e + 1).join('').includes('/'))
                     continue;
-                // the cell above must not be a part of the same column, otherwise the longer chain from above wins
-                const above = cells(top - 1);
-                if (above && solid(above[col]) && solid(above[e]) && blank(above, e + 1) && !blank(above, right))
+                if (!/^\([^)]*$/.test(first.slice(right).join('')))
                     continue;
                 for (let row = top + 1; row < top + 8; row++) {
                     const r = cells(row);
@@ -849,7 +849,7 @@ export class TermView {
                         break;
                     }
                     segments.push({ row, start: col, end });
-                    if (end < e)
+                    if (end < e || r.includes(')', right))
                         break;
                 }
                 if (segments.length < 2 || segments.at(-1).row < y - 1 || top > y - 1)

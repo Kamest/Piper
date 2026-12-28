@@ -178,6 +178,39 @@ test('a path wrapped inside a CLI column joins its column cells, not the neighbo
   view.dispose();
 });
 
+test('attachments listed under each other are one link per row, also with names of the same length', () => {
+  // reported: four "[image] path (143KB)" rows with equally long names opened one path glued from all four
+  const open = (lines, cols = 100) => {
+    const refs = [];
+    const view = new TermView('attachment-rows', '/project', {onRefused() {}, onReference: ref => refs.push(ref.path)});
+    view.term.cols = cols;
+    view.term.buffer = {active:{getLine: row => lines[row] === undefined ? undefined : {
+      isWrapped: false, length: cols, translateToString: () => lines[row],
+      getCell: x => ({getChars: () => lines[row][x] || '', getWidth: () => 1}),
+    }}};
+    const out = lines.map((_, i) => {
+      refs.length = 0;
+      for (const link of view.fileLinks(i + 1)) link.activate({});
+      return [...refs];
+    });
+    view.dispose();
+    return out;
+  };
+  for (const dir of ['~/www/acme/shop/development/png/', '/Users/u/acme/shop/png/', 'development/png/']) {
+    const names = ['b-final.png', 'b-gates.png', 'a-final.png', 'c-final.png'].map(name => dir + name);
+    const sizes = ['(143KB)', '(131.6KB)', '(135.4 KB)', '(97.5KB)'];
+    assert.deepEqual(open([...names.map((name, i) => `  › [image] ${name} ${sizes[i]}`), '  ⎿  Allowed by auto mode']),
+      [...names.map(name => [name]), []], dir);
+  }
+  assert.deepEqual(open([' src/aa.ts | 12 ++', ' src/bb.ts |  3 +', ' README.md |  1 +']),
+    [['src/aa.ts'], ['src/bb.ts'], ['README.md']], 'aligned output of another tool');
+  // two wrapped attachments, three rows each: the full middle and last rows end at the column's edge too
+  const wrapped = (a, b, c) => [`  ›      ${a} (15`, `  [image]${b} 2.9`, `         ${c} KB)`];
+  const one = ['development/pan', 'el/transparent-', 'idle-m-1280.png'], two = ['development/pan', 'el/transparent-', 'busy-m-1280.png'];
+  assert.deepEqual(open([...wrapped(...one), ...wrapped(...two)]),
+    [...one.map(() => [one.join('')]), ...two.map(() => [two.join('')])], 'a wrapped path ends where its size ends');
+});
+
 test('prose rows above a wrapped path are not a path column', () => {
   // Text above a path used to combine with part of the path below and replace the real link.
   for (const [lines, expected] of [
