@@ -1562,8 +1562,12 @@ class LineRunner:
         return out
 
     def lines_asks(self) -> list[dict]:
-        """What a notification is due for, once per `key`: an open gate, a stalled step, the lead's question. Not a line the user
-        paused. Facts of the host only: no text of an agent."""
+        """What a notification is due for, once per `key`: what lines ask (line_asks) and what a lead proposes (lead.py lead_asks)."""
+        return self.line_asks() + self.lead_asks()
+
+    def line_asks(self) -> list[dict]:
+        """An open gate, a stalled step, the lead's question about a line. Not a line the user paused. Facts of the host only: no
+        text of an agent."""
         out = []
         for a in self.lines_queue(time.time()):
             if a["key"].startswith("lead:") or a["key"].startswith("line:") and not a["key"].endswith(":paused"):

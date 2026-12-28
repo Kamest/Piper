@@ -54,6 +54,8 @@ running sessions survive it.
   default). Both are aliases, so a new session gets the newest version. A model you set yourself stays.
 - **Lines has its button on the left rail** with the number of lines that wait, as long as the module is on. It was only in All tools,
   so with no line open nothing of it was visible. Unpin it there and it stays away.
+- **Lead: what it proposes is announced**, once, in the window, on the phone and in Mattermost: a recommendation for a session and the words
+  it prepared for one. Before, only gates, stalled steps and its questions about a line were.
 - **Lines: the steps the lead writes stand on the card "How to try it by hand"**, not only in the conversation. When the session finds what they
   lack (addresses, counts), the lead writes them anew; "Ask for them anew" asks for it.
 - **Lead: a restart of piperd no longer throws away a waiting recommendation** as "outdated"; one lost that way comes back.

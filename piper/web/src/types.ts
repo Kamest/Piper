@@ -1525,12 +1525,12 @@ export interface LeadProject {
   /** the whole conversation, of every line and about the project (line '') */
   talk?: (LeadChat & { line: string; title: string })[];
 }
-export interface LeadSummary { projects: LeadProject[] }
+export interface LeadSummary { projects: LeadProject[]; /** what a lead proposes: each is announced once */ asks?: LineAsk[] }
 export type LeadList = LeadSummary;
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
 export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[]; /** open gates, stalled steps, the lead's questions: each is announced once */ asks?: LineAsk[] }
-export interface LineAsk { key: string; line: string; project: string; title: string; what: string; kind: 'line' | 'lead'; session: string }
+export interface LineAsk { key: string; /** '' = not about a line */ line: string; project: string; title: string; what: string; kind: 'line' | 'lead'; session: string }
 
 /** a node of the line's straight path, for the strip in its session's header */
 export interface LineStripStep { node: string; kind: string; label: string; state: 'done' | 'skipped' | 'failed' | 'now' | 'todo'; extra?: boolean }

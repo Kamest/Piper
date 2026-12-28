@@ -234,6 +234,8 @@ export function gateWhy(run, mandatory) {
 }
 /** what of a line asks now and was not announced yet; the first state after a load announces nothing */
 export const lineNews = (seen, asks) => seen ? asks.filter((a) => !seen.has(a.key)) : [];
+/** what is announced already. The lead's stay: right after a restart of piperd they are away for a moment and come back the same */
+export const seenAsks = (seen, asks) => new Set([...asks.map((a) => a.key), ...[...seen ?? []].filter((k) => k.startsWith('lead:'))]);
 /** the line that waits for you longest, besides the one you just decided */
 export const nextWaiting = (list, id) => list.filter((r) => r.id !== id && r.status === 'gate' && !lineClosed(r))
     .sort((a, b) => (a.gate?.opened ?? 0) - (b.gate?.opened ?? 0))[0] ?? null;

@@ -572,6 +572,17 @@ class JudgeTest(LeadBase):
         self.assertEqual((out["advice"], out["score"]["same"], out["score"]["judged"]), ([], 1, 1))
         self.assertIn("outdated", self.api("advice", code=409, id=a["id"], decision="same", send=True)["error"])
 
+    def test_a_recommendation_is_announced_until_you_judge_it(self):
+        self.assertEqual(self.m.lines_asks(), [])
+        a = self.advise()
+        got = self.m.lines_asks()
+        self.assertEqual([(x["key"], x["line"], x["session"], x["title"], x["what"]) for x in got],
+                         [("lead:" + a["id"], "", self.s.id, "Import", "the lead recommends the next step")])
+        self.assertEqual(self.m.lead_summary()["asks"], got)     # the window; the phone and Mattermost read lines_asks
+        self.assertNotIn("Go on with", json.dumps(got))          # that it recommends, not what
+        self.api("advice", id=a["id"], decision="different")
+        self.assertEqual(self.m.lines_asks(), [])
+
     def test_keys_pressed_and_deleted_again_do_not_block_the_text_for_good(self):
         a = self.advise()
         self.s.submit_at, self.s.clear_at = 100.0, 0.0
@@ -783,6 +794,17 @@ class LineTest(LeadBase):
         self.assertEqual(self.typed[typed:], [(s.id, "Finish only R1, please.")])
         self.assertEqual((bool(self.chat()[-1]["sent"]), self.chat()[-1]["needs"]), (True, False))
         self.api("send", id=cid, text="again", code=409)
+
+    def test_words_prepared_for_the_session_are_announced_until_sent_or_passed(self):
+        ld = self.over()
+        self.went_on(3)
+        self.assertEqual(self.m.lines_asks(), [])
+        self.tool(ld, "lead_tell", signal=self.heard(ld)[0]["signal"], text="The export is left.", send="Finish the export.")
+        c = self.chat()[-1]
+        self.assertEqual([(a["key"], a["line"], a["what"]) for a in self.m.lines_asks()], [("lead:" + c["id"], self.rid, "the lead prepared the next step")])
+        self.assertEqual(self.m.lines_summary()["asks"], [])     # the window gets it once, from the lead
+        self.api("send", id=c["id"], leave=True)
+        self.assertEqual(self.m.lines_asks(), [])
 
     def test_the_steps_the_lead_writes_stand_on_the_card_of_the_line(self):
         how = lambda: next(x for x in self.m.lines_list()["lines"] if x["id"] == self.rid)["lead_howto"]   # noqa: E731

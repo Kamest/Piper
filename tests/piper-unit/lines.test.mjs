@@ -358,6 +358,10 @@ test('a gate is announced once, and after a decision the longest waiting line is
   const a = [{ key: 'line:l1:g1' }, { key: 'line:l2:g1' }];
   assert.deepEqual(L.lineNews(null, a), [], 'a load announces nothing');
   assert.deepEqual(L.lineNews(new Set(['line:l1:g1']), a), [a[1]]);
+  const rec = { key: 'lead:a1', line: '' };
+  const seen = L.seenAsks(L.seenAsks(new Set(), [a[0], rec]), []);
+  assert.deepEqual([...seen], ['lead:a1'], 'a gate that closed is forgotten, a recommendation is said once');
+  assert.deepEqual(L.lineNews(seen, [rec]), []);
   const r = (id, opened, status = 'gate') => ({ ...base, id, status, gate: { ...gate, opened } });
   assert.equal(L.nextWaiting([r('a', 1), r('b', 9), r('c', 5), r('d', 2, 'active')], 'a').id, 'c');
   assert.equal(L.nextWaiting([r('a', 1)], 'a'), null);

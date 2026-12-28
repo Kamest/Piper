@@ -52,7 +52,7 @@ import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
 import { adviceFor, isLed, leadOf } from './lead.js';
 import { createLead } from './leadview.js';
-import { createLines, lineBar, lineNews, lineStrip } from './lines.js';
+import { createLines, lineBar, lineNews, lineStrip, seenAsks } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -782,13 +782,13 @@ function notifyTransitions() {
         }
     }
     prevPending = ids;
-    const asks = state.lines?.asks ?? [];
+    const asks = [...state.lines?.asks ?? [], ...state.lead?.asks ?? []];
     for (const a of lineNews(prevAsks, asks)) {
-        if (document.hasFocus() && view === 'lines' && linesView.line() === a.line)
+        if (document.hasFocus() && (a.line ? view === 'lines' && linesView.line() === a.line : view === 'lead' && leadView.project() === a.project))
             continue;
-        notify(`${a.title}: ${a.what}`, rawProjectKey(a.project), a.session || a.key, () => openLine(a.line), a.session || undefined);
+        notify(`${a.title}: ${a.what}`, rawProjectKey(a.project), a.session || a.key, () => (a.line ? openLine(a.line) : openLead(a.project)), a.session || undefined);
     }
-    prevAsks = new Set(asks.map((a) => a.key));
+    prevAsks = seenAsks(prevAsks, asks);
 }
 /** G3: one "needs you" number - the queue's Needs you (queue.needs()) - in the title, the app badge, the Overview
  *  badge and the strip; New (GitLab, production, CI) is a separate "new" count in the title only */
