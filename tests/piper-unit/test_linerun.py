@@ -821,7 +821,7 @@ class LinePartsTest(unittest.TestCase):
     def test_the_model_of_a_step_goes_only_to_the_agent_it_belongs_to(self):
         d = lines.PROJECT_DEFAULTS
         got = lambda node, agent, **kw: lines.step_model(dict(d, **kw), node, agent)   # noqa: E731
-        self.assertEqual([got(n, "claude") for n in ("intake", "implement", "verify", "fix", "review")], ["opus", "", "", "", "opus"])
+        self.assertEqual([got(n, "claude") for n in ("intake", "implement", "verify", "fix", "review")], ["opus"] * 5)
         self.assertEqual([got(n, "codex") for n in ("intake", "implement", "review")], ["", "", ""])
         self.assertEqual(got("review", "claude", model_review="inherit"), "")
         self.assertEqual([got("review", a, model_review="gpt-5.1-codex") for a in ("claude", "codex")], ["", "gpt-5.1-codex"])

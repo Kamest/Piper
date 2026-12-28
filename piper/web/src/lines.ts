@@ -1400,7 +1400,7 @@ export function createLines(deps: LinesDeps) {
         choices('Sandbox', [['', `Default (${deps.defaultRuntime() === 'direct' ? 'Direct' : 'Hole'})`], ['hole', 'Hole'], ['direct', 'Direct']], () => v.runtime, (x) => { v.runtime = x; if (x === 'direct') v.opts = []; holeOpts(); })),
       field('Hole options', 'What the line’s Hole sessions start with, as in New session.', optBox),
       field('Model for the analysis', 'A model name or alias for the agent’s --model. Empty: opus with Claude, which uses more of the plan than a smaller model; Codex keeps its own. “inherit”: the agent’s own default.', model('model_intake', 'Model for the analysis', 'opus')),
-      field('Model for the implementation', 'Implementation, fixes and an agent-run build share one session and so one model. Empty: the agent’s own default. A change counts from the session’s next start.', model('model_write', 'Model for the implementation', 'the agent’s own')),
+      field('Model for the implementation', 'Implementation, fixes and an agent-run build share one session and so one model. Empty: opus with Claude, always the newest one; Codex keeps its own. A change counts from the session’s next start.', model('model_write', 'Model for the implementation', 'opus')),
       field('Model for the review', 'As for the analysis. A name that belongs to the other agent is not used.', model('model_review', 'Model for the review', 'opus')),
       h('div', { class: 'row ln-save' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
   }

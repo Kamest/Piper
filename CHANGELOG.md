@@ -50,6 +50,10 @@ running sessions survive it.
 - **Lines: an open gate is announced once**, as is a stalled step and the lead's question: in the app, by mobile push and in
   Mattermost, with the line's title and what is to be decided.
 - **Lines: ⌘⏎ gives a gate's main answer** (your note, when you wrote one), and after it "Next" leads to the line that waits longest.
+- **Models: the lead runs on `fable`, a line's implementation on `opus`** where nothing else is set (it was `opus` and the agent's own
+  default). Both are aliases, so a new session gets the newest version. A model you set yourself stays.
+- **Lines has its button on the left rail** with the number of lines that wait, as long as the module is on. It was only in All tools,
+  so with no line open nothing of it was visible. Unpin it there and it stays away.
 - **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
   is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
   files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it

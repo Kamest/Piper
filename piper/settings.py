@@ -612,9 +612,9 @@ REGISTRY: list[Section] = [
             "one without a sandbox (not under Strict security). Set by you only.", [
         Field("projects", "Projects with a lead", "list", store=lead.STORE, default=[], apply="now",
               help="Project keys, one per line. Nothing runs until you put a session or a line under the lead."),
-        Field("model", "Model of the lead", "string", store=lead.STORE, default="opus", apply="now",
+        Field("model", "Model of the lead", "string", store=lead.STORE, default="fable", apply="now",
               check=lambda v: None if not v or common.MODEL_RX.fullmatch(v) else "a model name or alias, or empty",
-              help="A Claude model name or alias for the lead's next session. Empty: Claude's own default."),
+              help="A Claude model name or alias for the lead's next session; an alias (fable, opus) is always the newest one. Empty: Claude's own default."),
         Field("wakes_max", "Wake-ups per project and day", "int", store=lead.STORE, default=60, min=1, max=1000, apply="now",
               help="Each finished turn, question or gate in led work wakes the lead once; at this number it rests until tomorrow."),
     ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),

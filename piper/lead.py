@@ -47,7 +47,7 @@ CONFIG_FILE = os.path.join(DIR, "config.json")
 STATE_FILE = os.path.join(DIR, "state.json")
 WORK_DIR = os.path.join(DIR, "work")
 STORE = "json:lead/config"
-DEFAULTS = {"projects": [], "model": "opus", "wakes_max": 60}
+DEFAULTS = {"projects": [], "model": "fable", "wakes_max": 60}
 
 TICK_S = 5
 SETTLE_S = 20            # a finished turn is looked at when it stays finished: the human may be typing the next one

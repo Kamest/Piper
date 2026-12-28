@@ -1084,6 +1084,11 @@ class LineTest(LeadBase):
         self.m.lead_tick()
         self.assertEqual(next(x for x in lead.load()[KEY]["chat"] if x["kind"] == "note" and x["state"] != "done")["state"], "told")   # no two minutes' wait
 
+    def test_the_lead_runs_on_the_newest_fable_unless_set_otherwise(self):
+        self.assertEqual((lead.DEFAULTS["model"], next(f.default for f in settings.section("lead").fields if f.key == "model")), ("fable", "fable"))
+        self.at("G1")
+        self.assertEqual(self.lead_session().model, "fable")
+
     def test_a_running_lead_with_older_tools_is_replaced_before_it_is_asked(self):
         self.at("G1")
         old = self.lead_session()

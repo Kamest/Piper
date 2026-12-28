@@ -5,17 +5,17 @@ import { NAV_TOOLS, parseToolPins, serializeToolPins, toggleToolPin, hiddenToolS
 import { readFileSync } from 'node:fs';
 
 test('navigation pins: defaults, empty choice, corrupt storage, duplicates and unknown keys', () => {
-  for (const raw of [null, '', '{', 'null', '{}', 'true', '{"pins":7}']) assert.deepEqual(parseToolPins(raw), ['inbox', 'db', 'host', 'stacks', 'notes']);
-  assert.deepEqual(parseToolPins('{"pins":[]}'), []);
-  assert.deepEqual(parseToolPins('{"pins":["keys","db","db","unknown",42,"prod"]}'), ['prod', 'db', 'keys']);
+  for (const raw of [null, '', '{', 'null', '{}', 'true', '{"pins":7}']) assert.deepEqual(parseToolPins(raw), ['inbox', 'db', 'host', 'stacks', 'notes', 'lines']);
+  assert.deepEqual(parseToolPins('{"pins":[],"known":["lines"]}'), []);
+  assert.deepEqual(parseToolPins('{"pins":["keys","db","db","unknown",42,"prod"],"known":["lines"]}'), ['prod', 'db', 'keys']);
 });
 
 test('the Inbox unpins like any tool; pins stored before it could be unpinned keep it on the rail', () => {
-  assert.deepEqual(parseToolPins('[]'), ['inbox'], 'an older bare array: the Inbox was always shown');
-  assert.deepEqual(parseToolPins('["keys","db","prod"]'), ['inbox', 'prod', 'db', 'keys']);
+  assert.deepEqual(parseToolPins('[]'), ['inbox', 'lines'], 'an older bare array: the Inbox was always shown');
+  assert.deepEqual(parseToolPins('["keys","db","prod"]'), ['inbox', 'prod', 'db', 'lines', 'keys']);
   const off = toggleToolPin(parseToolPins(null), 'inbox', false);
-  assert.deepEqual(parseToolPins(serializeToolPins(off)), ['db', 'host', 'stacks', 'notes'], 'unpinned stays unpinned');
-  assert.deepEqual(parseToolPins(serializeToolPins(toggleToolPin(off, 'inbox', true))), ['inbox', 'db', 'host', 'stacks', 'notes']);
+  assert.deepEqual(parseToolPins(serializeToolPins(off)), ['db', 'host', 'stacks', 'notes', 'lines'], 'unpinned stays unpinned');
+  assert.deepEqual(parseToolPins(serializeToolPins(toggleToolPin(off, 'inbox', true))), ['inbox', 'db', 'host', 'stacks', 'notes', 'lines']);
   const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
   assert.match(main, /viewOn\('gitlab'\) && \{ id: 'inbox'/, 'All tools lists the Inbox while its feature is on');
   assert.match(main, /const inboxTool = tools\.find\(t => t\.id === 'inbox' && toolPins\.includes\(t\.id\)\)/);
@@ -44,14 +44,22 @@ test('hidden tool state: only unpinned available destinations contribute activit
 test('HTTP can be pinned before the first request without disturbing other pins', () => {
   assert.ok(NAV_TOOLS.includes('http'));
   assert.deepEqual(toggleToolPin(['db', 'host'], 'http', true), ['db', 'http', 'host']);
-  assert.deepEqual(parseToolPins('{"pins":["http"]}'), ['http']);
+  assert.deepEqual(parseToolPins('{"pins":["http"],"known":["lines"]}'), ['http']);
 });
 
 test('Dev stacks uses the same persistent pin without forcing existing choices', () => {
-  assert.deepEqual(parseToolPins(null), ['inbox', 'db', 'host', 'stacks', 'notes']);
-  assert.deepEqual(parseToolPins('{"pins":["db","host"]}'), ['db', 'host']);
-  assert.deepEqual(parseToolPins('{"pins":[]}'), []);
+  assert.deepEqual(parseToolPins(null), ['inbox', 'db', 'host', 'stacks', 'notes', 'lines']);
+  assert.deepEqual(parseToolPins('{"pins":["db","host"],"known":["lines"]}'), ['db', 'host']);
+  assert.deepEqual(parseToolPins('{"pins":[],"known":["lines"]}'), []);
   assert.deepEqual(toggleToolPin(['db', 'host', 'stacks'], 'stacks', false), ['db', 'host']);
   assert.deepEqual(toggleToolPin(['db', 'host'], 'stacks', true), ['db', 'host', 'stacks']);
   assert.deepEqual(hiddenToolState([{id:'stacks',active:true,count:2}], []), {active:'stacks',danger:false,count:2});
+});
+
+test('Lines comes to the rail once, also over pins stored before it, and stays off after you unpin it', () => {
+  assert.deepEqual(parseToolPins('{"pins":["db"]}'), ['db', 'lines']);
+  const off = serializeToolPins(toggleToolPin(parseToolPins('{"pins":["db"]}'), 'lines', false));
+  assert.deepEqual(parseToolPins(off), ['db']);
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  assert.match(main, /toolPins, !!toolsMenu, linesView\.count\(\)/, 'the number of waiting lines redraws the rail');
 });

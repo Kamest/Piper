@@ -118,7 +118,7 @@ SETUP_KEYS = ("agent", "review_agent", "runtime", "opts", "target")
 # an agent-run verify) is one process, so its three steps share one model.
 MODEL_KEYS = ("model_intake", "model_write", "model_review")
 MODEL_OF = {"intake": "model_intake", "review": "model_review"}
-MODEL_DEFAULTS = {("model_intake", "claude"): "opus", ("model_review", "claude"): "opus"}
+MODEL_DEFAULTS = {(k, "claude"): "opus" for k in MODEL_KEYS}   # an alias: always the newest one
 INHERIT = "inherit"
 _CLAUDE_MODEL = re.compile(r"claude|^(opus|sonnet|haiku|fable|opusplan|best|default)(\[|$)", re.I)
 TARGET_RX = re.compile(r"^(?!-)[A-Za-z0-9._/-]{1,200}$")
