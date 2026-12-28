@@ -1243,7 +1243,7 @@ function render() {
     // Historical terminals can be replayed; keep only eight recent renderers.
     // Live sessions and panes the user is looking at retain their buffers and input.
     const ended = [...terms].filter(([id]) => ['exited', 'error', 'blocked'].includes(session(id)?.state ?? ''));
-    const keep = new Set([active, ...(view === 'term' && grid ? gridIdsShown() : [])]);
+    const keep = new Set([active, linesView.pane(), ...(view === 'term' && grid ? gridIdsShown() : [])]);
     let excess = ended.length - 8;
     for (const [id, t] of ended) {
         if (excess <= 0)
@@ -2973,6 +2973,44 @@ let dbHereFor = ''; // the same for the Database pane of the active session's pr
 let panelEl = null;
 const sessionPanels = new Map();
 bodyEl.append(viewEl);
+/** the one terminal of a session, made when it is first shown */
+function sessionTerm(v) {
+    const have = terms.get(v.id);
+    if (have)
+        return have;
+    const t = new TermView(v.id, v.path, {
+        onCopyFailed: (message, retry) => toast(message, retry),
+        onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
+        onExit: () => undefined,
+        onConnection: () => undefined,
+        onImage: (f) => dropImage(v.id, f),
+        onOutside: (path, line) => (path.startsWith('/tmp/') ? void sandboxFile(v.id, path, line)
+            : toast(`${path} is outside the project - ⇧+click opens it in IntelliJ if it is on this Mac.`)),
+        onUrl: (uri) => sessionUrl(uri, v),
+        onLinkChoice: chooseTerminalLink,
+        onReference: (ref, e, chosen) => {
+            // session C (board P5b): on the phone a tapped path:line asks first - Open in Files or Copy path, as a sheet;
+            // a path without a line (an image, a folder) still opens at once
+            if (!chosen && ref.kind === 'file' && ref.line && phoneShell()) {
+                refSheet(v, ref);
+                return;
+            }
+            linkTask(openReference(v, ref, e.metaKey || e.ctrlKey));
+        },
+        onOpenFile: (path, line, full) => openTermFile(v, path, line, full),
+        onPathMenu: (e, rel, abs, line) => pathMenu(e, v, rel, abs, line),
+        onFocus: () => { if (view === 'term' && grid && active !== v.id)
+            makeActive(v.id); },
+        onConversation: () => {
+            if (active !== v.id)
+                select(v.id);
+            setView('convo');
+        },
+    });
+    terms.set(v.id, t);
+    t.el.dataset.sid = v.id;
+    return t;
+}
 function renderMain() {
     syncTerminalKeys();
     const s = session(active);
@@ -2991,8 +3029,9 @@ function renderMain() {
         headEl.after(backupStrip);
     bodyEl.classList.toggle('flush', view === 'db');
     if (view !== 'term') {
+        const lent = view === 'lines' ? linesView.pane() : '';
         for (const t of terms.values())
-            t.el.classList.add('hidden');
+            t.el.classList.toggle('hidden', t.id !== lent);
         for (const el of sessionPanels.values())
             el.classList.add('hidden');
         hideGridExtras([]);
@@ -3014,6 +3053,8 @@ function renderMain() {
             viewEl.append(want);
         }
         viewEl.classList.remove('hidden');
+        if (view === 'lines')
+            linesView.drawPane();
         if (view === 'files')
             files.resumeHttp();
         else if (view === 'review') { // the agent entered / left its worktree: Review follows it, as Git and Files do
@@ -3044,41 +3085,14 @@ function renderMain() {
     const shownIds = grid ? gridIdsShown() : [];
     // the focused pane: a host shell / Database pane the keyboard is in, else the active session
     const focusId = shownIds.includes(gridFocus) && paneKind(gridFocus) !== 'session' ? gridFocus : active;
-    for (const v of visible)
-        if (!terms.has(v.id)) {
-            const t = new TermView(v.id, v.path, {
-                onCopyFailed: (message, retry) => toast(message, retry),
-                onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
-                onExit: () => undefined,
-                onConnection: () => undefined,
-                onImage: (f) => dropImage(v.id, f),
-                onOutside: (path, line) => (path.startsWith('/tmp/') ? void sandboxFile(v.id, path, line)
-                    : toast(`${path} is outside the project - ⇧+click opens it in IntelliJ if it is on this Mac.`)),
-                onUrl: (uri) => sessionUrl(uri, v),
-                onLinkChoice: chooseTerminalLink,
-                onReference: (ref, e, chosen) => {
-                    // session C (board P5b): on the phone a tapped path:line asks first - Open in Files or Copy path, as a sheet;
-                    // a path without a line (an image, a folder) still opens at once
-                    if (!chosen && ref.kind === 'file' && ref.line && phoneShell()) {
-                        refSheet(v, ref);
-                        return;
-                    }
-                    linkTask(openReference(v, ref, e.metaKey || e.ctrlKey));
-                },
-                onOpenFile: (path, line, full) => openTermFile(v, path, line, full),
-                onPathMenu: (e, rel, abs, line) => pathMenu(e, v, rel, abs, line),
-                onFocus: () => { if (grid && active !== v.id)
-                    makeActive(v.id); },
-                onConversation: () => {
-                    if (active !== v.id)
-                        select(v.id);
-                    setView('convo');
-                },
-            });
-            terms.set(v.id, t);
-            t.el.dataset.sid = v.id;
-            t.mount(bodyEl);
+    for (const v of visible) {
+        const t = sessionTerm(v);
+        if (t.el.parentElement !== bodyEl) { // new, or back from a line's pane: shown and fitted below
+            bodyEl.append(t.el);
+            t.el.classList.add('hidden');
         }
+        t.mount(bodyEl);
+    }
     // Map order is the last time a terminal was shown, not its creation time.
     for (const v of visible) {
         const t = terms.get(v.id);
@@ -3235,8 +3249,9 @@ function holdStrip(s) {
 }
 /** Selection and process state, not retained scrollback or WebSocket lifetime, own mobile input. */
 function syncTerminalKeys() {
-    const shown = view === 'term' ? grid ? gridIdsShown() : [active] : [];
-    const focus = grid && shown.includes(gridFocus) ? gridFocus : active;
+    const lent = view === 'lines' ? linesView.pane() : '';
+    const shown = view === 'term' ? grid ? gridIdsShown() : [active] : lent ? [lent] : [];
+    const focus = lent ? lent : grid && shown.includes(gridFocus) ? gridFocus : active;
     for (const [id, term] of terms) {
         const s = session(id);
         term.setInputState(!!s && !s.moved && hasPty(s) && !['exited', 'error', 'stopping', 'blocked'].includes(s.state), shown.includes(id) && id === focus, s ? sessionName(s) : id, shown.includes(id));
@@ -3968,9 +3983,34 @@ const linesView = createLines({ projects: () => state.projects, forge: () => ({ 
     startOpt: (k) => ({ label: k === 'docker' ? 'Docker' : START_OPT_TEXT[k].label, hint: START_OPT_TEXT[k].hint, enforced: !!localState.start_opts_enforced?.includes(k) }),
     on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
     openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); },
+    sessionPane: lendSession, focusSession: (sid) => terms.get(sid)?.focus(),
     advice: (id) => on('lead') ? adviceFor(state.lead, 'line', id) : undefined,
     led: (project, id) => { const p = on('lead') ? leadOf(state.lead, project) : undefined; return p ? isLed(p, 'line', id) : null; },
     lead: (project, id, yes) => leadView.member(project, 'line', id, yes) });
+/** a session next to its line: the session view's own terminal, moved there while the line shows it (one terminal, one size) */
+function lendSession(sid, into) {
+    const v = session(sid);
+    if (!v)
+        return false;
+    if (!hasPty(v)) {
+        const next = statePanel(v) ?? h('p', { class: 'mut' }, 'No terminal yet');
+        if (into.childElementCount !== 1 || into.firstElementChild?.outerHTML !== next.outerHTML)
+            into.replaceChildren(next);
+        return true;
+    }
+    const t = sessionTerm(v);
+    const was = t.el.parentElement === into && !t.el.classList.contains('hidden');
+    if (into.childElementCount !== 1 || into.firstElementChild !== t.el)
+        into.replaceChildren(t.el);
+    t.mount(into);
+    t.el.classList.remove('hidden', 'focused', 'gcell');
+    Object.assign(t.el.style, { left: '', top: '', width: '', height: '' }); // its place in the grid, which sets it again
+    if (!was) {
+        syncTerminalKeys();
+        t.refit();
+    }
+    return true;
+}
 function openLine(id) {
     if (!on('lines')) {
         toast('Lines are switched off (Settings › Features)');

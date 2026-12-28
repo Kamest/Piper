@@ -242,6 +242,16 @@ test('every setting of a project has a control in its dialog', () => {
   for (const k of keys) assert.match(dialog, new RegExp(k.startsWith('model_') ? `'${k}'` : `v\\.${k}\\b`), k);
 });
 
+test('a line that did not start says what holds it and lets its target branch be corrected', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /ask \|\| run\.current\?\.held \|\| 'The session waits/);
+  const dialog = src.slice(src.indexOf('function setupDialog'), src.indexOf('function startDialog'));
+  assert.match(dialog, /run\.worktree \? \{\} : \{ target: target\.value\.trim\(\) \}/);
+  assert.match(dialog, /run\.worktree \? null : h\('div', \{ class: 'wk-task' \}/);
+  assert.match(src, /setupDialog\(run\) \}, 'Change the target branch'/);
+  assert.match(src, /const worker = String\(run\.current\?\.session \?\? ''\) \|\| \(run\.sessions\?\.writer/);   // the first step has no writer yet
+});
+
 test('both start dialogs share one issue list', () => {
   for (const f of ['main.ts', 'lines.ts']) assert.match(readFileSync(new URL(`../../piper/web/src/${f}`, import.meta.url), 'utf8'), /issueList\(\{ project/);
 });
@@ -257,4 +267,21 @@ test('on a phone a line still says where it works: its chips wrap instead of goi
   const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.ln-main > \.head\.detail\.one \.dh-chips \{ display: flex; flex-wrap: wrap;/);
   assert.ok(css.indexOf('.ln-main > .head.detail.one .dh-chips') > css.lastIndexOf('.head.detail.one .dh-chips { display: none; }'));
+});
+
+test("a line's sessions open next to it, each once and named by its first step", () => {
+  const rail = [{ node: 'intake', kind: 'agent', label: 'Intake and analysis', session: 'a1' }, { node: 'G1', kind: 'gate', label: 'G1' },
+    { node: 'implement', kind: 'agent', label: 'Implementation', session: 'b2' }, { node: 'fix', kind: 'agent', label: 'Fix', session: 'b2' },
+    { node: 'verify', kind: 'agent', label: 'Build and tests' }];
+  assert.deepEqual(L.lineSessions({ rail }).map((x) => x.id), ['a1', 'b2']);
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /if \(deps\.phone\(\) \|\| !deps\.sessionPane\) \{ deps\.select\(id\); return; \}/);
+  assert.match(src, /onclick: \(\) => openPane\(worker\) \}, 'Session'\)/);
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  // the terminal is lent: not hidden while the line shows it, kept alive, and put back by the session view
+  assert.match(main, /classList\.toggle\('hidden', t\.id !== lent\)/);
+  assert.match(main, /new Set\(\[active, linesView\.pane\(\)/);
+  assert.match(main, /if \(t\.el\.parentElement !== bodyEl\) \{/);
+  assert.match(main.slice(main.indexOf('function lendSession'), main.indexOf('function openLine')), /'gcell'\);\s*Object\.assign\(t\.el\.style, \{ left: '', top: '', width: '', height: '' \}\)/);   // out of the grid's cell
+  assert.equal(main.split('new TermView(v.id').length, 2);   // one terminal per session
 });

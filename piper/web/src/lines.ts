@@ -11,6 +11,7 @@ import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
 import { issueList } from './issuepick.js';
 import { atGate, verdictWord } from './lead.js';
+import { briefView } from './linebrief.js';
 import { parseForgeUrl, projectForRef } from './startwork.js';
 import { markBidi, showBidi } from './text.js';
 import type { LeadAdvice, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary, Project, StartOpts } from './types.js';
@@ -144,6 +145,13 @@ export function linesOfIssue(lines: LineRun[], project: string, issue: { gl: str
     over: mine.filter((r) => r.status === 'done' || (r.status === 'stopped' && !!r.mr)).sort((a, b) => b.updated - a.updated)[0] };
 }
 
+/** the sessions that worked on a line, each once, named by the first step it did */
+export function lineSessions(run: Pick<LineRun, 'rail'>): { id: string; label: string }[] {
+  const out = new Map<string, string>();
+  for (const r of run.rail ?? []) if (r.kind === 'agent' && r.session && !out.has(r.session)) out.set(r.session, STRIP_SHORT[r.node] ?? r.label);
+  return [...out].map(([id, label]) => ({ id, label }));
+}
+
 /** a time in the timeline: the clock, with the day in front when it was not today */
 export function stamp(ts: number, now = Date.now()): string {
   const d = new Date(ts * 1000);
@@ -255,6 +263,9 @@ export interface LinesDeps {
   openSettings(): void;
   /** the app draws its navigation again (the count next to Lines) */
   changed(): void;
+  /** puts the session's live terminal (or its state) into the line's own pane; false = there is no such session */
+  sessionPane?(id: string, into: HTMLElement): boolean;
+  focusSession?(id: string): void;
   /** the project's lead: its recommendation for the open gate; is the line under it (null = the project has no lead) */
   advice?(id: string): LeadAdvice | undefined;
   led?(project: string, id: string): boolean | null;
@@ -269,7 +280,13 @@ const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour:
 export function createLines(deps: LinesDeps) {
   const listEl = h('aside', { class: 'ln-list' });
   const mainEl = h('div', { class: 'ln-main' });
+  const paneBar = h('div', { class: 'ln-sbar' });
+  const paneBody = h('div', { class: 'ln-sbody' });
+  const paneEl = h('aside', { class: 'ln-session', 'aria-label': 'session of the line' }, paneBar, paneBody);
   const el = h('div', { class: 'ln-view' }, listEl, mainEl);
+  let pane = '';      // the session open next to the line, and the line it belongs to
+  let paneOf = '';
+  let paneSig = '';
   let data: LinesList | null = null;
   let summary: LinesSummary | null = null;
   let error = '';
@@ -282,6 +299,7 @@ export function createLines(deps: LinesDeps) {
   let detailSig = '';
   const openParts = new Set<string>();
   const drafts = new Map<string, Draft>();
+  const openBrief = new Set<string>();   // parts of a brief the reader unfolded
 
   const mandatory = () => data?.mandatory ?? ['G1', 'G5', 'G7', 'G8'];
   const runs = () => (data?.lines ?? []).filter((r) => !project || r.project === project);
@@ -313,6 +331,40 @@ export function createLines(deps: LinesDeps) {
       if (shown) draw();
     })();
     return loading;
+  }
+
+  // ---------------------------------------------------------------- a session next to its line
+  /** a step's session opens beside the rail; the list of lines makes room for it (on a phone it opens on its own) */
+  function openPane(id: string): void {
+    if (!id) return;
+    if (deps.phone() || !deps.sessionPane) { deps.select(id); return; }
+    pane = id;
+    paneOf = sel;
+    draw(true);
+    deps.focusSession?.(id);
+  }
+  function closePane(): void {
+    pane = '';
+    drawPane();
+    draw(true);
+  }
+  /** also on every render of the app: the terminal is the app's own, lent to this pane while it is open */
+  function drawPane(): void {
+    const run = pane && paneOf === sel ? current() : null;
+    if (!run || !deps.hasSession(pane)) pane = '';
+    el.classList.toggle('with-session', !!pane);
+    if (!pane || !run) { paneEl.remove(); clear(paneBody); paneSig = ''; return; }
+    const tabs = lineSessions(run).filter((t) => deps.hasSession(t.id));
+    const next = JSON.stringify([pane, tabs]);
+    if (next !== paneSig) {
+      paneSig = next;
+      paneBar.replaceChildren(h('div', { class: 'seg', role: 'group', 'aria-label': 'sessions of the line' }, ...tabs.map((t) =>
+        h('button', { class: t.id === pane ? 'on' : '', 'aria-pressed': String(t.id === pane), onclick: () => openPane(t.id) }, t.label))),
+        h('span', { class: 'grow' }), h('button', { class: 'ghost small', title: 'the whole session view, with its files and changes', onclick: () => deps.select(pane) }, 'Open on its own'),
+        h('button', { class: 'ghost small', 'aria-label': 'Close the session', title: 'back to the list of lines', onclick: closePane }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' })));
+    }
+    if (paneEl.parentElement !== el) el.append(paneEl);
+    deps.sessionPane?.(pane, paneBody);
   }
 
   function pickFirst(): string {
@@ -441,7 +493,7 @@ export function createLines(deps: LinesDeps) {
     // the same line in the same state keeps its DOM: a poll must not take a typed note, the focus or the scroll
     const ask = run ? null : currentProposal();
     const sig = JSON.stringify([run?.id, run?.updated, run?.status, run?.gate?.id, run?.gate?.evidence?.collected ?? null, busy, error && !data, ask,
-      run ? [deps.advice?.(run.id)?.id, deps.led?.(run.project, run.id)] : data && !data.lines.length ? data.projects : !!data]);
+      run ? [pane, deps.advice?.(run.id)?.id, deps.led?.(run.project, run.id)] : data && !data.lines.length ? data.projects : !!data]);
     if (!force && sig === detailSig) return;
     detailSig = sig;
     const focus = document.activeElement instanceof HTMLElement && mainEl.contains(document.activeElement) ? document.activeElement.dataset.f ?? '' : '';
@@ -452,7 +504,7 @@ export function createLines(deps: LinesDeps) {
       mainEl.append(data && !data.lines.length ? firstLine() : h('div', { class: 'ln-detail' }, h('p', { class: 'mut' }, data ? 'Choose a line on the left.' : error ? '' : 'Loading…')));
       return;
     }
-    const writer = run.sessions?.writer ?? '';
+    const worker = String(run.current?.session ?? '') || (run.sessions?.writer ?? '');   // of the running step, else the one that writes
     const src = run.source?.issue;
     const settings = data?.projects.find((p) => p.key === run.project);
     const open = lineSection(run.status) !== 'done' && run.status !== 'shadow';
@@ -476,14 +528,16 @@ export function createLines(deps: LinesDeps) {
           run.mr?.web_url && /^https?:\/\//.test(run.mr.web_url) ? h('a', { class: 'chip link', href: run.mr.web_url, target: '_blank', rel: 'noopener' }, `merge request !${run.mr.iid} ↗`) : null),
         h('span', { class: 'grow' }),
         h('div', { class: 'actions' },
-          writer && deps.hasSession(writer) ? h('button', { class: 'small', title: 'the session that writes for this line', onclick: () => deps.select(writer) }, 'Session') : null,
+          pane ? h('button', { class: 'small', title: 'close the session and show the list', onclick: closePane }, 'All lines') : null,
+          worker && deps.hasSession(worker) ? h('button', { class: 'small', title: run.current?.session ? 'the session of the running step' : 'the session that writes for this line', onclick: () => openPane(worker) }, 'Session') : null,
           open && led !== null ? h('button', { class: 'small', disabled: busy, title: led ? 'the line goes on; the lead no longer watches it' : 'the lead reads this line and recommends at its gates; you decide',
             onclick: () => void deps.lead?.(run.project, run.id, !led).then(() => draw(true)) }, led ? 'Take from the lead' : 'Put under the lead') : null,
           canContinue(run) ? h('button', { class: 'small', disabled: busy, title: 'a change request or a further task: the same line goes on with its next part', onclick: () => continueDialog(run) }, 'Continue the line') : null,
           run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null,
           open ? h('button', { class: 'small', disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', onclick: () => stopDialog(run) }, closesPart(run) ? 'Close this part' : 'Stop the line') : null))));
     const detail = h('div', { class: 'ln-detail' });
-    if (run.status === 'stalled') detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`));
+    if (run.status === 'stalled') detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`,
+      run.worktree || !run.setup ? null : h('span', {}, ' ', h('button', { class: 'small', disabled: busy, onclick: () => setupDialog(run) }, 'Change the target branch'))));
     if (asks) detail.append(askCard(run));
     if (run.status === 'queued' && run.wait) detail.append(h('p', { class: 'mut' }, `Waits: ${showBidi(run.wait)}`));
     if (run.status === 'shadow') detail.append(h('p', { class: 'mut' }, 'Shadow: the line only records what it would do. Nothing was started.'));
@@ -516,10 +570,10 @@ export function createLines(deps: LinesDeps) {
     const id = String(run.current?.session ?? '');
     const ask = run.current?.ask ?? '';
     const again = h('button', { disabled: busy, title: 'the step starts anew from its beginning, without your answer', onclick: () => void post(run, 'resume') }, 'Run the step again');
-    const answer = h('button', { class: 'primary', disabled: !id || !deps.hasSession(id), title: 'open the session of this step', onclick: () => deps.select(id) }, ask ? 'Answer in the session' : 'Open the session');
+    const answer = h('button', { class: 'primary', disabled: !id || !deps.hasSession(id), title: 'open the session of this step', onclick: () => openPane(id) }, ask ? 'Answer in the session' : 'Open the session');
     return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `The agent waits for you: ${run.step?.label ?? ''}` },
       h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `${run.step?.label ?? 'The step'} · the agent waits for you`)),
-      h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, ask ? showBidi(ask) : 'The session waits for your approval before it starts.')),
+      h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, h('div', { class: 'pctx' }, showBidi(ask || run.current?.held || 'The session waits for your approval before it starts.'))),
         h('div', { class: 'pwhy' }, ask ? 'The step goes on after your answer; the gate after it then always asks.' : 'The step goes on once the session starts.')),
       h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), ask ? again : null, answer));
   }
@@ -542,7 +596,7 @@ export function createLines(deps: LinesDeps) {
     return h('li', { class: cls },
       h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, railMark(r)),
       r.session && deps.hasSession(r.session)
-        ? h('button', { class: 'link ln-name', title: 'open the session of this step', onclick: () => deps.select(String(r.session)) }, name)
+        ? h('button', { class: 'link ln-name', title: 'open the session of this step', ...(r.session === pane ? { 'aria-current': 'true' } : {}), onclick: () => openPane(String(r.session)) }, name)
         : h('span', { class: 'ln-name' }, name),
       h('span', { class: 'ln-meta' }, showBidi(railMeta(r, mandatory()))),
       openGate ? gateCard(run) : null);
@@ -558,12 +612,24 @@ export function createLines(deps: LinesDeps) {
     const body = h('div', { class: 'pbody' });
     if (typeof g.ctx.command === 'string' && g.ctx.command) body.append(h('div', { class: 'pfact' }, showBidi(g.ctx.command)));
     if (g.gate === 'G3' && g.ctx.host_verified === false) body.append(h('div', { class: 'pwarn' }, 'Reported by the agent, not verified by the host'));
-    if (ev?.summary) body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
+    const brief = g.gate === 'G1' && !!ev?.text;
+    if (ev?.summary && !brief) body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
     const advice = deps.advice?.(run.id);
     const scroll = h('div', { class: 'pscroll' }, advice && atGate(advice, run.id, g.id) ? adviceBox(advice, run) : null, body);
     if (!ev) scroll.append(h('section', { class: 'pevidence checking' }, h('div', { class: 'pe-head' }, h('span', {}, label), h('time', {}, 'checking…')),
       h('div', { class: 'pe-row mut' }, 'The host is reading the facts. Continue waits for them.')));
-    if (ev?.text && g.gate !== 'G7') scroll.append(h('details', { class: 'pe-diffstat ln-text', open: true }, h('summary', {}, h('span', { class: 'mut' }, g.gate === 'G1' ? 'The brief · ' : 'Text · '), h('span', { class: 'pe-link' }, 'Fold')),
+    const note = h('textarea', { rows: '2', 'data-f': 'note', 'aria-label': 'Note to the agent', placeholder: 'What the agent should change' });
+    if (brief) {
+      const key = (k: string) => `${g.id}:${k}`;
+      scroll.append(briefView(showBidi(ev!.text), { openRel: () => undefined, isOpen: (k) => openBrief.has(key(k)),
+        setOpen: (k, on) => { if (on) openBrief.add(key(k)); else openBrief.delete(key(k)); },
+        answer: (n) => {
+          note.value = `${note.value.trimEnd()}${note.value.trim() ? '\n' : ''}Question ${n}: `;
+          note.dispatchEvent(new Event('input'));
+          note.focus();
+          note.scrollIntoView({ block: 'center' });
+        } }));
+    } else if (ev?.text && g.gate !== 'G7') scroll.append(h('details', { class: 'pe-diffstat ln-text', open: true }, h('summary', {}, h('span', { class: 'mut' }, 'Text · '), h('span', { class: 'pe-link' }, 'Fold')),
       h('pre', { class: 'pe-diff' }, showBidi(ev.text))));
     for (const b of ev?.boxes ?? []) scroll.append(evidenceBox(b));
     const field = (key: 'title' | 'target' | 'description', text: string, area = false) => {
@@ -575,7 +641,6 @@ export function createLines(deps: LinesDeps) {
       return h('label', { class: 'pctx' }, text, input);
     };
     if (g.gate === 'G7') scroll.append(field('title', 'Title'), field('target', 'Target branch'), field('description', 'Description', true));
-    const note = h('textarea', { rows: '2', 'data-f': 'note', 'aria-label': 'Note to the agent', placeholder: 'What the agent should change' });
     note.value = d.note;
     const stop = closesPart(run)
       ? h('button', { title: 'Nothing has to change in the repository: the line is finished as before', onclick: () => stopDialog(run) }, 'Close this part')
@@ -787,13 +852,18 @@ export function createLines(deps: LinesDeps) {
     const now = run.setup!;
     const working = run.status === 'active';
     const c = setupControls({ agent: now.agent, review_agent: now.review_agent, runtime: now.runtime, opts: [...now.opts] });
+    const target = h('input', { type: 'text', 'aria-label': 'target branch', autocapitalize: 'off', spellcheck: 'false', autocomplete: 'off',
+      placeholder: data?.projects.find((p) => p.key === run.project)?.target || 'the default branch' });
+    target.value = now.own.includes('target') ? now.target : '';
     const save = h('button', { class: 'primary', disabled: working }, 'Save');
     save.addEventListener('click', () => {
       save.disabled = true;
-      void post(run, 'setup', { setup: c.value() }).then((ok) => { if (ok) deps.closeModal(); else save.disabled = false; });
+      void post(run, 'setup', { setup: { ...c.value(), ...(run.worktree ? {} : { target: target.value.trim() }) } }).then((ok) => { if (ok) deps.closeModal(); else save.disabled = false; });
     });
     deps.modal('Agent and sandbox', h('div', { class: 'workdlg ln-start' }, h('div', { class: 'wk-pane' }, h('div', { class: 'wk-form' },
       h('p', { class: 'mut' }, showBidi(run.title)), h('div', { class: 'wk-project-row' }, c.agent, c.review), c.sandbox,
+      run.worktree ? null : h('div', { class: 'wk-task' }, h('label', { class: 'wk-label' }, 'Target branch'), target,
+        h('p', { class: 'mut small' }, 'The line starts from it and its merge request goes there. Empty: the project’s.')),
       h('p', { class: 'mut small' }, working ? 'A step is running. Change this when it ends.'
         : 'Applies from the next step. Another agent or sandbox starts a new session; the brief and the results of the earlier steps go on with it.'))),
       h('div', { class: 'row wk-foot' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
@@ -1070,6 +1140,7 @@ export function createLines(deps: LinesDeps) {
   }
 
   function draw(force = false): void {
+    if (pane || paneSig) drawPane();   // first: another line, or a session that is gone, closes it
     drawList();
     drawDetail(force);
   }
@@ -1091,6 +1162,9 @@ export function createLines(deps: LinesDeps) {
       if (shown && Date.now() - loadedAt > 1500) void load();
       else if (shown) drawDetail(false);
     },
+    /** the session whose terminal is in the line's pane now ("" = none), and the pane drawn again */
+    pane: () => (shown ? pane : ''),
+    drawPane,
     /** lines that wait for the human: the number next to Lines in the navigation */
     count: () => summary?.waiting ?? 0,
     startDialog(pre: LineStart = {}): void {

@@ -848,6 +848,23 @@ class LineReviewedTest(RunBase):
             s.state = "working"
             self.assertFalse(self.tick(rid)["current"].get("blocked"))
 
+    def test_a_question_of_hole_before_the_start_waits_for_you_and_says_which(self):
+        """The states and texts are sessions.py's own for TRUST_PROMPT and UPDATE_PROMPT; a real line said "the agent is working"."""
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.assertEqual([x["session"] for x in self.tick(rid)["rail"] if x["state"] == "now"], [s.id])   # its link in the rail
+        s.runtime, s.state, s.detail = "hole", "trust", "hole asks whether to trust this project's settings - answer in the terminal"
+        r = self.tick(rid, 2)
+        self.assertEqual((r["status"], r["waiting"], r["current"]["blocked"], r["current"]["held"]), ("active", "you", True, s.detail))
+        self.assertEqual([t["kind"] for t in r["timeline"]].count("blocked"), 1)
+        s.detail = "hole asks whether to update agents - answer Y, n or s in the terminal"
+        self.assertEqual(self.tick(rid)["current"]["held"], s.detail)
+        s.state = "working"
+        r = self.tick(rid)
+        self.assertEqual((r["waiting"], r["current"]["held"]), ("the agent", ""))
+
     def test_a_step_that_left_no_file_is_asked_for_it_once(self):
         self.enroll()
         rid = self.start()
@@ -1113,6 +1130,28 @@ class LineCompletionTest(RunBase):
         os.utime(os.path.join(self.top(rid), ".piper-line", "status.md"), (old, old))
         self.agent(rid, files={"f.txt": "x\n"}, commit="more")
         self.assertEqual(self.box(self.settle(rid))["rows"][0]["text"], "Written before the last changes")
+
+    def test_an_answer_in_the_returned_note_replaces_the_recommendation(self):
+        run = dict(lines.new_run(KEY, "t", {"kind": "text", "text": "t"}, shadow=False, now=100.0), pending_note="Question 2: yes")
+        said = self.m._line_prompt(run, "intake", {})
+        self.assertIn("Question 2: yes", said)
+        self.assertIn("take the question out of Open questions", said)
+        self.assertNotIn("take the question out", self.m._line_prompt(run, "implement", {}))
+        run["pending_note"] = ""
+        self.assertNotIn("take the question out", self.m._line_prompt(run, "intake", {}))
+
+    def test_a_brief_longer_than_the_card_says_it_is_cut(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        with mock.patch.object(linerun, "BRIEF_MAX", 40):
+            self.agent(rid, handoff={"brief.md": "# Summary\nAdds it.\n\n# Requirements\n1. export\n\n# Open questions\nWhich?\n"})
+            r = self.settle(rid)
+        ev = r["gate"]["evidence"]
+        self.assertEqual(len(ev["text"]), 40)
+        cut = next(b for b in ev["boxes"] if b["title"] == "The brief is cut")
+        self.assertIn(".piper-line/brief.md", cut["rows"][0]["text"])
+        self.assertIn("approved with the recommended answers", linerun.TEMPLATES["implement"])   # what Continue at G1 means
 
     def test_a_brief_without_numbered_requirements_is_said_and_holds_nothing(self):
         self.enroll()

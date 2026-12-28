@@ -5784,6 +5784,36 @@ button.ln-name { justify-self: start; }
 .ln-loop > .prop-h { margin: 4px 0 2px 28px; color: var(--warn); }
 .ln-loop .ln-mark { background: var(--well); }
 .ln-gate label.pctx { display: flex; flex-direction: column; gap: 4px; }
+/* a session of the line next to it: the list makes room */
+.ln-view.with-session { grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); }
+.ln-view.with-session > .ln-list { display: none; }
+.ln-session { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); }
+.ln-sbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); }
+.ln-sbar > .seg { min-width: 0; overflow-x: auto; }
+.ln-sbar > button { flex: none; }
+.ln-sbody { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.ln-sbody > .term { border-radius: 0; }
+.ln-name[aria-current] { font-weight: 600; }
+/* the brief at G1: summary, questions with the recommended answer, the rest folded */
+.ln-brief { display: flex; flex-direction: column; gap: var(--s3); color: var(--fg); }
+.ln-brief .mdv { font-size: var(--t-md); line-height: 1.55; }
+.ln-part > h3 { margin: 0 0 6px; font-size: var(--t-md); }
+.ln-part > p { margin: 0 0 8px; }
+details.ln-part { border-top: 1px solid var(--line); padding-top: 10px; }
+details.ln-part > summary { cursor: pointer; font-weight: 600; }
+details.ln-part[open] > summary { margin-bottom: 8px; }
+.ln-qs { margin: 0; padding: 0 0 0 24px; display: flex; flex-direction: column; gap: 14px; }
+.ln-q::marker { color: var(--mut); font-weight: 600; }
+.ln-ask .mdv { font-weight: 600; }
+.ln-ask .mdv p, .ln-rec .mdv p { margin: 0; }
+.ln-rec { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+.ln-rec > .chip { flex: none; margin: 0; }
+.ln-qmore { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 4px; }
+.ln-qmore > .mdv { flex: 1 1 100%; }
+.ln-qmore > button.link { padding: 0; }
+.ln-brief + * { margin-top: var(--s3); }
+.ln-why > summary { cursor: pointer; color: var(--mut); font-size: var(--t-sm); }
+.ln-why[open] { flex: 1 1 100%; }
 .ln-gate .ln-text > pre, .ln-more > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .audit.ln-tl .atime { min-width: 5ch; }
 /* Lead (module `lead`): a project's lead in the queue with the work under it; its view uses the line's rail */
@@ -5803,6 +5833,9 @@ button.ln-name { justify-self: start; }
   .ln-list { border-right: 0; border-bottom: 1px solid var(--line); }
   .ln-list .q-wrap { height: auto; }
   .ln-detail { padding: var(--s3); overflow-y: visible; }
+  .ln-view.with-session { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); align-content: stretch; }   /* the session alone; its × goes back */
+  .ln-view.with-session > .ln-main { display: none; }
+  .ln-session { border-left: 0; }
   .ln-step { grid-template-columns: 18px minmax(0, 1fr); }
   .ln-meta { grid-column: 2; text-align: left; }
   .ln-step > .pending { grid-column: 1 / -1; margin-left: var(--s2); }

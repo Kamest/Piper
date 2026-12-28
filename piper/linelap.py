@@ -226,6 +226,30 @@ class LineParts:
         except gitops.GitError as e:
             return scrub(str(e)).strip().splitlines()[-1][:200] if str(e).strip() else "git fetch failed"
 
+    @staticmethod
+    def _line_target_from(run: dict) -> str:
+        """Who named the target, so the human looks for it in the right place."""
+        return "chosen for this line" if (run.get("setup") or {}).get("target") else "of this project's Lines settings"
+
+    def _line_target_check(self, run: dict) -> None:
+        """Said when the line starts, not by its first step: a target branch the server does not have. The server is
+        asked only when the branch is not known here."""
+        target = self._line_settings(run).get("target") or ""
+        if not target:
+            return
+        try:
+            top = self._top(self.gui_project(run["project"]))
+            remote = gitops.branch_remote(top, "HEAD")
+        except (gitops.GitError, KeyError, OSError, ValueError):
+            return   # no repository to ask: the first step says what is wrong with it
+        ref = "refs/remotes/%s/%s" % (remote, target)
+        if not remote or gitops.ref_exists(top, ref):
+            return
+        stale = self._line_fetch(top)
+        if not gitops.ref_exists(top, ref):
+            raise lines.LineError("the target branch %s %s %s" % (target, self._line_target_from(run),
+                "is not known here and the server did not answer: %s" % stale if stale else "is not on the server"))
+
     def _line_start_point(self, run: dict, top: str, stale: str) -> tuple[str, list[dict]]:
         """(the ref a new branch starts from, the rows the first gate shows about it)."""
         remote = gitops.branch_remote(top, "HEAD")
@@ -238,7 +262,7 @@ class LineParts:
         ref = "%s/%s" % (remote, target)
         if not gitops.ref_exists(top, "refs/remotes/" + ref):
             if self._line_settings(run).get("target"):
-                raise ValueError("the target branch %s of this project's Lines settings is not on the server" % target)
+                raise ValueError("the target branch %s %s is not on the server" % (target, self._line_target_from(run)))
             return "", [{"text": "Starts from what the project's checkout has now: %s is not known here" % ref, "chips": ["UNVERIFIED"]}] + about
         rows = [{"text": "Starts from %s (%s)" % (ref, gitops._git(top, "rev-parse", "--short", "refs/remotes/" + ref).strip()), "chips": ["BRANCH"]}] + about
         if stale:

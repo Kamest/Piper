@@ -416,7 +416,10 @@ class LinesShadowTest(LinesBase):
         self.assertTrue(lines.load_run(rid)["fresh_writer"])
         with self.assertRaises(KeyError):
             self.m.line_setup_set("l00000000", {"runtime": "hole"})
-        with self.assertRaises(lines.LineError):
+        run = lines.load_run(rid)
+        run["worktree"] = "team-x/lineapp@line-1"
+        lines.save_run(run)
+        with self.assertRaisesRegex(lines.LineError, "already works from its target"):
             self.m.line_setup_set(rid, {"target": "main"})
         run = lines.load_run(rid)
         run["status"] = "active"

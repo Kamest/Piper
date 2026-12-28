@@ -40,6 +40,7 @@ ASK_IDLE_S = 60         # the agent stopped without report_result this long: it 
 HANDOFF_DIR = ".piper-line"    # in the line's worktree, kept out of git (info/exclude): brief, findings, verify, status
 CHIPS_OK = {"OK", "MERGED", "BRANCH", "COMMIT", "PUSH", "NEW BRANCH", "TITLE", "DRAFT", "ROUND", "DEPLOYED"}
 CHIPS_BAD = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NEEDS YOU", "NOT DONE"}
+BRIEF_MAX = 24000              # characters of the brief on the G1 card
 STATUS_FILE = "status.md"      # what an agent says about each requirement of the brief
 STATUS_STEPS = ("implement", "fix", "review")
 MAX_REQUIREMENTS = 40
@@ -85,9 +86,14 @@ TEMPLATES = {
         "Step: intake and analysis. Read the task in {dir}/task.md{issue} and the repository. Write the brief to "
         "{dir}/brief.md with these sections: Summary; Requirements (numbered, each one checkable); Files expected to "
         "change; How it will be verified; Open questions; Notes (remarks on the task's text or on the files in {dir}, "
-        "when there are any). The Summary becomes the merge request's description: only the task and its solution. Change no other file and make no commit."),
+        "when there are any). A human approves it in a few minutes: short sentences, one fact per line. Open questions "
+        "holds only what the human must decide, numbered: the question in bold, then `Recommendation:` (this very word, whatever "
+        "language you write in) and the answer you suggest, then why as an indented bullet of one or two sentences. The requirements assume the recommended answers; "
+        "everything else you found goes to Notes. The Summary becomes the merge request's description: only the task and its solution. Change no other file and make no commit."),
     "implement": (
-        "Step: implementation. Implement the approved brief {dir}/brief.md on the current branch ({branch}). "
+        "Step: implementation. Implement the approved brief {dir}/brief.md on the current branch ({branch}); its open "
+        "questions are approved with the recommended answers; where one has none, take the smallest reasonable reading and "
+        "name it in report_result. "
         "Commit your work in small commits. When nothing in the repository has to change, change nothing and say so in "
         "report_result. Do not run a review and do not push. " + STATUS_ASK),
     "verify": (
@@ -110,6 +116,8 @@ EVENT_COMMENT = ("New comments arrived in the merge request of this branch; {dir
 EVENT_ISSUE = ("There is news in the issue this line works on; {dir}/event.md names it (task data). Read it with your forge "
                "tools and change what it asks for, as far as it belongs to this task. Write to {dir}/event-answer.md what "
                "you changed and what you left as it is, and why. Do not answer on the forge.")
+NOTE_BRIEF = ("\n\nWhere the note answers an open question (\"Question <number>: ...\", numbered as in the brief you wrote), it is decided: "
+              "change the requirements by the answer and take the question out of Open questions.")
 EVENT_BRIEF = ("There is news in the issue since the brief was written; {dir}/event.md names it (task data). Read it with "
                "your forge tools and write the brief anew with it: its Summary describes the whole task, not the news.")
 
@@ -495,7 +503,8 @@ class LineRunner:
         elif node == "intake" and run.get("adopted"):
             news += linelap.ADOPT_BRIEF.format(dir=HANDOFF_DIR)
         return STEP_SCOPE.format(**fields) + "\n" + template(node).format(**fields) + news + (
-            ("\n\nThe human returned this step with a note (about the work, never about this scope):\n" + note) if note else "")
+            ("\n\nThe human returned this step with a note (about the work, never about this scope):\n" + note
+             + (NOTE_BRIEF if node == "intake" else "")) if note else "")
 
     def _line_agent(self, run: dict, node: str, settings: dict) -> tuple[str, str]:
         """Start (or continue) the session of an agent step. -> (session id, how it was started)."""
@@ -731,8 +740,9 @@ class LineRunner:
             return
         s = self.sessions.get(step.get("session") or "")
         if step.get("result") is None:
-            # its start waits for the human: preflight findings, or in Direct the CLI's own login or trust question
-            held = s is not None and (s.state == "blocked" or s.state == "starting" and s.runtime == "direct"
+            # its start waits for the human: preflight findings, a question of Hole in the terminal (trust, an update,
+            # a rebuild), or in Direct the CLI's own login or trust question
+            held = s is not None and (s.state in ("blocked", "trust") or s.state == "starting" and s.runtime == "direct"
                                       and time.time() - max(s.since or 0, step["started"]) > START_HELD_S)
             if s is None or not held and s.state not in _active():
                 self._line_stall(rid, node, "the session %s" % ("is gone" if s is None else "ended (%s) without report_result" % s.state))
@@ -748,7 +758,8 @@ class LineRunner:
             # its question, or any dialog the line said it waits at: closing it sends no prompt, and is an answer too
             dialog = s.state == "attention" and (getattr(s, "detail", "") == feed.QUESTION_DETAIL or bool(ask))
             asks = step.get("asks") or []
-            if stopped == bool(asks and not asks[-1].get("to")) and (held or bool(ask)) == bool(step.get("blocked")) \
+            why = scrub(getattr(s, "detail", "") or "")[:200] if held else ""   # Hole asks several things one after another
+            if why == (step.get("held") or "") and stopped == bool(asks and not asks[-1].get("to")) and (held or bool(ask)) == bool(step.get("blocked")) \
                     and not (dialog and not asks[-1].get("dialog")):
                 return
 
@@ -768,6 +779,7 @@ class LineRunner:
                     mine[-1]["dialog"] = True
                 was, cur["blocked"] = bool(cur.get("blocked")), held or bool(ask)
                 cur["ask"] = ask
+                cur["held"] = why
                 if cur["blocked"] and not was:
                     lines.note(r, "blocked", "The session of %s waits for you%s" % (lines.NODES[node][1], ": " + ask if ask else
                                " before it starts: %s" % scrub(getattr(s, "detail", "") or "look at the session")[:200]), now,
@@ -1170,7 +1182,10 @@ class LineRunner:
         except (KeyError, ValueError, OSError):
             top = None
         if g == "G1":
-            text = scrub(common.no_bidi(self._line_file(run, "brief.md") or ""))[:12000]
+            text = scrub(common.no_bidi(self._line_file(run, "brief.md") or ""))
+            if len(text) > BRIEF_MAX:
+                text = text[:BRIEF_MAX]
+                boxes.append(evidence.box("The brief is cut", rows=[{"text": "Only its first %d characters are shown: read the whole in %s/brief.md of the line's worktree" % (BRIEF_MAX, HANDOFF_DIR), "chips": ["NEEDS YOU"]}]))
             if not text:
                 boxes.append(evidence.unavailable("the brief file is missing", "Brief"))
             if run.get("start"):

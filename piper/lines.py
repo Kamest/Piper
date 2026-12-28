@@ -534,7 +534,7 @@ def rail(run: dict) -> list[dict]:
     if run.get("status") in ("active", "queued", "stalled", "paused") and at in NODES and NODES[at][0] != "end":
         out.append({"node": at, "kind": NODES[at][0], "label": NODES[at][1], "since": step.get("started"),
                     "state": "bad" if run.get("status") == "stalled" else "now", "agent": step.get("agent") or "",
-                    "waits": run.get("status") if run.get("status") != "active" else "you" if (run.get("step") or {}).get("blocked") else ""})
+                    "session": step.get("session"), "waits": run.get("status") if run.get("status") != "active" else "you" if (run.get("step") or {}).get("blocked") else ""})
     # the fix rounds: fix, then the build and its gate, boxed with their number
     loops, kind, n, prev = {"fix": 0, "ci": 0}, "", 0, ""
     for r in out:
@@ -820,6 +820,7 @@ class Lines:
             settings = run_settings(cfg, run)
         if not shadow:
             self._line_can_start(settings)
+            self._line_target_check(run)   # linelap.py
         if settings["deploy"]:
             run["deploy_to"] = settings["deploy"]
         if branch:
@@ -854,24 +855,43 @@ class Lines:
     def line_setup_set(self, rid: str, raw: dict) -> dict:
         """POST /api/lines/<id>/setup: who writes and reviews this line and where its sessions run, from the next
         step on. Not while a step works. Another agent or sandbox needs a new writer session; the handoff files
-        carry the work, the old session stays."""
+        carry the work, the old session stays. The target branch only until the line has its worktree, which starts
+        from it; empty: the project's again."""
         new = self._line_setup(raw)
+
+        def with_new(run):
+            own = dict(run.get("setup") or {}, **new)
+            if not own.get("target"):
+                own.pop("target", None)
+            return dict(run, setup=own)
+
+        def fixed(run):
+            if "target" in new and run.get("worktree"):
+                raise LineError("the line already works from its target branch; its merge request's target can be changed at G7")
+        then = with_new(load_run(rid))
+        fixed(then)
+        self._line_can_start(run_settings(config(), then))
         if "target" in new:
-            raise LineError("the target branch of a line is chosen when it starts, and once more at G7")
-        self._line_can_start(run_settings(config(), dict(load_run(rid), setup=dict(load_run(rid).get("setup") or {}, **new))))
+            self._line_target_check(then)
 
         def fn(run):
             if run.get("status") == "active":
                 raise LineError("a step is running: change it when the step ends")
+            fixed(run)
             was = run_settings(config(), run)
-            run["setup"] = dict(run.get("setup") or {}, **new)
+            run["setup"] = with_new(run)["setup"]
             now = run_settings(config(), run)
+            if "target" in new:
+                run.pop("deploy_to", None)
+                if now["deploy"]:
+                    run["deploy_to"] = now["deploy"]
             dflt = {"agent": "claude", "runtime": os.environ.get("PIPER_DEFAULT_RUNTIME", "hole")}
             if any((was[k] or dflt.get(k)) != (now[k] or dflt.get(k)) for k in ("agent", "runtime", "opts")):
                 run["fresh_writer"] = True   # the old one stays on record until then: the push goes through it
-            note(run, "setup", "You changed how the line works: %s, %s%s" % (
+            note(run, "setup", "You changed how the line works: %s, %s%s%s" % (
                 (now["agent"] or "claude").capitalize(), (now["runtime"] or "the default sandbox").capitalize(),
-                " with " + ", ".join(now["opts"]) if now["opts"] else ""), time.time())
+                " with " + ", ".join(now["opts"]) if now["opts"] else "",
+                ", from %s" % (now["target"] or "the default branch") if now["target"] != was["target"] else ""), time.time())
         run = self._line_update(rid, fn)
         if run is None:
             raise KeyError(rid)

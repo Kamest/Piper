@@ -1591,8 +1591,8 @@ export interface LineRun {
   mr_draft?: { title?: string; target?: string; source?: string; description?: string } | null;
   source: { kind?: string; issue?: { gl: string; iid: number; type: string; web_url: string } };
   step: { node: string; kind: string; label: string };
-  /** the running step; blocked: its session waits for the human, ask: with what (absent: before its start) */
-  current?: { session?: string | null; blocked?: boolean; ask?: string } | null;
+  /** the running step; blocked: its session waits for the human, ask: with what (absent: before its start, held: with what then) */
+  current?: { session?: string | null; blocked?: boolean; ask?: string; held?: string } | null;
   /** the project's test branch, when it has one; what of the line is in it, current: nothing was pushed since */
   deploy_to?: string;
   deployed?: { to: string; at: number; sha: string; mr?: { iid?: number; web_url?: string } | null; current?: boolean };

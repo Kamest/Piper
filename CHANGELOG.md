@@ -6,6 +6,20 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lines: the brief at the first gate reads in the order of the decision.** The Summary, then the questions for the human,
+  each with its recommended answer in front and the reasons folded, then Requirements, files, verification and notes under
+  their headings with counts. It was raw text in a box 200 px high. Answer differently starts the reply in the note that
+  Return sends. A question without a recommendation says that it needs an answer, a brief longer than the card says it is
+  cut, and one written with other headings is shown whole. The intake step is told to write it so, and the implementation
+  that Continue accepted the recommended answers.
+- **Lines: a session opens next to its line.** A step's name and the header's Session show the session's own terminal beside
+  the rail, in the place of the list of lines; the line's other sessions are one click away, Open on its own leads to the
+  whole session view and × brings the list back. On a phone the session opens on its own.
+- **Lines: a start that waits or cannot work says so.** A question Hole asks in the terminal before the agent runs (trust
+  this project, an update, a rebuild) puts the line among what waits for you and names the question; it looked like work.
+  A target branch the server does not have is refused in Start a line instead of stalling the first step, the message says
+  whether the line or the project's settings named it, and a line without a worktree yet can have its target corrected.
+  The running step opens its session from the rail and from the header, also before the line has a writer.
 - **Lines: a project's settings can be reached to the end.** The dialog cut its form off at the window's height, so the
   branches, the models and Save could not be reached. It scrolls now, Save stays in sight and the branches come before the gates.
 - **Lines: Start a line offers what New session does.** The issue comes from the same list (search, `#number`, a pasted
