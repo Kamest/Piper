@@ -46,7 +46,9 @@ STATUS_STEPS = ("implement", "fix", "review")
 MAX_REQUIREMENTS = 40
 MAX_FILE = 64 << 10
 MAX_SUMMARY = 8000
-STEP_FILES = {"intake": "brief.md", "review": "findings.md", "verify": "verify.txt"}   # what these steps leave for the next one
+TRY_FILE = "try.md"            # how a person tries the change by hand; the line keeps it (run["howto"]) and shows it at its end
+TRY_MAX = 8000
+STEP_FILES = {"implement": TRY_FILE, "intake": "brief.md", "review": "findings.md", "verify": "verify.txt"}   # what these steps leave for the next one
 WRITER_STEPS = ("implement", "fix", "verify")   # one writer session per line
 READ_ONLY_STEPS = ("intake", "review")
 # tools a step's session never needs: a successful call is a step that did more than its scope
@@ -80,6 +82,13 @@ STATUS_ASK = (
     "Then write {dir}/status.md anew: one line for every numbered requirement of {dir}/brief.md, "
     "`<number>. done|partly|not done - <how you checked it, or what is missing>`. Say done only for what you checked "
     "yourself in this step.")
+
+TRY_ASK = (
+    " Write {dir}/try.md for the person who will try the change by hand and has not read the code, in the language of the "
+    "brief: numbered steps, one action each - where to open it (the page, its path in the menu, the command), what to click "
+    "or fill in, and what they must see then. Name what has to run first (a job, a regeneration, a cache) and the data to try "
+    "it on; mark what you only assume.{site} When it cannot be tried by hand, write one sentence that says why and what "
+    "shows that it works instead.")
 
 TEMPLATES = {
     "intake": (
@@ -492,7 +501,8 @@ class LineRunner:
     def _line_prompt(self, run: dict, node: str, settings: dict) -> str:
         src = run.get("source") or {}
         note = run.get("pending_note") or ""
-        fields = {"id": run["id"], "label": lines.NODES[node][1], "dir": HANDOFF_DIR, "branch": run.get("branch") or "",
+        site = settings.get("test_url")
+        fields = {"id": run["id"], "label": lines.NODES[node][1], "site": " The test environment is %s." % site if site else "", "dir": HANDOFF_DIR, "branch": run.get("branch") or "",
                   "base": run.get("base") or "", "command": settings.get("verify") or "",
                   "issue": " (and the issue it names)" if src.get("kind") == "issue" else "",
                   "what": (EVENT_ISSUE.format(dir=HANDOFF_DIR) if (run.get("event") or {}).get("kind") == "issue" else
@@ -504,7 +514,7 @@ class LineRunner:
             news += linelap.part_brief(run, HANDOFF_DIR)
         elif node == "intake" and run.get("adopted"):
             news += linelap.ADOPT_BRIEF.format(dir=HANDOFF_DIR)
-        return STEP_SCOPE.format(**fields) + "\n" + template(node).format(**fields) + news + (
+        return STEP_SCOPE.format(**fields) + "\n" + template(node).format(**fields) + (TRY_ASK.format(**fields) if node in ("implement", "fix") else "") + news + (
             ("\n\nThe human returned this step with a note (about the work, never about this scope):\n" + note
              + (NOTE_BRIEF if node == "intake" else "")) if note else "")
 
@@ -596,6 +606,10 @@ class LineRunner:
             if (r.get("step") or {}).get("session") == s.id and r.get("status") == "active":
                 name = STEP_FILES.get(r["step"].get("node"))
                 missing = name if name and not (self._line_file(r, name) or "").strip() else ""
+                if name == TRY_FILE and not missing and not self._line_fresh(r, r["step"], name):
+                    missing = name   # an earlier part's
+                if missing == TRY_FILE and self._line_idle(r):
+                    missing = ""     # nothing changed: there is nothing to try
                 self._line_update(r["id"], fn)
         if not hit:
             return None
@@ -667,6 +681,13 @@ class LineRunner:
         """What this part of the line changed: (its commits, the files not committed)."""
         return len(gitops.subjects(top, run["base"])) if run.get("base") else 0, \
             [f["path"] for f in gitops.status(top)["files"] if not f["path"].startswith(HANDOFF_DIR + "/")]
+
+    def _line_idle(self, run: dict) -> bool:
+        """This part of the line changed nothing so far."""
+        try:
+            return self._line_changes(run, self._line_top(run)) == (0, [])
+        except (gitops.GitError, OSError, ValueError, KeyError):
+            return False
 
     def _line_ahead(self, run: dict, top: str) -> int:
         """The commits of the line's branch the target does not have: an adopted branch or an earlier part's work that
@@ -837,6 +858,8 @@ class LineRunner:
             except (gitops.GitError, KeyError, OSError):
                 result.update(ok=False, error="the repository state could not be read")
         extra = {"tokens": self._line_tokens(s, step), "reported": self._line_reported(run, step)}
+        if node in ("implement", "fix") and self._line_fresh(run, step, TRY_FILE):
+            extra["howto"] = scrub(common.no_bidi(self._line_file(run, TRY_FILE) or "")).strip()[:TRY_MAX]
         if node == "intake":   # as the human is about to approve them: the agent's later edits of the file change nothing
             extra["brief"] = scrub(common.no_bidi(self._line_file(run, "brief.md") or ""))
             extra["requirements"] = parse_requirements(extra["brief"])
@@ -880,14 +903,18 @@ class LineRunner:
             print("piperd: line tokens of %s: %s" % (step.get("session"), type(e).__name__), flush=True)
             return None
 
+    def _line_fresh(self, run: dict, step: dict, name: str) -> bool:
+        """The handoff file was written in this step."""
+        try:
+            return os.lstat(os.path.join(self._line_top(run), HANDOFF_DIR, name)).st_mtime >= step["started"] - 1
+        except (OSError, KeyError, ValueError):
+            return False
+
     def _line_reported(self, run: dict, step: dict) -> dict | None:
         """status.md as this step's agent wrote it; None = the step wrote none (an older file is not its word)."""
         if step["node"] not in STATUS_STEPS:
             return None
-        try:
-            if os.lstat(os.path.join(self._line_top(run), HANDOFF_DIR, STATUS_FILE)).st_mtime < step["started"] - 1:
-                return None
-        except (OSError, KeyError, ValueError):
+        if not self._line_fresh(run, step, STATUS_FILE):
             return None
         rows = parse_status(self._line_file(run, STATUS_FILE) or "")
         return {str(n): r for n, r in rows.items()} or None
@@ -911,6 +938,8 @@ class LineRunner:
                 run["pushed_head"], run["remote_at"] = result["remote_head"], now
             if "requirements" in extra:
                 run["requirements"], run["req_status"], run["brief"] = extra["requirements"], None, extra["brief"]
+            if extra.get("howto"):
+                run["howto"] = extra["howto"]
             if extra.get("reported"):
                 run["req_status"] = {"by": node, "at": now, "rows": extra["reported"]}
             if run.get("req_status") and (result.get("manual") or node in ("implement", "fix") and not extra.get("reported")):

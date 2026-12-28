@@ -63,7 +63,7 @@ test('a finished line with an open proposal waits for the human; a decided one d
 
 test('durations and the second line of a row read as words', () => {
   assert.deepEqual([12, 192, 360, 1440, 6120, 7200].map(L.dur), ['12 s', '3 min 12 s', '6 min', '24 min', '1 h 42 min', '2 h']);
-  assert.equal(L.lineSub({ ...base, status: 'gate', at: 'G3', step: { node: 'G3', kind: 'gate', label: 'Build and tests' } }), 'G3 Build and tests · waits for you');
+  assert.equal(L.lineSub({ ...base, status: 'gate', at: 'G3', step: { node: 'G3', kind: 'gate', label: 'Build and tests' } }), 'Build and tests · waits for you');
   assert.equal(L.lineSub({ ...base, status: 'queued', wait: 'no free session slot' }), 'Build and tests · waits: no free session slot');
   assert.equal(L.lineSub({ ...base, status: 'stalled', stalled: 'the session ended' }), 'Stalled at Build and tests: the session ended');
   assert.equal(L.lineSub({ ...base, status: 'done', mr: { iid: 218 } }), 'Done · merge request !218');
@@ -182,9 +182,10 @@ test('module off: the view asks piperd nothing and holds nothing', async () => {
   assert.equal(cls(v.el, 'qi').length, 1, 'the line is listed');
   assert.equal(cls(v.el, 'ln-step').length, 2);
   const card = cls(v.el, 'ln-gate')[0];
-  assert.ok(card, 'the open gate\'s card sits in the rail');
+  assert.ok(card, 'the open gate\'s card is in the overview');
+  assert.ok(!cls(v.el, 'ln-rail').some(r => cls(r, 'ln-gate').length), 'and not among the folded steps');
   const buttons = walk(card).filter(e => e.tagName === 'button');
-  assert.deepEqual(buttons.map(b => [b.textContent, b.disabled]), [['Stop the line', false], ['Take over', false], ['Continue', true], ['Return', true]]);
+  assert.deepEqual(buttons.map(b => [b.textContent, b.disabled]), [['Stop the line', false], ['Take over', false], ['Go on although it failed', true], ['Let the agent fix it', false]]);
   on = false;
   v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
   assert.equal(v.count(), 0);
@@ -263,10 +264,13 @@ test('the empty view is drawn again when the list arrives, and leads to a first 
   assert.match(draw, /data && !data\.lines\.length \? firstLine\(\)/);
 });
 
-test('on a phone a line still says where it works: its chips wrap instead of going', () => {
+test('beside a line stands the chat with its lead: it is no session, stays closed once closed, and is alone on a phone', () => {
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /pane: \(\) => \(shown && pane !== LEAD \? pane : ''\)/);   // the app would look for its terminal
+  assert.match(src, /pref\?\.get\('piper\.lines\.chat'\) !== 'closed' && !deps\.phone\(\)/);
+  assert.match(src, /if \(pane === LEAD\) deps\.pref\?\.set\('piper\.lines\.chat', 'closed'\)/);
   const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
-  assert.match(css, /\.ln-main > \.head\.detail\.one \.dh-chips \{ display: flex; flex-wrap: wrap;/);
-  assert.ok(css.indexOf('.ln-main > .head.detail.one .dh-chips') > css.lastIndexOf('.head.detail.one .dh-chips { display: none; }'));
+  assert.match(css, /\.ln-view\.with-session > :is\(\.ln-main, \.ln-list, \.ln-split\) \{ display: none; \}/);
 });
 
 test("a line's sessions open next to it, each once and named by its first step", () => {
@@ -275,7 +279,7 @@ test("a line's sessions open next to it, each once and named by its first step",
     { node: 'verify', kind: 'agent', label: 'Build and tests' }];
   assert.deepEqual(L.lineSessions({ rail }).map((x) => x.id), ['a1', 'b2']);
   const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
-  assert.match(src, /if \(deps\.phone\(\) \|\| !deps\.sessionPane\) \{ deps\.select\(id\); return; \}/);
+  assert.match(src, /if \(id !== LEAD && \(deps\.phone\(\) \|\| !deps\.sessionPane\)\) \{ deps\.select\(id\); return; \}/);
   assert.match(src, /onclick: \(\) => openPane\(worker\) \}, 'Session'\)/);
   const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
   // the terminal is lent: not hidden while the line shows it, kept alive, and put back by the session view

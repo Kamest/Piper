@@ -1,5 +1,5 @@
 // Lead (module `lead`), the pure part: what the queue, a line's gate and the lead's view say about
-// the led work. piperd owns the record (lead.py); a lead only recommends, the human decides.
+// the led work. piperd owns the record (lead.py); a lead recommends, answers and hands work over; the human decides.
 const VERDICT = { continue: 'continue', return: 'return', handover: 'new session', done: 'finished', finish: 'finish',
     answer: 'answer', ask_user: 'your decision' };
 const DECIDED = { same: 'you agreed', different: 'you disagreed', sent: 'you sent it', continue: 'you continued', return: 'you returned it',

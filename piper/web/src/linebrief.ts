@@ -85,7 +85,7 @@ export interface BriefOpts {
   isOpen(key: string): boolean;
   setOpen(key: string, on: boolean): void;
   /** starts an answer in the note that goes back to the agent */
-  answer(n: number): void;
+  answer?(n: number): void;
 }
 
 export function briefView(text: string, o: BriefOpts): HTMLElement {
@@ -103,14 +103,14 @@ export function briefView(text: string, o: BriefOpts): HTMLElement {
     const qs = s.key === 'questions' ? briefQuestions(s.blocks) : null;
     if (qs?.length) {
       el.append(h('section', { class: 'ln-part' }, h('h3', {}, `Questions for you · ${qs.length}`),
-        h('p', { class: 'mut small' }, 'Continue accepts the recommended answers. To decide otherwise, answer the question and press Return.'),
+        o.answer ? h('p', { class: 'mut small' }, 'Approving accepts the recommended answers. To decide otherwise, answer the question and return the brief with the note.') : null,
         h('ol', { class: 'ln-qs' }, ...qs.map((q) => h('li', { class: 'ln-q', value: String(q.n) },
           h('div', { class: 'ln-ask' }, inline(q.ask)),
           q.recommended.length ? h('div', { class: 'ln-rec' }, h('span', { class: 'chip' }, 'Recommended'), inline(q.recommended))
             : h('div', { class: 'ln-rec' }, h('span', { class: 'chip warn' }, 'Needs your answer')),
           h('div', { class: 'ln-qmore' },
             q.more.length ? q.recommended.length ? fold(`q${q.n}`, 'Why', [md(q.more)], 'ln-why') : md(q.more) : null,
-            h('button', { class: 'link small', onclick: () => o.answer(q.n) }, q.recommended.length ? 'Answer differently' : 'Answer')))))));
+            o.answer ? h('button', { class: 'link small', onclick: () => o.answer!(q.n) }, q.recommended.length ? 'Answer differently' : 'Answer') : null))))));
     } else if (!s.title || s.key === 'summary' || s.key === 'questions') {
       el.append(h('section', { class: 'ln-part' }, s.title ? h('h3', {}, s.key === 'questions' ? 'Questions for you' : markBidi(s.title)) : null, md(s.blocks)));
     } else el.append(fold(s.key || s.title, markBidi(s.title + (s.count ? ` · ${s.count}` : '')), [md(s.blocks)]));

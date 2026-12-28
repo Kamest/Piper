@@ -5777,7 +5777,35 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-step.next > .ln-meta { color: var(--warn); }
 .ln-step > .ln-name { min-width: 0; text-align: left; overflow-wrap: break-word; }
 /* the head of a line: read first, so its text is the size of a text and no wider than a text reads */
-.ln-stand { margin-bottom: 14px; }
+.ln-list .fbar { grid-column: 2 / -1; margin-top: 5px; }
+.ln-list .fbar li { height: 3px; }
+.ln-detail > * { flex: none; margin: 0; }
+.ln-flow { display: flex; flex-direction: column; gap: 6px; }
+.ln-flownames { display: flex; gap: 3px; color: var(--mut); font-size: var(--t-xs); }
+.ln-flownames > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ln-flownames > .next { color: var(--warn); font-weight: 600; }
+.ln-flownames > .bad { color: var(--bad); font-weight: 600; }
+.ln-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+.ln-facts > div { background: var(--card); padding: 8px 12px; min-width: 0; }
+.ln-facts dt { color: var(--mut); font-size: var(--t-xs); }
+.ln-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.ln-fold > summary { cursor: pointer; color: var(--mut); }
+.ln-fold[open] > summary { margin-bottom: 8px; }
+.ln-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ln-chat > .feed-scroll { padding: 10px 14px; }
+.ln-chat > .feed-compose { flex: none; }
+.ln-chat .feed-input { width: 100%; }
+.ln-try .mdv > :first-child { margin-top: 0; }
+.ln-try .mdv > :last-child { margin-bottom: 0; }
+.ln-try > p { margin: 8px 0 0; }
+.ln-msg textarea { width: 100%; margin-top: 6px; }
+.ln-msg .pbtns { margin-top: 8px; padding: 0; border: 0; }
+.ln-msgtext { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln-detail .pe-row > button.link { padding: 0; }
+.ln-chatchecks .pe-row { flex-wrap: nowrap; }
+.ln-chatchecks .pe-chip { flex: none; }
+.ln-chatchecks { margin-top: 6px; }
+.ln-chat button.link { padding: 0; }
 .ln-stand > p { margin: 0; max-width: 78ch; line-height: 1.5; overflow-wrap: anywhere; }
 /* a narrow rail (a session next to it): what happened goes under the step's name, never between its letters */
 .ln-rail { container: lnrail / inline-size; }
@@ -5804,7 +5832,7 @@ button.ln-name { justify-self: start; }
 .ln-sbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); }
 .ln-sbar > .seg { min-width: 0; overflow-x: auto; }
 .ln-sbar > button { flex: none; }
-.ln-sbody { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.ln-sbody { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
 .ln-sbody > .term { border-radius: 0; }
 .ln-name[aria-current] { font-weight: 600; }
 /* the brief at G1: summary, questions with the recommended answer, the rest folded */

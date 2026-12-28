@@ -65,6 +65,22 @@ class DeployTest(Lap):
     def texts(self, r):
         return " | ".join(row["text"] for b in r["gate"]["evidence"]["boxes"] for row in b["rows"])
 
+    def test_the_test_environment_is_an_address_without_a_login(self):
+        for bad in ("test.example.com", "ftp://test.example.com", "https://user" + "@test.example.com", "https://test.example.com/a b", "javascript:alert(1)"):
+            with self.assertRaises(lines.LineError, msg=bad):
+                lines.check_project({"test_url": bad})
+            self.assertEqual(lines.normalise_project({"test_url": bad})["test_url"], "")
+        self.assertEqual(lines.check_project({"test_url": "https://test.example.com/shop"})["test_url"], "https://test.example.com/shop")
+
+    def test_the_facts_are_those_of_the_current_part(self):
+        run = {"project": KEY, "branch": "b", "part_at": 50, "pushed_head": "new", "deployed": {"to": "test", "sha": "old", "at": 60}, "steps": [
+            {"node": "verify", "started": 10, "result": {"ok": True, "host_verified": True}},
+            {"node": "verify", "started": 55, "result": {"ok": False, "exit": 1}},
+            {"node": "ci", "started": 56, "result": {"ok": True, "skipped": "no pipeline"}}]}
+        f = lines.facts(run)
+        self.assertEqual((f["build"], f["pipeline"]["skipped"], f["test"]["current"]), ({"ok": False, "exit": 1, "by": "agent"}, "no pipeline", False))
+        self.assertNotIn("merge_request", f)
+
     def test_the_branch_goes_into_the_test_branch_only_after_its_own_gate_and_stays(self):
         rid, r = self.to_g8()
         self.assertEqual((r["mr"]["iid"], self.merges), (7, []))

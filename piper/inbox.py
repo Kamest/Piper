@@ -1171,6 +1171,7 @@ class Inbox:
             raise ValueError("retry must be true or false")
         if draft_digest is not None and (not isinstance(draft_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", draft_digest)):
             raise ValueError("draft_digest must be a SHA-256 digest")
+        import lines   # noqa: PLC0415 - imported by sessions with this module
         gl_path, kind, iid = parse_key(key)
         body = str(body or "")
         if not body.strip() or len(body) > 20000:
@@ -1196,7 +1197,7 @@ class Inbox:
         else:
             scope = {gl_path} if it is not None else \
                 {g for s in list(self.sessions.values()) if not s.hidden for g in s.gitlab or []}
-        if gl_path not in scope:
+        if gl_path not in scope and not lines.has_issue(key):   # a finished line's sessions may be gone; its issue is still the user's
             raise ValueError("%s is neither in the inbox nor in a session's %s scope"
                              % (gl_path, "GitHub" if is_gh(gl_path) else "GitLab"))
         if is_gh(gl_path):

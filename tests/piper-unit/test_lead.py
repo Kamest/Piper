@@ -651,6 +651,210 @@ class LineTest(LeadBase):
         with mock.patch.object(lead.common, "read_json", return_value={"team-x/lineapp": {"advice": [{"id": "a1", "key": "gate:l1:g1"}]}}):
             self.assertEqual((lead.line_notes(), lead.load()["team-x/lineapp"]["session"]), ({}, None))   # fields are missing
 
+    def chat(self):
+        return json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]["lead_chat"]
+
+    def finish(self):
+        """The line ends and the led line leaves the lead."""
+        lines.save_run(dict(lines.load_run(self.rid), status="done", at="done", step=None, ended=time.time()))
+        self.m.lead_tick()
+
+    def test_a_question_about_a_line_is_answered_beside_it_also_after_its_end(self):
+        self.at("G1")
+        self.finish()
+        ld = self.lead_session()
+        self.assertEqual(lead.load()[KEY]["members"], [])
+        self.api("ask", line=self.rid, text="  ", code=409)
+        self.api("ask", line="l9999999999", text="x", code=404)
+        self.api("ask", line=self.rid, text="Where do I test it?")
+        self.assertEqual([(c["text"], c["state"]) for c in self.chat()], [("Where do I test it?", "new")])
+        ld.stop_ts = time.time()
+        self.m.lead_tick()
+        self.assertNotIn("Where do I", self.typed[-1][1])        # ids only: the text stands in lead_overview
+        q = next(x for x in self.tool(ld, "lead_overview")["questions"] if x["text"].startswith("Where"))
+        self.assertIn("facts", self.tool(ld, "lead_read", kind="line", id=self.rid))   # it left the lead, but you ask about it
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            self.tool(ld, "lead_answer", question=q["question"], text="x", checks=[{"text": "The feed", "state": "reported"}])
+        checks = [{"text": "The feed", "state": "reported", "evidence": "the agent wrote so"}, {"text": "The page", "state": "open"}]
+        self.tool(ld, "lead_answer", question=q["question"], text="On the test environment.", checks=checks)
+        got = self.chat()[0]
+        self.assertEqual((got["state"], got["answer"], [c["state"] for c in got["checks"]]), ("done", "On the test environment.", ["reported", "open"]))
+        with self.assertRaisesRegex(ValueError, "does not wait"):
+            self.tool(ld, "lead_answer", question=q["question"], text="again")
+
+    def test_a_line_that_ends_gets_a_last_summary_once(self):
+        self.at("G1")
+        self.finish()
+        self.m.lead_tick()
+        asked = [c for c in lead.load()[KEY]["chat"]]
+        self.assertEqual([c["kind"] for c in asked], ["sum"])
+        self.assertEqual(self.chat(), [])                         # it is no question of yours
+        self.tool(self.lead_session(), "lead_answer", question=asked[0]["id"], text="Done.\nTry the feed.", checks=[{"text": "The feed", "state": "open"}])
+        note = lead.line_notes()[self.rid]
+        self.assertEqual((note["text"], note["checks"][0]["state"]), ("Done. Try the feed.", "open"))
+
+    def test_a_question_left_unanswered_is_asked_once_more_then_said_to_be_lost(self):
+        self.at("G1")
+        ld = self.lead_session()
+        self.api("ask", line=self.rid, text="Is it on test?")
+        for want in ("told", "told", "failed"):
+            time.sleep(0.01)
+            self.assertIs(self.lead_session(), ld)               # back at its prompt
+            ld.stop_ts = time.time()
+            self.m.lead_tick()
+            self.assertEqual(self.chat()[0]["state"], want)
+
+    def test_a_question_passes_the_daily_limit_and_survives_a_pause(self):
+        self.at("G1")
+        lead.common.write_json(lead.CONFIG_FILE, {"projects": [KEY], "wakes_max": 1})
+        ld = self.lead_session()
+        ld.stop_ts = time.time()
+        self.api("ask", line=self.rid, text="Is it on test?")
+        self.m.lead_tick()
+        self.assertEqual(self.chat()[0]["state"], "told")
+        self.api("pause", on=True)
+        self.m.lead_tick()
+        self.assertEqual(self.chat()[0]["state"], "new")
+        self.api("ask", line=self.rid, text="And now?", code=409)
+
+    def ask(self, text="Is it on test?"):
+        self.api("ask", line=self.rid, text=text)
+        return lead.load()[KEY]["chat"][-1]["id"]
+
+    def test_the_lead_hands_a_question_to_a_session_of_the_line_and_its_report_is_the_answer(self):
+        self.at("G1")
+        self.finish()
+        ld = self.lead_session()
+        with self.assertRaisesRegex(ValueError, "does not wait"):
+            self.tool(ld, "lead_delegate", question="q1", task="Look.")         # only for something you asked
+        summed = lead.load()[KEY]["chat"][0]["id"]
+        with self.assertRaisesRegex(ValueError, "does not wait"):
+            self.tool(ld, "lead_delegate", question=summed, task="Look.")
+        self.tool(ld, "lead_answer", question=summed, text="Done.")
+        sid = self.tool(ld, "lead_delegate", question=self.ask("Were the feeds regenerated?"), task="Read the job's log.")["started"]
+        h = self.m.sessions[sid]
+        self.assertEqual((h.origin, h.kind, h.asked["runtime"]), ("lead", "project", "hole"))
+        self.assertIn("Were the feeds regenerated?", h.task)
+        self.assertIn("Read the job's log.", h.task)
+        self.assertEqual((self.chat()[0]["state"], self.chat()[0]["by"]), ("checking", "line"))
+        self.assertIsNone(self.m.line_of_session(sid))                       # what it does is no takeover of the line
+        h.state = "working"
+        self.m.lead_tick()
+        self.assertEqual(self.chat()[0]["state"], "checking")
+        self.m.handoff_tool(h, "report_result", {"summary": "Not yet.\n- [ok] The deployment - pipeline 12 passed\n- [open] The feed - no access\n- [ok] The page"})
+        got = self.chat()[0]
+        self.assertEqual((got["answer"], [(c["text"], c["state"]) for c in got["checks"]]),
+                         ("Not yet.", [("The deployment", "reported"), ("The feed", "open"), ("The page", "open")]))   # no evidence: not checked
+        self.assertEqual([c["state"] for c in lead.load()[KEY]["chat"] if c["kind"] == "sum"], ["done", "new"])      # the list is read anew
+        with self.assertRaisesRegex(ValueError, "any more"):
+            self.m.handoff_tool(h, "report_result", {"summary": "again"})
+        self.assertNotIn(sid, self.stopped)                                  # its turn still runs
+        h.state, h.idle = "waiting", True
+        self.m.lead_tick()
+        self.assertIn(sid, self.stopped)
+
+    def test_after_the_user_tried_it_the_lead_drafts_the_message_and_sends_nothing(self):
+        self.at("G1")
+        issue = {"gl": "acme/shop", "iid": 7, "type": "issue", "title": "Orders", "web_url": ""}
+        run = lines.load_run(self.rid)
+        lines.save_run(dict(run, source=dict(run["source"], issue=issue)))
+        row = lambda: json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]   # noqa: E731
+        tried = lambda code=200, **b: self.assertEqual(post("/api/lines/%s/tried" % self.rid, b, token=self.gui)[0], code)   # noqa: E731
+        tried(409, text="x")                                               # not finished
+        self.finish()
+        self.assertEqual((row()["tried"], row()["message"], row()["commented"]), (None, None, 0))
+        tried(text="The export opens.")
+        self.assertEqual(row()["tried"]["text"], "The export opens.")
+        self.assertEqual(row()["message"]["state"], "new")
+        self.assertEqual(self.chat(), [])                                  # a draft is not a question in the chat
+        q = next(c for c in lead.load()[KEY]["chat"] if c["kind"] == "msg")
+        self.assertIn("The export opens.", q["text"])
+        ld = self.lead_session()
+        self.assertEqual(self.tool(ld, "lead_read", id=self.rid)["facts"]["user_tried_it"]["says"], "The export opens.")
+        with mock.patch.object(self.m, "inbox_comment") as sent:
+            self.tool(ld, "lead_answer", question=q["id"], text="Done, please look.")
+            sent.assert_not_called()
+        self.assertEqual((row()["message"]["state"], row()["message"]["answer"]), ("done", "Done, please look."))
+        with mock.patch.object(self.m, "_ib_sent_at", return_value=time.time()):
+            self.assertTrue(row()["commented"])
+        tried(text="Once more.")                                           # one draft per line
+        self.assertEqual([c["state"] for c in lead.load()[KEY]["chat"] if c["kind"] == "msg"], ["new"])
+        self.assertTrue(lines.has_issue("acme/shop#issue#7"))
+        self.assertFalse(lines.has_issue("acme/shop#issue#8"))
+        run = lines.load_run(self.rid)
+        lines.save_run(dict(run, ended=time.time() + 5))                   # the next part ended: it is to be tried again
+        self.assertEqual((row()["tried"], row()["message"]), (None, None))
+
+    def test_without_a_lead_the_user_writes_the_message(self):
+        self.at("G1")
+        run = lines.load_run(self.rid)
+        lines.save_run(dict(run, source=dict(run["source"], issue={"gl": "acme/shop", "iid": 7, "type": "issue"})))
+        self.finish()
+        self.api("pause", on=True)
+        c, _h, raw = post("/api/lines/%s/tried" % self.rid, {"text": ""}, token=self.gui)
+        self.assertEqual((c, json.loads(raw)["asked"]), (200, False))
+        self.assertEqual([c for c in lead.load()[KEY]["chat"] if c["kind"] == "msg"], [])
+
+    def test_the_lead_starts_nothing_without_a_sandbox(self):
+        self.at("G1")
+        ld = self.lead_session()
+        q, before = self.ask(), len(self.started)
+        with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "direct"}), self.assertRaisesRegex(ValueError, "without a sandbox"):
+            self.tool(ld, "lead_delegate", question=q, task="Look.")
+        run = lines.load_run(self.rid)
+        lines.save_run(dict(run, setup=dict(run.get("setup") or {}, runtime="direct", opts=[])))
+        with self.assertRaisesRegex(ValueError, "without a sandbox"):
+            self.tool(ld, "lead_delegate", question=q, task="Look.")
+        self.assertEqual(len(self.started), before)
+        self.tool(ld, "lead_answer", question=q, text="Press Check it yourself.")   # the question still waits for it
+
+    def test_a_helper_that_gives_up_frees_its_place_and_may_still_report(self):
+        self.at("G1")
+        sid = self.tool(self.lead_session(), "lead_delegate", question=self.ask(), task="Look.")["started"]
+        h = self.m.sessions[sid]
+        h.state, h.idle, h.stop_ts = "waiting", True, time.time() - lead.CHECK_IDLE_S - 1
+        self.m.lead_tick()
+        self.assertEqual(self.chat()[-1]["state"], "failed")
+        self.m.handoff_tool(h, "report_result", {"summary": "It is there."})
+        self.assertEqual((self.chat()[-1]["state"], self.chat()[-1]["answer"]), ("done", "It is there."))
+
+    def test_a_later_gate_has_its_own_summary_again(self):
+        self.at("G1")
+        self.finish()
+        self.tool(self.lead_session(), "lead_answer", question=lead.load()[KEY]["chat"][0]["id"], text="Part one is over.")
+        st = lead.load()
+        st[KEY]["advice"].append({"id": "a9", "key": "gate:%s:g9" % self.rid, "kind": "line", "what": "gate", "ref": self.rid, "verdict": "continue",
+                                  "summary": "Part two waits.", "at": time.time() + 1})
+        lead.save(st)
+        self.assertEqual(lead.line_notes()[self.rid]["text"], "Part two waits.")
+
+    def test_only_your_click_starts_a_check_without_a_sandbox(self):
+        self.at("G1")
+        ld = self.lead_session()
+        self.api("check", line=self.rid, text="Open the page", code=200)
+        c = self.chat()[-1]
+        h = self.m.sessions[c["helper"]]
+        self.assertEqual((h.asked["runtime"], h.agent, h.origin, c["by"]), ("direct", "claude", "lead", "direct"))
+        with self.assertRaises(ValueError):
+            self.tool(ld, "lead_check", project=KEY, line=self.rid, text="x")
+        for token in ("x" * 40, ""):
+            self.assertIn(post("/api/lead/check", {"project": KEY, "line": self.rid, "text": "x"}, token=token)[0], (401, 403))
+        h.state, h.detail = "exited", ""
+        self.m.lead_tick()
+        self.assertEqual((self.chat()[-1]["state"], self.chat()[-1]["answer"]), ("failed", "The session ended without a report."))
+        with mock.patch.dict(self.m.policy, {"security_strict": True}):
+            self.api("check", line=self.rid, text="Open the page", code=409)
+
+    def test_a_running_lead_with_older_tools_is_replaced_before_it_is_asked(self):
+        self.at("G1")
+        old = self.lead_session()
+        st = lead.load()
+        st[KEY]["rev"] = 0
+        lead.save(st)
+        self.api("ask", line=self.rid, text="Is it on test?")
+        self.m.lead_tick()
+        self.assertNotEqual(lead.load()[KEY]["session"], old.id)
+
     def test_the_lead_takes_no_slot_and_stops_no_line_session(self):
         self.to_gate(self.rid, "G2")
         writer = self.m.sessions[self.line(self.rid)["sessions"]["writer"]]

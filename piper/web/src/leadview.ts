@@ -117,7 +117,7 @@ export function createLead(deps: LeadDeps) {
       h('div', { class: 'title session-identity', title: `${showBidi(p.project)} · Lead` }, h('span', { class: 'session-project' }, showBidi(p.project)),
         h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, 'Lead')),
       h('div', { class: 'dh-chips' },
-        h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work and recommends' }, 'recommends only'),
+        h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'),
         score ? h('span', { class: 'chip', title: 'recommendations you followed, of those you decided about; outdated ones do not count' }, score) : null,
         h('span', { class: 'chip', title: 'wake-ups today and their daily limit (Settings › Lead)' }, `${p.wakes ?? 0} of ${p.wakes_max ?? 0} wake-ups today`),
         p.paused ? h('span', { class: 'chip warn' }, 'paused') : null),

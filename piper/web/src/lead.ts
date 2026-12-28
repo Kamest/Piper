@@ -1,5 +1,5 @@
 // Lead (module `lead`), the pure part: what the queue, a line's gate and the lead's view say about
-// the led work. piperd owns the record (lead.py); a lead only recommends, the human decides.
+// the led work. piperd owns the record (lead.py); a lead recommends, answers and hands work over; the human decides.
 
 import type { LeadAdvice, LeadProject, LeadScore, LeadSummary, LeadTask } from './types.js';
 

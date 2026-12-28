@@ -151,15 +151,22 @@ holds nothing) and a Quiet window. It is never on the path of a session the huma
 reading anything.
 
 Lead (module `lead`, `lead.py`, a Manager mixin, off by default and in no preset) keeps a record of each project under
-`$PIPER_HOME/lead/`: the led sessions and lines, what was judged and the pairs recommendation x decision. Its only
-output is a recommendation; no path in it decides a gate, types into a session or stops one, except the text a human
-sends from its view, which goes the way of any message of theirs. The lead's session (kind `lead`) runs in an empty
+`$PIPER_HOME/lead/`: the led sessions and lines, what was judged and the pairs recommendation x decision. It
+recommends, answers the human's questions about a line and hands work over; no path in it decides a gate, types into a
+session or stops one, except the text a human sends from its view, which goes the way of any message of theirs. The lead's session (kind `lead`) runs in an empty
 folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
-not allowed denied; `piper-mcp.py --role lead` offers three tools, answered by the host from the led work of that
+not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from the led work of that
 project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and
 stand before `--`. A subject has a key (question, turn or gate); a recommendation whose key is no longer open is stale.
 With a recommendation for a line it stores a `summary` for the user; `lines_list` reads the last one per line from that
-record (`lead.line_notes`) for the head of the line, also after the line left the lead.
+record (`lead.line_notes`) for the head of the line, also after the line left the lead. The same record holds the chat beside a line (`chat`): a
+question of the human, or Piper's own when a led line ends, and `lead_answer`. What must be looked at goes to a helper, a
+project session of origin `lead` in the line's worktree whose `report_result` is the answer (`lead_report`): the lead may
+start one (`lead_delegate`) only for a question that waits, with the runtime of the line. Without a sandbox it starts from
+`lead_check` alone, behind the GUI token and not under Strict security. A comment for the issue is
+the lead's draft only (`lead_message`, after the human said what they tried); it leaves Piper through `inbox_comment`, by the
+human's click. The lead session itself, which reads what agents and
+issues wrote, never gets more tools.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

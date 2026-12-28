@@ -1501,6 +1501,8 @@ export interface LeadTask {
   /** a line's sessions: what each did for it */
   labels?: Record<string, string>;
 }
+export interface LeadCheck { text: string; state: 'reported' | 'failed' | 'open'; evidence: string }
+export interface LeadChat { id: string; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
 export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number }
 export interface LeadProject {
   project: string;
@@ -1594,7 +1596,7 @@ export interface LineRun {
   stalled?: string;
   mr?: { iid?: number; web_url?: string; title?: string; state?: string } | null;
   mr_draft?: { title?: string; target?: string; source?: string; description?: string } | null;
-  source: { kind?: string; issue?: { gl: string; iid: number; type: string; web_url: string } };
+  source: { kind?: string; issue?: { key?: string; gl: string; iid: number; type: string; web_url: string; title?: string } };
   step: { node: string; kind: string; label: string };
   /** the running step; blocked: its session waits for the human, ask: with what (absent: before its start, held: with what then) */
   current?: { session?: string | null; blocked?: boolean; ask?: string; held?: string } | null;
@@ -1606,7 +1608,29 @@ export interface LineRun {
   rail: LineRailRow[];
   proposals?: LineProposal[];
   /** the lead's last summary of the line, written at the opening `gate` of a gate */
-  lead_note?: { text: string; at: number; gate: string } | null;
+  lead_note?: { text: string; at: number; gate: string; end?: number | null; checks?: LeadCheck[] } | null;
+  /** how a person tries the change by hand, step by step, as the agent that made it wrote it */
+  howto?: string | null;
+  /** when the finished line's last part was over */
+  ended?: number;
+  /** what you said after trying the finished part by hand */
+  tried?: { at: number; text: string } | null;
+  /** the lead's draft of the comment for the issue; you send it */
+  message?: Pick<LeadChat, 'id' | 'at' | 'state' | 'answer' | 'answered'> | null;
+  /** when a comment went from Piper to the issue after the end of this part (0 = none did) */
+  commented?: number;
+  gates?: LineGate[];
+  /** what you asked the lead about the line, oldest first */
+  lead_chat?: LeadChat[];
+  /** what came out of the line's current part (lines.facts) */
+  facts?: {
+    branch: string; test_url: string;
+    issue?: { iid: number; web_url: string };
+    merge_request?: { iid: number; web_url?: string; title?: string };
+    build?: { ok: boolean; exit?: number | null; by: 'host' | 'agent'; skipped?: string };
+    pipeline?: { ok: boolean; status: string; skipped: string };
+    test?: { branch: string; at?: number; current: boolean };
+  };
   /** when the human closed the finished line: out of the list, its record stays */
   closed?: number | null;
   /** which part runs, or ran last: 1, one more each time the line was continued; the earlier ones */
@@ -1642,6 +1666,8 @@ export interface LineProject {
   verify: string;
   target?: string;
   deploy?: string;
+  /** where the test branch runs: a link for you and the lead */
+  test_url?: string;
   model_intake?: string;
   model_write?: string;
   model_review?: string;

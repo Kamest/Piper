@@ -606,8 +606,10 @@ REGISTRY: list[Section] = [
     ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
             group="vcs", module="lines"),
     Section("lead", "Lead", "One lead per project watches the sessions and lines you put under it and recommends what to do when a "
-            "turn ends or a gate waits. It only recommends: every decision stays yours, and Piper shows how often you "
-            "agreed. The lead sees that work's conversation and Markdown documents, not the code. Set by you only.", [
+            "turn ends or a gate waits. It decides no gate: every decision stays yours, and Piper shows how often you "
+            "agreed. Beside a line you can ask it anything; the lead itself sees that work's conversation and Markdown "
+            "documents only. Work your question needs it hands to a session of the line, and \"Check it yourself\" starts "
+            "one without a sandbox (not under Strict security). Set by you only.", [
         Field("projects", "Projects with a lead", "list", store=lead.STORE, default=[], apply="now",
               help="Project keys, one per line. Nothing runs until you put a session or a line under the lead."),
         Field("model", "Model of the lead", "string", store=lead.STORE, default="opus", apply="now",

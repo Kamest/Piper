@@ -87,13 +87,13 @@ def next_part(run: dict, now: float, reopen: dict) -> None:
     works is found out by the worker."""
     hist = run.setdefault("history", [])
     hist.append({"part": lines.part(run), "status": run.get("status"), "branch": run.get("branch") or "", "base": run.get("base") or "",
-                 "mr": run.get("mr"), "brief": run.get("brief") or "", "approved": approved(run), "deployed": run.get("deployed"),
+                 "mr": run.get("mr"), "brief": run.get("brief") or "", "approved": approved(run), "deployed": run.get("deployed"), "howto": run.get("howto"),
                  "ended": lines.ended(run) or now, "next": now})
     del hist[:-MAX_HISTORY]
     run["part"], run["part_at"] = lines.part(run) + 1, now
     run["rounds"], run["loop"], run["step"], run["heard"] = {"fix": 0, "ci": 0}, "", None, now
     for k in ("pending_note", "typed", "answered", "stalled", "wait", "tried", "waits_since", "event", "requirements", "req_status", "brief",
-              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended", "deployed"):
+              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended", "deployed", "howto"):
         run.pop(k, None)
     run["sessions"].pop("writer", None)   # a fresh writer: the files carry what matters, not a weeks-old conversation
     run["reopen"] = reopen
@@ -116,6 +116,8 @@ def nothing_to_do(run: dict, now: float) -> bool:
     run["mr"], run["ended"] = run.get("mr") or was.get("mr"), now
     if not run["mr"]:
         run.pop("mr")
+    if was.get("howto"):
+        run["howto"] = was["howto"]
     run.pop("reopen", None)
     lines.note(run, "done", "You closed part %d: nothing was changed. The line is finished as before." % lines.part(run), now)
     return True

@@ -3990,8 +3990,10 @@ const linesView = createLines({ projects: () => state.projects, forge: () => ({ 
     freeze: (on) => { for (const t of terms.values())
         t.freeze(on); }, foldIcon: () => icon('panel-close'), pref: { get: (k) => readStore(k), set: writeStore },
     advice: (id) => on('lead') ? adviceFor(state.lead, 'line', id) : undefined,
+    phase: (sid) => session(sid)?.state ?? '', leadOn: () => on('lead'), leader: (project) => on('lead') ? leadOf(state.lead, project) : undefined, leadSettings: () => { settings.show('lead'); setView('settings'); },
     led: (project, id) => { const p = on('lead') ? leadOf(state.lead, project) : undefined; return p ? isLed(p, 'line', id) : null; },
-    lead: (project, id, yes) => leadView.member(project, 'line', id, yes) });
+    lead: (project, id, yes) => leadView.member(project, 'line', id, yes),
+    comment: (issue, text, onSent) => inbox.comment(issue, text, onSent) });
 /** a session next to its line: the session view's own terminal, moved there while the line shows it (one terminal, one size) */
 function lendSession(sid, into) {
     const v = session(sid);

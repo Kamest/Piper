@@ -6,6 +6,25 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lines: the overview of a line answers what one looks for.** The summary, six phases (a step that failed stays red also
+  when you went on), the open gate in plain words, then issue, branch, merge request, pipeline, build and test environment as
+  the line recorded them, with "not checked" where nothing was. Steps, brief and timeline are folded, rare actions are under
+  ⋯, and a row of the list carries the same phases. A failed build, a pipeline or review findings go back to the agent with
+  one click; a note is optional there.
+- **Lines: every line says how to try the change by hand.** The implementation and each fix write `.piper-line/try.md`:
+  numbered steps, where to open it, what to click, what to see, what has to run first - or why it cannot be tried. The line
+  keeps it, shows it at its end, and the project's new Test environment address (`test_url`) stands beside it.
+- **Lines: after you tried it, the message for the issue.** A finished line from an issue asks what you saw
+  (`POST /api/lines/<id>/tried`). When it works, the lead drafts the comment and you read, change and send it in the comment
+  dialog; without a lead you write it there. When it does not, the line goes on with your words. Nothing is sent by itself.
+- **Lead: a chat beside each line.** A question about a line, open or finished, is answered next to it (`POST /api/lead/ask`,
+  the tool `lead_answer`); one the lead left unanswered is asked once more and then said to be lost, and a lead that rests
+  says why. A led line that ended gets a last summary with a list of what is to be tried on the test environment; what
+  nobody wrote down stands as not checked.
+- **Lead: it hands over what has to be looked at.** `lead_delegate` starts a session of the line for a question you asked, and
+  its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
+  token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A
+  running lead with the older tools is replaced before it hears anything new.
 - Terminal links: attachments the agent lists under each other (`[image] path (143KB)`) open one by one. Names of the
   same length were taken for one path wrapped over several rows, so a click said that the glued path does not exist.
   In a narrow pane, where the path and its size wrap each in its own column, both rows open the whole path.

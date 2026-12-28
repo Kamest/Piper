@@ -175,12 +175,11 @@ class RunBase(unittest.TestCase):
             git(top, "add", "-A")
             git(top, "commit", "-q", "-m", commit)
         s.state, s.idle = "waiting", True
-        if report:
-            got = self.m.handoff_tool(s, "report_result", {"summary": report})
-            if not got.get("reported"):                              # asked once for the step's file; it says so again
-                got = self.m.handoff_tool(s, "report_result", {"summary": report})
-            return got
-        return None
+        return self.report(s, report) if report else None
+
+    def report(self, s, summary="done") -> dict:
+        got = self.m.handoff_tool(s, "report_result", {"summary": summary})
+        return got if got.get("reported") else self.m.handoff_tool(s, "report_result", {"summary": summary})   # asked once for the step's file
 
     def decide(self, rid, decision="continue", note="", values=None, code=200) -> dict:
         r = self.line(rid)
@@ -383,7 +382,7 @@ class LineRunTest(RunBase):
         # the writer pushes by itself: on the server before G5
         self.agent(rid, files={"a.txt": "x\n"}, commit="work", report="")
         git(self.top(rid), "push", "-q", "origin", "HEAD")
-        self.m.handoff_tool(self.started[-1], "report_result", {"summary": "done"})
+        self.report(self.started[-1], "done")
         r = self.settle(rid)
         self.assertEqual(r["gate"]["gate"], "GX")
         self.assertIn("is on the server", json.dumps(r["gate"]["evidence"]))
@@ -655,7 +654,7 @@ class LineExtensionTest(RunBase):
             seen.append(("evidence", gate))
             return [{"title": "Team check", "rows": [{"text": "ticket linked", "chips": ["OK"]}], "state": "ready"}]
 
-        self.hooks(LINE_TEMPLATES=[{"intake": "TEAM INTAKE: write the brief the team way."}], LINE_VERIFY=[verify],
+        self.hooks(LINE_TEMPLATES=[{"intake": "TEAM INTAKE: write the brief the team way.", "implement": "TEAM IMPLEMENT."}], LINE_VERIFY=[verify],
                    LINE_MR_TARGET=[lambda manager, run: "release"], LINE_EVIDENCE=[evidence_of])
         self.enroll()
         rid = self.start()
@@ -664,6 +663,8 @@ class LineExtensionTest(RunBase):
         self.assertIn("Do not push", self.started[0].task)         # the scope is the core's, whatever the text
         r = self.to_gate(rid, "G3")
         self.assertIn(("verify", rid, True), seen)
+        told = next(t for t in [s.task for s in self.started] + [t[1] for t in self.typed] if t and "TEAM IMPLEMENT" in t)
+        self.assertIn("try.md", told)                              # nor the steps to try it by hand
         box = next(b for b in r["gate"]["evidence"]["boxes"] if b["title"] == "Build and tests")
         self.assertEqual((r["gate"]["ctx"]["host_verified"], box["rows"][0]["chips"]), (True, ["OK"]))
         self.assertIn("the team build", box["rows"][0]["text"])
@@ -915,7 +916,7 @@ class LineReviewedTest(RunBase):
         self.assertEqual((r["status"], r["at"]), ("active", "fix"))
         self.agent(rid, files={"fix.txt": "x\n"}, commit="fix the pipeline", report="")
         git(self.top(rid), "push", "-q", "origin", "HEAD")         # the agent pushes by itself: before G5 asked
-        self.m.handoff_tool(self.m.sessions[lines.load_run(rid)["step"]["session"]], "report_result", {"summary": "done"})
+        self.report(self.m.sessions[lines.load_run(rid)["step"]["session"]], "done")
         r = self.settle(rid)
         self.assertEqual(r["gate"]["gate"], "GX")
         self.assertIn("changed on the server without the push gate", json.dumps(r["gate"]["evidence"]))
@@ -1131,6 +1132,31 @@ class LineCompletionTest(RunBase):
         self.agent(rid, files={"f.txt": "x\n"}, commit="more")
         self.assertEqual(self.box(self.settle(rid))["rows"][0]["text"], "Written before the last changes")
 
+    def test_a_step_that_changed_nothing_is_not_asked_how_to_try_it(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.assertTrue(self.m.handoff_tool(s, "report_result", {"summary": "Nothing has to change."})["reported"])
+
+    def test_the_line_keeps_how_a_person_tries_the_change(self):
+        self.enroll({"test_url": "https://test.example.com"})
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        self.assertIn("try.md", self.started[-1].task)
+        self.assertIn("https://test.example.com", self.started[-1].task)
+        s = self.m.sessions[lines.load_run(rid)["step"]["session"]]
+        self.agent(rid, files={"e.txt": "x\n"}, commit="work", report="")
+        self.assertIn("try.md", self.m.handoff_tool(s, "report_result", {"summary": "done"})["note"])   # asked for it once
+        self.agent(rid, handoff={"try.md": "1. Open Orders.\n2. Click Export.\n"})
+        r = self.settle(rid)
+        self.assertEqual(r["howto"], "1. Open Orders.\n2. Click Export.")
+        self.assertEqual(r["facts"]["test_url"], "https://test.example.com")
+
     def test_an_answer_in_the_returned_note_replaces_the_recommendation(self):
         run = dict(lines.new_run(KEY, "t", {"kind": "text", "text": "t"}, shadow=False, now=100.0), pending_note="Question 2: yes")
         said = self.m._line_prompt(run, "intake", {})
@@ -1221,7 +1247,7 @@ class LineCompletionTest(RunBase):
                 self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
                 top, sid = self.top(rid), lines.load_run(rid)["step"]["session"]
                 self.m.git_push(sid, by=by)
-                self.m.handoff_tool(self.m.sessions[sid], "report_result", {"summary": "done"})
+                self.report(self.m.sessions[sid], "done")
                 self.assertEqual(self.settle(rid)["gate"]["gate"], gate)
                 self.decide(rid)
                 self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")   # asked once
@@ -1236,7 +1262,7 @@ class LineCompletionTest(RunBase):
         self.m.git_push(lines.load_run(rid)["step"]["session"], by="gui")
         self.agent(rid, files={"q.txt": "x\n"}, commit="more", report="")
         git(self.top(rid), "push", "-q", "origin", "HEAD")              # and then the agent pushes by itself
-        self.m.handoff_tool(self.started[-1], "report_result", {"summary": "done"})
+        self.report(self.started[-1], "done")
         self.assertEqual(self.settle(rid)["gate"]["gate"], "GX")
         head = git(self.top(rid), "rev-parse", "HEAD").strip()
         common.audit({"event": "git-push", "session": "s", "branch": "b", "head": head, "by": "gui"})
@@ -1293,7 +1319,7 @@ class LineCompletionTest(RunBase):
         self.settle(rid)
         self.agent(rid, files={"p.txt": "x\n"}, commit="work", report="")
         git(self.top(rid), "push", "-q", "upstream", "HEAD")
-        self.m.handoff_tool(self.m.sessions[lines.load_run(rid)["step"]["session"]], "report_result", {"summary": "done"})
+        self.report(self.m.sessions[lines.load_run(rid)["step"]["session"]], "done")
         self.assertEqual(self.settle(rid)["gate"]["gate"], "GX")
 
     def test_a_session_is_either_given_to_you_or_gets_the_next_step_never_both(self):

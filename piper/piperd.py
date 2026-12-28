@@ -1150,6 +1150,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.lead_pause(text("project"), body.get("on") is True))
             elif body is not None and parts[2:] == ["say"]:
                 self._json(200, MANAGER.lead_say(text("project"), text("text")))
+            elif body is not None and parts[2:] == ["ask"]:
+                self._json(200, MANAGER.lead_ask(text("project"), text("line"), text("text"), body.get("sum") is True))
+            elif body is not None and parts[2:] == ["check"]:
+                self._json(200, MANAGER.lead_check(text("project"), text("line"), text("text")))
             elif body is not None and parts[2:] == ["advice"]:
                 self._json(200, MANAGER.lead_judge(text("project"), text("id"), text("decision"), body.get("send") is True))
             else:
@@ -1199,6 +1203,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.line_resume(parts[2]))
             elif body is not None and len(parts) == 4 and parts[3] == "stop":
                 self._json(200, MANAGER.line_stop(parts[2]))
+            elif body is not None and len(parts) == 4 and parts[3] == "tried":
+                self._json(200, MANAGER.line_tried(parts[2], body.get("text") or ""))
             elif body is not None and len(parts) == 4 and parts[3] == "close":
                 self._json(200, MANAGER.line_close(parts[2], body.get("on") is not False))
             else:

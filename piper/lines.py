@@ -106,8 +106,9 @@ PROJECT_RX = re.compile(r"^[^\x00-\x1f/\\][^\x00-\x1f]{0,200}$")
 DEFAULTS = {"projects": [], "project": {}, "shadow": False, "events": False, "conductor": False,
             "scheduler": False, "scheduler_max": 2, "scheduler_budget": 70, "gate_stop_min": 45}
 PROJECT_DEFAULTS = {"level": DEFAULT_LEVEL, "shadow": False, "disabled_gates": [], "hold": False,
-                    "agent": "", "review_agent": "", "runtime": "", "opts": [], "verify": "", "target": "", "deploy": "",
+                    "agent": "", "review_agent": "", "runtime": "", "opts": [], "verify": "", "target": "", "deploy": "", "test_url": "",
                     "model_intake": "", "model_write": "", "model_review": ""}
+URL_RX = re.compile(r"^https?://[^\s/@?#\\\"<>]{1,200}(/[^\s@\\\"<>]{0,300})?$")   # shown as a link and told to the lead: no login
 HOLE_OPTS = ("docker", "unrestricted", "idea")   # sessions.START_OPTS: what a line's Hole sessions start with
 # what one line may have otherwise than its project (run["setup"]): chosen by the human in Start a line, never by a proposal
 SETUP_KEYS = ("agent", "review_agent", "runtime", "opts", "target")
@@ -186,6 +187,8 @@ def normalise_project(raw) -> dict:
         out["target"] = raw["target"]
     if isinstance(raw.get("deploy"), str) and TARGET_RX.match(raw["deploy"]) and raw["deploy"] != out["target"]:
         out["deploy"] = raw["deploy"]
+    if isinstance(raw.get("test_url"), str) and URL_RX.match(raw["test_url"]):
+        out["test_url"] = raw["test_url"]
     for k in MODEL_KEYS:
         if isinstance(raw.get(k), str) and common.MODEL_RX.fullmatch(raw[k]):
             out[k] = raw[k]
@@ -228,6 +231,9 @@ def check_project(raw: dict) -> dict:
         raise LineError("the test branch must be a branch name (letters, digits and . _ / -), or empty")
     if d and d == t:
         raise LineError("the test branch must be another one than the target branch")
+    u = raw.get("test_url", "")
+    if not isinstance(u, str) or u and not URL_RX.match(u):
+        raise LineError("the test environment must be an http(s) address without a login in it, or empty")
     for k in MODEL_KEYS:
         m = raw.get(k, "")
         if not isinstance(m, str) or (m and not common.MODEL_RX.fullmatch(m)):
@@ -301,6 +307,22 @@ def finished(run: dict) -> bool:
 def ended(run: dict) -> float:
     """When the last part was over. Not `updated`: news and decisions about them come later and change that."""
     return run.get("ended") or max((t["ts"] for t in run.get("timeline") or [] if t.get("kind") == "done"), default=0) or run.get("updated") or 0
+
+
+def issue_key(issue: dict) -> str:
+    """The inbox's key of a line's issue."""
+    return issue.get("key") or "%s#%s#%s" % (issue.get("gl"), issue.get("type") or "issue", issue.get("iid"))
+
+
+def has_issue(key: str) -> bool:
+    """A line of the user was started from this issue."""
+    return active() and any((r.get("source") or {}).get("issue") and issue_key(r["source"]["issue"]) == key for r in load_runs())
+
+
+def tried(run: dict) -> dict | None:
+    """What the user said after trying the finished part by hand (None: nothing about this part)."""
+    t = run.get("tried") or {}
+    return t if run.get("status") == "done" and t.get("at", 0) >= ended(run) else None
 
 
 def same_issue(run: dict, issue: dict | None) -> bool:
@@ -653,11 +675,36 @@ def load_runs() -> list[dict]:
     return sorted(out, key=lambda r: r.get("created") or 0)
 
 
+def facts(run: dict) -> dict:
+    """What came out of the line, for the head of its view and for the lead: only what the line recorded."""
+    steps = [s for s in run.get("steps") or [] if (s.get("started") or 0) >= (run.get("part_at") or 0)]   # of this part
+    last = {s.get("node"): s.get("result") or {} for s in steps}
+    issue, mr, on = (run.get("source") or {}).get("issue") or {}, run.get("mr") or {}, run.get("deployed") or {}
+    out: dict = {"branch": run.get("branch") or "", "test_url": project_settings(config(), run["project"]).get("test_url") or ""}
+    if issue.get("iid"):
+        out["issue"] = {"iid": issue["iid"], "web_url": issue.get("web_url") or ""}
+    if mr.get("iid"):
+        out["merge_request"] = {k: mr.get(k) for k in ("iid", "web_url", "title") if mr.get(k)}
+    if "verify" in last:
+        v = last["verify"]
+        out["build"] = {"ok": bool(v.get("ok")), "exit": v.get("exit"), "by": "host" if v.get("host_verified") else "agent"}
+        if v.get("skipped"):
+            out["build"]["skipped"] = str(v["skipped"])[:200]
+    if "ci" in last:
+        c = last["ci"]
+        out["pipeline"] = {"ok": bool(c.get("ok")), "status": str(c.get("status") or "")[:40], "skipped": str(c.get("skipped") or "")[:200]}
+    if on.get("to"):
+        out["test"] = {"branch": on["to"], "at": on.get("at"), "current": on.get("sha") == run.get("pushed_head")}
+    if tried(run):
+        out["user_tried_it"] = {"at": tried(run)["at"], "says": tried(run)["text"] or "it works"}
+    return out
+
+
 def public(run: dict) -> dict:
     """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
-                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to", "closed")}
+                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to", "closed", "howto")}
     out["part"] = part(run)
     s = run_settings(config(), run)
     out["setup"] = {"agent": s["agent"] or "claude", "review_agent": s["review_agent"], "opts": s["opts"], "target": s["target"], "deploy": s["deploy"],
@@ -667,6 +714,10 @@ def public(run: dict) -> dict:
     out["proposals"] = [dict({k: p.get(k) for k in ("id", "kind", "title", "text", "url", "opened", "decided", "decision")},
                              can=not p.get("decided") and lineevents.takes(run, p))
                         for p in (run.get("proposals") or [])[-50:]]
+    out["facts"] = facts(run)
+    if run.get("status") == "done":
+        out["ended"] = ended(run)
+        out["tried"] = tried(run)
     out["strip"] = strip(run)
     out["rail"] = rail(run)
     out["current"] = run.get("step")
@@ -739,13 +790,37 @@ class Lines:
         self.bump()
         return public(run)
 
+    def line_tried(self, rid: str, text: str) -> dict:
+        """POST /api/lines/<id>/tried {text}: the user tried the finished line by hand and it works. The project's lead then
+        writes the comment for the issue; nothing is sent - the user reads, changes and sends it (inbox_comment)."""
+        import lead   # noqa: PLC0415 - it imports this module
+        text = scrub(common.no_bidi(str(text or ""))).strip()[:2000]
+        now = time.time()
+        with self._lines_lock:
+            run = load_run(rid)
+            if run.get("status") != "done":
+                raise LineError("the line is %s: you try a finished one" % run.get("status"))
+            run["tried"] = {"at": now, "text": text}
+            note(run, "tried", "You tried it by hand: %s" % (text or "it works"), now)
+            save_run(run)
+        audit({"event": "line-tried", "line": rid})
+        asked = bool((run.get("source") or {}).get("issue")) and self.lead_message(run)
+        self.bump()
+        return dict(public(run), asked=asked)
+
     def lines_list(self, project: str = "") -> dict:
         """GET /api/lines: every line (of one project), newest first, with the enrolled projects' settings."""
         import lead            # noqa: PLC0415 - it imports this module
         import lineconductor   # noqa: PLC0415 - it imports this module
-        cfg, notes = config(), lead.line_notes()
+        cfg, notes, chats, drafts = config(), lead.line_notes(), lead.line_chats(), lead.line_messages()
         with self._lines_lock:
-            runs = [dict(public(r), lead_note=notes.get(r["id"])) for r in load_runs() if not project or r.get("project") == project]
+            runs = [dict(public(r), lead_note=notes.get(r["id"]), lead_chat=chats.get(r["id"], [])) for r in load_runs() if not project or r.get("project") == project]
+        for r in runs:
+            issue = r["source"].get("issue") or {}
+            if r.get("status") == "done" and issue.get("iid"):   # a comment written before this part ended says nothing about it
+                m, at = drafts.get(r["id"]), self._ib_sent_at(issue_key(issue))
+                r["message"] = m if m and r["tried"] and m["at"] >= r["tried"]["at"] else None
+                r["commented"] = at if at >= r["ended"] else 0
         return {"lines": runs[::-1],
                 "conductor": [lineconductor.public(p) for p in lineconductor.open_proposals()
                               if not project or p.get("project") == project],

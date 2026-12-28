@@ -2625,7 +2625,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.kind == "prodcheck":   # 9.12 C: its report tool and the observability plugin without asking
             box = s.box if s.claude_mode in ("host", "none") else s.cfg   # where build_box wrote mcp.json
             argv += prodcheck.claude_args(os.path.join(box, "piper", "mcp.json"))
-        if s.kind == "lead":   # its three tools, no settings of the user's, no other MCP server
+        if s.kind == "lead":   # its own tools, no settings of the user's, no other MCP server
             argv += lead.LEAD_ARGS
             if "--settings" not in argv:   # the session's own settings and CLAUDE.md are user sources: not read here
                 argv += ["--settings", "%s/piper/settings.json" % self.box_in(s), "--append-system-prompt", self._extra_md(s).strip()]
@@ -9446,6 +9446,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if tool == "report_result":
             if not s.parent and not s.delegated_from:
                 reported = self._line_report(s, args)   # a step of a line (Lines); None while nothing of it exists
+                if reported is None:
+                    reported = self.lead_report(s, str(args.get("summary") or ""))   # a check for the lead's chat
                 if reported is not None:
                     return reported
                 raise ValueError("this session was not proposed by another one")
