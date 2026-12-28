@@ -339,6 +339,14 @@ export class TermView {
         this.term.loadAddon(uni);
         this.term.unicode.activeVersion = '11';
         this.term.attachCustomKeyEventHandler((e) => this.key(e));
+        // DA and DSR requests can arrive before attestation. xterm normally writes a
+        // reply through onData, where its rejection would put the keyboard on hold.
+        // Consume the queries at the parser. A paste with identical bytes is still input.
+        if (ev.startupLocked) {
+            for (const id of [{ final: 'c' }, { prefix: '>', final: 'c' }, { final: 'n' }, { prefix: '?', final: 'n' }]) {
+                this.term.parser.registerCsiHandler(id, ev.startupLocked);
+            }
+        }
         // Claude Code copies its own (mouse) selection with OSC 52; a replay after a reload must
         // not overwrite the clipboard with whatever was copied back then
         this.term.parser.registerOscHandler(52, (data) => {

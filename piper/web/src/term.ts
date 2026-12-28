@@ -64,6 +64,8 @@ export function openUrl(uri: string, refused: (message: string) => void, interna
 }
 
 export interface TermEvents {
+  /** Hole rejects all input until it has verified the sandbox. */
+  startupLocked?(): boolean;
   /** Central navigation: internal Piper URLs never go to the host browser. */
   onUrl?(uri: string): boolean;
   onReference?(ref: Reference, event: MouseEvent, chosen?: boolean): void;
@@ -354,6 +356,14 @@ export class TermView {
     this.term.loadAddon(uni);
     this.term.unicode.activeVersion = '11';
     this.term.attachCustomKeyEventHandler((e) => this.key(e));
+    // DA and DSR requests can arrive before attestation. xterm normally writes a
+    // reply through onData, where its rejection would put the keyboard on hold.
+    // Consume the queries at the parser. A paste with identical bytes is still input.
+    if (ev.startupLocked) {
+      for (const id of [{ final: 'c' }, { prefix: '>', final: 'c' }, { final: 'n' }, { prefix: '?', final: 'n' }]) {
+        this.term.parser.registerCsiHandler(id, ev.startupLocked);
+      }
+    }
     // Claude Code copies its own (mouse) selection with OSC 52; a replay after a reload must
     // not overwrite the clipboard with whatever was copied back then
     this.term.parser.registerOscHandler(52, (data) => {

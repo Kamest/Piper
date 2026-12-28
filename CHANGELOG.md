@@ -6,6 +6,9 @@ running sessions survive it.
 
 ## Unreleased
 
+- Hole startup no longer leaves the keyboard on hold when a CLI asks for
+  terminal attributes or cursor position during isolation checks. Tests
+  cover the first key after startup and recovery after refused user input.
 - Notes keeps the file list in place when a note finishes opening. A browser
   test checks that clicking another note still works if the main note loads
   between pressing and releasing the mouse button.

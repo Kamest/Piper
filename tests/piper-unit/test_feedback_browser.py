@@ -308,6 +308,54 @@ class FeedbackBrowserTest(unittest.TestCase):
     def test_phone_send_now_click_preserves_the_focused_prompt_version(self):
         self._send_now_click(phone=True)
 
+    def test_device_queries_during_attestation_do_not_hold_the_keyboard(self):
+        root = _env.make_project("terminal-start", {"README.md": ""})
+        _env.register("acme/terminal-start", root)
+        row = sessions.Session(project="acme/terminal-start", path=root, title="Starting", state="attesting", runtime="hole")
+        cli, _ = self._workspace_browser("term-start", {row.id: row})
+        manager = piperd.MANAGER
+        self.enterContext(mock.patch.object(piperd, "pty_client", self.ph.client))
+        self.addCleanup(cli, "close")
+        # Primary DA and CPR from the CLI startup traces. DECSET 1000 marks the end of
+        # parsing in xterm (vendor/xterm/typings/xterm.d.ts, mouseTrackingMode).
+        program = r"""import os,time,tty
+tty.setraw(0)
+while not os.path.exists("query"): time.sleep(.01)
+os.write(1, b"\x1b[c\x1b[6n\x1b[?1000h")
+with open("received", "wb", buffering=0) as out:
+    while True:
+        data = os.read(0, 4096)
+        if not data: break
+        out.write(data)
+        if data == b"k": os.write(1, b"\x1b[c\x1b[6n")
+"""
+        child = manager.pty.call("spawn", id=row.id, argv=[sys.executable, "-c", program],
+                                 env={"PATH": os.environ["PATH"]}, cwd=root, locked=True, cols=80, rows=24)
+        row.pid = child["pid"]
+        row.save()
+        cli("open", piperd.gui_url())
+        cli("wait", "--fn", "!!document.querySelector('#queue .qi[data-sid]')")
+        cli("eval", f"""document.querySelector('#queue .qi[data-sid="{row.id}"]').click(); true""")
+        diag = f"window.__piperTermDiag?.().find(d=>d.id==='{row.id}')"
+        cli("wait", "--fn", f"{diag}?.socket==='open' && !{diag}.replaying")
+        Path(root, "query").touch()
+        cli("wait", "--fn", f"{diag}?.mouse==='vt200'")
+        self.assertEqual(cli("eval", f"{diag}.sentAt"), 0)
+        self.assertTrue(manager.pty.call("unlock", id=row.id)["ok"])
+        row.state = "ready"
+        row.title = "Isolation checked"
+        row.save()
+        manager.bump()
+        cli("wait", "--fn", "document.querySelector('#queue .qi-title')?.textContent.includes('Isolation checked')")
+        cli("focus", ".xterm-helper-textarea")
+        cli("press", "k")
+        received = Path(root, "received")
+        until = time.monotonic() + 5
+        while not received.read_bytes().endswith(b"R") and time.monotonic() < until:
+            time.sleep(.02)
+        self.assertRegex(received.read_bytes(), rb"^k\x1b\[\?[\d;]+c\x1b\[\d+;\d+R$")
+        self.assertFalse(cli("errors"))
+
     def test_composer_confirms_the_same_live_recipients(self):
         root = _env.make_project("recipients", {"README.md": ""})
         key = "acme/recipients"

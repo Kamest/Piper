@@ -2594,6 +2594,10 @@ function renderMain(): void {
   const focusId = shownIds.includes(gridFocus) && paneKind(gridFocus) !== 'session' ? gridFocus : active;
   for (const v of visible) if (!terms.has(v.id)) {
     const t = new TermView(v.id, v.path, {
+      startupLocked: () => {
+        const current = session(v.id);
+        return !!current && current.runtime !== 'direct' && ['spawning', 'starting', 'attesting'].includes(current.state);
+      },
       onCopyFailed: (message, retry) => toast(message, retry),
       onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
       onExit: () => undefined,

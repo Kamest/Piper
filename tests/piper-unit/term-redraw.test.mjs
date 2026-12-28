@@ -9,7 +9,8 @@ import { readFileSync } from 'node:fs';
 const renderer = `
       export class Terminal {
         cols = 80; rows = 24; options = {}; modes = { mouseTrackingMode: "any" }; buffer = { active: { type: "normal" } };
-        unicode = {}; parser = { registerOscHandler() {} }; textarea = null;
+        unicode = {}; queries = new Map(); textarea = null;
+        parser = { registerOscHandler() {}, registerCsiHandler: ({prefix, final}, handler) => this.queries.set((prefix || '') + final, handler) };
         loadAddon(a) { a.term = this; } registerLinkProvider() {} onScroll() {} onRender() {} attachCustomKeyEventHandler() {}
         onData(cb) { this.data = cb; } onBinary(cb) { this.binary = cb; } dispose() {} focus() { this.focused = true; } reset() {}
         refresh(a, b) { this.refreshed = [a, b]; }
@@ -60,8 +61,8 @@ const source = readFileSync(moduleUrl, 'utf8').replace(/from '([^']+)'/g, (_matc
   `from '${specifier.startsWith('@xterm/') ? 'data:text/javascript;base64,' + Buffer.from(renderer).toString('base64') : new URL(specifier, moduleUrl).href}'`);
 const { TermView, termDiagText } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n//# sourceURL=' + moduleUrl.href).toString('base64'));
 
-function connected(id) {
-  const view = new TermView(id, '/project', { onRefused() {}, onExit() {}, onConnection() {}, onImage: async () => '' });
+function connected(id, options = {}) {
+  const view = new TermView(id, '/project', { onRefused() {}, onExit() {}, onConnection() {}, onImage: async () => '', ...options });
   view.connect();
   const ws = FakeSocket.last;
   ws.onopen();
@@ -288,6 +289,28 @@ test('SSH-only exited input refusal uses the persistent channel recovery', async
     assert.equal(view.channelClosed,true);
     assert.match(view.channelDetail.textContent,/Remote session may still be running/);
   } finally { view.dispose(); hosts.delete('ssh-fixture'); }
+});
+
+test('a startup lock suppresses only device queries, never user input or its recovery', () => {
+  let locked = true;
+  const {view, ws} = connected('device-queries', { startupLocked: () => locked });
+  try {
+    ws.server({t:'hello', info:{cols:124, rows:47, tty:0, input_epoch:'start'}});
+    flush();
+    // See the DA and deviceStatus handlers in vendor/xterm/xterm.mjs.
+    for (const id of ['c', '>c', 'n', '?n']) assert.equal(view.term.queries.get(id)?.([id.endsWith('c') ? 0 : 6]), true, id);
+    assert.equal(ws.sent.some(m => m.t === 'in'), false);
+    // A user paste resembling a reply must still take the acknowledged input path.
+    view.term.data('\x1b[?1;2c');
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[?1;2c', seq:1, epoch:'start'});
+    ws.server({t:'refused', error:'locked'});
+    locked = false;
+    for (const id of ['c', '>c', 'n', '?n']) assert.equal(view.term.queries.get(id)?.([0]), false, id);
+    view.term.data('\r');
+    assert.equal(ws.sent.filter(m => m.t === 'in').length, 1);
+    assert.ok(ws.sent.some(m => m.t === 'input-hold'));
+    assert.equal(ws.sent.some(m => m.t === 'input-resume'), false);
+  } finally { view.dispose(); }
 });
 
 test('a missing digit or unacknowledged paste blocks Enter across reconnect until the user checks this PTY', () => {
