@@ -4,6 +4,7 @@
 import { call } from './api.js';
 import { clear, h } from './dom.js';
 import { checkRows } from './lineover.js';
+import { parseMarkdown, renderMarkdown } from './markdown.js';
 import { showBidi } from './text.js';
 import type { LeadChat, LeadProject, LineRun } from './types.js';
 
@@ -67,7 +68,7 @@ export function createLineChat(deps: ChatDeps) {
 
   const time = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   const bubble = (who: 'you' | 'lead' | 'checked', ts: number, text: string, ...more: (Node | null)[]) => h('div', { class: `feed-msg ${who === 'you' ? 'you' : 'agent'}` },
-    h('div', { class: 'feed-msg-who mut' }, who === 'checked' ? 'lead, after a check' : who, h('span', { class: 'feed-time' }, ts ? time(ts) : '')), h('div', { class: 'feed-msg-text' }, showBidi(text)), ...more);
+    h('div', { class: 'feed-msg-who mut' }, who === 'checked' ? 'lead, after a check' : who, h('span', { class: 'feed-time' }, ts ? time(ts) : '')), who === 'you' ? h('div', { class: 'feed-msg-text' }, showBidi(text)) : renderMarkdown(parseMarkdown(showBidi(text)), { openRel: () => undefined }), ...more);
 
   function draw(next: LineRun): void {
     const lead = deps.lead(next.project);

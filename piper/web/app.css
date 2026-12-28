@@ -5805,6 +5805,7 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-chatchecks .pe-row { flex-wrap: nowrap; }
 .ln-chatchecks .pe-chip { flex: none; }
 .ln-chatchecks { margin-top: 6px; }
+.ln-chat .feed-msg .mdv > :last-child { margin-bottom: 0; }
 .ln-chat button.link { padding: 0; }
 .ln-stand > p { margin: 0; max-width: 78ch; line-height: 1.5; overflow-wrap: anywhere; }
 /* a narrow rail (a session next to it): what happened goes under the step's name, never between its letters */

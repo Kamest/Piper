@@ -817,6 +817,16 @@ class LineTest(LeadBase):
         self.tool(ld, "lead_delegate", question=q, say="Two things are outside the brief.", task="Look.")
         self.assertEqual((self.chat()[-1]["state"], self.chat()[-1]["said"]), ("checking", "Two things are outside the brief."))
 
+    def test_a_long_report_is_kept_whole_or_refused_never_cut(self):
+        self.at("G1")
+        sid = self.tool(self.lead_session(), "lead_delegate", question=self.ask(), say="It is looked at.", task="Look.")["started"]
+        h = self.m.sessions[sid]
+        with self.assertRaisesRegex(ValueError, "shorten it"):
+            self.m.handoff_tool(h, "report_result", {"summary": "x" * (lead.MAX_REPORT + 1)})
+        self.assertEqual(self.chat()[-1]["state"], "checking")
+        self.m.handoff_tool(h, "report_result", {"summary": "No.\n" + "x" * 9000 + "\nNext: release it."})
+        self.assertTrue(self.chat()[-1]["answer"].endswith("Next: release it."))
+
     def test_a_helper_that_gives_up_frees_its_place_and_may_still_report(self):
         self.at("G1")
         sid = self.tool(self.lead_session(), "lead_delegate", question=self.ask(), say="I let it be looked at.", task="Look.")["started"]
