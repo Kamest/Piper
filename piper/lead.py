@@ -69,7 +69,7 @@ VERDICTS = {
 WITH_TEXT = ("continue", "return", "answer")      # what the agent would be told
 BLOCKING = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NOT DONE"}
 TOOLS = ("lead_overview", "lead_read", "lead_recommend", "lead_answer", "lead_delegate")
-TOOLS_REV = 2             # a running lead with older tools is replaced before it hears anything new
+TOOLS_REV = 3             # a running lead with older tools is replaced before it hears anything new
 CHAT_TRIES = 2            # a question the lead's turn left unanswered is asked once more
 MAX_CHAT = 300
 CHECK_RX = re.compile(r"^\s*- \[(ok|failed|open)\]\s+(.+?)(?:\s+(?:-|\u2013|\u2014)\s+(.+))?$", re.I)   # a helper's report, one thing it looked at
@@ -123,6 +123,11 @@ answer each with lead_answer: short, in the user's language, the answer first.
   where to open, what to click, what to see - from its `how_to_try`; without it from the brief, saying that they are yours.
 - When the answer needs work that nobody has done (look at the test environment, run or read a job, regenerate, measure), hand it
   over with lead_delegate: a new session of the line does it and its report is the answer. Hand over only what the user asks for.
+  `say` is your answer now, the user reads it while the session works: what you see in the record, what you think of it and what
+  the session is to find out, in two to four sentences.
+- When the user says that the work goes in circles or grew beyond the assignment, that is yours to judge first, from the brief, the
+  timeline and the latest turns: say what is outside, what the assignment still needs, and the one next step you recommend - the words
+  the user can give the session. Hand over only what then still has to be measured.
 - You do nothing with your own hands. When the user orders you yourself to check it, or a session of the line could not reach
   what is needed, say in one sentence that "Check it yourself" under the chat starts that: a session without a sandbox.
 - `checks` lists what is to be tried there, each `open` until the record shows who did it and with what result.
@@ -233,7 +238,7 @@ def line_chats() -> dict:
     for rec in load().values():
         for c in rec["chat"]:
             if c.get("kind") == "ask":
-                out.setdefault(c["ref"], []).append({k: c.get(k) for k in ("id", "text", "at", "state", "answer", "answered", "checks", "helper", "by")})
+                out.setdefault(c["ref"], []).append({k: c.get(k) for k in ("id", "text", "at", "state", "answer", "answered", "checks", "helper", "by", "said", "told")})
     return {k: v[-40:] for k, v in out.items()}
 
 
@@ -793,10 +798,13 @@ class Lead:
         task = _clip(args.get("task"), MAX_TEXT)
         if not task:
             raise ValueError("task must not be empty")
-        s = self._lead_helper(key, str(args.get("question") or ""), task)
+        say = _clip(args.get("say"), MAX_SUMMARY)
+        if not say:
+            raise ValueError("say must not be empty: the user reads it now, the report comes later")
+        s = self._lead_helper(key, str(args.get("question") or ""), task, say=say)
         return {"started": s.id, "note": "Its report is the answer; do not wait for it and do not answer the question."}
 
-    def _lead_helper(self, key: str, qid: str, task: str = "", direct: bool = False):
+    def _lead_helper(self, key: str, qid: str, task: str = "", direct: bool = False, say: str = ""):
         """The session that finds out what a question asks: as the line's own sessions run, or (`direct`, only by the user's
         own click, lead_check) without a sandbox. Its report_result is the answer (_lead_report)."""
         def take(rec):
@@ -830,7 +838,7 @@ class Lead:
             self._lead_chat(key, qid, lambda x: x.update(state="failed" if direct else "told", answer="The check could not start: %s" % str(e)[:300] if direct else None,
                                                          answered=time.time()))
             raise LeadError("the session could not start: %s" % str(e)[:300]) from None
-        self._lead_chat(key, qid, lambda x: x.update(helper=s.id))
+        self._lead_chat(key, qid, lambda x: x.update(helper=s.id, said=say))
         audit({"event": "lead-check", "project": key, "line": c["ref"], "session": s.id, "by": "user" if direct else "lead", "runtime": s.runtime})
         return s
 

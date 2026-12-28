@@ -1502,7 +1502,7 @@ export interface LeadTask {
   labels?: Record<string, string>;
 }
 export interface LeadCheck { text: string; state: 'reported' | 'failed' | 'open'; evidence: string }
-export interface LeadChat { id: string; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
+export interface LeadChat { id: string; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; /** what the lead said at once when it handed the question over */ said?: string | null; told?: number | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
 export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number }
 export interface LeadProject {
   project: string;

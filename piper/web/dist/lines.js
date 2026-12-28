@@ -157,7 +157,8 @@ export function lineSessions(run) {
     for (const r of run.rail ?? [])
         if (r.kind === 'agent' && r.session && !out.has(r.session))
             out.set(r.session, STRIP_SHORT[r.node] ?? r.label);
-    return [...out].map(([id, label]) => ({ id, label }));
+    const seen = new Map(); // a second review is "Review 2"
+    return [...out].map(([id, label]) => { const n = (seen.get(label) ?? 0) + 1; seen.set(label, n); return { id, label: n > 1 ? `${label} ${n}` : label }; });
 }
 /** a time in the timeline: the clock, with the day in front when it was not today */
 export function stamp(ts, now = Date.now()) {

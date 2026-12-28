@@ -296,8 +296,9 @@ LEAD = [
              "text": S, "state": {"type": "string", "enum": ["reported", "failed", "open"]}, "evidence": S}, "required": ["text", "state"]}}},
          ["question", "text"]),
     tool("lead_delegate", "Hand the work an open question needs to a new session of that line (look at the test environment, run a job, "
-         "measure). Its report goes to the user as the answer, so do not answer the question as well. Only what the user asks for.",
-         {"question": S, "task": S}, ["question", "task"]),
+         "measure). Its report goes to the user as the answer, so do not answer the question as well. Only what the user asks for. "
+         "say: what the user reads at once, before that report: what the record already answers, and what the session finds out.",
+         {"question": S, "say": S, "task": S}, ["question", "say", "task"]),
 ]
 PROPERTIES = [
     tool("properties_keys", "List decoded key NAMES in one Java .properties file of this project, including hidden "

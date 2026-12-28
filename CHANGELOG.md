@@ -21,6 +21,9 @@ running sessions survive it.
   the tool `lead_answer`); one the lead left unanswered is asked once more and then said to be lost, and a lead that rests
   says why. A led line that ended gets a last summary with a list of what is to be tried on the test environment; what
   nobody wrote down stands as not checked.
+- **Lead: it answers before it hands over.** `lead_delegate` takes `say`: what the lead sees in the record and what the session is to
+  find out, shown at once instead of a bare "Handed to a session". Asked why the work goes in circles, it judges that itself first.
+  A line's second review is named Review 2 among its tabs.
 - **Lead: it hands over what has to be looked at.** `lead_delegate` starts a session of the line for a question you asked, and
   its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
   token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A

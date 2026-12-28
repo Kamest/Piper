@@ -89,6 +89,7 @@ export function createLineChat(deps: ChatDeps) {
     if (!chat.length) scroll.append(h('p', { class: 'mut' }, 'Ask what was done, where to try it, or what was already tried on the test environment. The lead answers from the line’s record. What nobody has checked yet it hands to a session of the line; “Check it yourself” makes it look with its own hands, without a sandbox.'));
     for (const c of chat) {
       scroll.append(bubble('you', c.at, c.text));
+      if (c.said) scroll.append(bubble('lead', c.told ?? 0, c.said));
       if (c.state === 'done') scroll.append(bubble(c.helper ? 'checked' : 'lead', c.answered ?? 0, c.answer ?? '', c.checks?.length ? h('div', { class: 'ln-chatchecks' }, ...checkRows(c.checks, !!c.helper)) : null,
         c.helper ? null : h('button', { class: 'link small', title: 'a Claude session without a sandbox looks for itself and answers here', onclick: () => void ask(c.text, 'check') }, 'Check it yourself')));
       else scroll.append(h('p', { class: 'mut small' }, showBidi(chatWaits(c, lead)), ' ',
