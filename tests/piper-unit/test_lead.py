@@ -599,6 +599,20 @@ class JudgeTest(LeadBase):
         self.m.lead_tick()
         self.assertEqual((self.api()["score"]["judged"], self.api()["score"]["stale"]), (0, 1))
 
+    def test_events_replayed_after_a_restart_do_not_outdate_a_recommendation(self):
+        a = self.advise()
+        self.s.state, self.s.idle = "working", False   # the replay passes through the turn's older events
+        self.m.lead_tick()
+        self.assertEqual(self.api()["score"]["stale"], 1)
+        self.s.state, self.s.idle = "waiting", True    # and ends at the same finished turn
+        self.m.lead_tick()
+        out = self.api()
+        self.assertEqual(([x["id"] for x in out["advice"]], out["score"]["stale"]), ([a["id"]], 0))
+        self.api("advice", id=a["id"], decision="same", send=True)
+        self.assertEqual(len(self.typed), 1)
+        self.m.lead_tick()
+        self.assertEqual(self.api()["advice"], [])     # judged by the user: it stays judged
+
     def test_ask_user_is_no_agreement(self):
         out = self.api("advice", id=self.advise("ask_user", "")["id"], decision="same")
         self.assertEqual((out["score"]["judged"], out["score"]["asked"]), (0, 1))

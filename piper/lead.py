@@ -606,9 +606,14 @@ class Lead:
     def _lead_settle(self, key: str, rec: dict, now: float) -> None:
         """Compare what the human did with what was recommended; a moment that passed another way is outdated."""
         waiting = {a["key"]: a for a in rec["advice"] if not a.get("outcome")}
-        if not waiting:
+        stale = [a for a in rec["advice"] if a.get("outcome") == "stale"]
+        if not waiting and not stale:
             return
         live = {x["key"] for x in self._lead_subjects(rec, now)}
+        for a in stale:   # the very same moment waits again: piperd replays the events after a restart, nobody went on
+            if a["key"] in live and a["key"] not in waiting:
+                a.pop("outcome")
+                a.pop("decided", None)
         for akey, a in waiting.items():
             if akey in live:
                 continue

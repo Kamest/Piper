@@ -54,6 +54,7 @@ running sessions survive it.
   default). Both are aliases, so a new session gets the newest version. A model you set yourself stays.
 - **Lines has its button on the left rail** with the number of lines that wait, as long as the module is on. It was only in All tools,
   so with no line open nothing of it was visible. Unpin it there and it stays away.
+- **Lead: a restart of piperd no longer throws away a waiting recommendation** as "outdated"; one lost that way comes back.
 - **Lead: a text typed and deleted again no longer blocks "Agree and send".** Piper sees that keys were pressed in the session, not whether
   text is left. The card says so and offers "It is empty, send"; a dialog or a running turn still refuses.
 - **Lead on a phone: its view scrolls.** A long recommendation ran over the tab bar and there was no way out. Its buttons say what they do:
