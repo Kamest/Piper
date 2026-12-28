@@ -293,6 +293,7 @@ test("a line's sessions open next to it, each once and named by its first step",
     { node: 'verify', kind: 'agent', label: 'Build and tests' }];
   assert.deepEqual(L.lineSessions({ rail }).map((x) => x.id), ['a1', 'b2']);
   const review = (session) => ({ node: 'review', kind: 'agent', label: 'Review', session });
+  assert.deepEqual([[], [{ needs: false }], [{ needs: true }]].map((lead_chat) => L.leadNeeds({ lead_chat })), [false, false, true]);
   assert.deepEqual(L.lineSessions({ rail: [review('r1'), review('r2')] }).map((x) => x.label), ['Review', 'Review 2']);
   const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
   assert.match(src, /if \(id !== LEAD && \(deps\.phone\(\) \|\| !deps\.sessionPane\)\) \{ deps\.select\(id\); return; \}/);

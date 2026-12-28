@@ -1515,9 +1515,15 @@ class LineRunner:
         """The Needs-you rows of lines (feed.queue): an open gate, a stalled step, a line taken over."""
         if not lines.active():
             return []
-        out = self._conductor_rows()   # lineconductor.py: [] while the conductor is off
+        import lead   # noqa: PLC0415 - it imports lines
+        out, asks = self._conductor_rows(), {w["line"]: w for w in lead.waiting()}   # lineconductor.py: [] while the conductor is off
         for r in lines.load_runs():
             st = r.get("status")
+            if r["id"] in asks and st not in ("gate", "stalled", "paused"):   # there the line waits for you anyway
+                out.append({"key": "lead:" + asks[r["id"]]["id"], "kind": "action", "level": "confirm", "source": "line", "title": "The lead asks you",
+                            "body": "%s · %s" % (r["project"], r["title"]), "quote": None, "since": asks[r["id"]]["at"],
+                            "subject": {"type": "line", "key": r["id"], "label": r["project"], "project": r["project"]},
+                            "actions": [{"op": "line", "label": "Open", "args": {"line": r["id"]}}]})
             out.extend(self._lines_proposal_rows(r))
             if st not in ("gate", "stalled", "paused"):
                 continue

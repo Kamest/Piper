@@ -21,15 +21,111 @@ export function chatWaits(c, lead) {
         return 'The lead reads the line…';
     return lead.hold ? `The lead rests: ${lead.hold}` : 'Sent. The lead answers when it is free…';
 }
+/** a report longer than this is folded under its first lines */
+const LONG = 1200;
+const time = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+/** The conversation with a lead, drawn the same beside a line and in the lead's own view. */
+export function createTalk(deps) {
+    const opened = new Set();
+    const edits = new Map();
+    let busy = '';
+    function bubble(who, ts, text, extra = {}) {
+        const long = who !== 'you' && text.length > LONG && !!extra.id;
+        const folded = long && !opened.has(extra.id);
+        const body = who === 'you' ? h('div', { class: 'feed-msg-text' }, showBidi(text)) : renderMarkdown(parseMarkdown(showBidi(text)), { openRel: () => undefined });
+        if (folded)
+            body.classList.add('clamp');
+        return h('div', { class: `feed-msg ${who === 'you' ? 'you' : 'agent'}` }, h('div', { class: 'feed-msg-who mut' }, who === 'checked' ? 'lead, after a check' : who, h('span', { class: 'feed-time' }, ts ? time(ts) : ''), ...(extra.head ?? [])), body, long ? h('button', { class: 'link small', 'aria-expanded': String(!folded), onclick: () => { if (folded)
+                opened.add(extra.id);
+            else
+                opened.delete(extra.id); deps.redraw(); } }, folded ? 'Show all' : 'Show less') : null, ...(extra.more ?? []));
+    }
+    async function send(id, text) {
+        if (busy)
+            return;
+        busy = id;
+        deps.redraw();
+        if (await deps.send(id, text))
+            edits.delete(id);
+        busy = '';
+        deps.redraw();
+    }
+    /** what the lead prepared for the session: you read it, change it, send it */
+    function prepared(c) {
+        if (!c.send)
+            return null;
+        if (c.sent)
+            return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `you sent it to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)));
+        const edit = edits.get(c.id);
+        const area = edit === undefined ? null : h('textarea', { class: 'feed-input', rows: '4', 'aria-label': 'the text for the session' });
+        if (area) {
+            area.value = edit;
+            area.dataset.edit = c.id;
+            area.addEventListener('input', () => edits.set(c.id, area.value));
+        }
+        return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)), h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send) }, 'Send to the session'), area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send); deps.redraw(); } }, 'Edit')));
+    }
+    function entry(c, lead, about = () => null) {
+        const end = [prepared(c), c.needs ? h('button', { class: 'link small', disabled: !!busy, title: 'it stops waiting for you; nothing is sent', onclick: () => void send(c.id, null) }, 'Leave it be') : null];
+        const chip = c.needs ? h('span', { class: 'pe-chip warn' }, 'NEEDS YOU') : null;
+        if (c.kind === 'note')
+            return [bubble('lead', c.answered ?? 0, c.answer ?? '', { id: c.id, head: [about(), chip], more: end })];
+        const out = [bubble('you', c.at, c.text, { head: [about()] })];
+        if (c.said)
+            out.push(bubble('lead', c.told ?? 0, c.said));
+        if (c.state === 'done') {
+            out.push(bubble(c.helper ? 'checked' : 'lead', c.answered ?? 0, c.answer ?? '', { id: c.id, head: [chip], more: [
+                    c.checks?.length ? h('div', { class: 'ln-chatchecks' }, ...checkRows(c.checks, !!c.helper)) : null, ...end,
+                    c.helper || !deps.again ? null : h('button', { class: 'link small', title: 'a Claude session without a sandbox looks for itself and answers here', onclick: () => deps.again(c.text, 'check') }, 'Check it yourself')
+                ] }));
+            return out;
+        }
+        out.push(h('p', { class: 'mut small' }, showBidi(chatWaits(c, lead)), ' ', c.helper && deps.hasSession(c.helper) ? h('button', { class: 'link small', onclick: () => deps.open(c.helper) }, ['trust', 'attention'].includes(deps.phase(c.helper)) ? 'It waits for you: open the session' : 'Open the session') : null, c.helper && c.state === 'failed' ? ' · ' : ' ', c.state === 'failed' && deps.again ? h('button', { class: 'link small', onclick: () => deps.again(c.text, c.by === 'direct' ? 'check' : 'ask') }, c.by === 'direct' ? 'Try again' : 'Ask again') : null, lead.asks && deps.hasSession(lead.session) ? h('button', { class: 'link small', onclick: () => deps.open(lead.session) }, 'Open its session') : null));
+        return out;
+    }
+    /** what a redraw depends on besides the record */
+    const state = () => [[...opened], [...edits.keys()], busy];
+    return { entry, state };
+}
+/** News redraws the conversation; the text you are just changing keeps the cursor. */
+export function keepEdit(root, redraw) {
+    const at = document.activeElement;
+    const id = at instanceof HTMLTextAreaElement && root.contains(at) ? at.dataset.edit : undefined;
+    const from = id ? at.selectionStart : 0;
+    redraw();
+    const next = id ? [...root.querySelectorAll('textarea[data-edit]')].find((x) => x.dataset.edit === id) : undefined;
+    if (next) {
+        next.focus({ preventScroll: true });
+        next.setSelectionRange(from, from);
+    }
+}
+/** the newest message in sight, also after the layout settled */
+export function toEnd(el) {
+    const go = () => { el.scrollTop = el.scrollHeight; };
+    go();
+    requestAnimationFrame(go);
+}
+/** POST /api/lead/send, for both views */
+export async function sendPrepared(project, id, text, toast) {
+    try {
+        await call('POST', '/api/lead/send', text === null ? { project, id, leave: true } : { project, id, text });
+        return true;
+    }
+    catch (e) {
+        toast(`Lead: ${String(e instanceof Error ? e.message : e)}`);
+        return false;
+    }
+}
 export function createLineChat(deps) {
     const scroll = h('div', { class: 'feed-scroll', 'aria-live': 'polite' });
-    const input = h('textarea', { class: 'feed-input', rows: '2', placeholder: 'Ask the lead about this line…', 'aria-label': 'Ask the lead about this line' });
+    const input = h('textarea', { class: 'feed-input', rows: '2', placeholder: 'Talk to the lead about this line…', 'aria-label': 'Talk to the lead about this line' });
     const send = h('button', { class: 'primary small feed-send' }, 'Send ', h('kbd', {}, '⏎'));
     const check = h('button', { class: 'small', title: 'a Claude session without a sandbox starts for this one question; it asks for permissions in its own terminal, changes no code and answers here' }, 'Check it yourself');
     const el = h('div', { class: 'ln-chat' }, scroll, h('div', { class: 'feed-compose' }, input, h('div', { class: 'feed-keys mut small' }, h('kbd', {}, '⇧⏎'), ' new line', h('span', { class: 'feed-spacer' }), check, send)));
     const drafts = new Map();
     let run = null;
     let sig = '';
+    let count = -1;
     let busy = false;
     const ready = () => { const l = run && deps.lead(run.project); return !!l && !l.paused; };
     const sync = () => { send.disabled = busy || !input.value.trim() || !ready(); check.disabled = busy || !input.value.trim() || !run || !deps.lead(run.project); };
@@ -61,38 +157,43 @@ export function createLineChat(deps) {
     } });
     send.addEventListener('click', () => void ask(input.value));
     check.addEventListener('click', () => void ask(input.value, 'check'));
-    const time = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-    const bubble = (who, ts, text, ...more) => h('div', { class: `feed-msg ${who === 'you' ? 'you' : 'agent'}` }, h('div', { class: 'feed-msg-who mut' }, who === 'checked' ? 'lead, after a check' : who, h('span', { class: 'feed-time' }, ts ? time(ts) : '')), who === 'you' ? h('div', { class: 'feed-msg-text' }, showBidi(text)) : renderMarkdown(parseMarkdown(showBidi(text)), { openRel: () => undefined }), ...more);
-    function draw(next) {
+    const talk = createTalk({ hasSession: deps.hasSession, phase: deps.phase, open: (sid) => (run && deps.lead(run.project)?.session === sid ? deps.select(sid) : deps.open(sid)),
+        again: (text, op) => void ask(text, op), redraw: () => { if (run)
+            draw(run); },
+        send: async (id, text) => { const ok = !!run && await sendPrepared(run.project, id, text, deps.toast); if (ok)
+            await deps.reload(); return ok; } });
+    const draw = (next) => keepEdit(scroll, () => drawAll(next));
+    function drawAll(next) {
         const lead = deps.lead(next.project);
         const chat = next.lead_chat ?? [];
-        if (run?.id !== next.id)
+        if (run?.id !== next.id) {
             input.value = drafts.get(next.id) ?? '';
+            count = -1;
+        }
         run = next;
         sync();
-        const now = JSON.stringify([next.id, chat, lead && [lead.paused, lead.asks, lead.hold, lead.session], chat.map((c) => c.helper && deps.phase(c.helper))]);
+        const now = JSON.stringify([next.id, chat, lead && [lead.paused, lead.asks, lead.hold, lead.session], chat.map((c) => c.helper && deps.phase(c.helper)), talk.state()]);
         if (now === sig)
             return;
+        const grew = chat.length !== count || !scroll.childElementCount; // unfolding or a change keeps the place
+        const top = scroll.scrollTop;
         sig = now;
+        count = chat.length;
         clear(scroll);
         input.disabled = !lead;
-        input.placeholder = lead?.paused ? 'The lead is paused: resume it in its view. “Check it yourself” works also now.' : 'Ask the lead about this line…';
+        input.placeholder = lead?.paused ? 'The lead is paused: resume it in its view. “Check it yourself” works also now.' : 'Talk to the lead about this line…';
         if (!lead) {
             scroll.append(h('p', { class: 'mut' }, 'This project has no lead. A lead reads the line’s documents and answers what you ask about it.'), h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Give the project a lead'));
             return;
         }
         if (!chat.length)
-            scroll.append(h('p', { class: 'mut' }, 'Ask what was done, where to try it, or what was already tried on the test environment. The lead answers from the line’s record. What nobody has checked yet it hands to a session of the line; “Check it yourself” makes it look with its own hands, without a sandbox.'));
-        for (const c of chat) {
-            scroll.append(bubble('you', c.at, c.text));
-            if (c.said)
-                scroll.append(bubble('lead', c.told ?? 0, c.said));
-            if (c.state === 'done')
-                scroll.append(bubble(c.helper ? 'checked' : 'lead', c.answered ?? 0, c.answer ?? '', c.checks?.length ? h('div', { class: 'ln-chatchecks' }, ...checkRows(c.checks, !!c.helper)) : null, c.helper ? null : h('button', { class: 'link small', title: 'a Claude session without a sandbox looks for itself and answers here', onclick: () => void ask(c.text, 'check') }, 'Check it yourself')));
-            else
-                scroll.append(h('p', { class: 'mut small' }, showBidi(chatWaits(c, lead)), ' ', c.helper && deps.hasSession(c.helper) ? h('button', { class: 'link small', onclick: () => deps.open(c.helper) }, ['trust', 'attention'].includes(deps.phase(c.helper)) ? 'It waits for you: open the session' : 'Open the session') : null, c.helper && c.state === 'failed' ? ' · ' : ' ', c.state === 'failed' ? h('button', { class: 'link small', onclick: () => void ask(c.text, c.by === 'direct' ? 'check' : 'ask') }, c.by === 'direct' ? 'Try again' : 'Ask again') : null, lead.asks && deps.hasSession(lead.session) ? h('button', { class: 'link small', onclick: () => deps.select(lead.session) }, 'Open its session') : null));
-        }
-        scroll.scrollTop = scroll.scrollHeight;
+            scroll.append(h('p', { class: 'mut' }, 'The lead watches this line and writes here when something happens or drifts. Talk to it: what was done, where to try it, what comes next. What nobody has checked yet it hands to a session of the line; “Check it yourself” makes it look with its own hands, without a sandbox.'));
+        for (const c of chat)
+            scroll.append(...talk.entry(c, lead));
+        if (grew)
+            toEnd(scroll);
+        else
+            scroll.scrollTop = top;
     }
     /** a question put into the field; you send it */
     const draft = (text) => { input.value = text; if (run)

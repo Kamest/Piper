@@ -6,6 +6,7 @@ import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
 import { compactionWord, leadGlyph, outcomeWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
+import { createTalk, keepEdit, sendPrepared, toEnd } from './linechat.js';
 import { showBidi } from './text.js';
 import type { LeadAdvice, LeadList, LeadProject, LeadSummary, LeadTask } from './types.js';
 
@@ -34,6 +35,7 @@ export function createLead(deps: LeadDeps) {
   let say = '';
   let sig = '';
   let asked = '';
+  let talked = '';
 
   const current = (): LeadProject | undefined => data?.projects.find((p) => p.project === project);
 
@@ -70,6 +72,9 @@ export function createLead(deps: LeadDeps) {
     else if (deps.hasSession(a.ref)) deps.select(a.ref);
   }
 
+  const talk = createTalk({ hasSession: deps.hasSession, phase: () => '', open: (sid) => deps.select(sid), redraw: () => draw(true),
+    send: async (id, text) => { const ok = await sendPrepared(project, id, text, deps.toast); if (ok) { deps.changed(); await load(); } return ok; } });
+
   function card(p: LeadProject, a: LeadAdvice): HTMLElement {
     const judge = (decision: 'same' | 'different', send = false) => void post('advice', { project: p.project, id: a.id, decision, send });
     const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
@@ -97,13 +102,15 @@ export function createLead(deps: LeadDeps) {
           onclick: () => void post('member', { project: p.project, kind: t.kind, id: t.id, on: false }) }, 'Take out')));
   }
 
-  function draw(force = false): void {
+  const draw = (force = false): void => keepEdit(el, () => drawAll(force));
+  function drawAll(force: boolean): void {
     const p = current();
-    const next = JSON.stringify([project, p, busy, error]);
+    const next = JSON.stringify([project, p, busy, error, talk.state()]);
     if (!force && next === sig) return;
     sig = next;
     const typing = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement);
     const top = el.querySelector('.ln-detail')?.scrollTop ?? 0;
+    const heldTalk = el.querySelector('.ld-talk')?.scrollTop ?? 0;
     clear(el);
     if (!p) {
       el.append(h('div', { class: 'ln-detail' }, h('p', { class: 'mut' }, error || (data ? 'This project has no lead. Projects with one are listed in Settings › Lead.' : 'Loading…')),
@@ -127,7 +134,7 @@ export function createLead(deps: LeadDeps) {
         h('button', { class: 'small', disabled: busy, title: p.paused ? 'the lead watches again' : 'ends the lead’s session; the led work goes on', onclick: () => void post('pause', { project: p.project, on: !p.paused }) },
           p.paused ? 'Resume the lead' : 'Pause the lead'),
         h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings')))));
-    const input = h('input', { class: 'ld-say', 'aria-label': 'message to the lead', placeholder: 'Tell the lead what to do or what changed', disabled: p.paused });
+    const input = h('input', { class: 'ld-say', 'aria-label': 'message to the lead', placeholder: 'Talk to the lead about the project', disabled: p.paused });
     input.value = say;
     input.addEventListener('input', () => { say = input.value; });
     input.addEventListener('keydown', (e) => {
@@ -136,23 +143,30 @@ export function createLead(deps: LeadDeps) {
       const text = say;
       void post('say', { project: p.project, text }).then((ok) => { if (ok && say === text) { say = ''; draw(true); } });
     });
+    const said = p.talk ?? [];
     const past = (p.history ?? []).filter((a) => a.outcome);
+    let talkEl: HTMLElement | null = null;
     const detail = h('div', { class: 'ln-detail' },
       p.hold ? h('p', { class: 'pwarn' }, p.asks ? 'The lead’s own session waits for your answer in its terminal. ' : `The lead rests: ${showBidi(p.hold)}. `, p.asks && deps.hasSession(p.session)
         ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null,
       ...p.advice.map((a) => card(p, a)),
+      said.length ? h('div', { class: 'prop-h' }, 'Conversation') : null,
+      said.length ? talkEl = h('div', { class: 'ln-chat ld-talk', 'aria-live': 'polite' }, ...said.flatMap((c) => talk.entry(c, p, () => (c.line
+        ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'))))) : null,
+      input,
       h('div', { class: 'prop-h' }, 'Led work'),
       p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
-        : h('p', { class: 'mut' }, 'Nothing yet. Right click a session of this project › Put under the lead, or use the button in a line’s header.'),
+        : h('p', { class: 'mut' }, 'Nothing yet. The project’s lines come under the lead by themselves; a session does by right click › Put under the lead.'),
       past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null,
       past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' ? ' risk-push' : '') },
         h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })),
         h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)),
-        h('span', { class: 'aproj' }, ''))))) : null,
-      p.waiting ? h('p', { class: 'mut small' }, 'Your message waits for the lead’s next turn.') : null,
-      input);
+        h('span', { class: 'aproj' }, ''))))) : null);
     el.append(detail);
     detail.scrollTop = top;
+    const mark = `${p.project}:${said.length}`;
+    if (talkEl) { if (mark !== talked) toEnd(talkEl); else (talkEl as HTMLElement).scrollTop = heldTalk; }
+    talked = mark;
     if (typing) { input.focus(); input.setSelectionRange(say.length, say.length); }
   }
 

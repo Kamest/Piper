@@ -5,6 +5,7 @@ import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
 import { compactionWord, leadGlyph, outcomeWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
+import { createTalk, keepEdit, sendPrepared, toEnd } from './linechat.js';
 import { showBidi } from './text.js';
 const errText = (e) => String(e instanceof Error ? e.message : e);
 export function createLead(deps) {
@@ -18,6 +19,7 @@ export function createLead(deps) {
     let say = '';
     let sig = '';
     let asked = '';
+    let talked = '';
     const current = () => data?.projects.find((p) => p.project === project);
     async function load() {
         if (!deps.on()) {
@@ -58,6 +60,11 @@ export function createLead(deps) {
         else if (deps.hasSession(a.ref))
             deps.select(a.ref);
     }
+    const talk = createTalk({ hasSession: deps.hasSession, phase: () => '', open: (sid) => deps.select(sid), redraw: () => draw(true),
+        send: async (id, text) => { const ok = await sendPrepared(project, id, text, deps.toast); if (ok) {
+            deps.changed();
+            await load();
+        } return ok; } });
     function card(p, a) {
         const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send });
         const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
@@ -77,14 +84,16 @@ export function createLead(deps) {
         return h('li', { class: `ln-step ${bad ? 'bad' : over ? 'done' : waits ? 'next' : ''}${t.state === 'gate' ? ' gate' : ''}` }, h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, bad ? '✗' : over ? '✓' : waits ? '→' : '·'), name, h('span', { class: 'ln-meta' }, [t.kind, t.issue ? `#${t.issue}` : '', taskWord(t), t.kind === 'line' && t.compactions === null ? '' : compactionWord(t.compactions), t.since ? ago(t.since) : ''].filter(Boolean).join(' · '), ' ', h('button', { class: 'link small mut', disabled: busy, title: 'the work goes on, the lead no longer watches it', 'aria-label': showBidi(`Take ${t.title} from the lead`),
             onclick: () => void post('member', { project: p.project, kind: t.kind, id: t.id, on: false }) }, 'Take out')));
     }
-    function draw(force = false) {
+    const draw = (force = false) => keepEdit(el, () => drawAll(force));
+    function drawAll(force) {
         const p = current();
-        const next = JSON.stringify([project, p, busy, error]);
+        const next = JSON.stringify([project, p, busy, error, talk.state()]);
         if (!force && next === sig)
             return;
         sig = next;
         const typing = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement);
         const top = el.querySelector('.ln-detail')?.scrollTop ?? 0;
+        const heldTalk = el.querySelector('.ld-talk')?.scrollTop ?? 0;
         clear(el);
         if (!p) {
             el.append(h('div', { class: 'ln-detail' }, h('p', { class: 'mut' }, error || (data ? 'This project has no lead. Projects with one are listed in Settings › Lead.' : 'Loading…')), h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings'))));
@@ -93,7 +102,7 @@ export function createLead(deps) {
         const open = p.tasks.filter((t) => !taskOver(t));
         const score = scoreWord(p.score);
         el.append(h('header', { class: 'head detail one', 'data-state': p.state || 'exited' }, h('div', { class: 'dh-top' }, h('span', { class: `st ${leadGlyph(p)}`, role: 'img', 'aria-label': p.paused ? 'paused' : p.advice.length ? 'waits for you' : p.state === 'working' ? 'working' : 'idle' }), h('div', { class: 'title session-identity', title: `${showBidi(p.project)} · Lead` }, h('span', { class: 'session-project' }, showBidi(p.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, 'Lead')), h('div', { class: 'dh-chips' }, h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'), score ? h('span', { class: 'chip', title: 'recommendations you followed, of those you decided about; outdated ones do not count' }, score) : null, h('span', { class: 'chip', title: 'wake-ups today and their daily limit (Settings › Lead)' }, `${p.wakes ?? 0} of ${p.wakes_max ?? 0} wake-ups today`), p.paused ? h('span', { class: 'chip warn' }, 'paused') : null), h('span', { class: 'grow' }), h('div', { class: 'actions' }, p.session && deps.hasSession(p.session) ? h('button', { class: 'small', title: 'what the lead reads and writes', onclick: () => deps.select(p.session) }, 'Session') : null, h('button', { class: 'small', disabled: busy, title: p.paused ? 'the lead watches again' : 'ends the lead’s session; the led work goes on', onclick: () => void post('pause', { project: p.project, on: !p.paused }) }, p.paused ? 'Resume the lead' : 'Pause the lead'), h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings')))));
-        const input = h('input', { class: 'ld-say', 'aria-label': 'message to the lead', placeholder: 'Tell the lead what to do or what changed', disabled: p.paused });
+        const input = h('input', { class: 'ld-say', 'aria-label': 'message to the lead', placeholder: 'Talk to the lead about the project', disabled: p.paused });
         input.value = say;
         input.addEventListener('input', () => { say = input.value; });
         input.addEventListener('keydown', (e) => {
@@ -106,12 +115,23 @@ export function createLead(deps) {
                 draw(true);
             } });
         });
+        const said = p.talk ?? [];
         const past = (p.history ?? []).filter((a) => a.outcome);
+        let talkEl = null;
         const detail = h('div', { class: 'ln-detail' }, p.hold ? h('p', { class: 'pwarn' }, p.asks ? 'The lead’s own session waits for your answer in its terminal. ' : `The lead rests: ${showBidi(p.hold)}. `, p.asks && deps.hasSession(p.session)
-            ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null, ...p.advice.map((a) => card(p, a)), h('div', { class: 'prop-h' }, 'Led work'), p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
-            : h('p', { class: 'mut' }, 'Nothing yet. Right click a session of this project › Put under the lead, or use the button in a line’s header.'), past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null, past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' ? ' risk-push' : '') }, h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })), h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)), h('span', { class: 'aproj' }, ''))))) : null, p.waiting ? h('p', { class: 'mut small' }, 'Your message waits for the lead’s next turn.') : null, input);
+            ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null, ...p.advice.map((a) => card(p, a)), said.length ? h('div', { class: 'prop-h' }, 'Conversation') : null, said.length ? talkEl = h('div', { class: 'ln-chat ld-talk', 'aria-live': 'polite' }, ...said.flatMap((c) => talk.entry(c, p, () => (c.line
+            ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'))))) : null, input, h('div', { class: 'prop-h' }, 'Led work'), p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
+            : h('p', { class: 'mut' }, 'Nothing yet. The project’s lines come under the lead by themselves; a session does by right click › Put under the lead.'), past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null, past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' ? ' risk-push' : '') }, h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })), h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)), h('span', { class: 'aproj' }, ''))))) : null);
         el.append(detail);
         detail.scrollTop = top;
+        const mark = `${p.project}:${said.length}`;
+        if (talkEl) {
+            if (mark !== talked)
+                toEnd(talkEl);
+            else
+                talkEl.scrollTop = heldTalk;
+        }
+        talked = mark;
         if (typing) {
             input.focus();
             input.setSelectionRange(say.length, say.length);

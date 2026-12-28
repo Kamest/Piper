@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from types import SimpleNamespace
 
 import common
 import digest
@@ -350,6 +351,12 @@ class Notifier:
             elif s.state == "waiting" or (s.state == "attention" and s.idle):
                 out.append({"key": "wait:%s:%s" % (s.id, getattr(s, "stop_ts", 0.0)), "kind": "waiting",
                             "s": s, "since": s.since})
+        import lead    # noqa: PLC0415 - it reads the lines
+        import lines   # noqa: PLC0415
+        titles = {r["id"]: r["title"] for r in lines.load_runs()} if (asks := lead.waiting()) else {}
+        for w in asks:   # that it asks, never what: its words come from what agents wrote
+            out.append({"key": "lead:" + w["id"], "kind": "lead", "since": w["at"],
+                        "s": SimpleNamespace(id="lead-" + w["line"], project=w["project"], title=titles.get(w["line"], "Lead"), kind="lead")})
         for p in self.m.pending_list():
             s = self.m.sessions.get(p.get("session", ""))
             if s is not None:
@@ -363,6 +370,8 @@ class Notifier:
         where = "Global agent" if s.kind == "advisor" else s.project
         # none = only the project and the state: no title either (a proposed session's title comes from a sandbox)
         head = "**%s** (%s)" % (where, s.id) if cfg["detail"] == "none" else "**%s** (%s)" % (md_safe(s.title), where)
+        if w["kind"] == "lead":
+            return "%s: the lead asks you something · waiting %d min" % (head, mins)
         tool, answer = "", ""
         if cfg["detail"] != "none" and w["kind"] not in ("confirm", "question"):
             try:
