@@ -25,6 +25,14 @@ def run(data):
 
 
 class DesktopLatestTest(unittest.TestCase):
+    def test_guide_uses_the_readme_downloads_without_pinning_an_older_release(self):
+        guide = (ROOT / "docs/GUIDE.md").read_text().split("## Desktop app\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("(../README.md#desktop-app)", guide)
+        self.assertNotIn("releases/tag/desktop-v", guide)
+        self.assertNotIn("releases/download/desktop-v", guide)
+        desktop = (ROOT / "README.md").read_text().split("## Desktop app\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("(https://kamest.github.io/Piper/#desktop)", desktop)
+
     def test_newest_published_desktop_release_by_version(self):
         pages = [[rel("v0.9.0"), rel("desktop-v0.1.9"), rel("desktop-v0.1.10")],
                  [rel("desktop-v0.2.0", draft=True), rel("desktop-v0.3.0", prerelease=True),

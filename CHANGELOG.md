@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- Doctor checks the configured Podman engine using its own version field.
+  Tests cover a Docker symlink to Podman, an unavailable engine and a visible
+  file under a directory mask, which still fails the isolation check.
+- The guide links to the desktop downloads in the README. A regression test
+  checks that the guide does not pin a separate release.
 - Hole startup no longer leaves the keyboard on hold when a CLI asks for
   terminal attributes, cursor position or focus reports during isolation
   checks. Tests cover focus changes before and after startup, the first
