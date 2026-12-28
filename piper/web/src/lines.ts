@@ -340,6 +340,7 @@ export function createLines(deps: LinesDeps) {
   let busy = false;
   let loading: Promise<void> | null = null;
   let loadedAt = 0;
+  let again: ReturnType<typeof setTimeout> | null = null;
   let shown = false;
   let detailSig = '';
   const openParts = new Set<string>();
@@ -1393,8 +1394,11 @@ export function createLines(deps: LinesDeps) {
     sync(s: LinesSummary | null | undefined): void {
       summary = deps.on() ? s ?? null : null;
       if (!deps.on()) { data = null; error = ''; return; }
-      if (shown && Date.now() - loadedAt > 1500) void load();
-      else if (shown) drawDetail(false);
+      if (!shown) return;
+      const wait = loading ? 1500 : 1500 - (Date.now() - loadedAt);
+      if (wait <= 0) { void load(); return; }
+      drawDetail(false);
+      again ??= setTimeout(() => { again = null; if (shown) void load(); }, wait);   // what changed just after a load is not lost
     },
     /** the session whose terminal is in the line's pane now ("" = none), and the pane drawn again */
     pane: () => (shown && pane !== LEAD ? pane : ''),

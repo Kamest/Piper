@@ -191,6 +191,20 @@ test('module off: the view asks piperd nothing and holds nothing', async () => {
   assert.equal(v.count(), 0);
 });
 
+test('a change right after a load is loaded too, once', async () => {
+  const v = L.createLines({ on: () => true, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {} });
+  const state = { projects: ['acme/shop'], open: 1, waiting: 1, shadow: false };
+  asked.length = 0;
+  v.show();
+  await new Promise(r => setTimeout(r, 20));
+  v.sync(state);
+  v.sync(state);
+  assert.equal(asked.length, 1);
+  await new Promise(r => setTimeout(r, 1600));
+  assert.equal(asked.length, 2);
+  v.hide();
+});
+
 test("a conductor's proposal has its own selection key and says why", () => {
   assert.equal(L.conductorSel('c3'), 'c:c3');
   assert.doesNotMatch('l0123456789', /:/);                    // a line's id never collides with it
