@@ -23,6 +23,7 @@ import { TERM_KEEPS, appKey, appMod, clipAction, hostKey, scratchKey, isMac, lin
 import { terminalTheme } from './theme.js';
 import { piperUrl, terminalReferences, type Reference, type TerminalLinkTarget } from './references.js';
 import { markBidi } from './text.js';
+import { droppedFiles } from './filedrop.js';
 import { TerminalKeys } from './termkeys.js';
 
 /** A bounded local snapshot for native touch selection; soft wraps stay one logical line. */
@@ -72,8 +73,8 @@ export interface TermEvents {
   onRefused(reason: string, retry?: { label: string; run(): void }): void;
   onExit(rc: number | null): void;
   onConnection(up: boolean): void;
-  /** a pasted / dropped image: upload it, resolve to its path inside the sandbox */
-  onImage(file: File): Promise<string>;
+  /** a pasted / dropped file: hand it to the session, resolve to the path its agent reads it at */
+  onFile(file: File): Promise<string>;
   /** ⌘-click on `path:line` (policy term_click_opens_files), or a plain one without onPathMenu: Piper's editor */
   /** full: the Files view instead of the pane beside the terminal (⌘/Ctrl+click, policy term_click_opens_files) */
   onOpenFile?(path: string, line: number, full?: boolean): void;
@@ -194,6 +195,8 @@ export class TermView {
   private pendingCopy: ((text: string | null) => void) | null = null;
   /** TUI-owned selection is not in xterm's selection manager; keep it for an explicit ⌘C. */
   private copiedSelection = '';
+  /** what xterm had selected when the button went down (null = no press in this terminal) */
+  private pressedOn: string | null = null;
   /** a native terminal is attached and sizes the PTY (ptyhost's count, 0/1) */
   private tty = 0;
   private pty = { cols: 0, rows: 0 };
@@ -236,7 +239,7 @@ export class TermView {
         bufferText: () => terminalBufferText(this.term.buffer.active),
         bracketed: () => this.term.modes.bracketedPasteMode,
         paste: text => { if (this.touchInputReady()) { this.clearCopy(); this.term.paste(text); } },
-        upload: file => this.image(file, true),
+        upload: file => this.files([file], true),
         dock: () => !!document.body?.classList.contains('phone-shell'),
       }, this.host.parentElement!);
       this.host.parentElement!.append(this.touchKeys.el);
@@ -348,15 +351,16 @@ export class TermView {
     // Safari writes the clipboard only inside a user gesture, and the OSC 52 arrives later over
     // the socket: the mouse release opens a write that the OSC 52 following it fills in
     // a drag that ends outside the terminal releases on the window, not on the host
-    this.host.addEventListener('mouseup', () => this.armCopy(), true);
+    this.host.addEventListener('mouseup', (e) => { if (!this.copyNative(e)) this.armCopy(); }, true);
     // policy clipboard_arm_enter: a drag that ends outside the terminal arms the write too
     let pressed = false;
     this.host.addEventListener('mousedown', () => {
       this.clearCopy();
       pressed = true;
+      this.pressedOn = this.term.hasSelection() ? this.term.getSelection() : '';
     }, true);
     this.releaseMouse = (e) => {
-      if (pressed && TERM_FLAGS.armEnter && !this.host.contains(e.target as Node)) this.armCopy();
+      if (pressed && !this.host.contains(e.target as Node) && !this.copyNative(e) && TERM_FLAGS.armEnter) this.armCopy();
       pressed = false;
     };
     window.addEventListener('mouseup', this.releaseMouse, true);
@@ -425,26 +429,37 @@ export class TermView {
         e.stopPropagation();
       }, { capture: true, passive: false });
       this.el.addEventListener('dragover', (e) => {
-        if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+        if (!e.dataTransfer?.types.includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        this.el.classList.add('droptarget');
+      });
+      this.el.addEventListener('dragleave', (e) => {
+        if (!this.el.contains(e.relatedTarget as Node | null)) this.el.classList.remove('droptarget');
       });
       this.el.addEventListener('drop', (e) => {
+        this.el.classList.remove('droptarget');
+        if (!e.dataTransfer?.types.includes('Files')) return;
+        e.preventDefault();   // also a refused drop: the browser would open the file in place of Piper
         if ((e.target as HTMLElement)?.closest?.('.termtext')) return;
-        const f = e.dataTransfer?.files[0];
-        if (f && f.type.startsWith('image/')) {
-          e.preventDefault();
-          void this.image(f);
-        }
+        const { files, folder } = droppedFiles(e.dataTransfer);
+        if (folder) this.ev.onRefused(`${folder} is a folder - drop its files, or drop the folder into the Files tree`);
+        else if (files.length) void this.files(files);
       });
       // capture: xterm's own paste handler would send the (empty) text first
       this.el.addEventListener('paste', (e) => {
         if ((e.target as HTMLElement)?.closest?.('.termtext')) return;
         this.clearCopy();
-        const item = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'));
-        const f = item?.getAsFile();
-        if (f) {
+        // files copied in Finder all go; of a copied picture (it may come in several formats) the first
+        const all = [...(e.clipboardData?.files ?? [])];
+        const image = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'))?.getAsFile();
+        // a host shell takes no upload: there the text beside the files (their names) is pasted, as before
+        const others = !this.id.startsWith('host-') && all.some((f) => !f.type.startsWith('image/'));
+        const files = others ? all : image ? [image] : [];
+        if (files.length) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          void this.image(f);
+          void this.files(files);
         }
       }, true);
       this.connect();
@@ -675,14 +690,16 @@ export class TermView {
       && this.ws?.readyState === WebSocket.OPEN && (!terminalStreamVisibleOnly() || !this.replaying);
   }
 
-  private async image(f: File, touch = false): Promise<void> {
+  /** the files' paths pasted at the prompt in one go, once all are there; Enter stays with the user */
+  private async files(files: File[], touch = false): Promise<void> {
     const version = this.touchInputVersion;
     try {
       if (touch && !this.touchInputReady()) throw new Error('Terminal disconnected · nothing was sent');
-      const path = await this.ev.onImage(f);
+      const paths: string[] = [];
+      for (const f of files) paths.push(await this.ev.onFile(f));
       if (touch && (!this.touchInputReady() || version !== this.touchInputVersion)) throw new Error('Terminal changed or disconnected · image was not inserted');
       this.clearCopy();
-      this.term.paste(path + ' ');
+      this.term.paste(paths.join(' ') + ' ');
       this.term.focus();
     } catch (e) {
       if (touch) throw e;
@@ -848,6 +865,19 @@ export class TermView {
     else if (!e.shiftKey && (!mod || TERM_FLAGS.clickFiles) && rel && this.ev.onOpenFile) this.ev.onOpenFile(rel, ref.line, TERM_FLAGS.clickFiles && mod);
     else if (TERM_FLAGS.clickFiles && !e.shiftKey && !rel) this.ev.onOutside?.(abs, ref.line);
     else window.location.href = `idea://open?file=${encodeURIComponent(abs)}&line=${ref.line || 1}`;
+  }
+
+  /** A selection xterm itself made (Codex and a shell leave the mouse to the terminal, so no OSC 52 follows):
+   *  copied on the release, like a TUI's own. While a TUI tracks the mouse, a plain press leaves an older
+   *  Option / Shift selection standing - that one is not copied again. */
+  private copyNative(e: MouseEvent): boolean {
+    const before = this.pressedOn;
+    this.pressedOn = null;
+    if (before === null || e.button || !this.term.hasSelection()) return false;
+    const text = this.term.getSelection();
+    if (!text.trim() || (text === before && this.term.modes.mouseTrackingMode !== 'none')) return false;
+    this.copyText(text);
+    return true;
   }
 
   private armCopy(): void {

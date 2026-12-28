@@ -105,6 +105,16 @@ GIT_GUARD_FILE = os.path.join(common.PIPER_HOME, "git-guard.json")   # _git_guar
 GIT_GUARD_INTERVAL = float(os.environ.get("PIPER_GIT_GUARD_INTERVAL", "1"))
 
 
+def drop_name(name: str) -> str:
+    """A handed-over file's own name as one word of a prompt: letters, digits, `.`, `-` and `_`, at most 60
+    characters before the extension. The last part of a path only; never empty, never hidden."""
+    base = re.sub(r"[^\w.-]+", "-", unicodedata.normalize("NFC", re.split(r"[/\\]", name)[-1])).strip(".-")
+    stem, dot, ext = base.rpartition(".")
+    if not dot or len(ext) > 12:
+        stem, dot, ext = base, "", ""
+    return ((stem[:60].rstrip(".-") or "file") + dot + ext) if base else "file"
+
+
 def protected_what(path: str) -> str:
     """What a forbidden() dir is, for the blocked-start panel: why a sandbox must not mount it."""
     named = dict({common.SK: "Piper's own code",
@@ -152,6 +162,7 @@ STOP_KILL_AFTER = float(os.environ.get("PIPER_STOP_KILL_AFTER", "30"))
 STOP_KILL_AFTER_ATTACHED = 120.0   # hole took the TERM (the agent ran): its teardown gets longer
 DROP_MAX = 10 << 20
 EVENTS_CHUNK = 256 << 10   # _events: at most this much of the hook file per poll
+FILE_DROP_MAX = 50 << 20   # a file handed to a session under its name (drop)
 DROP_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 PERSONAL_SETTINGS = os.path.join(common.REAL_HOME, ".hole", "settings.json")
 MAVEN_NOTICE = "Maven settings not generated from"
@@ -2432,7 +2443,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     shutil.copy2(personal_trust, trust)
             home_in = s.hole_home
             if s.claude_mode in ("host", "none"):
-                sessioncfg.fresh_dir(s.box)   # it was mounted rw: never write into the old one
+                sessioncfg.fresh_dir(s.box, (sessioncfg.DROP_DIR,))   # it was mounted rw: never write into the old one
                 sessioncfg.build_box(s.box, home_in + "/.claude", self.box_in(s), self._mcp_role(s),
                                      extra_md=self._extra_md(s), idea=self._idea_args(s),
                                      guard_git=not isinstance(self.policy.get("ask"), list) or not self._git_hole())
@@ -6665,16 +6676,19 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if not s.task_sent:
             s.task = manifest["task"] + "\n\nImages:\n" + "\n".join(paths)
 
-    def drop(self, sid: str, ctype: str, data: bytes) -> str:
-        """Store a pasted/dropped image in the session's own ~/.claude and return its
-        path inside the container (the terminal pastes it into the prompt)."""
+    def drop(self, sid: str, ctype: str, data: bytes, name: str = "") -> str:
+        """Store a pasted/dropped file in the session's own ~/.claude and return its
+        path inside the container (the terminal pastes it into the prompt). An image keeps only
+        its type, any other file needs its `name`."""
         s = self.get(sid)
         ext = DROP_TYPES.get(ctype.split(";")[0].strip().lower())
-        if ext is None:
-            raise ValueError("only png, jpeg, gif and webp images can be dropped")
-        if not data or len(data) > DROP_MAX:
-            raise ValueError("image must be 1 byte..10 MiB")
-        name = "%s.%s" % (secrets.token_hex(6), ext)
+        if ext is None and not name:
+            raise ValueError("a file that is not a png, jpeg, gif or webp image needs its name")
+        limit = DROP_MAX if ext else FILE_DROP_MAX
+        if not data or len(data) > limit:
+            raise ValueError("%s must be 1 byte..%d MiB" % ("image" if ext else "file", limit >> 20))
+        # the random part keeps two files of one name apart, and off Piper's own names in this directory
+        name = "%s.%s" % (secrets.token_hex(6), ext) if ext else "%s-%s" % (secrets.token_hex(4), drop_name(name))
         common.safe_write(s.box, s.names["drop"] + "/" + name, data)
         return "%s/%s/%s" % (self.box_in(s), s.names["drop"], name)
 

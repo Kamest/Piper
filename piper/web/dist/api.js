@@ -1,7 +1,7 @@
 // HTTP client for piperd's /api. The token arrives once in the URL fragment
 // (`task piper:open` builds it), moves to localStorage and the address bar is
 // scrubbed.
-import { assertHostWrite, hosts, routeRequest, scopeResponse } from './environment.js';
+import { assertHostWrite, hosts, refHost, routeRequest, scopeResponse } from './environment.js';
 import { transportFetch } from './transport.js';
 const KEY = 'piper.token';
 const responseTargets = new WeakMap();
@@ -387,9 +387,15 @@ export async function fsUpload(project, path, file, conflict = 'fail', host) {
         throw new ApiError(r.status, j.error ?? r.statusText, '', j);
     return { path: j.path, sha: j.sha ?? '', ...(j.trash ? { trash: j.trash } : {}) };
 }
-/** upload a pasted / dropped image; returns its path inside the sandbox */
-export async function dropImage(id, file) {
-    const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/drop`, {
+/** one file handed to a session, as piperd bounds it (sessions.FILE_DROP_MAX); a request to a server DROP_MAX */
+const FILE_DROP_MAX = 50 << 20;
+const REMOTE_DROP_MAX = 10 << 20;
+/** hand a pasted / dropped file to a session; returns the path its agent reads it at */
+export async function dropFile(id, file) {
+    const max = refHost(id) ? REMOTE_DROP_MAX : FILE_DROP_MAX;
+    if (file.size > max)
+        throw new Error(`${file.name} is larger than ${max >> 20} MiB`);
+    const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/drop?${new URLSearchParams({ name: file.name })}`, {
         method: 'POST', body: file,
         headers: { Authorization: 'Bearer ' + token(), 'Content-Type': file.type || 'application/octet-stream' },
     });

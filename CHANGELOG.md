@@ -37,6 +37,15 @@ running sessions survive it.
   its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
   token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A
   running lead with the older tools is replaced before it hears anything new.
+- **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
+  is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
+  files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it
+  takes the file. A resumed session keeps the files it was given. A folder is refused with a hint. Up to 50 MiB (an image, and a session on a server: 10 MiB). In Piper
+  Desktop a file of the session's own checkout is not copied, its path is typed. `POST /api/sessions/<id>/drop` takes `?name=`.
+- **Terminal: selecting with the mouse copies in Codex too**, and in a host shell. Codex runs without the alternate screen
+  and leaves the mouse to the terminal, so its selection never sent the OSC 52 that Claude Code copies with. The release
+  now copies the terminal's own selection, also when it ends outside the pane. Both verified by `gui.py --clipboard-only`
+  (a real pointer, clipboard and file drag in Chromium), `term-copy.test.mjs`, `test_drop_any_file_keeps_its_name`.
 - Terminal links: attachments the agent lists under each other (`[image] path (143KB)`) open one by one. Names of the
   same length were taken for one path wrapped over several rows, so a click said that the glued path does not exist.
   In a narrow pane, where the path and its size wrap each in its own column, both rows open the whole path.

@@ -158,9 +158,11 @@ class FakeManager:
             raise ValueError("served by piperd only")
         return {"domain": domain, "written": True}
 
-    def drop(self, sid, ctype, data):
+    def drop(self, sid, ctype, data, name=""):
+        if name:
+            return "/home/.claude/piper-drop/" + name
         if not ctype.startswith("image/"):
-            raise ValueError("only images")
+            raise ValueError("needs its name")
         return "/home/.claude/piper-drop/x.png"
 
     # ---- 9.7 (workbench.py)
@@ -1944,8 +1946,12 @@ class PiperdHttpTest(unittest.TestCase):
         self.assertEqual((code, json.loads(body)["path"]), (200, "/home/.claude/piper-drop/x.png"))
         hdr = hdr.replace("image/png", "text/html")
         self.assertEqual(request(hdr.encode() + raw)[0], 409)
+        code, _, body = request(hdr.replace("/drop ", "/drop?name=Ums%C3%A4tze%20M%C3%A4rz.xlsx ").encode() + raw)
+        self.assertEqual((code, json.loads(body)["path"]), (200, "/home/.claude/piper-drop/Umsätze März.xlsx"))
+        import sessions
+        self.assertEqual(piperd.FILE_DROP_MAX, sessions.FILE_DROP_MAX)
         big = ("POST /api/sessions/s1/drop HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
-               % (HOST, (10 << 20) + 1))
+               % (HOST, (50 << 20) + 1))
         self.assertEqual(request(big.encode())[0], 413)
 
     def test_boot_has_dashboard_link(self):

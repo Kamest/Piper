@@ -8505,6 +8505,41 @@ class SessionsTest(unittest.TestCase):
             self.m.drop(s.id, "image/svg+xml", b"<svg/>")
         with self.assertRaises(ValueError):
             self.m.drop(s.id, "image/png", b"")
+        with self.assertRaises(ValueError):
+            self.m.drop(s.id, "image/png", b"x" * (sessions.DROP_MAX + 1), "large.png")
+
+    def test_drop_any_file_keeps_its_name(self):
+        """A spreadsheet dragged from Finder onto the terminal: the agent gets a path it can read, with the
+        extension, as one word, inside the session's own directory - never in the project."""
+        s = self._live()
+        sessioncfg.build(s.cfg, common.REAL_HOME, "session")
+        xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        p = self.m.drop(s.id, xlsx, b"PK\x03\x04", "Umsätze März (2).xlsx")
+        self.assertRegex(p, r"/\.claude/piper-drop/[0-9a-f]{8}-Umsätze-März-2\.xlsx$")
+        self.assertTrue(p.startswith(common.REAL_HOME + "/.claude/"))
+        self.assertEqual(Path(s.cfg, "piper-drop", p.rsplit("/", 1)[1]).read_bytes(), b"PK\x03\x04")
+        self.assertNotEqual(self.m.drop(s.id, xlsx, b"PK\x03\x04", "Umsätze März (2).xlsx"), p, "one name twice: two files")
+        with self.assertRaises(ValueError):
+            self.m.drop(s.id, xlsx, b"", "empty.xlsx")
+        for name, want in (("../../etc/passwd", "passwd"), ("C:\\x\\a b.csv", "a-b.csv"), (".env", "env"), ("..", "file"),
+                           ("a\n\x1b[31m\u202eb.txt", "a-31m-b.txt"), ("x" * 300 + ".pdf", "x" * 60 + ".pdf"), ("Makefile", "Makefile")):
+            self.assertEqual(sessions.drop_name(name), want)
+
+    def test_dropped_files_survive_a_resume(self):
+        """A resume builds the session's directory anew; the conversation still names the dropped file's path."""
+        s = self._live()
+        for rebuild in (lambda: sessioncfg.build(s.cfg, common.REAL_HOME, "session"),
+                        lambda: sessioncfg.fresh_dir(s.cfg, (sessioncfg.DROP_DIR,))):
+            sessioncfg.build(s.cfg, common.REAL_HOME, "session")
+            name = self.m.drop(s.id, "text/csv", b"a;b", "report.csv").rsplit("/", 1)[1]
+            Path(s.cfg, "planted").write_text("by the sandbox")
+            rebuild()
+            self.assertEqual(Path(s.cfg, "piper-drop", name).read_bytes(), b"a;b")
+            self.assertFalse(os.path.lexists(os.path.join(s.cfg, "planted")))
+            shutil.rmtree(os.path.join(s.cfg, "piper-drop"))
+            os.symlink(common.REAL_HOME, os.path.join(s.cfg, "piper-drop"))
+            rebuild()
+            self.assertFalse(os.path.islink(os.path.join(s.cfg, "piper-drop")), "a planted link is not carried")
 
     def test_initial_images_survive_config_rebuild_and_use_runtime_paths(self):
         raw = b"\x89PNG\r\n\x1a\nclipboard"
