@@ -390,5 +390,17 @@ test('closing a finished line asks about the sessions that still run', async () 
   assert.deepEqual(L.runningSessions(done, () => false), []);
   const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
   assert.match(src, /onclick: \(\) => closeDialog\(run\) \}, 'Close'/);
+  const calls = [];
+  const v = L.createLines({ on: () => true, toast() {}, select() {}, hasSession: () => true, running: id => id === 'w', endSession: async () => {}, phase: () => 'waiting', modal: t => calls.push(t), closeModal() {}, openSettings() {}, changed() {} });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => { if (opts?.method === 'POST') calls.push(String(url)); return new Response(JSON.stringify({ projects: [{ key: 'acme/shop', disabled_gates: [] }], conductor: [],
+    lines: [{ ...done, rail: [{ node: 'implement', kind: 'agent', session: 'w', label: 'Implementation', state: 'done' }], lead_chat: [] }] }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  v.sync({ projects: ['acme/shop'], open: 0, waiting: 0, shadow: false });
+  v.show();
+  await new Promise(r => setTimeout(r, 20));
+  const x = walk(cls(v.el, 'ln-list')[0]).find(e => e.tagName === 'button' && cls(e, 'fi-x').length);
+  x.listeners.click({ stopPropagation() {} });
+  globalThis.fetch = real;
+  assert.deepEqual(calls, ['Close the line'], 'the cross in the list asks as the button does');
   assert.match(readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8'), /\.ln-list \.ln-pills \{ flex-wrap: wrap; \}/);
 });

@@ -587,8 +587,8 @@ export function createLines(deps: LinesDeps) {
       run.status === 'shadow' ? null : phaseBar(linePhases(run)),
       h('span', { class: 'qi-chips' }, leadNeeds(run) ? h('span', { class: 'qi-meta link', title: 'its message stands in the chat beside the line' }, 'lead: asks you') : null, ...lineChips(run).map((c) => h('span', { class: 'qi-meta ' + (c.cls ?? '') }, c.label)),
         lineClosed(run) ? h('span', { class: 'qi-meta' }, 'closed') : null,
-        canClose(run) ? h('span', { class: 'qi-ops' }, h('button', { class: 'mini ghost', disabled: busy, title: 'Close: out of the list (the record, the branch and the sessions stay)', 'aria-label': `Close ${showBidi(run.title)}`,
-          onclick: (e: Event) => { e.stopPropagation(); void close(run, true); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' }))) : null));
+        canClose(run) ? h('span', { class: 'qi-ops' }, h('button', { class: 'mini ghost', disabled: busy, title: 'Close: out of the list; asks whether its running sessions end too', 'aria-label': `Close ${showBidi(run.title)}`,
+          onclick: (e: Event) => { e.stopPropagation(); closeDialog(run); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' }))) : null));
   }
 
   function proposalRow(p: LineConductorProposal): HTMLElement {
