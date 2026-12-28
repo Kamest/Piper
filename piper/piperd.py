@@ -44,7 +44,7 @@ Routes:
   GET  /api/sessions/<id>/git     host-side status (+ ?diff=<path>[&untracked=1] for one diff); files hidden
                                    from Claude are marked `sensitive`, their diff is shown (9.6, 2026-10-07)
   POST /api/sessions/<id>/git/commit {message, files}   POST .../git/push (the GUI confirms first)
-  POST /api/sessions/<id>/drop    raw image body (Content-Type image/*, <= 10 MiB) -> container path
+  POST /api/sessions/<id>/drop    ?name=   raw body (an image <= 10 MiB, any other named file <= 50 MiB) -> container path
   GET  /ws/<session id>           terminal stream (binary out, JSON in; `size` / `tty` when a
                                    native terminal attached with `piper attach` sizes the PTY)
   W2 host terminal (hostterm.py, feature module host, off by default; the GUI's full token only):
@@ -303,6 +303,7 @@ MANAGER = None   # sessions.Manager, created in main()
 SERVER = None    # the HTTP server, created in main() (POST /api/restart shuts it down)
 RESTART = threading.Event()   # set: main() re-executes piperd after the server stopped (9.167)
 DROP_MAX = 10 << 20   # same bound as sessions.DROP_MAX (checked again there)
+FILE_DROP_MAX = 50 << 20   # same bound as sessions.FILE_DROP_MAX (checked again there)
 UPLOAD_MAX = 50 << 20   # same bound as workbench.UPLOAD_MAX (checked again there)
 
 
@@ -1256,6 +1257,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.lead_ask(text("project"), text("line"), text("text"), body.get("sum") is True))
             elif body is not None and parts[2:] == ["check"]:
                 self._json(200, MANAGER.lead_check(text("project"), text("line"), text("text")))
+            elif body is not None and parts[2:] == ["send"]:
+                self._json(200, MANAGER.lead_send(text("project"), text("id"), text("text"), body.get("leave") is True))
             elif body is not None and parts[2:] == ["advice"]:
                 self._json(200, MANAGER.lead_judge(text("project"), text("id"), text("decision"), body.get("send") is True))
             else:
@@ -2574,15 +2577,16 @@ class Handler(BaseHTTPRequestHandler):
             self._err(404, "not found")
 
     def _drop(self, sid: str, length: int) -> None:
-        if length > DROP_MAX:
+        if length > FILE_DROP_MAX:
             self.close_connection = True
-            self._err(413, "image larger than 10 MiB")
+            self._err(413, "file larger than %d MiB" % (FILE_DROP_MAX >> 20))
             return
         data = self.rfile.read(length) if length else b""
         if not self._host_ok() or self._auth() is None or not self._gui_scope("dropping a file needs the GUI token"):
             return
         try:
-            self._json(200, {"path": MANAGER.drop(sid, self.headers.get("Content-Type", ""), data)})
+            name = (parse_qs(urlsplit(self.path).query).get("name") or [""])[0]
+            self._json(200, {"path": MANAGER.drop(sid, self.headers.get("Content-Type", ""), data, name)})
         except KeyError:
             self._err(404, "unknown session")
         except (ValueError, OSError) as e:

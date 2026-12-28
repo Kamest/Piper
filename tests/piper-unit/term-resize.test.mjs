@@ -61,7 +61,7 @@ const { TermView, TERM_FLAGS, terminalFontSize } = await import('data:text/javas
 
 /** a connected view that has fitted the PTY to its pane (124x47) */
 function connected(info = {}) {
-  const view = new TermView('s1', '/project', { onRefused() {}, onExit() {}, onConnection() {}, onImage: async () => '' });
+  const view = new TermView('s1', '/project', { onRefused() {}, onExit() {}, onConnection() {}, onFile: async () => '' });
   view.connect();
   const ws = FakeSocket.last;
   ws.onopen();
@@ -509,7 +509,7 @@ test('terminal URLs follow live host policy for OSC 8 and report failure without
   window.open = (...args) => opened.push(args);
   globalThis.fetch = async (path, init) => { calls.push([path, JSON.parse(init.body)]); return new Response('{"ok":true}'); };
   TERM_FLAGS.hostLinks = false;
-  const view = new TermView('links', '/project', { onRefused: msg => errors.push(msg), onImage: async () => '' });
+  const view = new TermView('links', '/project', { onRefused: msg => errors.push(msg), onFile: async () => '' });
   try {
     const click = uri => view.term.options.linkHandler.activate({}, uri);
     click('https://example.test/first');

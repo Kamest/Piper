@@ -212,10 +212,31 @@ running sessions survive it.
   the tool `lead_answer`); one the lead left unanswered is asked once more and then said to be lost, and a lead that rests
   says why. A led line that ended gets a last summary with a list of what is to be tried on the test environment; what
   nobody wrote down stands as not checked.
+- **Lead: a partner that speaks first.** The lead watches every open line of its project by itself, and a finished one until you
+  close it, also one that ended earlier when you go on in its sessions. Piper counts the signals without a model: a finished step, a second fix round, a compaction, a step without a sign of
+  life for 15 minutes, a check that reported, and your turns in a line's sessions after its end (after 3, then every 5). What comes
+  within two minutes is one message (`lead_tell`): what happened, what the lead thinks, what it proposes - or nothing. One that needs
+  you is marked in the chat, the list and Needs you; Mattermost hears only that the lead asks. What you say is a conversation: every
+  message is answered, also one about the whole project (the lead's own view shows it all together), and what you settled is not
+  raised again. The words it prepares for the line's session go there only by your click (`POST /api/lead/send`). Upgrade: a message
+  that waited for the lead at the moment of the restart is not kept.
+- **Lead: it answers before it hands over.** `lead_delegate` takes `say`: what the lead sees in the record and what the session is to
+  find out, shown at once instead of a bare "Handed to a session". Asked why the work goes in circles, it judges that itself first.
+  A line's second review is named Review 2 among its tabs. A check's report is kept whole (it was cut at 4000 characters, which took
+  the next steps at its end) and the chat shows answers as Markdown, a long one folded.
 - **Lead: it hands over what has to be looked at.** `lead_delegate` starts a session of the line for a question you asked, and
   its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
   token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A
   running lead with the older tools is replaced before it hears anything new.
+- **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
+  is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
+  files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it
+  takes the file. A resumed session keeps the files it was given. A folder is refused with a hint. Up to 50 MiB (an image, and a session on a server: 10 MiB). In Piper
+  Desktop a file of the session's own checkout is not copied, its path is typed. `POST /api/sessions/<id>/drop` takes `?name=`.
+- **Terminal: selecting with the mouse copies in Codex too**, and in a host shell. Codex runs without the alternate screen
+  and leaves the mouse to the terminal, so its selection never sent the OSC 52 that Claude Code copies with. The release
+  now copies the terminal's own selection, also when it ends outside the pane. Both verified by `gui.py --clipboard-only`
+  (a real pointer, clipboard and file drag in Chromium), `term-copy.test.mjs`, `test_drop_any_file_keeps_its_name`.
 - Terminal links: attachments the agent lists under each other (`[image] path (143KB)`) open one by one. Names of the
   same length were taken for one path wrapped over several rows, so a click said that the glued path does not exist.
   In a narrow pane, where the path and its size wrap each in its own column, both rows open the whole path.

@@ -743,7 +743,8 @@ says `"l5_action": "stop"`.
 | ⌘F | search in the terminal (the canvas is invisible to the browser's own find) |
 | Shift/Option+Enter | newline in Claude Code (`ESC CR`); Option stays Option (Czech keyboard) |
 | Esc, Ctrl+K, Ctrl+C | go to Claude Code, never to the GUI |
-| paste / drop an image | stored in the session's `~/.claude/piper-drop/`, its path pasted into the prompt |
+| select with the mouse | copied to the clipboard on release, in Claude Code, Codex and a host shell alike |
+| paste / drop files | any file (an image up to 10 MiB, others up to 50 MiB; 10 MiB to a session on a server) is stored in the session's `~/.claude/piper-drop/`, not in the project, and its path pasted into the prompt |
 | `path/File.java:123` in the output | a plain click opens it in Piper's editor (the Files pane next to the terminal); ⌘ / ⇧ click (or a path outside the project, or the Global agent's terminal) opens IntelliJ (`idea://`); the project has the same path in the sandbox |
 | Git panel | every changed file of the whole repository (files hidden from Claude marked with the eye and unchecked; **Open** / **Diff** / **History** on each row, a line number in a diff opens the file in Piper's editor), diffs; **Checked files** commits the checked working files, **Git index** offers Staged / Unstaged with Stage / Unstage (also all) and commits staged bytes while keeping unstaged edits; push after a confirm. A `core.hooksPath` inside the working tree (husky) is not run: the agent can edit it |
 | Activity bar | Overview (badge: what needs you; always opens the whole queue), Agent, Host shells, then **Usage · Time · Audit · Stacks ↗ · Settings · Keys**. Stacks = the dev stack provider's own dashboard (when an extension supplies one) |

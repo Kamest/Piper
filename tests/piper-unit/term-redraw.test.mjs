@@ -62,7 +62,7 @@ const source = readFileSync(moduleUrl, 'utf8').replace(/from '([^']+)'/g, (_matc
 const { TermView, termDiagText } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n//# sourceURL=' + moduleUrl.href).toString('base64'));
 
 function connected(id, options = {}) {
-  const view = new TermView(id, '/project', { onRefused() {}, onExit() {}, onConnection() {}, onImage: async () => '', ...options });
+  const view = new TermView(id, '/project', { onRefused() {}, onExit() {}, onConnection() {}, onFile: async () => '', ...options });
   view.connect();
   const ws = FakeSocket.last;
   ws.onopen();

@@ -151,13 +151,16 @@ export function linesOfIssue(lines, project, issue) {
 }
 /** the line's share of the width next to its session: half by default, never less than a quarter for either */
 export const lineShare = (x) => (Number.isFinite(x) ? Math.min(0.75, Math.max(0.25, x)) : 0.5);
+/** the lead waits for your word about it */
+export const leadNeeds = (run) => !!run.lead_chat?.some((c) => c.needs);
 /** the sessions that worked on a line, each once, named by the first step it did */
 export function lineSessions(run) {
     const out = new Map();
     for (const r of run.rail ?? [])
         if (r.kind === 'agent' && r.session && !out.has(r.session))
             out.set(r.session, STRIP_SHORT[r.node] ?? r.label);
-    return [...out].map(([id, label]) => ({ id, label }));
+    const seen = new Map(); // a second review is "Review 2"
+    return [...out].map(([id, label]) => { const n = (seen.get(label) ?? 0) + 1; seen.set(label, n); return { id, label: n > 1 ? `${label} ${n}` : label }; });
 }
 /** a time in the timeline: the clock, with the day in front when it was not today */
 export function stamp(ts, now = Date.now()) {
@@ -521,7 +524,7 @@ export function createLines(deps) {
             onclick: choose, onkeydown: (ev) => { const e = ev; if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 choose();
-            } } }, h('span', { class: `st ${glyph}`, role: 'img', 'aria-label': run.status }), h('span', { class: 'qi-title' }, showBidi(run.title)), h('span', { class: 'qi-age' }, ago(run.status === 'gate' && run.gate ? run.gate.opened : run.updated)), h('span', { class: 'qi-sub' }, (project ? '' : showBidi(run.project) + ' · ') + showBidi(lineSub(run))), run.status === 'shadow' ? null : phaseBar(linePhases(run)), h('span', { class: 'qi-chips' }, ...lineChips(run).map((c) => h('span', { class: 'qi-meta ' + (c.cls ?? '') }, c.label)), lineClosed(run) ? h('span', { class: 'qi-meta' }, 'closed') : null, canClose(run) ? h('span', { class: 'qi-ops' }, h('button', { class: 'mini ghost', disabled: busy, title: 'Close: out of the list (the record, the branch and the sessions stay)', 'aria-label': `Close ${showBidi(run.title)}`,
+            } } }, h('span', { class: `st ${glyph}`, role: 'img', 'aria-label': run.status }), h('span', { class: 'qi-title' }, showBidi(run.title)), h('span', { class: 'qi-age' }, ago(run.status === 'gate' && run.gate ? run.gate.opened : run.updated)), h('span', { class: 'qi-sub' }, (project ? '' : showBidi(run.project) + ' · ') + showBidi(lineSub(run))), run.status === 'shadow' ? null : phaseBar(linePhases(run)), h('span', { class: 'qi-chips' }, leadNeeds(run) ? h('span', { class: 'qi-meta link', title: 'its message stands in the chat beside the line' }, 'lead: asks you') : null, ...lineChips(run).map((c) => h('span', { class: 'qi-meta ' + (c.cls ?? '') }, c.label)), lineClosed(run) ? h('span', { class: 'qi-meta' }, 'closed') : null, canClose(run) ? h('span', { class: 'qi-ops' }, h('button', { class: 'mini ghost', disabled: busy, title: 'Close: out of the list (the record, the branch and the sessions stay)', 'aria-label': `Close ${showBidi(run.title)}`,
             onclick: (e) => { e.stopPropagation(); void close(run, true); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' }))) : null));
     }
     function proposalRow(p) {
@@ -593,7 +596,7 @@ export function createLines(deps) {
         const asks = lineAsks(run);
         const led = deps.led?.(run.project, run.id) ?? null;
         const entries = [
-            open && led !== null && { label: led ? 'Take from the lead' : 'Put under the lead', title: led ? 'the line goes on; the lead no longer watches it' : 'the lead reads this line and recommends at its gates; you decide',
+            (open || run.status === 'done' && !lineClosed(run)) && led !== null && { label: led ? 'Take from the lead' : 'Put under the lead', title: led ? 'the line goes on; the lead no longer watches it' : 'the lead reads this line and recommends at its gates; you decide',
                 run: () => void deps.lead?.(run.project, run.id, !led).then(() => draw(true)) },
             run.setup && run.status !== 'shadow' && { label: 'Agent and sandbox of this line…', hint: setupText(run.setup, (k) => deps.startOpt(k).label), run: () => setupDialog(run) },
             settings && { label: 'Lines of this project…', hint: `level ${settings.level}`, run: () => projectDialog(settings) },

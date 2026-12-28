@@ -1510,7 +1510,7 @@ export interface LeadTask {
   labels?: Record<string, string>;
 }
 export interface LeadCheck { text: string; state: 'reported' | 'failed' | 'open'; evidence: string }
-export interface LeadChat { id: string; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
+export interface LeadChat { id: string; /** ask: your words with the answer; note: the lead spoke first */ kind?: 'ask' | 'note' | null; /** it waits for your word */ needs?: boolean | null; /** the words it prepared for the line's session */ send?: string | null; sent?: number | null; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; /** what the lead said at once when it handed the question over */ said?: string | null; told?: number | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null }
 export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number }
 export interface LeadProject {
   project: string;
@@ -1518,6 +1518,8 @@ export interface LeadProject {
   state: string;
   /** its own session needs you: a permission, or Claude's trust question at the first start */
   asks?: boolean;
+  /** how many of its messages wait for your word */
+  needs?: number;
   paused: boolean;
   /** why it rests although something waits for it ('' = it does not) */
   hold: string;
@@ -1528,7 +1530,8 @@ export interface LeadProject {
   score?: LeadScore;
   wakes?: number;
   wakes_max?: number;
-  waiting?: number;
+  /** the whole conversation, of every line and about the project (line '') */
+  talk?: (LeadChat & { line: string; title: string })[];
 }
 export interface LeadSummary { projects: LeadProject[] }
 export type LeadList = LeadSummary;

@@ -46,14 +46,14 @@ export const taskGlyph = (t: LeadTask): 'wait' | 'run' | 'stuck' | 'off' => (t.s
 export function leadGlyph(p: LeadProject): 'wait' | 'run' | 'idle' | 'stuck' | 'off' {
   if (p.paused) return 'off';
   if (p.state === 'error' || p.state === 'blocked') return 'stuck';
-  return p.asks || p.advice.length ? 'wait' : p.state === 'working' ? 'run' : 'idle';
+  return p.asks || p.needs || p.advice.length ? 'wait' : p.state === 'working' ? 'run' : 'idle';
 }
 
 export function leadSub(p: LeadProject): string {
   if (p.paused) return 'paused by you';
   const open = p.tasks.filter((t) => !taskOver(t));
   const waits = open.filter(taskWaits).length;
-  const facts = [p.advice.length ? plural(p.advice.length, 'recommendation') + ' for you' : '', open.length - waits ? `${open.length - waits} working` : '', waits ? `${waits} waiting` : '', p.hold ? `rests: ${p.hold}` : ''].filter(Boolean);
+  const facts = [p.needs ? (p.needs === 1 ? 'asks you something' : `asks you ${p.needs} things`) : '', p.advice.length ? plural(p.advice.length, 'recommendation') + ' for you' : '', open.length - waits ? `${open.length - waits} working` : '', waits ? `${waits} waiting` : '', p.hold ? `rests: ${p.hold}` : ''].filter(Boolean);
   return facts.join(' · ') || 'leads nothing yet';
 }
 

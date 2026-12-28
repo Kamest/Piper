@@ -5805,6 +5805,13 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-chatchecks .pe-row { flex-wrap: nowrap; }
 .ln-chatchecks .pe-chip { flex: none; }
 .ln-chatchecks { margin-top: 6px; }
+.ln-chat .feed-msg .mdv > :last-child { margin-bottom: 0; }
+.ln-chat .mdv td, .ln-chat .mdv th { overflow-wrap: break-word; }
+.ln-chat .mdv.clamp { max-height: 22em; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent); mask-image: linear-gradient(to bottom, #000 80%, transparent); }
+.ln-chat .feed-msg-who > * + * { margin-left: 8px; }
+.ln-send { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--line); }
+.ln-send .row { margin-top: 6px; justify-content: flex-start; }
+.ld-talk { flex: none; max-height: 60vh; overflow: auto; }
 .ln-chat button.link { padding: 0; }
 .ln-stand > p { margin: 0; max-width: 78ch; line-height: 1.5; overflow-wrap: anywhere; }
 /* a narrow rail (a session next to it): what happened goes under the step's name, never between its letters */

@@ -296,28 +296,29 @@ class WakeTest(LeadBase):
         self.m.lead_tick()
         self.lead_session()
         s.stop_ts, s.idle, s.state = time.time(), False, "working"   # you answered it yourself
+        self.lead_session().stop_ts = time.time() + 1
         used = {"status": "ok", "session": {"percent": 100, "resets_at": time.time() + 999}}
         with mock.patch.object(lead.linesched, "limit_summary", return_value=used):
             self.m.lead_tick()
-        self.assertEqual(lead.load()[KEY]["say"], ["The export comes first"])
+        self.assertEqual([(c["ref"], c["text"], c["state"]) for c in lead.load()[KEY]["chat"]], [(lead.PROJECT, "The export comes first", "new")])
 
-    def test_a_message_it_worked_through_is_not_said_again_near_the_plan_limit(self):
-        for judged, percent, again in ((True, 95, False), (True, 100, False), (False, 95, False), (False, 100, True)):
-            with self.subTest(judged=judged, percent=percent):
-                shutil.rmtree(lead.DIR, ignore_errors=True)
-                self.enable()
-                self.leads.clear()
-                if judged:
-                    self.led()
-                self.api("say", text="The export comes first")
-                self.m.lead_tick()
-                ld, t = self.lead_session(), time.time()
-                if judged:
-                    self.tool(ld, "lead_recommend", key=self.key(ld), verdict="done", reason="All has evidence.")
-                used = {"status": "ok", "session": {"percent": percent, "resets_at": t + 999}}
-                with mock.patch.object(lead.linesched, "limit_summary", return_value=used):
-                    self.m.lead_tick(now=t + 5)
-                self.assertEqual(lead.load()[KEY]["say"], ["The export comes first"] if again else [])
+    def test_a_message_about_the_project_is_answered_and_belongs_to_no_line(self):
+        self.enable()
+        self.api("say", text="What comes next?")
+        self.m.lead_tick()
+        ld = self.lead_session()
+        q = self.tool(ld, "lead_overview")["questions"][0]
+        self.assertEqual((q["text"], "line" in q), ("What comes next?", False))
+        self.assertNotIn("What comes next", ld.task)      # ids only
+        for bad, args in (("about no line", {"tool": "lead_delegate", "say": "It is looked at.", "task": "Look."}), ("line that is over", {"tool": "lead_answer", "text": "x", "send": "Go."})):
+            with self.assertRaisesRegex(ValueError, bad):
+                self.tool(ld, args.pop("tool"), question=q["question"], **args)
+        with self.assertRaises(ValueError):
+            self.tool(ld, "lead_read", id=lead.PROJECT)
+        self.tool(ld, "lead_answer", question=q["question"], text="The export.")
+        got = self.api()["talk"][0]
+        self.assertEqual((got["line"], got["state"], got["answer"]), ("", "done", "The export."))
+        self.assertEqual(self.tool(ld, "lead_overview")["said_about_the_project"][0]["you"], "The export.")
 
     def test_a_pause_in_the_middle_loses_nothing(self):
         self.enable()
@@ -372,7 +373,7 @@ class WakeTest(LeadBase):
         self.api("pause", on=False)
         self.api("say", text="The export comes first")
         self.m.lead_tick()
-        self.assertIn("The user tells you:\nThe export comes first", self.leads[-1].task)
+        self.assertIn("about the project", self.leads[-1].task)
 
     def test_switched_off_the_lead_ends(self):
         self.enable()
@@ -415,7 +416,7 @@ class PowerTest(LeadBase):
             with self.assertRaisesRegex(ValueError, "a lead has only"):
                 self.tool(self.s, name)
 
-    def test_its_process_gets_three_tools_and_no_settings_of_the_users(self):
+    def test_its_process_gets_its_tools_and_no_settings_of_the_users(self):
         import subprocess
         import sys
         mcp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "piper", "sandbox", "piper-mcp.py")
@@ -663,7 +664,7 @@ class LineTest(LeadBase):
         self.at("G1")
         self.finish()
         ld = self.lead_session()
-        self.assertEqual(lead.load()[KEY]["members"], [])
+        self.assertEqual([m["id"] for m in lead.load()[KEY]["members"]], [self.rid])   # it stays until you close it
         self.api("ask", line=self.rid, text="  ", code=409)
         self.api("ask", line="l9999999999", text="x", code=404)
         self.api("ask", line=self.rid, text="Where do I test it?")
@@ -681,6 +682,174 @@ class LineTest(LeadBase):
         self.assertEqual((got["state"], got["answer"], [c["state"] for c in got["checks"]]), ("done", "On the test environment.", ["reported", "open"]))
         with self.assertRaisesRegex(ValueError, "does not wait"):
             self.tool(ld, "lead_answer", question=q["question"], text="again")
+
+    # ---- the lead speaks first
+    def signals(self):
+        return {c["ref"]: [w["text"] for w in c["why"]] for c in lead.load()[KEY]["chat"] if c["kind"] == "note" and c["state"] in ("new", "told")}
+
+    def went_on(self, n, sid=None):
+        """The user goes on by hand in the line's session: n turns after its end."""
+        s = self.m.sessions[sid or lines.load_run(self.rid)["sessions"]["writer"]]
+        for _ in range(n):
+            s.turns.append({"n": len(s.turns) + 1, "prompt": "And change this too.", "started": time.time() + len(s.turns), "ended": time.time() + 100, "human": True})
+        self.m.lead_tick()
+        return s
+
+    def over(self):
+        """The line ended and its writer goes on; its last summary is written."""
+        self.at("G2")
+        self.finish()
+        for c in [c for c in lead.load()[KEY]["chat"] if c["kind"] == "sum"]:
+            self.tool(self.lead_session(), "lead_answer", question=c["id"], text="Done.")
+        ld = self.lead_session()
+        ld.stop_ts = time.time()
+        return ld
+
+    def heard(self, ld):
+        """The signals settle and the lead hears them."""
+        self.m.lead_tick(now=time.time() + lead.NOTE_SETTLE_S + 1)
+        return self.tool(ld, "lead_overview")["signals"]
+
+    def test_work_that_goes_on_after_the_end_makes_the_lead_speak_first(self):
+        ld = self.over()
+        self.went_on(2)
+        self.assertEqual(self.signals(), {})
+        self.went_on(1)
+        self.assertEqual(self.signals(), {self.rid: ["3 turns of the user in its sessions since the line ended"]})
+        typed = len(self.typed)
+        self.m.lead_tick()
+        self.assertEqual(len(self.typed), typed)                      # it settles first: more may come
+        x = self.heard(ld)[0]
+        self.assertIn("speak with lead_tell", self.typed[-1][1])
+        self.assertNotIn("And change this", self.typed[-1][1])
+        got = self.tool(ld, "lead_read", id=self.rid)["after_the_end"]
+        self.assertEqual(got["the_user_asked_for"], ["And change this too."] * 3)
+        self.tool(ld, "lead_tell", signal=x["signal"], text="Two changes are outside the brief. Do they stand?", needs_you=True, send="Finish only R1.")
+        note = self.chat()[-1]
+        self.assertEqual((note["kind"], note["needs"], note["send"], note["state"]), ("note", True, "Finish only R1.", "done"))
+        rows = self.m.lines_queue(time.time())
+        self.assertEqual([(a["title"], a["subject"]["key"]) for a in rows], [("The lead asks you", self.rid)])
+        self.assertNotIn("outside the brief", json.dumps(rows))       # that it asks, not what
+        # your word settles it, and the lead knows what was said when the next five turns are over
+        self.api("ask", line=self.rid, text="They stand, nothing more.")
+        self.assertEqual((self.chat()[-2]["needs"], self.m.lines_queue(time.time())), (False, []))
+        self.assertIn("outside the brief", json.dumps(self.tool(ld, "lead_read", id=self.rid)["said_before"]))
+        self.went_on(4)
+        self.assertEqual(self.signals(), {})
+        self.went_on(1)
+        self.assertEqual(self.signals(), {self.rid: ["8 turns of the user in its sessions since the line ended"]})
+
+    def test_what_the_lead_prepared_is_sent_only_by_you(self):
+        ld = self.over()
+        s = self.went_on(3)
+        self.tool(ld, "lead_tell", signal=self.heard(ld)[0]["signal"], text="Only R1 is left.", needs_you=True, send="Finish only R1.")
+        cid, typed = self.chat()[-1]["id"], len(self.typed)
+        s.pid, s.state, s.idle = os.getpid(), "waiting", True
+        self.api("send", id="n0", text="x", code=404)
+        self.assertIn("nothing to send", self.api("send", id=cid, text=" ", code=409)["error"])
+        with mock.patch.object(self.m, "auto_type_ok", return_value=False):
+            self.assertIn("nothing was sent", self.api("send", id=cid, text="x", code=409)["error"])
+        self.assertEqual(len(self.typed), typed)
+        self.api("send", id=cid, text="Finish only R1, please.")
+        self.assertEqual(self.typed[typed:], [(s.id, "Finish only R1, please.")])
+        self.assertEqual((bool(self.chat()[-1]["sent"]), self.chat()[-1]["needs"]), (True, False))
+        self.api("send", id=cid, text="again", code=409)
+
+    def test_left_be_it_waits_no_more_and_an_empty_word_is_no_message(self):
+        ld = self.over()
+        self.went_on(3)
+        self.tool(ld, "lead_tell", signal=self.heard(ld)[0]["signal"], text="Is it enough?", needs_you=True)
+        self.api("send", id=self.chat()[-1]["id"], leave=True)
+        self.assertEqual((self.chat()[-1]["needs"], lead.waiting()), (False, []))
+        n = len(self.chat())
+        self.went_on(5)
+        ld.stop_ts = time.time() + 200
+        self.tool(ld, "lead_tell", signal=[c["id"] for c in lead.load()[KEY]["chat"] if c["state"] == "new"][0], text="")
+        self.assertEqual((len(self.chat()), self.signals()), (n, {}))
+
+    def test_a_running_line_a_second_fix_a_compaction_and_silence_are_noticed_once(self):
+        run = self.at("G2")
+        self.decide(self.rid)
+        run = self.line(self.rid)
+        sid = run["sessions"]["writer"]
+        now = time.time()
+        run.update(status="active", at="implement", step={"node": "implement", "session": sid, "started": now - 5000}, rounds={"fix": 2, "ci": 0})
+        run["steps"].append({"node": "fix", "kind": "agent", "started": now, "ended": now + 1})
+        lines.save_run(run)
+        s = self.m.sessions[sid]
+        s.compactions, s.state, s.since, s.stop_ts, s.activity_ts = 1, "working", now - 5000, 0, now - 1000
+        self.m.lead_tick()
+        self.m.lead_tick()
+        got = self.signals()[self.rid]
+        self.assertEqual(len(got), 4, got)
+        for x in ("finished", "fix round 2", "compacted (1)", "no sign of life for 16 minutes"):
+            self.assertTrue(any(x in g for g in got), (x, got))
+        with self.assertRaisesRegex(ValueError, "line that is over"):
+            self.tool(self.lead_session(), "lead_tell", signal=[c["id"] for c in lead.load()[KEY]["chat"] if c["kind"] == "note"][-1], text="x", send="Go.")
+
+    def test_a_summary_the_lead_never_wrote_is_not_asked_for_again_and_again(self):
+        self.at("G2")
+        self.finish()
+        ld = self.lead_session()
+        for _ in range(8):
+            time.sleep(0.01)
+            self.assertIs(self.lead_session(), ld)               # back at its prompt
+            ld.stop_ts = time.time()
+            self.m.lead_tick()
+        self.assertEqual([c["state"] for c in lead.load()[KEY]["chat"] if c["kind"] == "sum"], ["failed"])
+
+    def test_a_finished_line_you_go_on_in_comes_under_the_lead_and_its_message_stands_last(self):
+        ld = self.over()
+        with lead.Lead._lead_lock:   # it ended before the lead watched ends
+            st = lead.load()
+            st[KEY]["members"] = []
+            lead.save(st)
+        self.m.lead_tick()
+        self.assertEqual(lead.load()[KEY]["members"], [])
+        self.went_on(3)
+        self.assertEqual(self.signals(), {self.rid: ["3 turns of the user in its sessions since the line ended"]})
+        self.api("ask", line=self.rid, text="And now?")
+        ld.stop_ts = time.time()
+        self.m.lead_tick()                                             # your words wake it: the signal goes along, unsettled
+        self.assertIn("speak with lead_tell", self.typed[-1][1])
+        with self.assertRaisesRegex(ValueError, "600 characters"):
+            self.tool(ld, "lead_tell", signal=self.tool(ld, "lead_overview")["signals"][0]["signal"], text="x" * 601)
+        self.tool(ld, "lead_tell", signal=self.tool(ld, "lead_overview")["signals"][0]["signal"], text="R1 is left.")
+        self.assertEqual([c["kind"] for c in self.chat()], ["ask", "note"])
+
+    def test_a_finished_step_at_a_gate_is_said_at_the_gate(self):
+        self.at("G1")
+        with lead.Lead._lead_lock:
+            st = lead.load()
+            self.m._lead_signal(st[KEY], self.rid, "step", "Analysis finished")
+            lead.save(st)
+        self.lead_session()
+        self.m.lead_tick()
+        self.assertEqual(self.signals(), {})
+
+    def test_an_open_line_comes_under_the_lead_by_itself_until_you_take_it_out(self):
+        self.api("member", kind="line", id=self.rid, on=False)
+        self.m.lead_tick()
+        self.assertEqual(lead.load()[KEY]["members"], [])
+        with lead.Lead._lead_lock:
+            lead.save({})
+        self.m.lead_tick()
+        self.assertEqual([m["id"] for m in lead.load()[KEY]["members"]], [self.rid])
+        self.over()
+        self.m.line_close(self.rid, True)
+        self.m.lead_tick()
+        self.assertEqual(lead.load()[KEY]["members"], [])
+
+    def test_mattermost_hears_that_the_lead_asks_and_never_what(self):
+        ld = self.over()
+        self.went_on(3)
+        self.tool(ld, "lead_tell", signal=self.heard(ld)[0]["signal"], text="A secret drift.", needs_you=True)
+        w = [w for w in self.m.mm._waits() if w["kind"] == "lead"]
+        self.assertEqual(len(w), 1)
+        for detail in ("none", "short", "full"):
+            text = self.m.mm.text({"detail": detail}, w[0], time.time())
+            self.assertIn("the lead asks you", text)
+            self.assertNotIn("drift", text)
 
     def test_a_line_that_ends_gets_a_last_summary_once(self):
         self.at("G1")
@@ -726,12 +895,12 @@ class LineTest(LeadBase):
         self.finish()
         ld = self.lead_session()
         with self.assertRaisesRegex(ValueError, "does not wait"):
-            self.tool(ld, "lead_delegate", question="q1", task="Look.")         # only for something you asked
+            self.tool(ld, "lead_delegate", question="q1", say="I let it be looked at.", task="Look.")         # only for something you asked
         summed = lead.load()[KEY]["chat"][0]["id"]
         with self.assertRaisesRegex(ValueError, "does not wait"):
-            self.tool(ld, "lead_delegate", question=summed, task="Look.")
+            self.tool(ld, "lead_delegate", question=summed, say="I let it be looked at.", task="Look.")
         self.tool(ld, "lead_answer", question=summed, text="Done.")
-        sid = self.tool(ld, "lead_delegate", question=self.ask("Were the feeds regenerated?"), task="Read the job's log.")["started"]
+        sid = self.tool(ld, "lead_delegate", question=self.ask("Were the feeds regenerated?"), say="I let it be looked at.", task="Read the job's log.")["started"]
         h = self.m.sessions[sid]
         self.assertEqual((h.origin, h.kind, h.asked["runtime"]), ("lead", "project", "hole"))
         self.assertIn("Were the feeds regenerated?", h.task)
@@ -800,17 +969,36 @@ class LineTest(LeadBase):
         ld = self.lead_session()
         q, before = self.ask(), len(self.started)
         with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "direct"}), self.assertRaisesRegex(ValueError, "without a sandbox"):
-            self.tool(ld, "lead_delegate", question=q, task="Look.")
+            self.tool(ld, "lead_delegate", question=q, say="I let it be looked at.", task="Look.")
         run = lines.load_run(self.rid)
         lines.save_run(dict(run, setup=dict(run.get("setup") or {}, runtime="direct", opts=[])))
         with self.assertRaisesRegex(ValueError, "without a sandbox"):
-            self.tool(ld, "lead_delegate", question=q, task="Look.")
+            self.tool(ld, "lead_delegate", question=q, say="I let it be looked at.", task="Look.")
         self.assertEqual(len(self.started), before)
         self.tool(ld, "lead_answer", question=q, text="Press Check it yourself.")   # the question still waits for it
 
+    def test_the_user_reads_the_lead_at_once_when_it_hands_a_question_over(self):
+        self.at("G1")
+        ld, q, before = self.lead_session(), self.ask(), len(self.started)
+        with self.assertRaisesRegex(ValueError, "say must not be empty"):
+            self.tool(ld, "lead_delegate", question=q, task="Look.")
+        self.assertEqual(len(self.started), before)
+        self.tool(ld, "lead_delegate", question=q, say="Two things are outside the brief.", task="Look.")
+        self.assertEqual((self.chat()[-1]["state"], self.chat()[-1]["said"]), ("checking", "Two things are outside the brief."))
+
+    def test_a_long_report_is_kept_whole_or_refused_never_cut(self):
+        self.at("G1")
+        sid = self.tool(self.lead_session(), "lead_delegate", question=self.ask(), say="It is looked at.", task="Look.")["started"]
+        h = self.m.sessions[sid]
+        with self.assertRaisesRegex(ValueError, "shorten it"):
+            self.m.handoff_tool(h, "report_result", {"summary": "x" * (lead.MAX_REPORT + 1)})
+        self.assertEqual(self.chat()[-1]["state"], "checking")
+        self.m.handoff_tool(h, "report_result", {"summary": "No.\n" + "x" * 9000 + "\nNext: release it."})
+        self.assertTrue(self.chat()[-1]["answer"].endswith("Next: release it."))
+
     def test_a_helper_that_gives_up_frees_its_place_and_may_still_report(self):
         self.at("G1")
-        sid = self.tool(self.lead_session(), "lead_delegate", question=self.ask(), task="Look.")["started"]
+        sid = self.tool(self.lead_session(), "lead_delegate", question=self.ask(), say="I let it be looked at.", task="Look.")["started"]
         h = self.m.sessions[sid]
         h.state, h.idle, h.stop_ts = "waiting", True, time.time() - lead.CHECK_IDLE_S - 1
         self.m.lead_tick()

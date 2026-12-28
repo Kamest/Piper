@@ -212,14 +212,17 @@ reading anything.
 
 Lead (module `lead`, `lead.py`, a Manager mixin, off by default and in no preset) keeps a record of each project under
 `$PIPER_HOME/lead/`: the led sessions and lines, what was judged and the pairs recommendation x decision. It
-recommends, answers the human's questions about a line and hands work over; no path in it decides a gate, types into a
-session or stops one, except the text a human sends from its view, which goes the way of any message of theirs. The lead's session (kind `lead`) runs in an empty
+recommends, speaks first when something happens on a line, answers what the human says and hands work over; no path in it decides a gate, types into a
+session or stops one, except the text a human sends from its view or the chat (`lead_send`), which goes the way of any message of theirs. The lead's session (kind `lead`) runs in an empty
 folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
 not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from the led work of that
 project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and
 stand before `--`. A subject has a key (question, turn or gate); a recommendation whose key is no longer open is stale.
 With a recommendation for a line it stores a `summary` for the user; `lines_list` reads the last one per line from that
-record (`lead.line_notes`) for the head of the line, also after the line left the lead. The same record holds the chat beside a line (`chat`): a
+record (`lead.line_notes`) for the head of the line, also after the line left the lead. Open lines of the project join the lead by
+themselves, as does a finished one whose sessions the human goes on in; a finished one stays until the human closes it. `_lead_watch` compares each led line and its sessions with what it
+counted last (`w` of the member, host facts only, no model) and leaves one entry `note` per line, which the lead turns into a
+message with `lead_tell` or lets go. `lead.waiting()` gives Needs you and Mattermost the fact that it asks, never its words. The same record holds the chat beside a line (`chat`): a
 question of the human, or Piper's own when a led line ends, and `lead_answer`. What must be looked at goes to a helper, a
 project session of origin `lead` in the line's worktree whose `report_result` is the answer (`lead_report`): the lead may
 start one (`lead_delegate`) only for a question that waits, with the runtime of the line. Without a sandbox it starts from

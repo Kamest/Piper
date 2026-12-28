@@ -3203,12 +3203,97 @@ def terminal_clipboard():
         expect("clipboard invalidation", clipboard() == "new selection pending", "a new mouse interaction restored obsolete text")
         ab("press", "Control+c")
         expect("clipboard interrupt", js("window.__copyProbe.inputs.at(-1)") == "\x03", "Ctrl+C without a selection must remain the interrupt")
+        # Codex and a shell leave the mouse to xterm: no OSC 52 answers, the release itself copies
+        box = js("(() => { const r = document.querySelector('#clipboard-fixture .xterm-screen').getBoundingClientRect(); return [r.x, r.y, r.width / 65, r.height / 8]; })()")
+        def drag(from_x, to_x, to_y):
+            ab("mouse", "move", str(int(from_x)), str(int(box[1] + box[3] / 2)))
+            ab("mouse", "down")
+            ab("mouse", "move", str(int((from_x + to_x) / 2)), str(int(to_y)))
+            ab("mouse", "move", str(int(to_x)), str(int(to_y)))
+            ab("mouse", "up")
+            settle(0.1)
+        ab("clipboard", "write", "before the drag")
+        drag(box[0] + 1, box[0] + box[2] * 15, box[1] + box[3] / 2)
+        expect("clipboard native drag", clipboard() == "Native terminal", "a native selection was not copied on release: " + repr(clipboard()))
         ab("screenshot", os.path.join(OUT, "terminal-clipboard.png"))
+        ab("clipboard", "write", "before the outside drag")
+        drag(box[0] + box[2] * 15, box[0] + 1, box[1] - 30)   # released on the title above the terminal
+        expect("clipboard native outside", clipboard() == "Native terminal",
+               "a drag that ends outside the terminal was not copied: " + repr(clipboard()))
+        ab("clipboard", "write", "kept by a click")
+        ab("click", "#clipboard-fixture .xterm-screen")
+        settle(0.1)
+        expect("clipboard native click", clipboard() == "kept by a click", "a plain click replaced the clipboard")
     finally:
         js("if(window.__copyProbe?.execCommand)document.execCommand=window.__copyProbe.execCommand")
         js("navigator.clipboard.writeText = window.__copyProbe.writeText; navigator.clipboard.write = window.__copyProbe.write; window.__copyProbe.view.dispose(); window.__copyProbe.fixture.remove(); delete window.__copyProbe")
         grant.terminate()
         grant.communicate(timeout=10)
+
+
+def terminal_file_drop():
+    """A spreadsheet from the file manager onto a live session's terminal: Chrome's own drag with a file on disk,
+    piperd's upload, the path at the prompt without Enter."""
+    if not SERVE_WORK:
+        return
+    load_preset("all")
+    ab("set", "viewport", "1280", "800")
+    click('#queue .qi[data-sid=%s] .qi-title' % jq(DEMO_SID))
+    screen = '#main .term[data-sid="%s"] .xterm-screen' % DEMO_SID
+    if not expect("drop terminal", ab("wait", "--fn", "!!document.querySelector(%s)" % jq(screen)).get("success"), "no session terminal"):
+        return
+    settle(0.5)
+    source = os.path.join(SERVE_WORK, "Umsätze März.xlsx")
+    data = b"PK\x03\x04 synthetic workbook"
+    with open(source, "wb") as f:
+        f.write(data)
+    js("""(() => {
+      const p = window.__dropProbe = {sent: [], send: WebSocket.prototype.send};
+      WebSocket.prototype.send = function(d) { if (typeof d === 'string') p.sent.push(d); return p.send.call(this, d); };
+    })()""")
+    x, y = js("(() => { const r = document.querySelector(%s).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()" % jq(screen))
+    cdp = ab("get", "cdp-url")["data"]["cdpUrl"]
+
+    def drag(*types):
+        run = subprocess.run(["node", "-e", """
+          const [cdp, base, file, x, y, types] = process.argv.slice(1);
+          const u = new URL(cdp.replace(/^ws/, 'http'));
+          (async () => {
+            const page = (await (await fetch(`${u.protocol}//${u.host}/json/list`)).json()).find(p => p.type === 'page' && p.url.startsWith(base));
+            const ws = new WebSocket(page.webSocketDebuggerUrl); await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
+            let id = 0;
+            for (const type of types.split(',')) await new Promise((ok, no) => {
+              const my = ++id;
+              ws.onmessage = m => { const r = JSON.parse(m.data); if (r.id === my) r.error ? no(new Error(r.error.message)) : ok(); };
+              ws.send(JSON.stringify({id: my, method: 'Input.dispatchDragEvent', params: {type, x: +x, y: +y,
+                data: {items: [], files: [file], dragOperationsMask: 1}}}));
+            });
+            ws.close();
+          })().catch(e => { console.error(e); process.exit(1); });
+        """, cdp, BASE, source, str(x), str(y), ",".join(types)], capture_output=True, text=True, timeout=30)
+        if run.returncode:
+            raise RuntimeError("drag failed: " + run.stderr)
+    try:
+        drag("dragEnter", "dragOver")
+        expect("drop target shown", js("!!document.querySelector('#main .term.droptarget')"), "the terminal does not show that it takes the file")
+        ab("screenshot", os.path.join(OUT, "terminal-file-drag.png"))
+        drag("drop")
+        ab("wait", "--fn", "window.__dropProbe.sent.some(d => d.includes('piper-drop'))")
+        settle(0.5)
+        sent = "".join(json.loads(d).get("d", "") for d in js("window.__dropProbe.sent") if '"in"' in d)
+        found = re.search(r"/piper-drop/([0-9a-f]{8}-Umsätze-März\.xlsx) ", sent)
+        expect("drop path typed", found and "\r" not in sent, "the prompt got %r" % sent)
+        kept = [os.path.join(d, found.group(1)) for d, _, names in os.walk(os.path.join(SERVE_WORK, "ph", "sessions", DEMO_SID))
+                if found and found.group(1) in names]
+        expect("drop file stored", len(kept) == 1 and open(kept[0], "rb").read() == data, "stored at %s" % kept)
+        expect("drop target cleared", js("!document.querySelector('.term.droptarget')"), "the mark stayed after the drop")
+        ab("screenshot", os.path.join(OUT, "terminal-file-drop.png"))
+    finally:
+        js("WebSocket.prototype.send = window.__dropProbe.send; delete window.__dropProbe")
+        # leave the shared session as it was: the path off its prompt, the viewport of the walks
+        ab("focus", '#main .term[data-sid="%s"] .xterm-helper-textarea' % DEMO_SID)
+        ab("press", "Control+u")
+        ab("set", "viewport", "1920", "1080")
 
 
 def files_clipboard():
@@ -5969,6 +6054,7 @@ def main() -> int:
             if A.clipboard_only or not (A.grid_only or A.approvals_only or A.security_tree or A.project_options_only):
                 terminal_clipboard()
                 files_clipboard()
+                terminal_file_drop()   # last: it switches to the demo session
             if not only:
                 quiet_windows(widths)
         rc = 1 if FINDINGS else 0

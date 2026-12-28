@@ -1,4 +1,5 @@
 import { nativeFileMenu } from './nativefiles.js';
+import { checkoutPath } from './filedrop.js';
 import { applyFontSizes } from './fontsize.js';
 import { mobileLimited, onTransportReady, reportTransportState, transportRevision } from './transport.js';
 import { connectionLost, connectionRestored } from './restartui.js';
@@ -12,7 +13,7 @@ import { environmentId, machineKey, windowKey, windowSlot, workspaceOrder, moveW
 
 import { isSend } from './sendkeys.js';
 import './legacy.js';   // first: carries the pre-rename browser state over
-import { absorbFragmentToken, api, ApiError, call, refreshHost, refreshRemoteHosts, dropImage, forgetToken, fsFind, fsIndex, downloadFile, rawImage, projectGitStatus, sandboxFile as readSandboxFile, sandboxImage, saveText, setToken, token, type ProjectCreateJob } from './api.js';
+import { absorbFragmentToken, api, ApiError, call, refreshHost, refreshRemoteHosts, dropFile, forgetToken, fsFind, fsIndex, downloadFile, rawImage, projectGitStatus, sandboxFile as readSandboxFile, sandboxImage, saveText, setToken, token, type ProjectCreateJob } from './api.js';
 import { createEditor } from './cmeditor.js';
 import { createAudit, flowBar, flowStrip, istateButton } from './board.js';
 import { appKey, appMod, hostKey, scratchKey, isMac, kbd } from './clipkeys.js';
@@ -2555,7 +2556,7 @@ function sessionTerm(v: Session): TermView {
     onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
     onExit: () => undefined,
     onConnection: () => undefined,
-    onImage: (f) => dropImage(v.id, f),
+    onFile: async (f) => (refHost(v.id) ? '' : checkoutPath(window.__piperNative?.pathFor?.(f) ?? '', v.path)) || dropFile(v.id, f),
     onOutside: (path, line) => (path.startsWith('/tmp/') ? void sandboxFile(v.id, path, line)
       : toast(`${path} is outside the project - ⇧+click opens it in IntelliJ if it is on this Mac.`)),
     onUrl: (uri) => sessionUrl(uri, v),
@@ -3655,7 +3656,7 @@ const hostView = createHostView({
     onLinkChoice: chooseTerminalLink,
     onExit: () => undefined,
     onConnection: () => undefined,
-    onImage: () => Promise.reject(new Error('an image goes to a session, not to a host shell')),
+    onFile: () => Promise.reject(new Error('a file goes to a session, not to a host shell')),
   }),
   currentProject: () => { const s = session(active); return s?.kind === 'project' ? s.project : ''; },
   openSettings: () => { settings.show('features'); setView('settings'); },
