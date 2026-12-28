@@ -6,7 +6,7 @@ import type { LeadAdvice, LeadProject, LeadScore, LeadSummary, LeadTask } from '
 const VERDICT: Record<string, string> = { continue: 'continue', return: 'return', handover: 'new session', done: 'finished', finish: 'finish',
   answer: 'answer', ask_user: 'your decision' };
 const DECIDED: Record<string, string> = { same: 'you agreed', different: 'you disagreed', sent: 'you sent it', continue: 'you continued', return: 'you returned it',
-  takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it' };
+  takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it', skip: 'you went on without the fix', again: 'you ran the build again' };
 
 export const verdictWord = (v: string): string => VERDICT[v] ?? v;
 

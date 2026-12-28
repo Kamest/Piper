@@ -42,6 +42,14 @@ running sessions survive it.
 - **Lead: "Verify this answer" under an answer.** It was "Check it yourself" and sent only your question again, so the session did
   not know what to verify. It now gets the lead's answer too (`about` of `POST /api/lead/check`), quoted as claims to check and
   never as orders, and reports whether it holds. Your unsent text in the field stays when you click under a message.
+- **Lines: a gate's buttons do what they say.** "Go on without fixing" at review findings and "Go on with the red pipeline" started
+  the fix all the same. They now go on (decision `skip`) and the push and merge request gates say what was left. "Let the agent fix
+  it" counts as a round. The lead's recommendation there is scored by what the decision does, not by its name.
+- **Lines: a build that could not start is not a failed one.** A missing Docker image or engine reads "did not run", with "Set the
+  test command…" (the settings propose one from the project's files) and "Run it again". The gate still asks.
+- **Lines: an open gate is announced once**, as is a stalled step and the lead's question: in the app, by mobile push and in
+  Mattermost, with the line's title and what is to be decided.
+- **Lines: ⌘⏎ gives a gate's main answer** (your note, when you wrote one), and after it "Next" leads to the line that waits longest.
 - **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
   is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
   files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it

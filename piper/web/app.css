@@ -5911,3 +5911,4 @@ details.ln-part[open] > summary { margin-bottom: 8px; }
 .ln-start .wk-form > div:empty { display: none; }
 /* the lines have no tabs to give way to: on a phone their chips take a line of their own */
 @container dh (max-width: 800px) { .ln-main > .head.detail.one .dh-chips { display: flex; flex-wrap: wrap; flex: 1 1 100%; } }
+.ln-next { align-items: center; gap: 8px; }

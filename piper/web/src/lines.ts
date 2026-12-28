@@ -18,7 +18,7 @@ import { parseMarkdown, renderMarkdown } from './markdown.js';
 import { toggleMenu, type MenuEntry } from './menu.js';
 import { parseForgeUrl, projectForRef } from './startwork.js';
 import { markBidi, showBidi } from './text.js';
-import type { LeadAdvice, LeadProject, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary, Project, SessionIssue, StartOpts } from './types.js';
+import type { LeadAdvice, LeadProject, LineAsk, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary, Project, SessionIssue, StartOpts } from './types.js';
 
 export type LineSection = 'needs' | 'running' | 'shadow' | 'done';
 
@@ -65,7 +65,7 @@ export function dur(secs: number): string {
 }
 
 const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
-const DECIDED: Record<string, string> = { continue: 'continued by you', return: 'returned by you', takeover: 'taken over by you', stop: 'stopped by you', finish: 'finished by you' };
+const DECIDED: Record<string, string> = { continue: 'continued by you', return: 'returned by you', takeover: 'taken over by you', stop: 'stopped by you', finish: 'finished by you', skip: 'went on without the fix', again: 'run once more by you' };
 const WAITS: Record<string, string> = { queued: 'waits for a free slot', you: 'waits for you', stalled: 'stalled', paused: 'paused' };
 
 /** the list row's second line */
@@ -218,7 +218,7 @@ export function lineFacts(run: Pick<LineRun, 'rail' | 'status' | 'step' | 'wait'
 export function gateWhy(run: LineRun, mandatory: string[]): string {
   const g = run.gate;
   if (!g) return '';
-  if (mandatory.includes(g.gate)) return `${g.gate} always asks: no level and no setting passes it.`;
+  if (mandatory.includes(g.gate)) return 'This always asks: no level and no setting passes it.';
   if (g.gate === 'GX') return 'Asks because a step did more than its scope allows.';
   if (g.gate === 'GM') return 'Asks because the state changed by hand during a step.';
   if (g.ctx.exhausted) return 'Asks because the fix rounds are used up.';
@@ -228,6 +228,13 @@ export function gateWhy(run: LineRun, mandatory: string[]): string {
   if (g.ctx.host_verified === false) return 'Asks because the result is reported by the agent only.';
   return 'Asks at this project’s level.';
 }
+
+/** what of a line asks now and was not announced yet; the first state after a load announces nothing */
+export const lineNews = (seen: Set<string> | null, asks: LineAsk[]): LineAsk[] => seen ? asks.filter((a) => !seen.has(a.key)) : [];
+
+/** the line that waits for you longest, besides the one you just decided */
+export const nextWaiting = (list: LineRun[], id: string): LineRun | null => list.filter((r) => r.id !== id && r.status === 'gate' && !lineClosed(r))
+  .sort((a, b) => (a.gate?.opened ?? 0) - (b.gate?.opened ?? 0))[0] ?? null;
 
 /** what the card's buttons may do now */
 export function gateCan(run: LineRun, note: string, busy: boolean, fix = ''): { cont: boolean; ret: boolean; other: boolean } {
@@ -330,6 +337,13 @@ export function createLines(deps: LinesDeps) {
   const stripEl = h('nav', { class: 'ln-strip', 'aria-label': 'lines' });
   const splitEl = h('div', { class: 'gsplit v ln-split', role: 'separator', 'aria-orientation': 'vertical', title: 'drag to resize, double-click = half and half' });
   const el = h('div', { class: 'ln-view' }, listEl, stripEl, mainEl);
+  let decided = '';                          // the line decided last: from there you go on to the next one that waits
+  let gateGo: (() => void) | null = null;    // the main answer of the gate on screen, for its key
+  mainEl.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.repeat || !gateGo || !(e.target instanceof HTMLElement) || !e.target.closest('.ln-gate')) return;
+    e.preventDefault();
+    gateGo();
+  });
   let folded = deps.pref?.get('piper.lines.fold') === '1';
   let share = lineShare(Number(deps.pref?.get('piper.lines.split') || 0.5));
   let pane = '';      // the session open next to the line, and the line it belongs to
@@ -663,6 +677,10 @@ export function createLines(deps: LinesDeps) {
     const detail = h('div', { class: 'ln-detail' });
     detail.append(standBox(run));
     if (run.status !== 'shadow') detail.append(phaseBar(linePhases(run), true));
+    gateGo = null;
+    const next = decided === run.id && run.status !== 'gate' ? nextWaiting(runs(), run.id) : null;
+    if (next) detail.append(h('div', { class: 'row ln-next' }, h('span', { class: 'grow mut' }, 'Decided. Another line waits for you.'),
+      h('button', { class: 'primary', 'data-f': 'next', title: showBidi(next.title), onclick: () => { decided = ''; sel = next.id; draw(true); mainEl.querySelector<HTMLElement>('.ln-gate')?.focus(); } }, `Next: ${showBidi(next.title.length > 40 ? next.title.slice(0, 39) + '…' : next.title)}`)));
     if (run.status === 'stalled') detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`,
       run.worktree || !run.setup ? null : h('span', {}, ' ', h('button', { class: 'small', disabled: busy, onclick: () => setupDialog(run) }, 'Change the target branch'))));
     if (asks) detail.append(askCard(run));
@@ -826,7 +844,10 @@ export function createLines(deps: LinesDeps) {
     const loop = run.loop === 'ci' ? `pipeline fix ${run.rounds.ci} of 2` : run.rounds.fix ? `fix round ${run.rounds.fix} of 2` : '';
     const body = h('div', { class: 'pbody' });
     if (typeof g.ctx.command === 'string' && g.ctx.command) body.append(h('div', { class: 'pfact' }, showBidi(g.ctx.command)));
-    if (g.gate === 'G3' && g.ctx.host_verified === false) body.append(h('div', { class: 'pwarn' }, 'Reported by the agent, not verified by the host'));
+    if (g.gate === 'G3' && g.ctx.host_verified === false && !g.ctx.skipped) body.append(h('div', { class: 'pwarn' }, 'Reported by the agent, not verified by the host'));
+    if (words.title === 'Build and tests did not run') body.append(h('div', { class: 'pwarn' }, showBidi(String(g.ctx.skipped))), h('div', { class: 'row' },
+      h('button', { class: 'small', onclick: () => { const p = data?.projects.find((x) => x.key === run.project); if (p) projectDialog(p); } }, 'Set the test command…'),
+      h('button', { class: 'small', disabled: busy, onclick: () => void decide(run, 'again') }, 'Run it again')));
     const brief = g.gate === 'G1' && !!ev?.text;
     if (ev?.summary && !brief) body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
     const advice = deps.advice?.(run.id);
@@ -861,7 +882,7 @@ export function createLines(deps: LinesDeps) {
       ? h('button', { title: 'Nothing has to change in the repository: the line is finished as before', onclick: () => stopDialog(run) }, 'Close this part')
       : h('button', { title: 'Stop the line: its branch and session stay', onclick: () => stopDialog(run) }, 'Stop the line');
     const take = h('button', { title: 'Work in the session by hand; the line waits until you resume it', onclick: () => void decide(run, 'takeover') }, 'Take over');
-    const cont = h('button', { title: ev ? 'Go on to the next step' : 'Waits for the host’s facts', onclick: () => void decide(run, 'continue') }, words.cont);
+    const cont = h('button', { title: ev ? 'Go on to the next step' : 'Waits for the host’s facts', onclick: () => void decide(run, words.go) }, words.cont);
     const finish = g.can_finish && !closesPart(run)
       ? h('button', { title: g.gate === 'G8' ? 'The line is done; nothing is merged into the test branch' : 'Nothing has to change in the repository: the line is done without a push and a merge request',
         onclick: () => void decide(run, 'finish') }, g.gate === 'G8' ? 'Finish without it' : 'Finish without a change') : null;
@@ -869,6 +890,8 @@ export function createLines(deps: LinesDeps) {
     const ret = h('button', { title: words.fix ? `Sends your note to the agent; without one: ${words.fix}` : 'Send the note to the agent and repeat the step', onclick: () => void decide(run, 'return', words.fix) }, words.ret);
     const first = same && finish ? finish : words.fix || g.ctx.ok === false ? ret : ['GX', 'GM'].includes(g.gate) ? null : cont;   // never the one that cannot be pressed
     first?.classList.add('primary');
+    first?.append(' ', h('kbd', {}, kbd('⌘⏎', 'Ctrl')));
+    gateGo = () => { const b = note.value.trim() ? ret : first; if (b && !b.disabled) b.click(); };   // a note you wrote is for the agent
     const sync = () => {
       const can = gateCan(run, note.value, busy, words.fix);
       cont.disabled = !can.cont; if (finish) finish.disabled = !can.other; ret.disabled = !can.ret; stop.disabled = take.disabled = !can.other;
@@ -878,7 +901,7 @@ export function createLines(deps: LinesDeps) {
     if (!['GX', 'GM'].includes(g.gate)) scroll.append(h('label', { class: 'pctx' }, words.fix ? 'Note to the agent (optional)' : `Note to the agent, sent with “${words.ret}”`, note));
     scroll.append(h('div', { class: 'pwhy' }, gateWhy(run, mandatory())));
     return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Gate ${g.gate}: ${label}` },
-      h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), h('span', { class: 'mut', title: `gate ${g.gate}: ${label}` }, g.gate), loop ? h('span', { class: 'mut' }, loop) : null,
+      h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), loop ? h('span', { class: 'mut' }, loop) : null,
         h('span', { class: 'grow' }), g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : trouble ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null),
       scroll,
       h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, finish, cont, ret));
@@ -900,7 +923,7 @@ export function createLines(deps: LinesDeps) {
   /** the lead's word at the gate: it presses nothing, its text only goes into the note when you say so */
   function adviceBox(a: LeadAdvice, run: LineRun): HTMLElement {
     const words = gateWords(run, '');
-    return h('section', { class: 'pevidence' }, h('div', { class: 'pe-head' }, h('span', {}, `The lead recommends: ${a.verdict === 'continue' ? words.cont : a.verdict === 'return' ? words.ret : verdictWord(a.verdict)}`), h('time', {}, ago(a.at))),
+    return h('section', { class: 'pevidence' }, h('div', { class: 'pe-head' }, h('span', {}, `The lead recommends: ${a.verdict === 'continue' ? (words.go === 'skip' && !run.gate?.ctx.exhausted ? words.ret : words.cont) : a.verdict === 'return' ? words.ret : verdictWord(a.verdict)}`), h('time', {}, ago(a.at))),
       h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.reason))),
       a.text ? h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.text)), a.verdict === 'return' ? h('button', { class: 'link small', title: 'puts this text into the note below; nothing is sent',
         onclick: () => { draftOf(run).note = a.text; draw(true); } }, 'Use as the note') : null) : null);
@@ -967,13 +990,17 @@ export function createLines(deps: LinesDeps) {
     return ok;
   }
 
-  async function decide(run: LineRun, decision: 'continue' | 'return' | 'takeover' | 'finish', fix = ''): Promise<void> {
+  async function decide(run: LineRun, decision: 'continue' | 'skip' | 'again' | 'return' | 'takeover' | 'finish', fix = ''): Promise<void> {
     const g = run.gate;
     if (!g) return;
     const d = draftOf(run);
     const values = g.gate === 'G7' && decision === 'continue' ? { title: d.title ?? '', target: d.target ?? '', description: d.description ?? '' } : undefined;
     const done = await post(run, 'gate', { gate: g.id, decision, note: d.note.trim() ? d.note : fix, ...(values ? { values } : {}) });
-    if (done) drafts.delete(`${run.id}:${g.id}`);
+    if (!done) return;
+    drafts.delete(`${run.id}:${g.id}`);
+    decided = run.id;
+    draw(true);
+    mainEl.querySelector<HTMLElement>('[data-f="next"]')?.focus();   // one key decides, another one moves on: never two gates by one press
   }
 
   /** the next part of a finished line: what is asked now, and where it will work */
@@ -1358,7 +1385,7 @@ export function createLines(deps: LinesDeps) {
       field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch, unless most merged merge requests went elsewhere - then the line waits until you set it.', target),
       field('Test branch', 'After the merge request, G8 asks whether to merge the line’s branch into this one too, for a test by the client. The line’s branch stays; the deployment is up to the project’s pipeline. Empty: no such step.', deploy),
       field('Test environment', 'The address where the test branch runs. It stands in the overview of a line and the lead names it when you ask where to try the change. No login in it.', testUrl),
-      field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', verify),
+      field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', p.verify_hint ? h('div', { class: 'row' }, verify, h('button', { type: 'button', class: 'small', title: 'found in the project’s files; nothing is saved before Save', onclick: () => { verify.value = p.verify_hint!; verify.focus(); } }, `Use “${p.verify_hint}”`)) : verify),
       h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Gates'),
         ...gates.map(([id, label]) => {
           const locked = mandatory().includes(id);

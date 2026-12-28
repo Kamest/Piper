@@ -3354,7 +3354,7 @@ def lines_e2e_body(pj, root):
           (r.get("status"), r.get("at"), r.get("stalled"), [t["text"] for t in r.get("timeline", [])[-4:]]))
     check("intake: the read-only session was stopped (its slot is free)", wait_state(intake, ("exited", "error"), 30).get("state") == "exited", sess(intake))
     q = [a for a in (state().get("queue") or {}).get("actions") or [] if a.get("source") == "line"]
-    check("Needs you: one row for the gate", len(q) == 1 and q[0]["title"].startswith("Gate G1"), q)
+    check("Needs you: one row for the gate", len(q) == 1 and q[0]["title"].startswith("Decide: "), q)
 
     r = line_play(rid, "G2")
     writer = (line(rid).get("sessions") or {}).get("writer")

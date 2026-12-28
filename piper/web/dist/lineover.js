@@ -86,15 +86,15 @@ export function gateWords(run, label) {
     const c = g?.ctx ?? {};
     const n = typeof c.findings === 'number' ? c.findings : 0;
     const bad = c.ok === false;
-    const w = (title, cont, fix = '') => ({ title, cont, ret: fix ? 'Let the agent fix it' : 'Return with the note', fix });
+    const w = (title, cont, fix = '', go = 'continue') => ({ title, cont, ret: fix ? 'Let the agent fix it' : 'Return with the note', fix, go });
     switch (g?.gate) {
         case 'G1': return w('Approve the brief', 'Approve, start the work');
         case 'G2': return bad ? w('The implementation did not finish', 'Go on anyway') : c.unchanged ? w('Nothing was changed', 'Go on') : w('The implementation is done', 'Go on to the build');
-        case 'G3': return bad ? w('Build and tests failed', 'Go on although it failed', 'Fix what the build and tests report.') : w('Build and tests passed', 'Go on to the review');
-        case 'G4': return n ? w(`The review found ${n} ${n === 1 ? 'problem' : 'problems'}`, 'Go on without fixing', 'Fix the findings of the review.')
+        case 'G3': return typeof c.skipped === 'string' && c.skipped ? w('Build and tests did not run', 'Go on without them') : bad ? w('Build and tests failed', 'Go on although it failed', 'Fix what the build and tests report.') : w('Build and tests passed', 'Go on to the review');
+        case 'G4': return n ? w(`The review found ${n} ${n === 1 ? 'problem' : 'problems'}`, 'Go on without fixing', 'Fix the findings of the review.', 'skip')
             : bad ? w('The review did not finish', 'Go on without it') : w('The review found nothing', 'Go on to the push');
         case 'G5': return w('Push the branch?', 'Push');
-        case 'G6': return bad ? w('The pipeline failed', 'Go on although it failed', 'Fix what the pipeline reports.') : w(label, 'Go on');
+        case 'G6': return bad ? w('The pipeline failed', 'Go on with the red pipeline', 'Fix what the pipeline reports.', 'skip') : w(label, 'Go on');
         case 'G7': return w('Create the merge request?', 'Go on with the merge request');
         case 'G8': return w(`Merge into ${run.deploy_to || 'the test branch'}?`, 'Merge for the test');
         default: return w(label, 'Continue');

@@ -1027,6 +1027,8 @@ class LineRunner:
             if "declined" in str(e) or "expired" in str(e):
                 return {"ok": False, "host_verified": True, "error": str(e), "what": "isolated build"}
             return {"ok": True, "host_verified": False, "skipped": "no build command is set for the project (%s)" % str(e)[:200]}
+        if r.get("stage") == "setup":   # the environment, not the change: nothing was built, so nothing failed
+            return {"ok": True, "host_verified": False, "what": "isolated build (no tests)", "skipped": scrub("the build could not start: %s" % (r.get("error") or "no reason given"))[:300]}
         return {"ok": bool(r.get("ok")), "host_verified": True, "what": "isolated build (no tests)", "exit": r.get("code"),
                 "tail": scrub(str(r.get("output") or r.get("error") or ""))[-6000:]}
 
@@ -1307,6 +1309,10 @@ class LineRunner:
         if ctx.get("answered"):
             boxes.insert(0, evidence.box("You answered the agent", rows=[
                 {"text": "The agent stopped during this step and you answered it: what you told it is in its session, not here", "chips": ["ANSWERED"]}]))
+        left = run.get("unfixed") or {}
+        if g in ("G5", "G7", "G8") and left:
+            boxes.insert(0, evidence.box("Left as it is by you", rows=[{"text": x, "chips": ["NOT FIXED"]} for x in (
+                "%d finding(s) of the review" % left["findings"] if left.get("findings") else "", "The pipeline is red" if left.get("pipeline") else "") if x]))
         boxes.append(_requirements_box(run, g))
         if ctx.get("stale") and g in ("G3", "G4", "G6"):
             boxes.insert(0, evidence.box("Result from before the last gate", rows=[
@@ -1353,11 +1359,17 @@ class LineRunner:
                 err.append("this gate is not open any more")
                 return False
             g, ctx = gate["gate"], gate.get("ctx") or {}
-            if decision == "continue" and gate.get("evidence") is None:
+            if decision in ("continue", "skip") and gate.get("evidence") is None:
                 err.append("the gate's evidence is still being collected - look at it first")
                 return False
             if decision == "finish" and not lines.can_finish(run, gate):
                 err.append("the line cannot be finished at this gate")
+                return False
+            if decision == "skip" and not (g == "G6" or g == "G4" and ctx.get("findings")):
+                err.append("there is no fix to leave out at this gate")
+                return False
+            if decision == "again" and g != "G3":
+                err.append("only the build can run once more")
                 return False
             if decision == "finish" and g == "G2" and changed:
                 err.append("there are changes now, made after the step: continue with them, or take the line over")
@@ -1386,8 +1398,17 @@ class LineRunner:
                 if nctx:   # a result from before what this gate stopped for: shown as such, never skipped on
                     nctx["stale"] = True
                 self._line_enter(run, lines.after_gate(run, g, "continue", ctx), nctx, now)
+            elif decision == "skip":
+                lines.note(run, "decision", "You went on without the fix at %s %s" % (g, label), now, gate=g)
+                self._line_enter(run, lines.after_skip(run, g, ctx), {}, now)
+            elif decision == "again":
+                lines.note(run, "decision", "You let the build run once more", now, gate=g)
+                self._line_enter(run, "verify", {}, now)
             elif decision == "return":
                 target = lines.return_target(g, ctx)
+                run.pop("unfixed", None)
+                if g in ("G4", "G6"):   # a fix by your note is a round as well
+                    run["rounds"]["ci" if run.get("loop") == "ci" else "fix"] += 1
                 run["returns"] = run.get("returns", 0) + 1
                 run["pending_note"] = note
                 lines.note(run, "decision", "You returned the work at %s %s to %s" % (g, label, lines.NODES[target][1]), now, gate=g)
@@ -1530,7 +1551,7 @@ class LineRunner:
             gate = next((g for g in reversed(r["gates"]) if not g.get("decided")), None) if st == "gate" else None
             if st == "gate" and gate is None:
                 continue
-            what = ("Gate %s · %s" % (gate["gate"], lines.GATES.get(gate["gate"]) or lines.EXTRA_GATES[gate["gate"]]) if gate
+            what = ("Decide: %s" % (lines.GATES.get(gate["gate"]) or lines.EXTRA_GATES[gate["gate"]]) if gate
                     else "Line stalled" if st == "stalled" else "Line paused")
             out.append({"key": "line:%s:%s" % (r["id"], gate["id"] if gate else st), "kind": "action",
                         "level": "confirm" if gate else "blocked", "source": "line", "title": what,
@@ -1538,6 +1559,20 @@ class LineRunner:
                         "quote": None, "since": gate["opened"] if gate else r["updated"],
                         "subject": {"type": "line", "key": r["id"], "label": r["project"], "project": r["project"]},
                         "actions": [{"op": "line", "label": "Open", "args": {"line": r["id"]}}]})
+        return out
+
+    def lines_asks(self) -> list[dict]:
+        """What a notification is due for, once per `key`: an open gate, a stalled step, the lead's question. Not a line the user
+        paused. Facts of the host only: no text of an agent."""
+        out = []
+        for a in self.lines_queue(time.time()):
+            if a["key"].startswith("lead:") or a["key"].startswith("line:") and not a["key"].endswith(":paused"):
+                run = lines.load_run(a["subject"]["key"])
+                lead = a["key"].startswith("lead:")
+                what = "the lead asks you" if lead else "the line stalled" if run["status"] == "stalled" else \
+                    "%s: your decision" % (lines.GATES.get(run["at"]) or lines.EXTRA_GATES.get(run["at"], ""))
+                out.append({"key": a["key"], "line": run["id"], "project": run["project"], "title": run["title"], "what": what, "since": a["since"],
+                            "kind": "lead" if lead else "line", "session": (run.get("sessions") or {}).get("writer") or ""})
         return out
 
     def line_of_session(self, sid: str) -> dict | None:

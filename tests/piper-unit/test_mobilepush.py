@@ -44,6 +44,13 @@ class MobilePushTest(unittest.TestCase):
         self.api('subscribe', subscription=self.subscription)
         return mobile.load_state()['devices'][self.peer]['push']['id']
 
+    def test_an_open_gate_of_a_line_is_one_event(self):
+        e, state = mobilepush.Events(), {"sessions": [], "pending": [], "lines": []}
+        self.assertFalse(e.changed(state))
+        gate = dict(state, lines=[{"key": "line:l1:g2", "title": "Export"}])
+        self.assertEqual((e.changed(gate), e.session_title), (True, "Export"))
+        self.assertFalse(e.changed(gate))
+
     def test_status_exposes_only_public_key_and_private_state_is_owner_only(self):
         status = self.api('status')
         self.assertFalse(status['enabled']); self.assertTrue(status['available'])
@@ -223,7 +230,7 @@ class NotificationSnapshotTest(unittest.TestCase):
             'provider-1': types.SimpleNamespace(id='provider-1', state='waiting', kind='project', hidden=False, since=12)},
             pending={'p1': {'id': 'p1', 'session': 'one', 'payload': 'PRIVATE'},
                      'p2': {'id': 'p2', 'session': 'provider-1', 'payload': 'PRIVATE'}})
-        self.assertEqual(mobilepush.snapshot(manager), {'sessions': [{'id': 'one', 'state': 'attention', 'since': 10, 'title': '', 'quiet': False}], 'pending': ['p1'], 'pending_sessions': {'p1': 'one'}})
+        self.assertEqual(mobilepush.snapshot(manager), {'sessions': [{'id': 'one', 'state': 'attention', 'since': 10, 'title': '', 'quiet': False}], 'lines': [], 'pending': ['p1'], 'pending_sessions': {'p1': 'one'}})
 
     def test_a_session_set_aside_does_not_push_its_finished_turn_but_its_card(self):
         """9.157: set aside for later = its finished turn (waiting, an idle attention) waits quietly; a card, trust or

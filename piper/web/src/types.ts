@@ -1529,7 +1529,8 @@ export interface LeadSummary { projects: LeadProject[] }
 export type LeadList = LeadSummary;
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
-export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[] }
+export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[]; /** open gates, stalled steps, the lead's questions: each is announced once */ asks?: LineAsk[] }
+export interface LineAsk { key: string; line: string; project: string; title: string; what: string; kind: 'line' | 'lead'; session: string }
 
 /** a node of the line's straight path, for the strip in its session's header */
 export interface LineStripStep { node: string; kind: string; label: string; state: 'done' | 'skipped' | 'failed' | 'now' | 'todo'; extra?: boolean }
@@ -1657,6 +1658,8 @@ export interface LineProposal {
 
 export interface LineProject {
   key: string;
+  /** a test command the project's files point at, while none is set */
+  verify_hint?: string;
   level: string;
   shadow: boolean;
   disabled_gates: string[];

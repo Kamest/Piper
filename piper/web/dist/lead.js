@@ -3,7 +3,7 @@
 const VERDICT = { continue: 'continue', return: 'return', handover: 'new session', done: 'finished', finish: 'finish',
     answer: 'answer', ask_user: 'your decision' };
 const DECIDED = { same: 'you agreed', different: 'you disagreed', sent: 'you sent it', continue: 'you continued', return: 'you returned it',
-    takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it' };
+    takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it', skip: 'you went on without the fix', again: 'you ran the build again' };
 export const verdictWord = (v) => VERDICT[v] ?? v;
 /** what came of a recommendation, for the history */
 export function outcomeWord(a) {

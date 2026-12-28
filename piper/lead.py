@@ -115,6 +115,7 @@ How to judge:
   Name the requirement that is missing or has no evidence, and changes that nobody asked for.
 - `continue`: the next step is inside the assignment. Write in `text` exactly what the agent should be told. When the
   agent offers options and recommends one that is inside the assignment, choose it.
+  At the gate of review findings or of a red pipeline `continue` lets the agent fix them; to leave them as they are is the user's call: ask_user.
 - `return`: something required is missing, unproven or outside the assignment. Say in `text` what and why.
 - `handover`: the session was compacted %(handover)d times or more and stands at a finished part; a fresh session should go on from the
   task record. Say in `reason` whether the record holds the goal, the open items, the failed attempts and the next step.
@@ -617,7 +618,7 @@ class Lead:
                     a.update(outcome="stale", decided=now)
                     continue
                 a.update(decided=gate["decided"], decision=gate.get("decision") or "")
-                a["outcome"] = "open" if a["verdict"] == "ask_user" else "same" if a["decision"] == a["verdict"] else "different"
+                a["outcome"] = "open" if a["verdict"] == "ask_user" else "same" if lines.meant(gate["gate"], gate.get("ctx") or {}, a["decision"]) == lines.meant(gate["gate"], gate.get("ctx") or {}, a["verdict"]) else "different"
             else:
                 a.update(outcome="stale", decided=now)   # the human went on in the session without judging it
                 continue

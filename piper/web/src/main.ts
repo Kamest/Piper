@@ -53,7 +53,7 @@ import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
 import { adviceFor, isLed, leadOf } from './lead.js';
 import { createLead } from './leadview.js';
-import { createLines, lineBar, lineStrip } from './lines.js';
+import { createLines, lineBar, lineNews, lineStrip } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -130,6 +130,7 @@ let inspector = false;   // the right column shows the context panel
 let lastActive = '';   // what ⌘\ pairs with
 let prevStates = new Map<string, string>();
 let prevHistoryWarnings = new Map<string, string>();
+let prevAsks: Set<string> | null = null;   // gates and questions of lines already announced
 let prevPending: Set<string> | null = null;   // confirmation ids already announced (null = not seeded yet)
 // `${session id}:${detail}` of permission cards closed with × - N9: kept for the tab (sessionStorage), a reload brought
 // every closed card back
@@ -683,6 +684,12 @@ function notifyTransitions(): void {
     }
   }
   prevPending = ids;
+  const asks = state.lines?.asks ?? [];
+  for (const a of lineNews(prevAsks, asks)) {
+    if (document.hasFocus() && view === 'lines' && linesView.line() === a.line) continue;
+    notify(`${a.title}: ${a.what}`, rawProjectKey(a.project), a.session || a.key, () => openLine(a.line), a.session || undefined);
+  }
+  prevAsks = new Set(asks.map((a) => a.key));
 }
 
 /** G3: one "needs you" number - the queue's Needs you (queue.needs()) - in the title, the app badge, the Overview
