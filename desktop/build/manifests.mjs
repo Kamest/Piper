@@ -16,6 +16,39 @@ async function sha256(file) {
   return hash.digest('hex');
 }
 
+// Pages and the updater must offer the same release. Only substitute a validated
+// version into the site's own URLs, never copy a link from release metadata.
+async function siteDownloads(releases, site) {
+  const index = path.join(site, 'index.html');
+  const latest = JSON.parse(await fs.readFile(path.join(site, 'desktop/latest.json'), 'utf8'));
+  const tag = latest.tag_name;
+  const version = releaseVersion(tag);
+  const base = 'https://github.com/Kamest/Piper/releases';
+  const release = JSON.parse(await fs.readFile(releases, 'utf8')).flat().find(r =>
+    !r.draft && !r.prerelease && r.tag_name === tag && r.html_url === `${base}/tag/${tag}`);
+  if (!release || latest.html_url !== release.html_url) throw new Error('Unpublished desktop release');
+
+  const html = await fs.readFile(index, 'utf8');
+  // The hero also assembles the Windows Arm URL from the base and file name.
+  const names = new Set();
+  const updated = html
+    .replace(/(https:\/\/github\.com\/Kamest\/Piper\/releases\/(?:download|tag)\/)desktop-v\d+\.\d+\.\d+(?=[/"'])/g,
+      (_, prefix) => prefix + tag)
+    .replace(/Piper-\d+\.\d+\.\d+(-[\w-]+\.(?:dmg|exe|AppImage|deb))\b/g, (_, suffix) => {
+      const name = `Piper-${version}${suffix}`;
+      names.add(name);
+      return name;
+    });
+  if (!names.size) throw new Error('No desktop downloads in the project page');
+  for (const name of names) {
+    if (!release.assets.some(a => a.name === name && a.state === 'uploaded' && a.size > 0 &&
+        a.browser_download_url === `${base}/download/${tag}/${name}`)) {
+      throw new Error(`Missing desktop download: ${name}`);
+    }
+  }
+  await fs.writeFile(index, updated);
+}
+
 export async function manifests(tag, assets, out) {
   const version = releaseVersion(tag);
   const release = `https://github.com/Kamest/Piper/releases`;
@@ -97,6 +130,7 @@ Installers:
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  if (process.argv.length !== 5) throw new Error('Usage: manifests.mjs <tag> <assets-dir> <out-dir>');
-  await manifests(...process.argv.slice(2));
+  if (process.argv.length !== 5) throw new Error('Usage: manifests.mjs <tag> <assets-dir> <out-dir> or --pages <releases.json> <site-dir>');
+  if (process.argv[2] === '--pages') await siteDownloads(process.argv[3], process.argv[4]);
+  else await manifests(...process.argv.slice(2));
 }

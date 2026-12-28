@@ -6,6 +6,9 @@ running sessions survive it.
 
 ## Unreleased
 
+- The project page now builds its download links from the same published
+  release as the desktop updater. A missing installer stops the page build.
+  Tests cover stale links, incomplete uploads and mismatched asset URLs.
 - Hole settings checks reject incomplete files and only carry a blank
   file's approval over to the exact repair. Add excludes and domain changes
   preserve other writers' saves, including new files and Git ignore rules.

@@ -1,8 +1,11 @@
 """scripts/desktop-latest.py: the Pages manifest the desktop app checks instead of the rate-limited GitHub API,
 and the workflows that publish it."""
 import json
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -42,9 +45,48 @@ class DesktopLatestTest(unittest.TestCase):
         pages = (ROOT / ".github/workflows/pages.yml").read_text()
         self.assertIn("scripts/desktop-latest.py", pages)
         self.assertIn("_site/desktop/latest.json", pages)
+        self.assertIn('node desktop/build/manifests.mjs --pages "$RUNNER_TEMP/releases.json" _site', pages)
         release = (ROOT / ".github/workflows/desktop-release.yml").read_text()
         self.assertIn("gh workflow run pages.yml", release)
         self.assertIn("actions: write", release)
+
+    @unittest.skipUnless(shutil.which("node"), "the Pages download generator needs Node")
+    def test_pages_links_match_published_assets_and_never_advance_on_partial_uploads(self):
+        # Published asset names and versions from github.com/Kamest/Piper/releases/tag/desktop-v0.1.24.
+        tag = "desktop-v0.1.24"
+        download = "https://github.com/Kamest/Piper/releases/download/" + tag + "/"
+        names = ["Piper-0.1.24-" + suffix for suffix in (
+            "mac-arm64.dmg", "mac-x64.dmg", "win-x64.exe", "win-arm64.exe", "linux-x86_64.AppImage")]
+        assets = [dict(name=name, state="uploaded", size=12, browser_download_url=download + name) for name in names]
+        old = re.sub(r"(desktop-v|Piper-)\d+\.\d+\.\d+", r"\g<1>0.1.18", (ROOT / "site/index.html").read_text())
+        old += "<p>Changelog for desktop-v0.1.9</p>"
+        with tempfile.TemporaryDirectory() as work:
+            dest = Path(work)
+            (dest / "desktop").mkdir()
+            index = dest / "index.html"
+            source = dest / "releases.json"
+
+            def build(files):
+                releases = [[rel("desktop-v0.1.18")], [rel(tag, assets=files)]]
+                source.write_text(json.dumps(releases))
+                (dest / "desktop/latest.json").write_text(run(releases).stdout)
+                index.write_text(old)
+                return subprocess.run(["node", str(ROOT / "desktop/build/manifests.mjs"), "--pages",
+                                       str(source), str(dest)], capture_output=True, text=True)
+
+            result = build(assets)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            page = index.read_text()
+            self.assertNotIn("0.1.18", page)
+            self.assertIn("Changelog for desktop-v0.1.9", page)
+            self.assertIn(PAGE + tag, page)
+            for name in names:
+                # Windows Arm is selected at runtime by the browser.
+                self.assertIn(name if "win-arm64" in name else download + name, page)
+            for bad in (assets[:-1], [dict(assets[0], state="new"), *assets[1:]],
+                        [dict(assets[0], browser_download_url="https://example.com/x"), *assets[1:]]):
+                self.assertNotEqual(build(bad).returncode, 0)
+                self.assertEqual(index.read_text(), old)
 
 
 if __name__ == "__main__":
