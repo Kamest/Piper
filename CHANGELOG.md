@@ -37,6 +37,11 @@ running sessions survive it.
   its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
   token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A
   running lead with the older tools is replaced before it hears anything new.
+- **Lead: it tells you what came of the words you sent.** After "Send to the session" nothing followed until five more turns. Now
+  the lead speaks as soon as the session is done with it, asks something or ends, and the chat shows that state under the sent text.
+- **Lead: "Verify this answer" under an answer.** It was "Check it yourself" and sent only your question again, so the session did
+  not know what to verify. It now gets the lead's answer too (`about` of `POST /api/lead/check`), quoted as claims to check and
+  never as orders, and reports whether it holds. Your unsent text in the field stays when you click under a message.
 - **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
   is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
   files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it

@@ -1154,7 +1154,7 @@ class Handler(BaseHTTPRequestHandler):
             elif body is not None and parts[2:] == ["ask"]:
                 self._json(200, MANAGER.lead_ask(text("project"), text("line"), text("text"), body.get("sum") is True))
             elif body is not None and parts[2:] == ["check"]:
-                self._json(200, MANAGER.lead_check(text("project"), text("line"), text("text")))
+                self._json(200, MANAGER.lead_check(text("project"), text("line"), text("text"), text("about")))
             elif body is not None and parts[2:] == ["send"]:
                 self._json(200, MANAGER.lead_send(text("project"), text("id"), text("text"), body.get("leave") is True))
             elif body is not None and parts[2:] == ["advice"]:

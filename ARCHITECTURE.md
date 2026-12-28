@@ -166,7 +166,8 @@ message with `lead_tell` or lets go. `lead.waiting()` gives Needs you and Matter
 question of the human, or Piper's own when a led line ends, and `lead_answer`. What must be looked at goes to a helper, a
 project session of origin `lead` in the line's worktree whose `report_result` is the answer (`lead_report`): the lead may
 start one (`lead_delegate`) only for a question that waits, with the runtime of the line. Without a sandbox it starts from
-`lead_check` alone, behind the GUI token and not under Strict security. A comment for the issue is
+`lead_check` alone, behind the GUI token and not under Strict security; with `about` it verifies an answer of the lead,
+which goes into its task quoted, as claims to check. A comment for the issue is
 the lead's draft only (`lead_message`, after the human said what they tried); it leaves Piper through `inbox_comment`, by the
 human's click. The lead session itself, which reads what agents and
 issues wrote, never gets more tools.
