@@ -572,6 +572,21 @@ class JudgeTest(LeadBase):
         self.assertEqual((out["advice"], out["score"]["same"], out["score"]["judged"]), ([], 1, 1))
         self.assertIn("outdated", self.api("advice", code=409, id=a["id"], decision="same", send=True)["error"])
 
+    def test_keys_pressed_and_deleted_again_do_not_block_the_text_for_good(self):
+        a = self.advise()
+        self.s.submit_at, self.s.clear_at = 100.0, 0.0
+        real = lambda s: type(self.m).auto_type_ok(self.m, s)   # noqa: E731 - LeadBase replaces it, here it is the point
+        with mock.patch.object(self.m, "auto_type_ok", side_effect=real), \
+                mock.patch.object(self.m, "_last_key", return_value={"key_at": 200.0, "enter_at": 100.0}):
+            got = self.api("advice", code=409, id=a["id"], decision="same", send=True)
+            self.assertEqual((got["typed"], self.typed), (True, []))
+            self.assertEqual(self.api()["advice"][0]["id"], a["id"])          # it still waits for you
+            with mock.patch.object(self.m, "_dialog_up", return_value=True):  # a dialog is never typed into
+                self.assertNotIn("typed", self.api("advice", code=409, id=a["id"], decision="same", send=True, empty=True))
+            self.assertEqual(self.typed, [])
+            self.api("advice", id=a["id"], decision="same", send=True, empty=True)
+        self.assertEqual(self.typed, [(self.s.id, "Go on with the test.")])
+
     def test_disagree_counts_against_the_lead_and_nothing_is_sent(self):
         out = self.api("advice", id=self.advise()["id"], decision="different")
         self.assertEqual((self.typed, out["score"]["different"]), ([], 1))

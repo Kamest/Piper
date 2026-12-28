@@ -177,6 +177,10 @@ class LeadError(ValueError):
     pass
 
 
+class LeadTyped(LeadError):
+    """Refused only because the session's prompt may hold the user's own text: they can say that it is empty."""
+
+
 # ---------------------------------------------------------------- config and record
 def config() -> dict:
     try:
@@ -1242,7 +1246,21 @@ class Lead:
         if sum(1 for c in rec["chat"] if c["state"] in ("new", "told") and c["kind"] == "ask") >= 10:
             raise LeadError("ten questions wait already")
 
-    def lead_send(self, project: str, cid: str, text: str, leave: bool = False) -> dict:
+    def _lead_type(self, s, text: str, empty: bool) -> None:
+        """Type what the user sends into the session's prompt. Piper sees that keys were pressed there since the last prompt,
+        not whether they left any text (typed and deleted again): `empty` = the user looked and says that nothing is there."""
+        if self._dialog_up(s):
+            raise LeadError("the session shows a question or a dialog: answer it in the session, nothing was sent")
+        if self._turn_running(s):
+            raise LeadError("the session works: nothing was sent")
+        if not self.auto_type_ok(s):
+            if not empty:
+                raise LeadTyped("keys were pressed in the session since its last prompt, so text may be left there - nothing was sent")
+            self.input_clear(s.id)
+        if not self.type_text(s, text, idle_only=True):
+            raise LeadError("the text was not sent - look at the session's prompt")
+
+    def lead_send(self, project: str, cid: str, text: str, leave: bool = False, empty: bool = False) -> dict:
         """POST /api/lead/send: the user sends what the lead prepared (`text`, as they left it) to the line's session, as their own
         message. `leave`: they read what the lead asked and leave it be."""
         self._lead_need(project)
@@ -1259,8 +1277,7 @@ class Lead:
             s = self._lead_writer(run)
             if s is None or not self._lead_alive(s):
                 raise LeadError("the line's session is not running: resume it first, nothing was sent")
-            if self._dialog_up(s) or not self.auto_type_ok(s) or not self.type_text(s, text, idle_only=True):
-                raise LeadError("the session works, or its prompt holds text or a dialog - nothing was sent")
+            self._lead_type(s, text, empty)
             to = s.id
 
         def fn(rec):
@@ -1324,7 +1341,7 @@ class Lead:
         with self._lead_lock:
             return self._lead_public(project, load().get(project) or _blank())
 
-    def lead_judge(self, project: str, aid: str, decision: str, send: bool = False) -> dict:
+    def lead_judge(self, project: str, aid: str, decision: str, send: bool = False, empty: bool = False) -> dict:
         """POST /api/lead/advice: the human says whether they agree with a recommendation about a session (a gate's is
         compared with their decision there). `send`: they also send its text to that session, as their own message."""
         if decision not in ("same", "different"):
@@ -1342,11 +1359,7 @@ class Lead:
         if send:
             if decision != "same" or not a["text"] or a["what"] != "turn":
                 raise LeadError("there is nothing to send")
-            s = self.get(a["ref"])
-            if self._dialog_up(s) or not self.auto_type_ok(s):
-                raise LeadError("the session's prompt holds text or a dialog - nothing was sent")
-            if not self.type_text(s, a["text"], idle_only=True):
-                raise LeadError("the text was not sent - look at the session's prompt")
+            self._lead_type(self.get(a["ref"]), a["text"], empty)
 
         def fn(rec):
             b = next((b for b in rec["advice"] if b["id"] == aid), None)

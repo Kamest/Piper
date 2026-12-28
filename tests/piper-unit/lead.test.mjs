@@ -191,3 +191,21 @@ test('the lead\'s view scrolls on a narrow screen, so its card never covers the 
   const narrow = css.slice(css.indexOf('.ln-detail { padding: var(--s3); overflow-y: visible; }'));
   assert.match(narrow.slice(0, 400), /\.ld-view > \.ln-detail \{ overflow-y: auto; \}/);
 });
+
+test('refused for keys in the prompt: the card says why and sends once you say that it is empty', async () => {
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select() {}, hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  answer = { projects: [proj({ advice: [advice()] })] };
+  v.show('acme/shop');
+  await settle();
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => (opts.method === 'POST' ? (asked.push([opts.method, String(url), JSON.parse(opts.body)]),
+    new Response(JSON.stringify({ error: 'keys were pressed', typed: true }), { status: 409, headers: { 'content-type': 'application/json' } })) : real(url, opts));
+  press(v.el, 'Agree and send');
+  await settle();
+  globalThis.fetch = real;
+  assert.match(v.el.textContent, /Nothing was sent\. If its prompt is empty/);
+  asked.length = 0;
+  press(v.el, 'It is empty, send');
+  await settle();
+  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true, empty: true });
+});

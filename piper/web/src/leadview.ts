@@ -6,7 +6,7 @@ import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
 import { compactionWord, leadGlyph, outcomeWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
-import { createTalk, keepEdit, sendPrepared, toEnd } from './linechat.js';
+import { createTalk, EMPTY, isTyped, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
 import type { LeadAdvice, LeadList, LeadProject, LeadSummary, LeadTask } from './types.js';
 
@@ -36,6 +36,7 @@ export function createLead(deps: LeadDeps) {
   let sig = '';
   let asked = '';
   let talked = '';
+  let typed = '';   // the recommendation whose text was refused: the session's prompt may hold your own
 
   const current = (): LeadProject | undefined => data?.projects.find((p) => p.project === project);
 
@@ -59,7 +60,8 @@ export function createLead(deps: LeadDeps) {
       await call('POST', `/api/lead/${op}`, body);
     } catch (e) {
       ok = false;
-      deps.toast(`Lead: ${errText(e)}`);
+      if (op === 'advice' && isTyped(e)) typed = String(body.id);
+      else { typed = ''; deps.toast(`Lead: ${errText(e)}`); }
     }
     busy = false;
     deps.changed();
@@ -73,10 +75,10 @@ export function createLead(deps: LeadDeps) {
   }
 
   const talk = createTalk({ hasSession: deps.hasSession, phase: () => '', open: (sid) => deps.select(sid), redraw: () => draw(true),
-    send: async (id, text) => { const ok = await sendPrepared(project, id, text, deps.toast); if (ok) { deps.changed(); await load(); } return ok; } });
+    send: async (id, text, empty) => { const ok = await sendPrepared(project, id, text, deps.toast, empty); if (ok === true) { deps.changed(); await load(); } return ok; } });
 
   function card(p: LeadProject, a: LeadAdvice): HTMLElement {
-    const judge = (decision: 'same' | 'different', send = false) => void post('advice', { project: p.project, id: a.id, decision, send });
+    const judge = (decision: 'same' | 'different', send = false) => void post('advice', { project: p.project, id: a.id, decision, send, ...(send && typed === a.id ? { empty: true } : {}) });
     const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
     const send = a.what === 'turn' && !!a.text;
     const buttons = a.what === 'gate'
@@ -84,10 +86,10 @@ export function createLead(deps: LeadDeps) {
       : [h('button', { class: 'small', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
         h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
         h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, send ? 'Agree, send nothing' : 'Agree'),
-        send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, 'Agree and send') : null];
+        send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, typed === a.id ? EMPTY : 'Agree and send') : null];
     return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` },
       h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)),
-      h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)))),
+      h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)), typed === a.id ? h('div', { class: 'pwarn' }, TYPED) : null)),
       h('div', { class: 'row pbtns' }, ...buttons));
   }
 
@@ -105,7 +107,7 @@ export function createLead(deps: LeadDeps) {
   const draw = (force = false): void => keepEdit(el, () => drawAll(force));
   function drawAll(force: boolean): void {
     const p = current();
-    const next = JSON.stringify([project, p, busy, error, talk.state()]);
+    const next = JSON.stringify([project, p, busy, error, typed, talk.state()]);
     if (!force && next === sig) return;
     sig = next;
     const typing = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement);

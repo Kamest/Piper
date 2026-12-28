@@ -1,6 +1,6 @@
 // The chat with the project's lead about one line, beside the line. A question is kept with the line
 // (POST /api/lead/ask, lead.py); the lead answers it in its own session, so the answer comes with a later poll.
-import { call } from './api.js';
+import { ApiError, call } from './api.js';
 import { clear, h } from './dom.js';
 import { checkRows } from './lineover.js';
 import { parseMarkdown, renderMarkdown } from './markdown.js';
@@ -30,10 +30,14 @@ export function sentWord(c, phase) {
 /** a report longer than this is folded under its first lines */
 const LONG = 1200;
 const time = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+export const isTyped = (e) => e instanceof ApiError && e.json?.typed === true;
+export const TYPED = 'You pressed keys in that session since its last prompt, so text may be left there. Nothing was sent. If its prompt is empty, send it now.';
+export const EMPTY = 'It is empty, send';
 /** The conversation with a lead, drawn the same beside a line and in the lead's own view. */
 export function createTalk(deps) {
     const opened = new Set();
     const edits = new Map();
+    const typed = new Set();
     let busy = '';
     function bubble(who, ts, text, extra = {}) {
         const long = who !== 'you' && text.length > LONG && !!extra.id;
@@ -46,12 +50,17 @@ export function createTalk(deps) {
             else
                 opened.delete(extra.id); deps.redraw(); } }, folded ? 'Show all' : 'Show less') : null, ...(extra.more ?? []));
     }
-    async function send(id, text) {
+    async function send(id, text, empty = false) {
         if (busy)
             return;
         busy = id;
         deps.redraw();
-        if (await deps.send(id, text))
+        const sent = await deps.send(id, text, empty);
+        if (sent === 'typed')
+            typed.add(id);
+        else
+            typed.delete(id);
+        if (sent === true)
             edits.delete(id);
         busy = '';
         deps.redraw();
@@ -69,7 +78,7 @@ export function createTalk(deps) {
             area.dataset.edit = c.id;
             area.addEventListener('input', () => edits.set(c.id, area.value));
         }
-        return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)), h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send) }, 'Send to the session'), area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send); deps.redraw(); } }, 'Edit')));
+        return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)), typed.has(c.id) ? h('p', { class: 'pwarn' }, TYPED) : null, h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send, typed.has(c.id)) }, typed.has(c.id) ? EMPTY : 'Send to the session'), area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send); deps.redraw(); } }, 'Edit')));
     }
     function entry(c, lead, about = () => null) {
         const end = [prepared(c), c.needs ? h('button', { class: 'link small', disabled: !!busy, title: 'it stops waiting for you; nothing is sent', onclick: () => void send(c.id, null) }, 'Leave it be') : null];
@@ -90,7 +99,7 @@ export function createTalk(deps) {
         return out;
     }
     /** what a redraw depends on besides the record */
-    const state = () => [[...opened], [...edits.keys()], busy];
+    const state = () => [[...opened], [...edits.keys()], [...typed], busy];
     return { entry, state };
 }
 /** News redraws the conversation; the text you are just changing keeps the cursor. */
@@ -112,12 +121,14 @@ export function toEnd(el) {
     requestAnimationFrame(go);
 }
 /** POST /api/lead/send, for both views */
-export async function sendPrepared(project, id, text, toast) {
+export async function sendPrepared(project, id, text, toast, empty = false) {
     try {
-        await call('POST', '/api/lead/send', text === null ? { project, id, leave: true } : { project, id, text });
+        await call('POST', '/api/lead/send', text === null ? { project, id, leave: true } : { project, id, text, ...(empty ? { empty } : {}) });
         return true;
     }
     catch (e) {
+        if (isTyped(e))
+            return 'typed';
         toast(`Lead: ${String(e instanceof Error ? e.message : e)}`);
         return false;
     }
@@ -169,7 +180,7 @@ export function createLineChat(deps) {
     const talk = createTalk({ hasSession: deps.hasSession, phase: deps.phase, open: (sid) => (run && deps.lead(run.project)?.session === sid ? deps.select(sid) : deps.open(sid)),
         again: (text, op, about) => void ask(text, op, false, about), redraw: () => { if (run)
             draw(run); },
-        send: async (id, text) => { const ok = !!run && await sendPrepared(run.project, id, text, deps.toast); if (ok)
+        send: async (id, text, empty) => { const ok = !!run && await sendPrepared(run.project, id, text, deps.toast, empty); if (ok === true)
             await deps.reload(); return ok; } });
     const draw = (next) => keepEdit(scroll, () => drawAll(next));
     function drawAll(next) {
