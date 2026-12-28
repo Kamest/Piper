@@ -630,6 +630,27 @@ class LineTest(LeadBase):
         self.m.lead_tick()
         self.assertEqual((self.api()["score"]["same"], self.api()["score"]["different"]), (1, 1))
 
+    def test_the_lead_writes_what_stands_at_the_head_of_the_line(self):
+        note = lambda: json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]["lead_note"]   # noqa: E731
+        self.at("G1")
+        self.assertIsNone(note())
+        ld = self.lead_session()
+        key = next(x for x in self.tool(ld, "lead_overview")["to_judge"] if x["what"] == "gate")["key"]
+        args = {"key": key, "verdict": "continue", "reason": "R1 has a commit."}
+        self.assertIn("summary", self.tool(ld, "lead_recommend", **args)["missing"])   # stored, and asked for the rest
+        self.assertEqual(self.tool(ld, "lead_recommend", summary="The brief is ready.\n\nIt waits for you. " + "x" * 2000, **args), {"stored": True})
+        got = note()
+        self.assertTrue(got["text"].startswith("The brief is ready. It waits for you. x"))
+        self.assertEqual((len(got["text"]) <= lead.MAX_SUMMARY, got["gate"]), (True, self.line(self.rid)["gates"][-1]["id"]))
+        self.assertEqual(len(self.api()["advice"]), 1)
+        self.decide(self.rid)
+        self.m.lead_tick()
+        self.assertEqual(note(), got)                       # it stays while the line works on
+        with mock.patch.object(lead.features, "on", side_effect=lambda m: m != "lead"):
+            self.assertEqual(lead.line_notes(), {})
+        with mock.patch.object(lead.common, "read_json", return_value={"team-x/lineapp": {"advice": [{"id": "a1", "key": "gate:l1:g1"}]}}):
+            self.assertEqual((lead.line_notes(), lead.load()["team-x/lineapp"]["session"]), ({}, None))   # fields are missing
+
     def test_the_lead_takes_no_slot_and_stops_no_line_session(self):
         self.to_gate(self.rid, "G2")
         writer = self.m.sessions[self.line(self.rid)["sessions"]["writer"]]

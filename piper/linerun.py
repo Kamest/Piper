@@ -297,6 +297,8 @@ class LineRunner:
             if fn(run) is False:
                 return None
             run["updated"] = time.time()
+            if run.get("status") in lines.OPEN:
+                run.pop("closed", None)   # it goes on: back in the list
             lines.save_run(run)
         self.bump()
         return run

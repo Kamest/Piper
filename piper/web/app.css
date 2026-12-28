@@ -5760,7 +5760,7 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-main > .head { flex: none; }
 .ln-detail { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s4); max-width: 860px; flex: 1; min-height: 0; overflow-y: auto; }
 .ln-rail { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.ln-step { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; padding: 4px 0; }
+.ln-step { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) fit-content(60%); column-gap: 10px; align-items: center; padding: 4px 0; }
 .ln-step::before { content: ""; position: absolute; left: 8.5px; top: 0; bottom: 0; width: 1px; background: var(--line); }
 .ln-rail > .ln-step:first-child::before { top: 50%; }
 .ln-rail > .ln-step:last-child::before { bottom: 50%; }
@@ -5775,7 +5775,13 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-step.next > .ln-name { font-weight: 600; }
 .ln-step.bad > .ln-meta { color: var(--bad); }
 .ln-step.next > .ln-meta { color: var(--warn); }
-.ln-name { min-width: 0; text-align: left; }
+.ln-step > .ln-name { min-width: 0; text-align: left; overflow-wrap: break-word; }
+/* the head of a line: read first, so its text is the size of a text and no wider than a text reads */
+.ln-stand { margin-bottom: 14px; }
+.ln-stand > p { margin: 0; max-width: 78ch; line-height: 1.5; overflow-wrap: anywhere; }
+/* a narrow rail (a session next to it): what happened goes under the step's name, never between its letters */
+.ln-rail { container: lnrail / inline-size; }
+@container lnrail (max-width: 620px) { .ln-step:not(.todo) > .ln-meta { grid-column: 2 / -1; text-align: left; } }
 button.ln-name { justify-self: start; }
 .ln-meta { color: var(--mut); font-size: var(--t-sm); text-align: right; }
 .ln-step > .pending { grid-column: 2 / -1; margin: 8px var(--s2) 6px 0; }
@@ -5784,9 +5790,16 @@ button.ln-name { justify-self: start; }
 .ln-loop > .prop-h { margin: 4px 0 2px 28px; color: var(--warn); }
 .ln-loop .ln-mark { background: var(--well); }
 .ln-gate label.pctx { display: flex; flex-direction: column; gap: 4px; }
-/* a session of the line next to it: the list makes room */
-.ln-view.with-session { grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); }
-.ln-view.with-session > .ln-list { display: none; }
+/* the list folds to a strip, a session of the line opens next to it: half and half, with the grid's splitter between */
+.ln-strip { display: none; }
+.ln-view.folded { grid-template-columns: 48px minmax(0, 1fr); }
+.ln-view.with-session { grid-template-columns: 340px minmax(0, var(--ln-a, 1fr)) 0 minmax(0, var(--ln-b, 1fr)); }
+.ln-view.folded.with-session { grid-template-columns: 48px minmax(0, var(--ln-a, 1fr)) 0 minmax(0, var(--ln-b, 1fr)); }
+.ln-view.folded > .ln-list { display: none; }
+.ln-view.folded > .ln-strip { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0; overflow-y: auto; background: var(--card); border-right: 1px solid var(--line); }
+.ln-strip > button { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; }
+.ln-strip > button.on { background: var(--tile); }
+.ln-split { position: relative; width: 14px; margin-left: -7px; }
 .ln-session { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); }
 .ln-sbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); }
 .ln-sbar > .seg { min-width: 0; overflow-x: auto; }
@@ -5817,6 +5830,7 @@ details.ln-part[open] > summary { margin-bottom: 8px; }
 .ln-gate .ln-text > pre, .ln-more > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .audit.ln-tl .atime { min-width: 5ch; }
 /* Lead (module `lead`): a project's lead in the queue with the work under it; its view uses the line's rail */
+.q-linefold { flex: none; }
 .ld-kids { margin-left: 20px; border-left: 1px solid var(--line); }
 .ld-lead .qi-title { white-space: nowrap; }
 .ld-say { width: 100%; }
@@ -5833,8 +5847,11 @@ details.ln-part[open] > summary { margin-bottom: 8px; }
   .ln-list { border-right: 0; border-bottom: 1px solid var(--line); }
   .ln-list .q-wrap { height: auto; }
   .ln-detail { padding: var(--s3); overflow-y: visible; }
-  .ln-view.with-session { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); align-content: stretch; }   /* the session alone; its × goes back */
-  .ln-view.with-session > .ln-main { display: none; }
+  .ln-view.with-session, .ln-view.folded.with-session { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); align-content: stretch; }   /* the session alone; its × goes back */
+  .ln-view.with-session > :is(.ln-main, .ln-list, .ln-split) { display: none; }
+  .ln-view.folded:not(.with-session) { grid-template-columns: minmax(0, 1fr); }
+  .ln-view.folded:not(.with-session) > .ln-list { display: block; }
+  .ln-view.folded > .ln-strip, .ln-list .q-collapse { display: none; }
   .ln-session { border-left: 0; }
   .ln-step { grid-template-columns: 18px minmax(0, 1fr); }
   .ln-meta { grid-column: 2; text-align: left; }

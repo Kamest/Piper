@@ -1199,6 +1199,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.line_resume(parts[2]))
             elif body is not None and len(parts) == 4 and parts[3] == "stop":
                 self._json(200, MANAGER.line_stop(parts[2]))
+            elif body is not None and len(parts) == 4 and parts[3] == "close":
+                self._json(200, MANAGER.line_close(parts[2], body.get("on") is not False))
             else:
                 self._err(404, "not found")
         except KeyError:

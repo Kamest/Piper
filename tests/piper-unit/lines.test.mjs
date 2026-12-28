@@ -285,3 +285,41 @@ test("a line's sessions open next to it, each once and named by its first step",
   assert.match(main.slice(main.indexOf('function lendSession'), main.indexOf('function openLine')), /'gcell'\);\s*Object\.assign\(t\.el\.style, \{ left: '', top: '', width: '', height: '' \}\)/);   // out of the grid's cell
   assert.equal(main.split('new TermView(v.id').length, 2);   // one terminal per session
 });
+
+test('a finished line can be closed; it is listed again when it goes on or asks', () => {
+  const run = { status: 'done', proposals: [] };
+  assert.deepEqual([L.canClose(run), L.lineClosed(run)], [true, false]);
+  assert.deepEqual([L.canClose({ ...run, closed: 5 }), L.lineClosed({ ...run, closed: 5 })], [false, true]);
+  assert.deepEqual([L.canClose({ status: 'gate' }), L.lineClosed({ status: 'active', closed: 5 })], [false, false]);
+  const asks = { status: 'done', closed: 5, proposals: [{ id: 'p1' }] };
+  assert.deepEqual([L.canClose(asks), L.lineClosed(asks)], [false, false]);
+});
+
+test('the line and its session share the width half and half, never less than a quarter; the list folds, the names of the steps stay whole', () => {
+  assert.deepEqual([0.5, 0.1, 0.9, NaN].map(L.lineShare), [0.5, 0.25, 0.75, 0.5]);
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /pref\?\.get\('piper\.lines\.split'\) \|\| 0\.5/);
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /\.ln-view\.with-session > \.ln-list \{ display: none/);   // the list stays next to an open session
+  assert.match(css, /\.ln-step > \.ln-name \{[^}]*overflow-wrap: break-word/);        // button.link breaks anywhere
+  assert.match(css, /\.ln-step \{[^}]*fit-content\(60%\)/);   // however much happened, the name keeps its width
+  assert.match(css, /@container lnrail \(max-width: 620px\) \{ \.ln-step:not\(\.todo\) > \.ln-meta \{ grid-column: 2 \/ -1/);
+});
+
+test('where the line stands: what is done, what is on, what is left', () => {
+  const r = (node, kind, label, state) => ({ node, kind, label, state });
+  const rail = [r('intake', 'agent', 'Intake and analysis', 'done'), r('G1', 'gate', 'Brief', 'done'), r('implement', 'agent', 'Implementation', 'done'), r('verify', 'fixed', 'Build and tests', 'bad'),
+    r('G3', 'gate', 'Build and tests', 'done'), r('review', 'agent', 'Review by another agent', 'done'), r('G4', 'gate', 'Review findings', 'now'), r('push', 'fixed', 'Push', 'todo'), r('ci', 'fixed', 'Pipeline', 'todo')];
+  assert.deepEqual(L.lineFacts({ status: 'gate', step: { label: 'Review findings' }, rail }),
+    { done: 'Analysis, Implementation, Review; not passed: Build', now: 'G4 Review findings waits for your decision', left: 'Push, Pipeline' });
+  // built again and green: the red one is history
+  const again = [...rail.slice(0, 6), r('fix', 'agent', 'Fix', 'done'), r('verify', 'fixed', 'Build and tests', 'done'), r('push', 'fixed', 'Push', 'now')];
+  assert.deepEqual(L.lineFacts({ status: 'active', step: { label: 'Push' }, rail: again }), { done: 'Analysis, Implementation, Review, Fix, Build', now: 'Push is running', left: '' });
+  // a continued line speaks of its current part, a finished one has nothing left
+  assert.equal(L.lineFacts({ status: 'done', step: { label: '' }, rail: [...rail, r('part', 'part', 'Part 2', 'done'), r('intake', 'agent', 'Intake and analysis', 'done')] }).done, 'Analysis');
+  assert.equal(L.lineFacts({ status: 'done', step: { label: '' }, rail }).left, '');
+  // nothing runs in shadow, and a line pauses also when Lines is switched off
+  const at = (o) => L.lineFacts({ step: { label: 'Intake and analysis' }, rail: [r('intake', 'agent', 'Intake and analysis', 'now')], ...o });
+  assert.deepEqual(at({ status: 'shadow' }), { done: '', now: 'a record only, nothing was started', left: '' });
+  assert.deepEqual([at({ status: 'paused', paused_from: 'takeover' }).now, at({ status: 'paused', paused_from: 'active' }).now], ['you took the line over', 'the line is paused']);
+});

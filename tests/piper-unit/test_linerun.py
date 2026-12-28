@@ -1140,6 +1140,40 @@ class LineCompletionTest(RunBase):
         run["pending_note"] = ""
         self.assertNotIn("take the question out", self.m._line_prompt(run, "intake", {}))
 
+    def test_the_state_names_each_open_line_once_with_its_sessions(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G2")
+        [t] = self.m.lines_summary()["items"]
+        run = lines.load_run(rid)
+        self.assertEqual((t["id"], t["state"], t["at"], t["sessions"]), (rid, "gate", "G2", run["sessions"]["all"]))
+        self.assertEqual([t["labels"][x] for x in t["sessions"]], ["Intake and analysis", "Implementation"])
+
+    def test_a_finished_line_is_closed_and_comes_back_when_it_goes_on(self):
+        self.enroll()
+        rid = self.start()
+        self.settle(rid)
+        url = "/api/lines/%s/close" % rid
+        self.assertEqual(post(url, {"on": True}, token=self.gui)[0], 409)      # it still runs
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual(self.m.lines_summary()["items"], [])
+        before = lines.load_run(rid)
+        self.assertEqual(post(url, {"on": True}, token=self.gui)[0], 200)
+        run = lines.load_run(rid)
+        self.assertTrue(run.pop("closed"))
+        self.assertEqual(run, before)                                         # only the mark, nothing else
+        self.assertTrue(json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]["closed"])
+        self.assertEqual(post(url, {"on": False}, token=self.gui)[0], 200)
+        self.assertNotIn("closed", lines.load_run(rid))
+        run["closed"], run["proposals"] = None, [{"id": "p1", "opened": 1.0}]
+        lines.save_run(run)
+        self.assertEqual(post(url, {"on": True}, token=self.gui)[0], 409)      # it asks you something
+        run.update(closed=5.0, status="queued")
+        lines.save_run(run)
+        self.m._line_update(rid, lambda r: None)
+        self.assertNotIn("closed", lines.load_run(rid))
+        self.assertIn(post(url, {"on": True}, token=self.plain if hasattr(self, "plain") else "x")[0], (401, 403))
+
     def test_a_brief_longer_than_the_card_says_it_is_cut(self):
         self.enroll()
         rid = self.start()

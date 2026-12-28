@@ -15,7 +15,7 @@ import { dangerWord, KIND_TEXT, LEVEL, SOURCE_ICON, type FeedAction, type FeedEv
 import { adviceFor, compactionWord, leadGlyph, leadSub, taskGlyph, taskOver, taskWord, verdictWord } from './lead.js';
 import { interruptedStatus, sectionTitle, UNFINISHED } from './restorenotice.js';
 import { cutText, showBidi } from './text.js';
-import type { BoardCard, LeadSummary, PendingGone, Session } from './types.js';
+import type { BoardCard, LeadSummary, LeadTask, PendingGone, Session } from './types.js';
 
 export type Section = 'needs' | 'new' | 'interrupted' | 'led' | 'running' | 'later' | 'recent' | 'ended';
 /** the state mark: shape + colour + word (never colour alone); intr = a restart interrupted it (9.141) */
@@ -47,6 +47,8 @@ export interface QItem {
   status?: string;
   /** Led projects: the lead's own row, or a session / line under it */
   led?: { kind: 'lead' | 'session' | 'line'; id: string };
+  /** Lines: one open line is one row; its sessions are under it, unfolded on demand */
+  line?: { id: string; kids: QItem[] };
 }
 
 export interface Queue {
@@ -85,6 +87,8 @@ export interface QueueInput {
   gone?: PendingGone[];
   /** /api/state `lead` (absent while the module is off) */
   lead?: LeadSummary | null;
+  /** the open lines (/api/state `lines.items`) */
+  lines?: LeadTask[];
 }
 
 /** F17: how long a card that went unanswered stays a line in Needs you (piperd sessions.GONE_S) */
@@ -279,6 +283,9 @@ export function buildQueue(q: QueueInput): Queue {
   // An agent that re-asks leaves its earlier questions open: one row per session, the newest question and the count
   const asks = new Map<string, FeedAction[]>();
   for (const a of q.actions) if (questionId(a)) asks.set(subjectSession(a), [...(asks.get(subjectSession(a)) ?? []), a]);
+  const tasks = new Map((q.lines ?? []).filter((t) => !taskOver(t)).map((t) => [t.id, t]));
+  const lineOf = new Map([...tasks.values()].flatMap((t) => t.sessions.map((sid) => [sid, t] as const)));
+  const placed = new Set<string>();   // a line stands in the queue once: where it waits, under its lead, or in Running
   const newest = (sid: string) => (asks.get(sid) ?? []).reduce((n, a) => a.since >= n.since ? a : n);
   for (const a of q.actions) {
     if (l5(a)) continue;   // a flag is shown on the session, independently of agent activity
@@ -287,6 +294,8 @@ export function buildQueue(q: QueueInput): Queue {
     const question = !!questionId(a);
     if (question && newest(sid) !== a) continue;
     if (a.level === 'waiting' && !question && sid && blocked.has(sid)) continue;
+    // a finished turn of a line's session is the line's business; what the agent asks, and a line you took over, reach you
+    if (a.level === 'waiting' && !question && lineOf.has(sid) && lineOf.get(sid)!.state !== 'paused') continue;
     if (a.level === 'waiting' && sid && later.has(sid)) { laterTurn.set(sid, a); continue; }   // Blocked still reaches you
     const s = byId.get(sid);
     const card = q.board.get(sid);
@@ -330,16 +339,25 @@ export function buildQueue(q: QueueInput): Queue {
     // F01: the project is the title's first word - no project chip under it
     if (s) it.chips.push(...rowChips(s, card, it.chips, it.title, q.now).filter((c) => !(c.proj && it.status)));
     const advice = a.subject.type === 'line' ? adviceFor(q.lead, 'line', a.subject.key) : sid && a.level === 'waiting' ? adviceFor(q.lead, 'session', sid) : undefined;
+    const task = a.subject.type === 'line' && !placed.has(a.subject.key) ? tasks.get(a.subject.key) : undefined;
+    if (task) {
+      placed.add(task.id);
+      it.title = `Line · ${task.title}`;
+      it.status = `${taskWord(task)} · ${age}`;
+      it.chips = taskChips(task);
+      it.line = { id: task.id, kids: lineKids(task, q, byId) };
+    }
     if (advice) it.chips.unshift({ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason });
     (needs ? out.needs : out.new).push(it);
   }
   const live = sessionOrder(q.sessions, q.pins, q.order, later).filter((s) => !acted.has(s.id));
-  const led = ledItems(q, byId, later, out.led);
+  const led = ledItems(q, byId, later, out.led, placed, tasks);
+  for (const t of tasks.values()) if (!placed.has(t.id)) out.running.push(lineItem(t, q, byId, 'running'));
   for (const s of live) {
     const it = runningItem(s, q);
     if (s.state === 'exited') { it.glyph = 'off'; it.sub = it.status = [q.label(s.state), 'pinned'].join(' · '); }
     if (it.glyph === 'stuck') out.needs.push({ ...it, section: 'needs' });   // a stop that hangs: you see it, piperd escalates
-    else if (!led.has(s.id)) out.running.push(it);
+    else if (!led.has(s.id) && !lineOf.has(s.id)) out.running.push(it);
   }
   for (const s of laterSessions(q.sessions, later)) {
     if (acted.has(s.id)) continue;   // a card of a set-aside session is in Blocked - not listed twice (as Running)
@@ -358,7 +376,7 @@ export function buildQueue(q: QueueInput): Queue {
     else out.later.push(it);
   }
   // Ended is the complete list: pins and attention rows must not hide an ended session here.
-  const ended = q.sessions.filter((s) => ownRow(s) && !later.has(s.id)
+  const ended = q.sessions.filter((s) => ownRow(s) && !later.has(s.id) && !(lineOf.has(s.id) && !s.interrupted)
     && ['exited', 'error', 'blocked'].includes(s.state))
     .sort((a, b) => (b.since || b.created) - (a.since || a.created));
   for (const s of ended) {
@@ -410,9 +428,34 @@ export function buildQueue(q: QueueInput): Queue {
   return out;
 }
 
+const taskChips = (t: LeadTask): QChip[] => [
+  ...(t.issue ? [{ label: `#${t.issue}` }] : []),
+  ...(t.compactions ? [{ label: compactionWord(t.compactions), cls: t.compactions > 1 ? 'warn' : '', title: 'how often the conversation was compacted' }] : []),
+  ...(t.fix ? [{ label: `fix round ${t.fix}`, cls: 'warn' }] : []),
+];
+
+/** the sessions of a line, named by what each did for it, the newest first */
+function lineKids(t: LeadTask, q: QueueInput, byId: Map<string, Session>): QItem[] {
+  return [...t.sessions].reverse().flatMap((sid): QItem[] => {
+    const s = byId.get(sid);
+    if (!s || s.hidden) return [];
+    const row = runningItem(s, q);
+    const live = ACTIVE.has(s.state);
+    return [{ ...row, key: `line:s:${sid}`, section: 'led', title: t.labels?.[sid] || sessionName(s), chips: [], project: '',
+      ...(live && s.state === 'waiting' ? { sub: '', status: `turn finished ${agoAt(s.since || s.created, q.now)}` } : live ? { sub: '' } : { glyph: 'off' as const, sub: '', status: `${q.label(s.state)} ${agoAt(s.since || s.created, q.now)}` }) }];
+  });
+}
+
+/** an open line as one row */
+function lineItem(t: LeadTask, q: QueueInput, byId: Map<string, Session>, section: Section, project = t.project ?? ''): QItem {
+  const kids = lineKids(t, q, byId);
+  return { key: `led:l:${t.id}`, section, glyph: taskGlyph(t), source: 'session', title: `Line · ${t.title}`, sub: taskWord(t), since: t.since, chips: taskChips(t),
+    session: '', project, unread: false, find: kids.map((k) => k.title).join(' '), led: { kind: 'line', id: t.id }, line: { id: t.id, kids } };
+}
+
 /** Led projects: each lead with the live work under it, into `out`. Returns the sessions shown there. A line stands for
- *  its sessions; what waits for you keeps its row in Blocked / Your turn as well - there you act, here you see the whole. */
-function ledItems(q: QueueInput, byId: Map<string, Session>, later: Set<string>, out: QItem[]): Set<string> {
+ *  its sessions and is here only while it does not wait for you; a session that waits keeps its row in both places. */
+function ledItems(q: QueueInput, byId: Map<string, Session>, later: Set<string>, out: QItem[], placed: Set<string>, tasks: Map<string, LeadTask>): Set<string> {
   const shown = new Set<string>();
   for (const p of q.lead?.projects ?? []) {
     out.push({ key: 'led:' + p.project, section: 'led', glyph: leadGlyph(p), source: 'session', title: `Lead · ${p.project}`, sub: leadSub(p), since: 0, chips: [],
@@ -420,15 +463,10 @@ function ledItems(q: QueueInput, byId: Map<string, Session>, later: Set<string>,
     for (const t of p.tasks) {
       if (taskOver(t)) continue;
       const advice = adviceFor(q.lead, t.kind, t.id);
-      const chips: QChip[] = [
-        ...(advice ? [{ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason }] : []),
-        ...(t.issue ? [{ label: `#${t.issue}` }] : []),
-        ...(typeof t.compactions === 'number' ? [{ label: compactionWord(t.compactions), cls: t.compactions > 1 ? 'warn' : '', title: 'how often the conversation was compacted' }] : []),
-        ...(t.fix ? [{ label: `fix round ${t.fix}`, cls: 'warn' }] : []),
-      ];
+      const chips: QChip[] = [...(advice ? [{ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason }] : []), ...taskChips(t)];
       if (t.kind === 'line') {
-        out.push({ key: `led:l:${t.id}`, section: 'led', glyph: taskGlyph(t), source: 'session', title: `Line · ${t.title}`, sub: taskWord(t), since: t.since, chips,
-          session: '', project: p.project, unread: false, led: { kind: 'line', id: t.id } });
+        if (!placed.has(t.id)) out.push({ ...lineItem(tasks.get(t.id) ?? t, q, byId, 'led', p.project), chips });
+        placed.add(t.id);
       } else {
         const s = byId.get(t.id);
         if (!s || later.has(s.id)) continue;
@@ -673,6 +711,7 @@ export function createQueue(deps: QueueDeps) {
   let endedOpen = false;   // 9.136: the ended wait folded after every load - a click opens them (no longer remembered)
   let recentOpen = store.get('piper.queue.recent') !== '0';
   let laterOpen = store.get('piper.queue.later') === '1';   // 9.157: folded until you open it - set aside means out of sight
+  const linesOpen = new Set<string>();   // lines whose sessions are unfolded
   let recentAll = false;   // Recently shows the newest 12; "show all" the rest of what the Feed keeps here
   let frozenUntil = 0;
   const order = new Map<Section, string[]>();
@@ -699,6 +738,8 @@ export function createQueue(deps: QueueDeps) {
     return q;
   }
 
+  const withKids = (list: QItem[]): QItem[] => list.flatMap((x) => (x.line && linesOpen.has(x.line.id) ? [x, ...x.line.kids] : [x]));
+
   function render(): void {
     if (dragId) return;
     current = model();
@@ -707,7 +748,7 @@ export function createQueue(deps: QueueDeps) {
     const sec = { needs: vis(current.needs), new: vis(current.new), interrupted: vis(current.interrupted), led: current.led.filter((x) => matchesText(x, text) || x.led?.kind === 'lead' && hits.has(x.project)), running: vis(current.running), later: vis(current.later), recent: vis(current.recent), ended: vis(current.ended), gone: current.gone ?? [] };
     if (sec.gone.length) { window.clearTimeout(goneTimer); goneTimer = window.setTimeout(render, 1000); }   // F17: the line goes after GONE_S
     const quiet = deps.quiet?.() ?? null;
-    const sig = JSON.stringify([text, quiet?.textContent, sec.gone.map((g) => g.key), runningOpen, laterOpen, endedOpen, recentOpen, recentAll, deps.feedOn(), deps.dismissed(), deps.muted(), [sec.needs, sec.new, sec.interrupted, sec.led, sec.running, sec.later, sec.recent, sec.ended].map((l) => l.map((x) => [x.key, x.title, x.sub, x.glyph, x.unread, x.chips, x.status, x.session && hostOffline(x.session), x.session && hostName(x.session), deps.selected(x), ago(x.since), x.action?.trash?.map((t) => t.id)]))]);
+    const sig = JSON.stringify([text, quiet?.textContent, sec.gone.map((g) => g.key), runningOpen, laterOpen, endedOpen, recentOpen, recentAll, deps.feedOn(), deps.dismissed(), deps.muted(), [sec.needs, sec.new, sec.interrupted, sec.led, sec.running, sec.later, sec.recent, sec.ended].map((l) => withKids(l).map((x) => [x.key, x.line?.kids.length, x.line && linesOpen.has(x.line.id), x.title, x.sub, x.glyph, x.unread, x.chips, x.status, x.session && hostOffline(x.session), x.session && hostName(x.session), deps.selected(x), ago(x.since), x.action?.trash?.map((t) => t.id)]))]);
     if (sig === lastSig) return;
     lastSig = sig;
     const f = document.activeElement instanceof HTMLElement && el.contains(document.activeElement) ? document.activeElement : null;
@@ -722,7 +763,7 @@ export function createQueue(deps: QueueDeps) {
     el.append(next);
     const scroller = el.querySelector('.q-scroll');
     if (scroller) scroller.scrollTop = top;
-    shownItems = [...sec.needs, ...sec.led, ...sec.new, ...sec.interrupted, ...(runningOpen ? sec.running : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
+    shownItems = [...withKids(sec.needs), ...withKids(sec.led), ...sec.new, ...sec.interrupted, ...(runningOpen ? withKids(sec.running) : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
     if (inSearch) {
       const s = el.querySelector<HTMLInputElement>('.q-search');
       s?.focus();
@@ -774,7 +815,7 @@ export function createQueue(deps: QueueDeps) {
       h('span', { class: 'q-gone-t' }, showBidi(g.title)), h('span', { class: 'q-gone-s' }, g.sub)));
     // F01: Needs you in two - Blocked (the agent cannot go on: a card, a permission, a failed start) and Your turn (it finished)
     const blocked = sec.needs.filter((x) => !isTurn(x)), turn = sec.needs.filter(isTurn);
-    if (blocked.length || gone.length) scroll.append(h('section', { class: 'q-sec needs blocked' }, secHead('Blocked', blocked.length, null, undefined, 'the agent waits for your decision · ⌘J the card'), ...blocked.map(item), ...gone));
+    if (blocked.length || gone.length) scroll.append(h('section', { class: 'q-sec needs blocked' }, secHead('Blocked', blocked.length, null, undefined, 'the agent waits for your decision · ⌘J the card'), ...blocked.flatMap(rowOf), ...gone));
     if (turn.length) scroll.append(h('section', { class: 'q-sec needs yourturn' }, secHead('Your turn', turn.length, null, undefined, 'finished a turn or asks a question, the oldest first'), ...turn.map(item)));
     if (!sec.needs.length && !gone.length) scroll.append(h('section', { class: 'q-sec needs yourturn' }, secHead('Your turn', 0, null), h('p', { class: 'q-empty' }, emptyLine('needs', !!text))));
     if (sec.led.length) {
@@ -783,7 +824,7 @@ export function createQueue(deps: QueueDeps) {
       for (const lead of sec.led.filter((x) => x.led?.kind === 'lead')) {
         const kids = sec.led.filter((x) => x.led?.kind !== 'lead' && x.project === lead.project);
         box.append(item(lead));
-        if (kids.length) box.append(h('div', { class: 'ld-kids', role: 'group', 'aria-label': `work led in ${lead.project}` }, ...kids.map(item)));
+        if (kids.length) box.append(h('div', { class: 'ld-kids', role: 'group', 'aria-label': `work led in ${lead.project}` }, ...kids.flatMap(rowOf)));
       }
       scroll.append(box);
     }
@@ -812,7 +853,7 @@ export function createQueue(deps: QueueDeps) {
         if (!sec.running.length && !text && sec.led.some((x) => x.led?.kind !== 'lead')) box.append(h('p', { class: 'q-empty' }, 'Nothing runs outside the led projects.'));
         else if (!sec.running.length) box.append(h('p', { class: 'q-empty' }, emptyLine('running', !!text,
           new Set(sec.needs.filter((x) => x.session && x.glyph !== 'stuck' && deps.canReply(x.session)).map((x) => x.session)).size)));
-        box.append(...sec.running.map(item));
+        box.append(...sec.running.flatMap(rowOf));
       }
       scroll.append(box);
     }
@@ -863,6 +904,12 @@ export function createQueue(deps: QueueDeps) {
     return scroll;
   }
 
+  /** a row, and under an unfolded line its sessions */
+  function rowOf(it: QItem): HTMLElement[] {
+    const kids = it.line && linesOpen.has(it.line.id) ? it.line.kids : [];
+    return [item(it), ...(kids.length ? [h('div', { class: 'ld-kids', role: 'group', 'aria-label': `sessions of ${showBidi(it.title)}` }, ...kids.map(item))] : [])];
+  }
+
   function item(it: QItem): HTMLElement {
     if (it.session) previewIds.add(it.session);
     const a = it.action;
@@ -892,6 +939,10 @@ export function createQueue(deps: QueueDeps) {
         h('button', { class: 'mini ghost', title: 'Remove: from the list (transcript and audit stay)', 'aria-label': 'Remove',
           onclick: (e: Event) => { e.stopPropagation(); deps.forget(it.session); } }, fi('x', 'gi')));
     }
+    const line = it.line?.kids.length ? it.line : null;
+    const fold = line ? h('button', { class: 'link small q-linefold', 'aria-expanded': String(linesOpen.has(line.id)), title: 'the sessions that work on this line',
+      onclick: (e: Event) => { e.stopPropagation(); if (!linesOpen.delete(line.id)) linesOpen.add(line.id); render(); } },
+      `${linesOpen.has(line.id) ? '▾' : '▸'} ${line.kids.length} session${line.kids.length === 1 ? '' : 's'}`) : null;
     const restorable = deps.restoreTrash ? netRestorable(a) : [];
     if (restorable.length) {
       const go = (ents: { id: string; path: string }[]) => (e: Event) => { e.stopPropagation(); void restore(it, ents); };
@@ -923,7 +974,7 @@ export function createQueue(deps: QueueDeps) {
     it.status || !it.since ? null : h('span', { class: 'qi-age', title: new Date(it.since * 1000).toLocaleString() }, ago(it.since)),
     summary || it.session && refHost(it.session) ? h('span', { class: 'qi-sub', title: it.status && it.sub ? showBidi(it.sub) : undefined }, it.session && refHost(it.session) ? h('span', { class: 'qi-host' }, hostName(it.session) + ' · ') : null, it.session && hostOffline(it.session) ? 'Server unavailable · last known state' : showBidi(summary)) : null,   // actionable detail only
     // F17/F01: the whole card (diff, command) is the floating card's (⌘J); the row's y / n and its buttons on hover stay
-    it.chips.length || ops.length ? h('span', { class: 'qi-chips' }, ...capChips(it.chips).map((c) => h('span', { class: 'qi-meta' + (c.cls ? ' ' + c.cls : ''), title: c.title && showBidi(c.title) }, showBidi(c.label))),
+    it.chips.length || ops.length || fold ? h('span', { class: 'qi-chips' }, fold, ...capChips(it.chips).map((c) => h('span', { class: 'qi-meta' + (c.cls ? ' ' + c.cls : ''), title: c.title && showBidi(c.title) }, showBidi(c.label))),
       ops.length ? h('span', { class: 'qi-ops' + (a?.level === 'confirm' ? ' row-actions' : '') }, ...ops) : null) : null);
     return row;
   }
@@ -1116,7 +1167,8 @@ export function createQueue(deps: QueueDeps) {
     /** the item is on screen now: in the queue, matching the search (else its card floats) */
     shows: (key: string): boolean => shownItems.some((x) => x.key === key) && queueVisible(),
     /** an item with this key is in the queue now */
-    has: (key: string): boolean => Object.values(current).some((l: QItem[]) => l.some((x) => x.key === key)),
+    has: (key: string): boolean => Object.values(current).some((l: QItem[]) => withKids(l).some((x) => x.key === key)),
+    lineOpen: (id: string): boolean => linesOpen.has(id),
   };
 }
 

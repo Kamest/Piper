@@ -657,7 +657,7 @@ def public(run: dict) -> dict:
     """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
-                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to")}
+                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to", "closed")}
     out["part"] = part(run)
     s = run_settings(config(), run)
     out["setup"] = {"agent": s["agent"] or "claude", "review_agent": s["review_agent"], "opts": s["opts"], "target": s["target"], "deploy": s["deploy"],
@@ -701,14 +701,51 @@ class Lines:
                 "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled") or r.get("status") == "active" and (r.get("step") or {}).get("blocked")
                                or any(not p.get("decided") for p in r.get("proposals") or []))
                 + len(lineconductor.open_proposals()),
-                "shadow": cfg["shadow"]}
+                "shadow": cfg["shadow"], "items": [self._line_task(r) for r in runs if r.get("status") in OPEN]}
+
+    def _line_task(self, r: dict) -> dict:
+        """An open line as one row of the session queue and of its lead, with the sessions that stand under it."""
+        step = r.get("step") or {}
+        asks = r.get("status") == "active" and bool(step.get("blocked"))
+        sid = step.get("session") or (r.get("sessions") or {}).get("writer") or ""
+        s = self.sessions.get(sid)
+        src = (r.get("source") or {}).get("issue") or {}
+        every = list(dict.fromkeys([*((r.get("sessions") or {}).get("all") or []), *([sid] if sid else [])]))
+        labels: dict = {}
+        for x in [*(r.get("steps") or []), step]:
+            if x.get("session"):
+                labels.setdefault(x["session"], NODES.get(x.get("node"), ("", ""))[1])
+        return {"kind": "line", "id": r["id"], "project": r["project"], "title": r["title"], "state": "asks" if asks else r["status"],
+                "session": sid if s is not None and not s.hidden else "", "since": r.get("updated") or r.get("created"), "at": r["at"],
+                "step": NODES.get(r["at"], ("", EXTRA_GATES.get(r["at"], r["at"])))[1], "issue": src.get("iid"),
+                "compactions": s.compactions if s is not None else None, "fix": (r.get("rounds") or {}).get("fix") or 0,
+                "sessions": every, "labels": labels}
+
+    def line_close(self, rid: str, on: bool) -> dict:
+        """POST /api/lines/<id>/close {on}: a finished line leaves the list, or comes back to it. Only the mark changes: the
+        record, the worktree and the sessions stay, and a line that goes on is in the list again (_line_update)."""
+        with self._lines_lock:
+            run = load_run(rid)
+            if run.get("status") not in ("done", "stopped"):
+                raise LineError("the line is %s: only a finished one can be closed" % run.get("status"))
+            if on and any(not p.get("decided") for p in run.get("proposals") or []):
+                raise LineError("the line has a proposal that waits for you: decide it first")
+            if on:
+                run["closed"] = time.time()
+            else:
+                run.pop("closed", None)
+            save_run(run)
+        audit({"event": "line-close", "line": rid, "on": bool(on)})
+        self.bump()
+        return public(run)
 
     def lines_list(self, project: str = "") -> dict:
         """GET /api/lines: every line (of one project), newest first, with the enrolled projects' settings."""
+        import lead            # noqa: PLC0415 - it imports this module
         import lineconductor   # noqa: PLC0415 - it imports this module
-        cfg = config()
+        cfg, notes = config(), lead.line_notes()
         with self._lines_lock:
-            runs = [public(r) for r in load_runs() if not project or r.get("project") == project]
+            runs = [dict(public(r), lead_note=notes.get(r["id"])) for r in load_runs() if not project or r.get("project") == project]
         return {"lines": runs[::-1],
                 "conductor": [lineconductor.public(p) for p in lineconductor.open_proposals()
                               if not project or p.get("project") == project],

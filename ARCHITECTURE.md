@@ -158,6 +158,8 @@ folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box'
 not allowed denied; `piper-mcp.py --role lead` offers three tools, answered by the host from the led work of that
 project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and
 stand before `--`. A subject has a key (question, turn or gate); a recommendation whose key is no longer open is stale.
+With a recommendation for a line it stores a `summary` for the user; `lines_list` reads the last one per line from that
+record (`lead.line_notes`) for the head of the line, also after the line left the lead.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

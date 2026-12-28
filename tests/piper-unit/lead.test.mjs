@@ -80,6 +80,38 @@ test('what waits for you stays in Your turn and says what the lead recommends; e
   assert.deepEqual(q.ended.map(x => x.session), ['s2']);
 });
 
+test('an open line is one row, wherever it stands, and its sessions are under it', () => {
+  const sessions = [sess('w1', { origin: 'line', state: 'waiting' }), sess('r1', { origin: 'line' }), sess('a1', { origin: 'line', state: 'exited', pid: null }), sess('free')];
+  const line = (over = {}) => ({ ...task('line', 'l1', { title: 'Add export', state: 'active', at: 'review', step: 'Review by another agent', session: 'r1', sessions: ['a1', 'w1', 'r1'], issue: 482 }),
+    project: 'acme/shop', labels: { a1: 'Intake and analysis', w1: 'Implementation', r1: 'Review by another agent' }, ...over });
+  const all = q => ['needs', 'new', 'led', 'running', 'later', 'ended'].flatMap(k => q[k].map(x => [k, x.title]));
+  // the writer finished its turn long ago: that is no turn of yours, and nobody but the line lists its sessions
+  let q = buildQueue(input({ sessions, actions: [turn('w1')], lines: [line()] }));
+  assert.deepEqual(all(q), [['running', 'free'], ['running', 'Line · Add export']].sort((a, b) => q.running.findIndex(x => x.title === a[1]) - q.running.findIndex(x => x.title === b[1])));
+  const row = q.running.find(x => x.line);
+  assert.deepEqual(row.line.kids.map(k => [k.title, k.session, k.glyph]), [['Review by another agent', 'r1', 'run'], ['Implementation', 'w1', 'idle'], ['Intake and analysis', 'a1', 'off']]);
+  assert.ok(matchesText(row, 'implementation'));
+  assert.match(row.line.kids[1].status, /^turn finished /);   // the line goes on by itself: nobody waits for you there
+  assert.deepEqual(row.chips.map(c => c.label), ['#482']);
+  // under its lead: there, and nowhere else
+  const lead = { projects: [proj({ tasks: [line()] })] };
+  q = buildQueue(input({ sessions, actions: [turn('w1')], lines: [line()], lead }));
+  assert.deepEqual(all(q).filter(x => /Line/.test(x[1])), [['led', 'Line · Add export']]);
+  assert.equal(q.needs.length, 0);
+  // at a gate: only among what waits for you
+  const gate = { key: 'line:l1:g04', kind: 'action', level: 'confirm', source: 'line', title: 'Gate G4 · Review findings', body: 'x', quote: null, since: NOW - 60, subject: { type: 'line', key: 'l1', label: 'acme/shop', project: 'acme/shop' }, actions: [] };
+  q = buildQueue(input({ sessions, actions: [turn('w1'), gate], lines: [line({ state: 'gate', at: 'G4', step: 'Review findings' })], lead }));
+  assert.deepEqual(all(q).filter(x => /Line/.test(x[1])), [['needs', 'Line · Add export']]);
+  assert.match(rowSummary(q.needs[0]), /^G4 Review findings · waits for you · /);
+  assert.equal(q.needs[0].line.kids.length, 3);
+  // what an agent asks, and a line you took over, still reach you by the session
+  const ask = { ...turn('w1'), key: 'question:w1:q1', body: 'Which one?' };
+  assert.deepEqual(buildQueue(input({ sessions, actions: [ask], lines: [line()] })).needs.map(x => x.session), ['w1']);
+  assert.deepEqual(buildQueue(input({ sessions, actions: [turn('w1')], lines: [line({ state: 'paused' })] })).needs.map(x => x.session), ['w1']);
+  // over: its sessions are ordinary ones again
+  assert.deepEqual(buildQueue(input({ sessions, actions: [turn('w1')], lines: [] })).needs.map(x => x.session), ['w1']);
+});
+
 test('without a lead nothing of it is in the queue', () => {
   const q = buildQueue(input({ sessions: [sess('s1')] }));
   assert.deepEqual([q.led, q.running.length], [[], 1]);

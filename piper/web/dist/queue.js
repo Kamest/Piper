@@ -190,6 +190,9 @@ export function buildQueue(q) {
     for (const a of q.actions)
         if (questionId(a))
             asks.set(subjectSession(a), [...(asks.get(subjectSession(a)) ?? []), a]);
+    const tasks = new Map((q.lines ?? []).filter((t) => !taskOver(t)).map((t) => [t.id, t]));
+    const lineOf = new Map([...tasks.values()].flatMap((t) => t.sessions.map((sid) => [sid, t])));
+    const placed = new Set(); // a line stands in the queue once: where it waits, under its lead, or in Running
     const newest = (sid) => (asks.get(sid) ?? []).reduce((n, a) => a.since >= n.since ? a : n);
     for (const a of q.actions) {
         if (l5(a))
@@ -201,6 +204,9 @@ export function buildQueue(q) {
         if (question && newest(sid) !== a)
             continue;
         if (a.level === 'waiting' && !question && sid && blocked.has(sid))
+            continue;
+        // a finished turn of a line's session is the line's business; what the agent asks, and a line you took over, reach you
+        if (a.level === 'waiting' && !question && lineOf.has(sid) && lineOf.get(sid).state !== 'paused')
             continue;
         if (a.level === 'waiting' && sid && later.has(sid)) {
             laterTurn.set(sid, a);
@@ -256,12 +262,23 @@ export function buildQueue(q) {
         if (s)
             it.chips.push(...rowChips(s, card, it.chips, it.title, q.now).filter((c) => !(c.proj && it.status)));
         const advice = a.subject.type === 'line' ? adviceFor(q.lead, 'line', a.subject.key) : sid && a.level === 'waiting' ? adviceFor(q.lead, 'session', sid) : undefined;
+        const task = a.subject.type === 'line' && !placed.has(a.subject.key) ? tasks.get(a.subject.key) : undefined;
+        if (task) {
+            placed.add(task.id);
+            it.title = `Line · ${task.title}`;
+            it.status = `${taskWord(task)} · ${age}`;
+            it.chips = taskChips(task);
+            it.line = { id: task.id, kids: lineKids(task, q, byId) };
+        }
         if (advice)
             it.chips.unshift({ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason });
         (needs ? out.needs : out.new).push(it);
     }
     const live = sessionOrder(q.sessions, q.pins, q.order, later).filter((s) => !acted.has(s.id));
-    const led = ledItems(q, byId, later, out.led);
+    const led = ledItems(q, byId, later, out.led, placed, tasks);
+    for (const t of tasks.values())
+        if (!placed.has(t.id))
+            out.running.push(lineItem(t, q, byId, 'running'));
     for (const s of live) {
         const it = runningItem(s, q);
         if (s.state === 'exited') {
@@ -270,7 +287,7 @@ export function buildQueue(q) {
         }
         if (it.glyph === 'stuck')
             out.needs.push({ ...it, section: 'needs' }); // a stop that hangs: you see it, piperd escalates
-        else if (!led.has(s.id))
+        else if (!led.has(s.id) && !lineOf.has(s.id))
             out.running.push(it);
     }
     for (const s of laterSessions(q.sessions, later)) {
@@ -293,7 +310,7 @@ export function buildQueue(q) {
             out.later.push(it);
     }
     // Ended is the complete list: pins and attention rows must not hide an ended session here.
-    const ended = q.sessions.filter((s) => ownRow(s) && !later.has(s.id)
+    const ended = q.sessions.filter((s) => ownRow(s) && !later.has(s.id) && !(lineOf.has(s.id) && !s.interrupted)
         && ['exited', 'error', 'blocked'].includes(s.state))
         .sort((a, b) => (b.since || b.created) - (a.since || a.created));
     for (const s of ended) {
@@ -346,9 +363,32 @@ export function buildQueue(q) {
     }
     return out;
 }
+const taskChips = (t) => [
+    ...(t.issue ? [{ label: `#${t.issue}` }] : []),
+    ...(t.compactions ? [{ label: compactionWord(t.compactions), cls: t.compactions > 1 ? 'warn' : '', title: 'how often the conversation was compacted' }] : []),
+    ...(t.fix ? [{ label: `fix round ${t.fix}`, cls: 'warn' }] : []),
+];
+/** the sessions of a line, named by what each did for it, the newest first */
+function lineKids(t, q, byId) {
+    return [...t.sessions].reverse().flatMap((sid) => {
+        const s = byId.get(sid);
+        if (!s || s.hidden)
+            return [];
+        const row = runningItem(s, q);
+        const live = ACTIVE.has(s.state);
+        return [{ ...row, key: `line:s:${sid}`, section: 'led', title: t.labels?.[sid] || sessionName(s), chips: [], project: '',
+                ...(live && s.state === 'waiting' ? { sub: '', status: `turn finished ${agoAt(s.since || s.created, q.now)}` } : live ? { sub: '' } : { glyph: 'off', sub: '', status: `${q.label(s.state)} ${agoAt(s.since || s.created, q.now)}` }) }];
+    });
+}
+/** an open line as one row */
+function lineItem(t, q, byId, section, project = t.project ?? '') {
+    const kids = lineKids(t, q, byId);
+    return { key: `led:l:${t.id}`, section, glyph: taskGlyph(t), source: 'session', title: `Line · ${t.title}`, sub: taskWord(t), since: t.since, chips: taskChips(t),
+        session: '', project, unread: false, find: kids.map((k) => k.title).join(' '), led: { kind: 'line', id: t.id }, line: { id: t.id, kids } };
+}
 /** Led projects: each lead with the live work under it, into `out`. Returns the sessions shown there. A line stands for
- *  its sessions; what waits for you keeps its row in Blocked / Your turn as well - there you act, here you see the whole. */
-function ledItems(q, byId, later, out) {
+ *  its sessions and is here only while it does not wait for you; a session that waits keeps its row in both places. */
+function ledItems(q, byId, later, out, placed, tasks) {
     const shown = new Set();
     for (const p of q.lead?.projects ?? []) {
         out.push({ key: 'led:' + p.project, section: 'led', glyph: leadGlyph(p), source: 'session', title: `Lead · ${p.project}`, sub: leadSub(p), since: 0, chips: [],
@@ -357,15 +397,11 @@ function ledItems(q, byId, later, out) {
             if (taskOver(t))
                 continue;
             const advice = adviceFor(q.lead, t.kind, t.id);
-            const chips = [
-                ...(advice ? [{ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason }] : []),
-                ...(t.issue ? [{ label: `#${t.issue}` }] : []),
-                ...(typeof t.compactions === 'number' ? [{ label: compactionWord(t.compactions), cls: t.compactions > 1 ? 'warn' : '', title: 'how often the conversation was compacted' }] : []),
-                ...(t.fix ? [{ label: `fix round ${t.fix}`, cls: 'warn' }] : []),
-            ];
+            const chips = [...(advice ? [{ label: `lead: ${verdictWord(advice.verdict)}`, cls: 'link', title: advice.reason }] : []), ...taskChips(t)];
             if (t.kind === 'line') {
-                out.push({ key: `led:l:${t.id}`, section: 'led', glyph: taskGlyph(t), source: 'session', title: `Line · ${t.title}`, sub: taskWord(t), since: t.since, chips,
-                    session: '', project: p.project, unread: false, led: { kind: 'line', id: t.id } });
+                if (!placed.has(t.id))
+                    out.push({ ...lineItem(tasks.get(t.id) ?? t, q, byId, 'led', p.project), chips });
+                placed.add(t.id);
             }
             else {
                 const s = byId.get(t.id);
@@ -575,6 +611,7 @@ export function createQueue(deps) {
     let endedOpen = false; // 9.136: the ended wait folded after every load - a click opens them (no longer remembered)
     let recentOpen = store.get('piper.queue.recent') !== '0';
     let laterOpen = store.get('piper.queue.later') === '1'; // 9.157: folded until you open it - set aside means out of sight
+    const linesOpen = new Set(); // lines whose sessions are unfolded
     let recentAll = false; // Recently shows the newest 12; "show all" the rest of what the Feed keeps here
     let frozenUntil = 0;
     const order = new Map();
@@ -599,6 +636,7 @@ export function createQueue(deps) {
         }
         return q;
     }
+    const withKids = (list) => list.flatMap((x) => (x.line && linesOpen.has(x.line.id) ? [x, ...x.line.kids] : [x]));
     function render() {
         if (dragId)
             return;
@@ -611,7 +649,7 @@ export function createQueue(deps) {
             goneTimer = window.setTimeout(render, 1000);
         } // F17: the line goes after GONE_S
         const quiet = deps.quiet?.() ?? null;
-        const sig = JSON.stringify([text, quiet?.textContent, sec.gone.map((g) => g.key), runningOpen, laterOpen, endedOpen, recentOpen, recentAll, deps.feedOn(), deps.dismissed(), deps.muted(), [sec.needs, sec.new, sec.interrupted, sec.led, sec.running, sec.later, sec.recent, sec.ended].map((l) => l.map((x) => [x.key, x.title, x.sub, x.glyph, x.unread, x.chips, x.status, x.session && hostOffline(x.session), x.session && hostName(x.session), deps.selected(x), ago(x.since), x.action?.trash?.map((t) => t.id)]))]);
+        const sig = JSON.stringify([text, quiet?.textContent, sec.gone.map((g) => g.key), runningOpen, laterOpen, endedOpen, recentOpen, recentAll, deps.feedOn(), deps.dismissed(), deps.muted(), [sec.needs, sec.new, sec.interrupted, sec.led, sec.running, sec.later, sec.recent, sec.ended].map((l) => withKids(l).map((x) => [x.key, x.line?.kids.length, x.line && linesOpen.has(x.line.id), x.title, x.sub, x.glyph, x.unread, x.chips, x.status, x.session && hostOffline(x.session), x.session && hostName(x.session), deps.selected(x), ago(x.since), x.action?.trash?.map((t) => t.id)]))]);
         if (sig === lastSig)
             return;
         lastSig = sig;
@@ -628,7 +666,7 @@ export function createQueue(deps) {
         const scroller = el.querySelector('.q-scroll');
         if (scroller)
             scroller.scrollTop = top;
-        shownItems = [...sec.needs, ...sec.led, ...sec.new, ...sec.interrupted, ...(runningOpen ? sec.running : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
+        shownItems = [...withKids(sec.needs), ...withKids(sec.led), ...sec.new, ...sec.interrupted, ...(runningOpen ? withKids(sec.running) : []), ...(laterOpen || text.trim() ? sec.later : []), ...(recentOpen ? sec.recent : []), ...sec.ended];
         if (inSearch) {
             const s = el.querySelector('.q-search');
             s?.focus();
@@ -668,7 +706,7 @@ export function createQueue(deps) {
         // F01: Needs you in two - Blocked (the agent cannot go on: a card, a permission, a failed start) and Your turn (it finished)
         const blocked = sec.needs.filter((x) => !isTurn(x)), turn = sec.needs.filter(isTurn);
         if (blocked.length || gone.length)
-            scroll.append(h('section', { class: 'q-sec needs blocked' }, secHead('Blocked', blocked.length, null, undefined, 'the agent waits for your decision · ⌘J the card'), ...blocked.map(item), ...gone));
+            scroll.append(h('section', { class: 'q-sec needs blocked' }, secHead('Blocked', blocked.length, null, undefined, 'the agent waits for your decision · ⌘J the card'), ...blocked.flatMap(rowOf), ...gone));
         if (turn.length)
             scroll.append(h('section', { class: 'q-sec needs yourturn' }, secHead('Your turn', turn.length, null, undefined, 'finished a turn or asks a question, the oldest first'), ...turn.map(item)));
         if (!sec.needs.length && !gone.length)
@@ -679,7 +717,7 @@ export function createQueue(deps) {
                 const kids = sec.led.filter((x) => x.led?.kind !== 'lead' && x.project === lead.project);
                 box.append(item(lead));
                 if (kids.length)
-                    box.append(h('div', { class: 'ld-kids', role: 'group', 'aria-label': `work led in ${lead.project}` }, ...kids.map(item)));
+                    box.append(h('div', { class: 'ld-kids', role: 'group', 'aria-label': `work led in ${lead.project}` }, ...kids.flatMap(rowOf)));
             }
             scroll.append(box);
         }
@@ -707,7 +745,7 @@ export function createQueue(deps) {
                     box.append(h('p', { class: 'q-empty' }, 'Nothing runs outside the led projects.'));
                 else if (!sec.running.length)
                     box.append(h('p', { class: 'q-empty' }, emptyLine('running', !!text, new Set(sec.needs.filter((x) => x.session && x.glyph !== 'stuck' && deps.canReply(x.session)).map((x) => x.session)).size)));
-                box.append(...sec.running.map(item));
+                box.append(...sec.running.flatMap(rowOf));
             }
             scroll.append(box);
         }
@@ -753,6 +791,11 @@ export function createQueue(deps) {
         }
         return scroll;
     }
+    /** a row, and under an unfolded line its sessions */
+    function rowOf(it) {
+        const kids = it.line && linesOpen.has(it.line.id) ? it.line.kids : [];
+        return [item(it), ...(kids.length ? [h('div', { class: 'ld-kids', role: 'group', 'aria-label': `sessions of ${showBidi(it.title)}` }, ...kids.map(item))] : [])];
+    }
     function item(it) {
         if (it.session)
             previewIds.add(it.session);
@@ -785,6 +828,10 @@ export function createQueue(deps) {
                 onclick: (e) => { e.stopPropagation(); deps.continueSession(it.session); } }, resume), h('button', { class: 'mini ghost', title: 'Remove: from the list (transcript and audit stay)', 'aria-label': 'Remove',
                 onclick: (e) => { e.stopPropagation(); deps.forget(it.session); } }, fi('x', 'gi')));
         }
+        const line = it.line?.kids.length ? it.line : null;
+        const fold = line ? h('button', { class: 'link small q-linefold', 'aria-expanded': String(linesOpen.has(line.id)), title: 'the sessions that work on this line',
+            onclick: (e) => { e.stopPropagation(); if (!linesOpen.delete(line.id))
+                linesOpen.add(line.id); render(); } }, `${linesOpen.has(line.id) ? '▾' : '▸'} ${line.kids.length} session${line.kids.length === 1 ? '' : 's'}`) : null;
         const restorable = deps.restoreTrash ? netRestorable(a) : [];
         if (restorable.length) {
             const go = (ents) => (e) => { e.stopPropagation(); void restore(it, ents); };
@@ -814,7 +861,7 @@ export function createQueue(deps) {
                 deps.toWorkspace?.(ws.slot);
             } } }, h('kbd', {}, String(ws.place))) : null, it.status || !it.since ? null : h('span', { class: 'qi-age', title: new Date(it.since * 1000).toLocaleString() }, ago(it.since)), summary || it.session && refHost(it.session) ? h('span', { class: 'qi-sub', title: it.status && it.sub ? showBidi(it.sub) : undefined }, it.session && refHost(it.session) ? h('span', { class: 'qi-host' }, hostName(it.session) + ' · ') : null, it.session && hostOffline(it.session) ? 'Server unavailable · last known state' : showBidi(summary)) : null, // actionable detail only
         // F17/F01: the whole card (diff, command) is the floating card's (⌘J); the row's y / n and its buttons on hover stay
-        it.chips.length || ops.length ? h('span', { class: 'qi-chips' }, ...capChips(it.chips).map((c) => h('span', { class: 'qi-meta' + (c.cls ? ' ' + c.cls : ''), title: c.title && showBidi(c.title) }, showBidi(c.label))), ops.length ? h('span', { class: 'qi-ops' + (a?.level === 'confirm' ? ' row-actions' : '') }, ...ops) : null) : null);
+        it.chips.length || ops.length || fold ? h('span', { class: 'qi-chips' }, fold, ...capChips(it.chips).map((c) => h('span', { class: 'qi-meta' + (c.cls ? ' ' + c.cls : ''), title: c.title && showBidi(c.title) }, showBidi(c.label))), ops.length ? h('span', { class: 'qi-ops' + (a?.level === 'confirm' ? ' row-actions' : '') }, ...ops) : null) : null);
         return row;
     }
     function eventRow(it) {
@@ -1049,7 +1096,8 @@ export function createQueue(deps) {
         /** the item is on screen now: in the queue, matching the search (else its card floats) */
         shows: (key) => shownItems.some((x) => x.key === key) && queueVisible(),
         /** an item with this key is in the queue now */
-        has: (key) => Object.values(current).some((l) => l.some((x) => x.key === key)),
+        has: (key) => Object.values(current).some((l) => withKids(l).some((x) => x.key === key)),
+        lineOpen: (id) => linesOpen.has(id),
     };
 }
 /** the magnifier of the title row's search button (the fold's svg style) */

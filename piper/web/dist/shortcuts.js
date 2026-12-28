@@ -77,7 +77,7 @@ const FILES_BASE = [
 export const SHORTCUTS = [
     { title: 'Navigation', rows: [
             { k: '⌘K', d: 'search & commands' },
-            { k: '⌘B', d: 'queue: whole ↔ strip (outside the Files editor)' },
+            { k: '⌘B', d: 'queue or lines: whole ↔ strip (outside the Files editor)' },
             { k: '⌘⇧L', d: 'keyboard into the queue' },
             { k: '⌘J', d: 'next item that needs you' },
             { k: '⌘⇧J', d: 'quick note (a line in notes.md, a pasted file)', gate: 'notes' },

@@ -334,7 +334,7 @@ class LinesShadowTest(LinesBase):
         self.assertEqual(events[0]["subject"], {"type": "line", "key": run["id"], "label": "team-x/lineapp", "project": "team-x/lineapp"})
         self.assertIn("(shadow)", events[0]["title"])
         self.assertIn("would run", events[0]["body"])
-        self.assertEqual(self.state()["lines"], {"projects": ["team-x/lineapp"], "open": 0, "waiting": 0, "shadow": True})
+        self.assertEqual(self.state()["lines"], {"projects": ["team-x/lineapp"], "open": 0, "waiting": 0, "shadow": True, "items": []})
         listing = json.loads(get("/api/lines?project=team-x/lineapp", token=self.gui)[2])
         self.assertEqual([x["id"] for x in listing["lines"]], [run["id"]])
         self.assertTrue(listing["projects"][0]["shadow_effective"])

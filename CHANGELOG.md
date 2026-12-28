@@ -13,8 +13,19 @@ running sessions survive it.
   cut, and one written with other headings is shown whole. The intake step is told to write it so, and the implementation
   that Continue accepted the recommended answers.
 - **Lines: a session opens next to its line.** A step's name and the header's Session show the session's own terminal beside
-  the rail, in the place of the list of lines; the line's other sessions are one click away, Open on its own leads to the
-  whole session view and × brings the list back. On a phone the session opens on its own.
+  the rail, half and half, with a splitter as in the grid (double-click evens it). The list of lines stays and folds to a
+  strip like the session queue (its button, ⌘B). The line's other sessions are one click away, Open on its own leads to the
+  whole session view. On a phone the session opens on its own.
+- **Lines: a line starts with where it stands.** The lead writes one paragraph of three to five sentences with every
+  recommendation (`lead_recommend` takes `summary`): what happened, what is happening now, what is left. Under it stands
+  what moved since. A line without a lead says the same from its record.
+- **Lines: an open line is one row in the session queue.** Its sessions unfold under it, named by their step; they have no
+  rows of their own and a finished turn of theirs is not your turn, unless the agent asks or you took the line over. The
+  line stands where it waits for you, else under its lead, else in Running (`/api/state` `lines.items`).
+- **Lines: a finished line can be closed** (its row's ×, Close in its header, `POST /api/lines/<id>/close`). It leaves the
+  list, its record, branch and sessions stay; "show them" at the end of the list brings it back, and so does its next part.
+- Lines: next to a session the names of the steps stay whole; what happened goes under them.
+- Lead: a record without one of its fields is read with an empty one; it stopped the lead.
 - **Lines: a start that waits or cannot work says so.** A question Hole asks in the terminal before the agent runs (trust
   this project, an update, a rebuild) puts the line among what waits for you and names the question; it looked like work.
   A target branch the server does not have is refused in Start a line instead of stalling the first step, the message says

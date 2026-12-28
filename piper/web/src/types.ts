@@ -1497,6 +1497,9 @@ export interface LeadTask {
   step?: string;
   issue?: number | null;
   fix?: number;
+  project?: string;
+  /** a line's sessions: what each did for it */
+  labels?: Record<string, string>;
 }
 export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number }
 export interface LeadProject {
@@ -1521,7 +1524,7 @@ export interface LeadSummary { projects: LeadProject[] }
 export type LeadList = LeadSummary;
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
-export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean }
+export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[] }
 
 /** a node of the line's straight path, for the strip in its session's header */
 export interface LineStripStep { node: string; kind: string; label: string; state: 'done' | 'skipped' | 'failed' | 'now' | 'todo'; extra?: boolean }
@@ -1576,6 +1579,8 @@ export interface LineRun {
   project: string;
   title: string;
   status: LineStatus;
+  /** what a paused line was before; `takeover`: you took it over */
+  paused_from?: string | null;
   at: string;
   created: number;
   updated: number;
@@ -1600,6 +1605,10 @@ export interface LineRun {
   waiting: string;
   rail: LineRailRow[];
   proposals?: LineProposal[];
+  /** the lead's last summary of the line, written at the opening `gate` of a gate */
+  lead_note?: { text: string; at: number; gate: string } | null;
+  /** when the human closed the finished line: out of the list, its record stays */
+  closed?: number | null;
   /** which part runs, or ran last: 1, one more each time the line was continued; the earlier ones */
   part?: number;
   history?: { part: number; status: string; branch: string; mr?: { iid?: number; web_url?: string; state?: string } | null; ended?: number; next?: number; deployed?: { to: string; at: number } | null }[];

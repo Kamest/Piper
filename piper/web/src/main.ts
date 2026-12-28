@@ -1842,6 +1842,8 @@ function isSelected(it: QItem): boolean {
   if (view === 'gitlab') return !!it.action && it.action.subject.key === glKey && (it.source === 'gitlab');
   if (view === 'prod') return it.source === 'prod';
   if (it.led?.kind === 'lead') return view === 'lead' && leadView.project() === it.led.id;
+  // a folded line stands for its session on screen
+  if (it.line) return view === 'lines' ? linesView.line() === it.line.id : QUEUE_VIEWS.has(view) && !queue.lineOpen(it.line.id) && it.line.kids.some((k) => k.session === active);
   if (!QUEUE_VIEWS.has(view) || !it.session || it.session !== active) return false;
   // the item it was opened from; when that one is gone (answered), every item of the session
   return !selKey || selKey === it.key || !queue.has(selKey);
@@ -3563,6 +3565,7 @@ const linesView = createLines({ projects: () => state.projects, forge: () => ({ 
   on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
   openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); },
   sessionPane: lendSession, focusSession: (sid) => terms.get(sid)?.focus(),
+  freeze: (on) => { for (const t of terms.values()) t.freeze(on); }, foldIcon: () => icon('panel-close'), pref: { get: (k) => readStore(k), set: writeStore },
   advice: (id) => on('lead') ? adviceFor(state.lead, 'line', id) : undefined,
   led: (project, id) => { const p = on('lead') ? leadOf(state.lead, project) : undefined; return p ? isLed(p, 'line', id) : null; },
   lead: (project, id, yes) => leadView.member(project, 'line', id, yes) });
@@ -4052,6 +4055,7 @@ const queue = createQueue({
     label: (st) => LABEL[st] ?? st,
     gone: state.pending_gone ?? [],
     lead: on('lead') ? state.lead ?? null : null,
+    lines: on('lines') ? localState.lines?.items ?? [] : [],
   }),
   feedOn: () => !!state.feed?.on,
   legacy: () => !state.queue && state.sessions.length > 0,
@@ -6535,7 +6539,7 @@ function globalKeys(e: KeyboardEvent): void {
     if (document.activeElement?.closest('#pending') || !focusPending()) nextWaiting();
     e.preventDefault();
   } else if (e.key === 'b') {
-    toggleStrip();
+    if (view === 'lines' && !phoneShell()) linesView.toggleList(); else toggleStrip();
     e.preventDefault();
   } else if (e.key.toLowerCase() === 'e' && e.shiftKey && view === 'files') {   // ⌘⇧E with the keyboard outside Files (after a tab click)
     files.focusTree();
