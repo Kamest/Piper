@@ -74,7 +74,7 @@ VERDICTS = {
 WITH_TEXT = ("continue", "return", "answer")      # what the agent would be told
 BLOCKING = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NOT DONE"}
 TOOLS = ("lead_overview", "lead_read", "lead_recommend", "lead_tell", "lead_answer", "lead_delegate")
-TOOLS_REV = 5             # a running lead with older tools is replaced before it hears anything new
+TOOLS_REV = 6             # a running lead with older tools is replaced before it hears anything new
 CHAT_TRIES = 2            # a question the lead's turn left unanswered is asked once more
 MAX_CHAT = 300
 PROJECT = "*"             # the `ref` of a chat entry about the whole project
@@ -88,6 +88,8 @@ MAX_CHECKING = 3
 CHECK_IDLE_S = 180         # a helper back at its prompt this long without a report has given up
 CHECKS = ("reported", "failed", "open")
 SUM_UP = "The line ended. Write its summary for the user, and as `checks` what is to be tried on the test environment."
+HOW = "How do I try this change by hand, step by step: where do I open it and what do I click?"   # the GUI asks with these words (lead.ts HOW)
+HOW_MAX = 8000
 MESSAGE = """The user tried the finished line by hand and wants to tell the people of its issue. What the user says: %s
 Answer with the comment for the issue, ready to send, and with nothing around it: in the language of the issue, short and
 polite, for the client first - what is done, where to look at it, what is to be decided or done next if anything is. As tried
@@ -141,6 +143,8 @@ check that reported, turns of the user in a session after the line ended, the se
 - `needs_you`: true only when the user has to decide or do something now; then end with that one question and what you would choose.
 - "the session finished what the user sent it": the user waits for exactly this, so always tell it. Read the latest turn: what came of
   it, with the link when there is one (a comment that was posted, a merge request), what it did not do, and what follows now. When
+  When it found what the steps for trying the change by hand need (addresses, where to click, what to see), give the whole steps
+  anew as `how_to_try` of lead_tell, with those facts in them: the user reads them on the line's card, not in that terminal. When
   the session "waits for the user" say what it asks and that the answer belongs into its terminal; `needs_you` is true.
 - Nothing new since your last message, or nothing the user would want to know: call it with an empty text, that is no message.
 - `said_before` in lead_read is your conversation about the line. What the user accepted, declined or decided there is settled: do not
@@ -157,6 +161,8 @@ back when it is not clear, and end with the next step you recommend when there i
   a job ran or a page looks right is known only when somebody wrote it down. Otherwise say plainly that it is not checked.
 - Asked where or how to try it: the address and the branch from the line's `facts`, then numbered steps for this change -
   where to open, what to click, what to see - from its `how_to_try`; without it from the brief, saying that they are yours.
+  Give those steps, whole, as `how_to_try` of lead_answer: they stand on the line's card "How to try it by hand"; `text` then
+  says only in a sentence or two what is there and what is missing.
 - When the answer needs work that nobody has done (look at the test environment, run or read a job, regenerate, measure), hand it
   over with lead_delegate: a new session of the line does it and its report is the answer. Hand over only what the user asks for.
   `say` is your answer now, the user reads it while the session works: what you see in the record, what you think of it and what
@@ -277,6 +283,19 @@ CHAT_FIELDS = ("id", "kind", "text", "at", "state", "answer", "answered", "check
 def talk(rec: dict) -> list[dict]:
     """The conversation: what the user said, with the answers, and what the lead said by itself (once it did)."""
     return [c for c in rec["chat"] if c.get("kind") == "ask" or c.get("kind") == "note" and c["state"] == "done" and c.get("answer")]
+
+
+def line_hows() -> dict:
+    """{line id: {text, at}}: the newest steps for trying the change by hand that the lead wrote; the finished line shows them."""
+    if not features.on(MODULE):
+        return {}
+    out: dict = {}
+    for rec in load().values():
+        for c in rec["chat"]:
+            text = c["state"] == "done" and (c.get("how") or (c.get("answer") if c.get("text") == HOW and not c.get("helper") else ""))
+            if text and c["answered"] >= out.get(c["ref"], {"at": 0})["at"]:
+                out[c["ref"]] = {"text": text, "at": c["answered"]}
+    return out
 
 
 def line_chats() -> dict:
@@ -891,7 +910,7 @@ class Lead:
         gate = next((g for g in reversed(run["gates"]) if not g.get("decided")), None)
         out = {"kind": "line", "id": rid, "title": run["title"], "status": run["status"], "step": lines.NODES.get(run["at"], ("", run["at"]))[1],
                "rounds": run["rounds"], "brief": _clip(self._line_file(run, "brief.md"), 16000), "requirements": _clip(self._line_file(run, "status.md"), 6000),
-               "timeline": [t.get("text") for t in run["timeline"][-15:]], "facts": lines.facts(run), "how_to_try": run.get("howto") or ""}
+               "timeline": [t.get("text") for t in run["timeline"][-15:]], "facts": lines.facts(run), "how_to_try": (line_hows().get(rid) or {}).get("text") or run.get("howto") or ""}
         if said := self._lead_said(load().get(base(run["project"])) or _blank(), rid):
             out["said_before"] = said
         if gate:
@@ -934,6 +953,14 @@ class Lead:
             raise ValueError("send is for a line that is over: a running one gets your words through lead_recommend at its gate. Leave send out")
         return text
 
+    @staticmethod
+    def _lead_how(args: dict) -> str:
+        """The steps for trying the change by hand ("" = none given)."""
+        how = _clip(args.get("how_to_try"), HOW_MAX + 1)
+        if len(how) > HOW_MAX:
+            raise ValueError("how_to_try has more than %d characters: shorten it" % HOW_MAX)
+        return how
+
     def _lead_tell(self, key: str, args: dict) -> dict:
         text = _clip(args.get("text"), MAX_TELL + 1)
         if len(text) > MAX_TELL:
@@ -945,9 +972,9 @@ class Lead:
             if c is None:
                 raise ValueError("this signal does not wait any more - see lead_overview")
             if text:
-                send = self._lead_send_text(c, args)
+                send, how = self._lead_send_text(c, args), self._lead_how(args)
                 _settle(rec, c["ref"])
-                c.update(needs=args.get("needs_you") is True, send=send, state="done", answer=text, answered=time.time())
+                c.update(needs=args.get("needs_you") is True, send=send, how=how, state="done", answer=text, answered=time.time())
             rec["chat"] = [x for x in rec["chat"] if x is not c] + ([c] if text else [])   # said now: the newest; nothing said leaves nothing
             save(st)
         audit({"event": "lead-tell", "project": key, "line": c["ref"], "said": bool(text), "needs": bool(text) and args.get("needs_you") is True})
@@ -1047,6 +1074,7 @@ class Lead:
                 raise ValueError("this question does not wait for an answer - see lead_overview")
             if c["kind"] == "ask":
                 c["send"] = self._lead_send_text(c, args)
+                c["how"] = self._lead_how(args) if c["ref"] != PROJECT else ""
             c.pop("helper", None)
             if c["kind"] == "sum":
                 text = " ".join(text[:MAX_SUMMARY].split())

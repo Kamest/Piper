@@ -9,7 +9,7 @@ import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
 import { issueList } from './issuepick.js';
-import { atGate, verdictWord } from './lead.js';
+import { atGate, HOW, tryOf, verdictWord } from './lead.js';
 import { briefView } from './linebrief.js';
 import { chatWaits, createLineChat } from './linechat.js';
 import { checkRows, factGrid, gateWords, lineFactRows, linePhases, phaseBar } from './lineover.js';
@@ -690,16 +690,18 @@ export function createLines(deps) {
     /** a line that ended: how a person tries the change, step by step; the agent that made it wrote it */
     function tryBox(run) {
         const lead = deps.leader?.(run.project);
-        if (!run.howto) {
+        const how = tryOf(run);
+        const ask = (label) => h('button', { class: 'link small', disabled: !!lead?.paused, onclick: () => { openPane(LEAD); chat.draft(HOW); } }, label);
+        if (!how.text) {
             if (run.status !== 'done' || !lead)
                 return null;
-            return h('section', { class: 'pevidence ln-try' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand')), h('div', { class: 'pe-row mut' }, 'The agent of this line left no steps.'), h('div', { class: 'pe-row' }, h('button', { class: 'link small', onclick: () => { openPane(LEAD); chat.draft('How do I try this change by hand, step by step: where do I open it and what do I click?'); } }, 'Ask the lead for them')));
+            return h('section', { class: 'pevidence ln-try' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand')), h('div', { class: 'pe-row mut' }, how.asked ? 'The lead is writing them; they will stand here.' : 'The agent of this line left no steps.'), how.asked ? null : h('div', { class: 'pe-row' }, ask('Ask the lead for them')));
         }
-        const body = () => renderMarkdown(parseMarkdown(showBidi(run.howto ?? '')), { openRel: () => undefined });
+        const body = () => renderMarkdown(parseMarkdown(showBidi(how.text)), { openRel: () => undefined });
         if (run.status !== 'done')
             return fold(run, 'try', 'How to try it by hand', () => [body()]);
         const site = run.facts?.test_url && /^https?:\/\//.test(run.facts.test_url) ? run.facts.test_url : '';
-        return h('section', { class: 'pevidence ln-try', 'aria-label': 'how to try it by hand' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand'), site ? h('a', { href: site, target: '_blank', rel: 'noopener' }, 'Open the test environment ↗') : null), body(), h('p', { class: 'mut small' }, 'Written by the agent that made the change.'));
+        return h('section', { class: 'pevidence ln-try', 'aria-label': 'how to try it by hand' }, h('div', { class: 'pe-head' }, h('span', {}, 'How to try it by hand'), site ? h('a', { href: site, target: '_blank', rel: 'noopener' }, 'Open the test environment ↗') : null), body(), h('p', { class: 'mut small' }, how.by === 'agent' ? 'Written by the agent that made the change.' : `Written by the lead, ${new Date(how.at * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. `, how.asked ? 'The lead is writing them anew.' : how.by === 'lead' && lead ? ask('Ask for them anew') : null));
     }
     /** a finished line: what is to be tried on the test environment and what somebody already tried */
     function triedBox(run) {

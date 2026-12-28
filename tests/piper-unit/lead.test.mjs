@@ -209,3 +209,14 @@ test('refused for keys in the prompt: the card says why and sends once you say t
   await settle();
   assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true, empty: true });
 });
+
+test('how to try a line: the newer steps win, and a question for them is seen', () => {
+  const lead = { text: 'by the lead', at: 50 };
+  assert.deepEqual(M.tryOf({}), { text: '', by: '', at: 0, asked: false });
+  assert.equal(M.tryOf({ howto: 'own', ended: 40 }).by, 'agent');
+  assert.equal(M.tryOf({ howto: 'own', ended: 40, lead_howto: lead }).text, 'by the lead');
+  assert.equal(M.tryOf({ howto: 'own', ended: 60, lead_howto: lead }).text, 'own', 'a later part of the line wrote its own');
+  assert.equal(M.tryOf({ ended: 60, lead_howto: lead }).text, 'by the lead');
+  assert.equal(M.tryOf({ lead_chat: [{ text: M.HOW, state: 'told' }] }).asked, true);
+  assert.equal(readFileSync(new URL('../../piper/lead.py', import.meta.url), 'utf8').includes(`HOW = "${M.HOW}"`), true, 'both sides use the same words');
+});

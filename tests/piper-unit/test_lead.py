@@ -784,6 +784,24 @@ class LineTest(LeadBase):
         self.assertEqual((bool(self.chat()[-1]["sent"]), self.chat()[-1]["needs"]), (True, False))
         self.api("send", id=cid, text="again", code=409)
 
+    def test_the_steps_the_lead_writes_stand_on_the_card_of_the_line(self):
+        how = lambda: next(x for x in self.m.lines_list()["lines"] if x["id"] == self.rid)["lead_howto"]   # noqa: E731
+        ld = self.over()
+        self.assertIsNone(how())
+        self.api("ask", line=self.rid, text=lead.HOW)
+        ld.stop_ts = time.time() + 100
+        self.m.lead_tick()
+        q = next(x for x in self.tool(ld, "lead_overview")["questions"] if x["text"] == lead.HOW)
+        self.tool(ld, "lead_answer", question=q["question"], text="1. Open the feed.")   # a lead that gives no steps apart: the answer is them
+        self.assertEqual(how()["text"], "1. Open the feed.")
+        self.went_on(3)
+        sig = self.heard(ld)[0]["signal"]
+        with self.assertRaisesRegex(ValueError, "how_to_try has more"):
+            self.tool(ld, "lead_tell", signal=sig, text="Found.", how_to_try="x" * (lead.HOW_MAX + 1))
+        self.tool(ld, "lead_tell", signal=sig, text="The addresses are known.", how_to_try="1. Open https://test.example.com/feed.xml.")
+        self.assertEqual(how()["text"], "1. Open https://test.example.com/feed.xml.")
+        self.assertEqual(self.tool(ld, "lead_read", id=self.rid)["how_to_try"], "1. Open https://test.example.com/feed.xml.")
+
     def test_left_be_it_waits_no_more_and_an_empty_word_is_no_message(self):
         ld = self.over()
         self.went_on(3)

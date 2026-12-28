@@ -1615,6 +1615,8 @@ export interface LineRun {
   lead_note?: { text: string; at: number; gate: string; end?: number | null; checks?: LeadCheck[] } | null;
   /** how a person tries the change by hand, step by step, as the agent that made it wrote it */
   howto?: string | null;
+  /** the newest such steps the lead wrote */
+  lead_howto?: { text: string; at: number } | null;
   /** when the finished line's last part was over */
   ended?: number;
   /** what you said after trying the finished part by hand */

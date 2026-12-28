@@ -868,9 +868,9 @@ class Lines:
         """GET /api/lines: every line (of one project), newest first, with the enrolled projects' settings."""
         import lead            # noqa: PLC0415 - it imports this module
         import lineconductor   # noqa: PLC0415 - it imports this module
-        cfg, notes, chats, drafts = config(), lead.line_notes(), lead.line_chats(), lead.line_messages()
+        cfg, notes, chats, drafts, hows = config(), lead.line_notes(), lead.line_chats(), lead.line_messages(), lead.line_hows()
         with self._lines_lock:
-            runs = [dict(public(r), lead_note=notes.get(r["id"]), lead_chat=chats.get(r["id"], [])) for r in load_runs() if not project or r.get("project") == project]
+            runs = [dict(public(r), lead_note=notes.get(r["id"]), lead_chat=chats.get(r["id"], []), lead_howto=hows.get(r["id"])) for r in load_runs() if not project or r.get("project") == project]
         for r in runs:
             issue = r["source"].get("issue") or {}
             if r.get("status") == "done" and issue.get("iid"):   # a comment written before this part ended says nothing about it
