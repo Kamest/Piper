@@ -209,6 +209,31 @@ test('attachments listed under each other are one link per row, also with names 
   const one = ['development/pan', 'el/transparent-', 'idle-m-1280.png'], two = ['development/pan', 'el/transparent-', 'busy-m-1280.png'];
   assert.deepEqual(open([...wrapped(...one), ...wrapped(...two)]),
     [...one.map(() => [one.join('')]), ...two.map(() => [two.join('')])], 'a wrapped path ends where its size ends');
+
+  // reported in a narrower pane (rows as shown): each column wraps on its own, the size after its leading space
+  const dir = '~/www/acme/shop/documentation/samples/design-draft/png/';
+  const cut = (text, width) => text.match(new RegExp(`.{1,${width}}`, 'g'));
+  const layout = (name, size, width, sizeWidth) => {
+    const path = cut(dir + name, width);
+    const right = size.length + 1 <= sizeWidth ? [' ' + size] : size.length <= sizeWidth ? ['', size] : cut(' ' + size, sizeWidth);
+    return Array.from({ length: Math.max(path.length, right.length, 2) }, (_, i) =>
+      ['  ›      ', '  [image] '][i]?.padEnd(10).concat((path[i] ?? '').padEnd(width), right[i] ?? '').trimEnd()
+        ?? ' '.repeat(10) + (path[i] ?? '').padEnd(width) + (right[i] ?? ''));
+  };
+  assert.deepEqual(layout('b-gates.png', '(131.6KB)', 54, 8), [
+    '  ›       ~/www/acme/shop/documentation/samples/design-draft/png (131.6K', '  [image] /b-gates.png'.padEnd(64) + 'B)']);
+  const reported = [['b-final.png', '(143KB)', 55, 7], ['b-gates.png', '(131.6KB)', 54, 8], ['a-final.png', '(135.4KB)', 54, 8], ['c-final.png', '(97.5KB)', 55, 7]];
+  const expect = rows => rows.flatMap(([name, ...rest]) => layout(name, ...rest).map((row, i) => i < cut(dir + name, rest[1]).length ? [dir + name] : []));
+  assert.deepEqual(open([...reported.flatMap(r => layout(...r)), '  ⎿  Allowed by auto mode']), [...expect(reported), []]);
+  // an overlay of the CLI between the path and its size
+  const covered = layout('c-final.png', '(97.5KB)', 55, 7);
+  covered[1] = covered[1].slice(0, 30) + ' Jump to bottom (click) ↓ '.padEnd(35) + covered[1].slice(65);
+  assert.deepEqual(open(covered), [[dir + 'c-final.png'], [dir + 'c-final.png']]);
+  // every pair of column widths, down to a phone's
+  for (let width = 14; width < (dir + 'b-final.png').length; width++) for (let sizeWidth = 4; sizeWidth <= 10; sizeWidth++) {
+    const rows = [['b-final.png', '(143KB)', width, sizeWidth], ['b-gates.png', '(131.6KB)', width, sizeWidth]];
+    assert.deepEqual(open([...rows.flatMap(r => layout(...r)), '  ⎿  Allowed by auto mode']), [...expect(rows), []], `${width} | ${sizeWidth}`);
+  }
 });
 
 test('prose rows above a wrapped path are not a path column', () => {

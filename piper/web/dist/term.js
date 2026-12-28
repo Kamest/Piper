@@ -784,11 +784,11 @@ export class TermView {
             && (l.range.start.y < y ? 1 : l.range.start.x) <= c.range.end.x && (l.range.end.y > y ? Infinity : l.range.end.x) >= c.range.start.x;
         return [...out.filter(l => !columns.some(c => covers(l, c))), ...columns];
     }
-    /** Claude Code lays an attachment out in columns ("[image]" | path | "(152.9 KB)"): a long path continues on
-     * the next row below its own first cell while the neighbouring columns keep their text. Join only those cells.
-     * The size wraps along with the path: still open at the end of the first row ("(152.9" | "KB)"), and the row that
-     * closes it is the last one. A row with its whole size ("(143KB)") is an attachment of its own, however well the
-     * next one lines up below it; so are prose and other tools' columns. */
+    /** Claude Code lays an attachment out in columns ("[image]" | path | " (152.9KB)"): in a narrow pane each column
+     * wraps on its own, so a long path continues below its own first cell. Join only those cells. The size proves the
+     * layout: its pieces, right of the path column ("(152.9K" | "B)", or all of it on one row), must add up to one
+     * whole size. A row with its own marker or a second size is another attachment, however well it lines up below;
+     * prose and other tools' columns have no size at all. */
     columnLinks(y) {
         const buffer = this.term.buffer.active;
         const cells = (row) => {
@@ -802,57 +802,54 @@ export class TermView {
             }
             return out;
         };
-        const blank = (r, x) => !r || x < 0 || x >= r.length || r[x] === ' ';
         const solid = (ch) => !!ch && ch !== ' ' && ch !== '\0' && ch.charCodeAt(0) < 0x2500;
-        /** non-blank run starting at x; end is inclusive */
-        const run = (r, x) => { let e = x; while (solid(r[e + 1]))
+        /** non-blank run starting at x, up to the column's edge; end is inclusive */
+        const run = (r, x, edge = r.length - 1) => { let e = x; while (e < edge && solid(r[e + 1]))
             e++; return e; };
+        const whole = /^\(\d+(?:\.\d+)? ?(?:bytes?|[KMGT]?B)\)$/i;
         const out = [];
         for (let top = Math.max(0, y - 1 - 8); top <= y - 1; top++) {
             const first = cells(top);
             if (!first)
                 continue;
             for (let start = 0; start < first.length; start++) {
-                if (!solid(first[start]) || !blank(first, start - 1))
+                if (!solid(first[start]) || start && first[start - 1] !== ' ')
                     continue;
-                const e = run(first, start), right = e + 2;
-                const col = start;
-                const segments = [{ row: top, start: col, end: e }];
+                const col = start, e = run(first, start);
                 start = e;
-                if (!blank(first, e + 1) || blank(first, right))
-                    continue;
                 // the start of a path column contains a slash, unlike the prose above it
                 if (!first.slice(col, e + 1).join('').includes('/'))
                     continue;
-                if (!/^\([^)]*$/.test(first.slice(right).join('')))
+                const sizeAt = (r) => r.slice(e + 1).join('').trim();
+                let size = sizeAt(first);
+                if (size && !/^\([^)]*$/.test(size) && !whole.test(size))
                     continue;
-                for (let row = top + 1; row < top + 8; row++) {
+                const segments = [{ row: top, start: col, end: e }];
+                let open = true; // the path filled its last row: it can go on below
+                for (let row = top + 1; row <= top + 8; row++) {
                     const r = cells(row);
-                    if (!r || !solid(r[col]))
+                    if (!r)
                         break;
-                    const end = run(r, col);
-                    if (end > e)
+                    const more = sizeAt(r), closed = size.endsWith(')');
+                    // left of a continuation is nothing or the wrapped label: the next attachment starts with its own marker
+                    if (!/^(?:\[\w+\])?$/.test(r.slice(0, col).join('').trim()))
                         break;
-                    // the left neighbour may be another column ("[image]"), never the head of a path cut at this cell
-                    let from = col;
-                    while (solid(r[from - 1]))
-                        from--;
-                    if (r.slice(from, col).join('').includes('/'))
+                    // the size goes on row by row until it is whole; below it only the path is left
+                    if (closed ? !open || more : !more)
                         break;
-                    for (let x = end + 1; x < right; x++)
-                        if (!blank(r, x)) {
-                            segments.length = 0;
-                            break;
-                        }
-                    if (!segments.length || blank(r, right)) {
-                        segments.length = 0;
-                        break;
+                    const piece = open && solid(r[col]);
+                    if (piece) {
+                        const end = run(r, col, e);
+                        segments.push({ row, start: col, end });
+                        open = end === e;
                     }
-                    segments.push({ row, start: col, end });
-                    if (end < e || r.includes(')', right))
-                        break;
+                    else
+                        open = false;
+                    size += more;
                 }
-                if (segments.length < 2 || segments.at(-1).row < y - 1 || top > y - 1)
+                if (!whole.test(size))
+                    continue;
+                if (segments.length < 2 || segments.at(-1).row < y - 1)
                     continue;
                 const rowsText = segments.map(g => cells(g.row).slice(g.start, g.end + 1).join(''));
                 const head = rowsText[0].length;

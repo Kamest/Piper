@@ -335,6 +335,17 @@ class CrossProjectReferenceBrowserTest(unittest.TestCase):
         rows = ["  \u203a [image] %s (%s)" % row for row in zip(paths, ("143KB", "131.6KB", "135.4KB", "97.5KB"))]
         self.write_rows(rows + ["  \u23bf  Allowed by auto mode"], cols=70)
         self.assertEqual(self.cli("eval", '[1,2,3,4,5].map(y=>referenceView.fileLinks(y).map(l=>l.text))'), [[p] for p in paths] + [[]])
+        # the same list in a narrower pane: path and size wrap each in its own column
+        narrow = []
+        for path, first, second in zip(paths, ("", " (131.6K", " (135.4K", ""), ("(143KB)", "B)", "B)", "(97.5KB)")):
+            narrow += ["  \u203a       %s%s" % (path[:14], first), "  [image] %s%s" % (path[14:].ljust(14), second)]
+        self.write_rows(narrow, cols=40)
+        self.assertEqual(self.cli("eval", '[1,2,3,4,5,6,7,8].map(y=>referenceView.fileLinks(y).map(l=>l.text))'), [[p] for p in paths for _ in (0, 1)])
+        self.click_cell(12, 3)
+        self.ready('document.querySelector(".imageview-title")?.textContent.startsWith("b-gates.png")')
+        self.cli("press", "Escape")
+        self.ready('!document.querySelector(".imageview-title")?.checkVisibility()')
+        self.write_rows(rows, cols=70)
         for row in (0, 2):
             self.click_cell(20, row)
             self.ready('document.querySelector(".imageview-title")?.textContent.startsWith(%s)' % json.dumps(names[row]))
