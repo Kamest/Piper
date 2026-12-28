@@ -8,7 +8,7 @@ import { ApiError, call } from './api.js';
 import { appMod, kbd } from './clipkeys.js';
 import { clear, fi, h } from './dom.js';
 import { markBidi } from './text.js';
-import { createFiles } from './files.js';
+import { createFiles, externalId } from './files.js';
 import { nativeFiles } from './nativefiles.js';
 
 /** `last`: the main note's newest entry (GET /api/notes only) - the phone list's subtitle (board 07) */
@@ -262,6 +262,7 @@ export function createNotes(deps: NotesDeps) {
   filter.addEventListener('keydown', (e) => { if (e.key === 'Escape' && filter.value) { e.stopPropagation(); filter.value = ''; filter.dispatchEvent(new Event('input')); } });
 
   const rowsEl = h('div', { class: 'nt-rows', role: 'list' });
+  const noteRows = new Map<string, HTMLElement>();
   const footEl = h('div', { class: 'nt-foot' });
   const listEl = h('aside', { class: 'nt-list' },
     h('div', { class: 'nt-tools' },
@@ -280,7 +281,13 @@ export function createNotes(deps: NotesDeps) {
     if (!status?.key) return;
     if (shownKey !== status.key) { files.show(status.key); shownKey = status.key; }
     if (phone() && phoneFile !== name) { phoneFile = name; draw(); }   // phone: the note is its own screen
-    void files.openExternal(status.key, name, line).then(drawList);
+    void files.openExternal(status.key, name, line).then(syncSelection);
+  }
+
+  // A read can finish between pointerdown and pointerup on another row. Keep the buttons in place.
+  function syncSelection(): void {
+    const active = files.activeId();
+    noteRows.forEach((button, id) => button.classList.toggle('on', id === active));
   }
 
   /** phone: ‹ from a note back to the list (a pending edit saves first, like leaving Files) */
@@ -299,15 +306,16 @@ export function createNotes(deps: NotesDeps) {
           h('span', { class: 'nt-ph-sub' }, f.main ? (f.last || 'Your main note') : `${k.label} · ${sizeText(f.size)}`)),
         h('span', { class: 'nt-time' }, relTime(f.mtime, now)));
     }
-    const id = status?.key ? `${status.key}//${f.name}` : '';
-    const on = id && files.activeId() === id;
-    return h('button', { class: 'nt-row' + (on ? ' on' : '') + (f.main ? ' main' : ''), role: 'listitem', title: f.name, onclick: () => openNote(f.name) },
+    const button = h('button', { class: 'nt-row' + (f.main ? ' main' : ''), role: 'listitem', title: f.name, onclick: () => openNote(f.name) },
       h('span', { class: 'nt-name' }, f.name),
       f.main ? fi('pin', 'nt-pin') : null,
       h('span', { class: 'nt-time mut small' }, relTime(f.mtime, now)));
+    if (status?.key) noteRows.set(externalId(status.key, f.name), button);
+    return button;
   }
 
   function drawList(): void {
+    noteRows.clear();
     clear(rowsEl);
     const s = status;
     if (!s || s.state !== 'ok') return;
@@ -324,6 +332,7 @@ export function createNotes(deps: NotesDeps) {
     }
     if (!shown.length && !(q.trim() && hits.length)) rowsEl.append(h('div', { class: 'nt-none mut small' }, q.trim() ? 'Nothing matches.' : 'No notes yet.'));
     if (s.truncated) rowsEl.append(h('div', { class: 'nt-none mut small' }, 'Only the newest files are listed.'));
+    syncSelection();
   }
 
   function drawFoot(): void {
@@ -422,7 +431,7 @@ export function createNotes(deps: NotesDeps) {
     el.append(body);
     if (s.key && shownKey !== s.key) {
       files.show(s.key); shownKey = s.key;
-      if (!files.activeId()) void files.openExternal(s.key, s.main, 0).then(drawList);
+      if (!files.activeId()) void files.openExternal(s.key, s.main, 0).then(syncSelection);
     }
     drawList();
   }

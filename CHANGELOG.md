@@ -6,6 +6,9 @@ running sessions survive it.
 
 ## Unreleased
 
+- Notes keeps the file list in place when a note finishes opening. A browser
+  test checks that clicking another note still works if the main note loads
+  between pressing and releasing the mouse button.
 - The project page now builds its download links from the same published
   release as the desktop updater. A missing installer stops the page build.
   Tests cover stale links, incomplete uploads and mismatched asset URLs.
