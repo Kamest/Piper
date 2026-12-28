@@ -316,12 +316,13 @@ class FeedbackBrowserTest(unittest.TestCase):
         manager = piperd.MANAGER
         self.enterContext(mock.patch.object(piperd, "pty_client", self.ph.client))
         self.addCleanup(cli, "close")
-        # Primary DA and CPR from the CLI startup traces. DECSET 1000 marks the end of
-        # parsing in xterm (vendor/xterm/typings/xterm.d.ts, mouseTrackingMode).
+        # DA, CPR and focus tracking from CLI startup traces. Combine DECSET 1004
+        # with mouse tracking so consuming the whole sequence cannot pass the test
+        # (vendor/xterm/typings/xterm.d.ts, sendFocusMode and mouseTrackingMode).
         program = r"""import os,time,tty
 tty.setraw(0)
 while not os.path.exists("query"): time.sleep(.01)
-os.write(1, b"\x1b[c\x1b[6n\x1b[?1000h")
+os.write(1, b"\x1b[c\x1b[6n\x1b[?1004;1000h")
 with open("received", "wb", buffering=0) as out:
     while True:
         data = os.read(0, 4096)
@@ -338,22 +339,30 @@ with open("received", "wb", buffering=0) as out:
         cli("eval", f"""document.querySelector('#queue .qi[data-sid="{row.id}"]').click(); true""")
         diag = f"window.__piperTermDiag?.().find(d=>d.id==='{row.id}')"
         cli("wait", "--fn", f"{diag}?.socket==='open' && !{diag}.replaying")
+        cli("focus", ".xterm-helper-textarea")
         Path(root, "query").touch()
         cli("wait", "--fn", f"{diag}?.mouse==='vt200'")
-        self.assertEqual(cli("eval", f"{diag}.sentAt"), 0)
+        change_focus = """(() => {
+            const input = document.querySelector('.xterm-helper-textarea');
+            input.blur(); input.focus();
+            return document.activeElement === input;
+        })()"""
+        self.assertTrue(cli("eval", change_focus))
+        self.assertEqual(cli("eval", f"[{diag}.keyAt, {diag}.dataAt, {diag}.sentAt]"), [0, 0, 0])
+        self.assertFalse(self.ph.host.sessions[row.id].input_hold)
         self.assertTrue(manager.pty.call("unlock", id=row.id)["ok"])
         row.state = "ready"
         row.title = "Isolation checked"
         row.save()
         manager.bump()
         cli("wait", "--fn", "document.querySelector('#queue .qi-title')?.textContent.includes('Isolation checked')")
-        cli("focus", ".xterm-helper-textarea")
+        self.assertTrue(cli("eval", change_focus))
         cli("press", "k")
         received = Path(root, "received")
         until = time.monotonic() + 5
         while not received.read_bytes().endswith(b"R") and time.monotonic() < until:
             time.sleep(.02)
-        self.assertRegex(received.read_bytes(), rb"^k\x1b\[\?[\d;]+c\x1b\[\d+;\d+R$")
+        self.assertRegex(received.read_bytes(), rb"^\x1b\[O\x1b\[Ik\x1b\[\?[\d;]+c\x1b\[\d+;\d+R$")
         self.assertFalse(cli("errors"))
 
     def test_composer_confirms_the_same_live_recipients(self):

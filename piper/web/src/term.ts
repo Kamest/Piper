@@ -356,13 +356,30 @@ export class TermView {
     this.term.loadAddon(uni);
     this.term.unicode.activeVersion = '11';
     this.term.attachCustomKeyEventHandler((e) => this.key(e));
-    // DA and DSR requests can arrive before attestation. xterm normally writes a
-    // reply through onData, where its rejection would put the keyboard on hold.
-    // Consume the queries at the parser. A paste with identical bytes is still input.
-    if (ev.startupLocked) {
+    // Automatic replies during attestation would put the keyboard on hold.
+    // Identify their source here so a paste of the same bytes still gets a receipt.
+    let initialFocusReports = 0;
+    let focusChange: FocusEvent | undefined;
+    const locked = ev.startupLocked;
+    if (locked) {
       for (const id of [{ final: 'c' }, { prefix: '>', final: 'c' }, { final: 'n' }, { prefix: '?', final: 'n' }]) {
-        this.term.parser.registerCsiHandler(id, ev.startupLocked);
+        this.term.parser.registerCsiHandler(id, locked);
       }
+      // xterm reports focus synchronously for each DECSET 1004. Let it set
+      // every mode, including any others requested in the same sequence.
+      this.term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+        if (params.includes(1004) && locked() && !this.term.options.disableStdin) {
+          initialFocusReports = params.filter(p => p === 1004).length;
+          queueMicrotask(() => { initialFocusReports = 0; });
+        }
+        return false;
+      });
+      // Later reports come from xterm's textarea listeners, even before unlock.
+      const trackFocus = (event: FocusEvent) => {
+        if (event.target === this.term.textarea && this.term.modes.sendFocusMode && locked()) focusChange = event;
+      };
+      this.host.addEventListener('focus', trackFocus, true);
+      this.host.addEventListener('blur', trackFocus, true);
     }
     // Claude Code copies its own (mouse) selection with OSC 52; a replay after a reload must
     // not overwrite the clipboard with whatever was copied back then
@@ -398,8 +415,15 @@ export class TermView {
       this.input.lastKey = base;
       window.setTimeout(() => { if (this.input.lastKey === base) this.input.lastKey = `${base} prevented=${e.defaultPrevented}`; }, 0);
     }, { capture: true, passive: true });
-    // the phone dock's sticky ctrl turns the next typed character into its control code
-    this.term.onData((d) => { this.input.dataAt = Date.now(); this.send({ t: 'in', d: this.touchKeys?.modify(d) ?? d }); });
+    this.term.onData((d) => {
+      if (d === '\x1b[I' || d === '\x1b[O') {
+        if (initialFocusReports > 0) { initialFocusReports--; return; }
+        if (focusChange?.eventPhase === Event.AT_TARGET) { focusChange = undefined; return; }
+      }
+      this.input.dataAt = Date.now();
+      // the phone dock's sticky ctrl turns the next typed character into its control code
+      this.send({ t: 'in', d: this.touchKeys?.modify(d) ?? d });
+    });
     this.term.onBinary((d) => { this.input.dataAt = Date.now(); this.sendBinary(d); });
     this.stopReady = onTransportReady(() => {
       if (this.closed || !this.wantsStream()) return;

@@ -291,6 +291,36 @@ test('SSH-only exited input refusal uses the persistent channel recovery', async
   } finally { view.dispose(); hosts.delete('ssh-fixture'); }
 });
 
+test('startup focus reports do not consume a paste with identical bytes', async () => {
+  let locked = true;
+  const {view, ws} = connected('focus-reports', { startupLocked: () => locked });
+  try {
+    ws.server({t:'hello', info:{cols:124, rows:47, tty:0, input_epoch:'start'}});
+    flush();
+    // xterm 6 setModePrivate reports current focus once per DECSET 1004.
+    const set = view.term.queries.get('?h');
+    assert.equal(set([1004, 1000, 1004]), false);
+    view.term.data('\x1b[I');
+    view.term.data('\x1b[O');
+    assert.equal(view.diag().dataAt, 0);
+    view.term.data('\x1b[I');
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[I', seq:1, epoch:'start'});
+    ws.server({t:'input-ack', seq:1});
+    // A renderer that emitted no reply cannot suppress a later input.
+    assert.equal(set([1004]), false);
+    await Promise.resolve();
+    view.term.data('\x1b[O');
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[O', seq:2, epoch:'start'});
+    ws.server({t:'refused', error:'locked'});
+    locked = false;
+    assert.equal(set([1004]), false);
+    view.term.data('\r');
+    assert.equal(ws.sent.filter(m => m.t === 'in').length, 2);
+    assert.ok(ws.sent.some(m => m.t === 'input-hold'));
+    assert.equal(ws.sent.some(m => m.t === 'input-resume'), false);
+  } finally { view.dispose(); }
+});
+
 test('a startup lock suppresses only device queries, never user input or its recovery', () => {
   let locked = true;
   const {view, ws} = connected('device-queries', { startupLocked: () => locked });
