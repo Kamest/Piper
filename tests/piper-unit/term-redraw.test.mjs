@@ -125,6 +125,9 @@ test('Redraw claims its size; another focused window follows a claimed size inst
   flush();
   assert.deepEqual(phone.ws.resizes(), [], 'no answer to a claim');
   assert.equal(phone.view.term.cols, 200, 'it follows the claimed PTY size');
+  win.dispatchEvent(new Event('pointerdown'));
+  flush();
+  phone.ws.sent.length = 0;
   phone.view.reassertAt = 0;
   phone.ws.server({ t: 'size', c: 90, r: 30 });
   flush();

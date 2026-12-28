@@ -379,6 +379,7 @@ test('back to a visible tab or from the bfcache reclaims too; in sync it sends n
 test('the focused window answers a foreign resize once, then yields (two focused devices cannot ping-pong)', () => {
   doc.focused = true;
   const { view, ws } = connected();
+  win.dispatchEvent(new Event('keydown'));   // the user is at this one
   ws.server({ t: 'size', c: 80, r: 38 });
   flush();
   assert.deepEqual(ws.resizes(), ['124x47']);
@@ -391,6 +392,32 @@ test('the focused window answers a foreign resize once, then yields (two focused
   win.dispatchEvent(new Event('focus'));   // the user comes back here: it is this window's again
   flush();
   assert.deepEqual(ws.resizes(), ['124x47', '124x47']);
+  view.dispose();
+});
+
+test('a focused window nobody is at leaves the size to the phone, also over a reconnect; a tap takes it back', () => {
+  doc.focused = true;
+  const { view, ws } = connected();
+  const real = Date.now;
+  Date.now = () => real() + 60_000;   // nobody touched this window for a minute
+  try {
+    ws.server({ t: 'size', c: 46, r: 38 });
+    flush();
+    view.refit();
+    flush();
+    assert.deepEqual(ws.resizes(), [], 'the phone keeps its width');
+    assert.equal(view.term.cols, 46, 'and this window draws at it');
+    ws.server({ t: 'hello', info: { cols: 46, rows: 38, tty: 0 } });   // Piper restarted
+    flush();
+    assert.deepEqual(ws.resizes(), [], 'no window takes the size by reconnecting');
+    win.dispatchEvent(new Event('pointerdown'));
+    flush();
+    assert.deepEqual(ws.resizes(), ['124x47'], 'back at this window');
+    ws.server({ t: 'size', c: 124, r: 47 });
+    win.dispatchEvent(new Event('pointerdown'));
+    flush();
+    assert.deepEqual(ws.resizes(), ['124x47'], 'in sync a click sends nothing');
+  } finally { Date.now = real; }
   view.dispose();
 });
 

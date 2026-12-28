@@ -54,6 +54,9 @@ running sessions survive it.
   default). Both are aliases, so a new session gets the newest version. A model you set yourself stays.
 - **Lines has its button on the left rail** with the number of lines that wait, as long as the module is on. It was only in All tools,
   so with no line open nothing of it was visible. Unpin it there and it stays away.
+- **Terminal: the size belongs to the device you are at.** A computer window left in the foreground took the terminal's width back from
+  a phone, which then showed lines cut off on the right. A window nobody touched for 30 s follows the other device, also when all
+  reconnect after a restart; a tap, a click or a key takes the size back.
 - **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
   is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
   files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it

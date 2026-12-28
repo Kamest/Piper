@@ -108,6 +108,10 @@ const FONT_MIN = 6;
 const COPY_WAIT_MS = 1500;
 /** a foreign resize (another window or device) is answered once, then this view yields until the next focus */
 const REASSERT_MS = 10_000;
+/** a window nobody touched for this long keeps its focus but not the size: it follows the device you are at */
+const IN_USE_MS = 30_000;
+let usedAt = 0;
+const inUse = () => Date.now() - usedAt < IN_USE_MS;
 
 /** 9.55: the PTY has one size and the last GUI window to send one wins (another tab, a second window, a
  *  phone). Coming back to this window - focus, visible again, back from the bfcache - takes it back. */
@@ -116,7 +120,10 @@ let reclaimWired = false;
 function wireReclaim(): void {
   if (reclaimWired) return;
   reclaimWired = true;
-  const reclaim = () => { for (const v of LIVE) v.reclaim(); };
+  const reclaim = () => { if (!document.hidden) usedAt = Date.now(); for (const v of LIVE) v.reclaim(); };
+  // a tap, a click or a key here: the size is this window's again (also without a focus event: a Mac you come back to, a phone that lost it)
+  const used = () => { usedAt = Date.now(); for (const v of LIVE) if (v.yielded) v.reclaim(); };
+  for (const type of ['pointerdown', 'touchstart', 'keydown']) window.addEventListener(type, used, { capture: true, passive: true });
   // 9.155: Web Inspector console - every open terminal's input path, to run while one ignores keys or the wheel
   (window as unknown as { __piperTermDiag?: () => TermDiag[] }).__piperTermDiag = () => [...LIVE].map((v) => v.diag());
   window.addEventListener('focus', reclaim);
@@ -180,6 +187,9 @@ export class TermView {
   /** the PTY's size as far as this view knows (what it sent, or a foreign `size`): a fit sends only a difference */
   private lastSize = '';
   private reassertAt = 0;
+  /** the PTY has another device's size and this window follows it until it is used again */
+  yielded = false;
+  private greeted = false;   // a hello came before: the next one is a reconnect
   private claimNext = false;   // 9.155: the next resize sent is a Redraw's claim (piperd echoes it with claim)
   private refusedAt = 0;
   /** between connect and the settled replay: no fit (it would redraw the replay at another size) */
@@ -572,6 +582,7 @@ export class TermView {
     this.syncStreaming();
     if (document.hidden) return;
     this.reassertAt = 0;
+    this.yielded = false;
     this.scheduleFit();
   }
 
@@ -610,6 +621,7 @@ export class TermView {
     this.fontKey = '';
     this.lastSize = '';
     this.reassertAt = Date.now();   // our own size now: a foreign echo of it is not answered again
+    this.yielded = false;
     this.claimNext = true;   // other windows (a phone open at the same time) follow it instead of answering once
     this.term.refresh(0, this.term.rows - 1);
     this.scheduleFit();
@@ -1100,6 +1112,7 @@ export class TermView {
         this.holdTtySize();
         return;
       }
+      if (this.yielded) return;
       try {
         this.fit.fit();
       } catch {
@@ -1279,6 +1292,10 @@ export class TermView {
         if (!resumed && cols >= 10 && rows >= 3) this.term.resize(cols, rows);
         this.pty = { cols, rows };
         this.lastSize = `${cols}x${rows}`;
+        // Piper restarted and every window connects again: the one nobody is at does not take the size back
+        this.yielded = this.greeted && !inUse() && cols >= 10 && rows >= 3;
+        this.greeted = true;
+        if (resumed && this.yielded && (this.term.cols !== cols || this.term.rows !== rows)) this.term.resize(cols, rows);
         this.tty = msg.info?.tty ? 1 : 0;   // a reconnect: the terminal may have come or gone meanwhile
         this.el.classList.toggle('ttyon', this.tty > 0);
         this.ttyBar.classList.toggle('hidden', this.tty === 0);
@@ -1316,6 +1333,7 @@ export class TermView {
         this.screenGeneration++; this.checkpoint = null; checkpointProtocol = false;
         this.term.reset();   // Continue/Retry: the new sandbox's output starts on a clean screen
         this.lastSize = '';
+        this.yielded = false;
         this.scheduleFit();
       } else if (msg.t === 'size') {   // the PTY's new size (the attached terminal's)
         if (msg.replay) {
@@ -1344,9 +1362,12 @@ export class TermView {
             // Keeping our previous grid corrupts cursor moves and wraps until the next reload.
             if (foreign && cols >= 10 && rows >= 3) this.term.resize(cols, rows);
             // 9.155: a size claimed by ⋯ Redraw terminal elsewhere is followed, not answered
-            if (foreign && msg.claim) this.reassertAt = now;
-            else if (foreign && document.hasFocus() && !document.hidden && now - this.reassertAt > REASSERT_MS) {
+            if (!foreign) return;
+            this.yielded = true;
+            if (msg.claim) this.reassertAt = now;
+            else if (inUse() && document.hasFocus() && !document.hidden && now - this.reassertAt > REASSERT_MS) {
               this.reassertAt = now;
+              this.yielded = false;
               this.scheduleFit();
             }
           });
