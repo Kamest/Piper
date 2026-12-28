@@ -285,6 +285,9 @@ export function createLines(deps) {
     const stripEl = h('nav', { class: 'ln-strip', 'aria-label': 'lines' });
     const splitEl = h('div', { class: 'gsplit v ln-split', role: 'separator', 'aria-orientation': 'vertical', title: 'drag to resize, double-click = half and half' });
     const el = h('div', { class: 'ln-view' }, listEl, stripEl, mainEl);
+    /** narrow: the line stands under the list in one scrolling column, so choosing it goes there */
+    const toDetail = () => { if (mainEl.offsetTop > 0 && deps.phone())
+        mainEl.scrollIntoView({ block: 'start' }); };
     let decided = ''; // the line decided last: from there you go on to the next one that waits
     let gateGo = null; // the main answer of the gate on screen, for its key
     mainEl.addEventListener('keydown', (e) => {
@@ -409,6 +412,7 @@ export function createLines(deps) {
             paneOf = id;
         }
         draw(true);
+        toDetail();
     }
     /** a step's session opens beside its line (on a phone it opens on its own) */
     function openPane(id) {
@@ -542,7 +546,7 @@ export function createLines(deps) {
     }
     function proposalRow(p) {
         const id = conductorSel(p.id);
-        const pick = () => { sel = id; draw(true); };
+        const pick = () => { sel = id; draw(true); toDetail(); };
         return h('div', { class: `qi g-wait${id === sel ? ' sel' : ''}`, tabindex: '0', role: 'button', 'data-proposal': p.id,
             onclick: pick, onkeydown: (ev) => { const e = ev; if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -626,7 +630,7 @@ export function createLines(deps) {
         gateGo = null;
         const next = decided === run.id && run.status !== 'gate' ? nextWaiting(runs(), run.id) : null;
         if (next)
-            detail.append(h('div', { class: 'row ln-next' }, h('span', { class: 'grow mut' }, 'Decided. Another line waits for you.'), h('button', { class: 'primary', 'data-f': 'next', title: showBidi(next.title), onclick: () => { decided = ''; sel = next.id; draw(true); mainEl.querySelector('.ln-gate')?.focus(); } }, `Next: ${showBidi(next.title.length > 40 ? next.title.slice(0, 39) + '…' : next.title)}`)));
+            detail.append(h('div', { class: 'row ln-next' }, h('span', { class: 'grow mut' }, 'Decided. Another line waits for you.'), h('button', { class: 'primary', 'data-f': 'next', title: showBidi(next.title), onclick: () => { decided = ''; sel = next.id; draw(true); toDetail(); mainEl.querySelector('.ln-gate')?.focus(); } }, `Next: ${showBidi(next.title.length > 40 ? next.title.slice(0, 39) + '…' : next.title)}`)));
         if (run.status === 'stalled')
             detail.append(h('p', { class: 'pwarn' }, `The step ended without a result${run.stalled ? ': ' + showBidi(run.stalled) : ''}. Nothing restarts by itself; Resume starts the step again.`, run.worktree || !run.setup ? null : h('span', {}, ' ', h('button', { class: 'small', disabled: busy, onclick: () => setupDialog(run) }, 'Change the target branch'))));
         if (asks)
@@ -1375,8 +1379,10 @@ export function createLines(deps) {
                 project = '';
             }
             draw(true);
-            void load().then(() => { if (id && (current() || currentProposal()))
-                draw(true); });
+            void load().then(() => { if (id && (current() || currentProposal())) {
+                draw(true);
+                toDetail();
+            } });
         },
         hide() { shown = false; },
         /** every state poll: /api/state `lines`. Off or absent: the view forgets what it had and asks nothing. */

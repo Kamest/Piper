@@ -362,3 +362,20 @@ test('a gate is announced once, and after a decision the longest waiting line is
   assert.equal(L.nextWaiting([r('a', 1), r('b', 9), r('c', 5), r('d', 2, 'active')], 'a').id, 'c');
   assert.equal(L.nextWaiting([r('a', 1)], 'a'), null);
 });
+
+test('on a phone a tapped line comes into view: it stands under the list in the same column', async () => {
+  let phone = true, went = 0;
+  const v = L.createLines({ on: () => true, phone: () => phone, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {} });
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
+  v.show();
+  await new Promise(r => setTimeout(r, 20));
+  const main = cls(v.el, 'ln-main')[0];
+  main.offsetTop = 500; main.scrollIntoView = () => { went++; };
+  const row = cls(v.el, 'qi')[0];
+  row.listeners.click({ stopPropagation() {} });
+  assert.equal(went, 1);
+  phone = false;
+  v.show('nope');
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(went, 1, 'beside the list nothing scrolls');
+});
