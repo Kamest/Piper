@@ -73,8 +73,8 @@ export function createLead(deps) {
             ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
             : [h('button', { class: 'small', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
                 h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
-                h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, 'Agree'),
-                send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, 'Send it') : null];
+                h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, send ? 'Agree, send nothing' : 'Agree'),
+                send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, 'Agree and send') : null];
         return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)))), h('div', { class: 'row pbtns' }, ...buttons));
     }
     function task(p, t) {

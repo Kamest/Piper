@@ -54,6 +54,8 @@ running sessions survive it.
   default). Both are aliases, so a new session gets the newest version. A model you set yourself stays.
 - **Lines has its button on the left rail** with the number of lines that wait, as long as the module is on. It was only in All tools,
   so with no line open nothing of it was visible. Unpin it there and it stays away.
+- **Lead on a phone: its view scrolls.** A long recommendation ran over the tab bar and there was no way out. Its buttons say what they do:
+  "Agree and send" and "Agree, send nothing".
 - **Lines on a phone: a tapped line comes into view.** It opened below the list, out of sight.
 - **Terminal: the size belongs to the device you are at.** A computer window left in the foreground took the terminal's width back from
   a phone, which then showed lines cut off on the right. A window nobody touched for 30 s follows the other device, also when all

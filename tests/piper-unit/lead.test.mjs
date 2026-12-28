@@ -1,6 +1,7 @@
 // Lead (module `lead`): the queue's group Led projects, the words of a recommendation, and the view's requests.
 import './_sandbox.mjs';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
 class Text { constructor(data) { this.data = data; } get textContent() { return this.data; } remove() { this.parent?.drop(this); } }
@@ -155,7 +156,7 @@ test('the view: a session recommendation is judged or sent here, a gate is decid
   press(v.el, 'Decide at the gate');
   assert.deepEqual(opened, ['line l1']);
   asked.length = 0;
-  press(v.el, 'Send it');
+  press(v.el, 'Agree and send');
   await settle();
   assert.deepEqual(asked[0].slice(1), ['/api/lead/advice', { project: 'acme/shop', id: 'a1', decision: 'same', send: true }]);
   press(v.el, 'Take out');
@@ -183,4 +184,10 @@ test('under the sent words stands what became of them', () => {
   const el = new Element('div');
   el.append(...talk.entry({ id: 'n1', kind: 'note', text: '', at: 1, state: 'done', answer: 'Post it?', answered: 2, send: 'Post the comment.', sent: 3, to: 's1' }, proj()));
   assert.match(el.textContent, /you sent it to the session.*Post the comment\..*works on it/);
+});
+
+test('the lead\'s view scrolls on a narrow screen, so its card never covers the way out', () => {
+  const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
+  const narrow = css.slice(css.indexOf('.ln-detail { padding: var(--s3); overflow-y: visible; }'));
+  assert.match(narrow.slice(0, 400), /\.ld-view > \.ln-detail \{ overflow-y: auto; \}/);
 });
