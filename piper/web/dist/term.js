@@ -802,7 +802,7 @@ export class TermView {
             }
             return out;
         };
-        const solid = (ch) => !!ch && ch !== ' ' && ch !== '\0' && ch.charCodeAt(0) < 0x2500;
+        const solid = (ch) => !!ch && ch !== ' ' && ch !== '\0' && ch.charCodeAt(0) < 0x2300; // no ⎿, no frames
         /** non-blank run starting at x, up to the column's edge; end is inclusive */
         const run = (r, x, edge = r.length - 1) => { let e = x; while (e < edge && solid(r[e + 1]))
             e++; return e; };
@@ -815,7 +815,10 @@ export class TermView {
             for (let start = 0; start < first.length; start++) {
                 if (!solid(first[start]) || start && first[start - 1] !== ' ')
                     continue;
-                const col = start, e = run(first, start);
+                const e = run(first, start);
+                // the label's column shrinks too: "› [image]~/…", or "› [image~/…" with its last cell under the path
+                const label = /^›?\[(?:\w+\](?!$)|\w*(?=~?\/))/.exec(first.slice(start, e + 1).join(''))?.[0].length ?? 0;
+                const col = start + label;
                 start = e;
                 // the start of a path column contains a slash, unlike the prose above it
                 if (!first.slice(col, e + 1).join('').includes('/'))
@@ -831,8 +834,8 @@ export class TermView {
                     if (!r)
                         break;
                     const more = sizeAt(r), closed = size.endsWith(')');
-                    // left of a continuation is nothing or the wrapped label: the next attachment starts with its own marker
-                    if (!/^(?:\[\w+\])?$/.test(r.slice(0, col).join('').trim()))
+                    // left of a continuation is nothing or a piece of the label: the next attachment starts with its own marker
+                    if (!/^\[?\w*\]?$/.test(r.slice(0, col).join('').trim()))
                         break;
                     // the size goes on row by row until it is whole; below it only the path is left
                     if (closed ? !open || more : !more)
@@ -849,12 +852,14 @@ export class TermView {
                 }
                 if (!whole.test(size))
                     continue;
-                if (segments.length < 2 || segments.at(-1).row < y - 1)
+                // a single row needs help only when the label touches the path; "[image]" | "g/x.png" is the end of a longer one
+                const single = segments.length < 2;
+                if (single && !(label && first.slice(0, col).includes('›')) || segments.at(-1).row < y - 1)
                     continue;
                 const rowsText = segments.map(g => cells(g.row).slice(g.start, g.end + 1).join(''));
                 const head = rowsText[0].length;
                 for (const hit of terminalReferences(rowsText.join(''))) {
-                    if (hit.start >= head || hit.end <= head)
+                    if (!single && (hit.start >= head || hit.end <= head))
                         continue; // must span the column wrap
                     const ref = hit.ref;
                     if (ref.kind !== 'file' && ref.kind !== 'url' && !this.ev.onReference)

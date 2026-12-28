@@ -345,6 +345,13 @@ class CrossProjectReferenceBrowserTest(unittest.TestCase):
         self.ready('document.querySelector(".imageview-title")?.textContent.startsWith("b-gates.png")')
         self.cli("press", "Escape")
         self.ready('!document.querySelector(".imageview-title")?.checkVisibility()')
+        # and with the path right after the label: the first row opens it too
+        self.write_rows(["  \u203a [image]~/shots/b-", "           gates.png (131.6KB)"], cols=40)
+        for row in (0, 1):
+            self.click_cell(14, row)
+            self.ready('document.querySelector(".imageview-title")?.textContent.startsWith("b-gates.png")')
+            self.cli("press", "Escape")
+            self.ready('!document.querySelector(".imageview-title")?.checkVisibility()')
         self.write_rows(rows, cols=70)
         for row in (0, 2):
             self.click_cell(20, row)
