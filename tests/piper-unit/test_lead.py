@@ -561,6 +561,8 @@ class PowerTest(LeadBase):
                           (dict(key=key, verdict="merge", reason="r"), "verdict must be"),
                           (dict(key=key, verdict="answer", text="t", reason="r"), "verdict must be"),
                           (dict(key=key, verdict="continue", reason="r"), "needs text"),
+                          (dict(key=key, verdict="ask_user", reason="I would push it."), "ask_user needs text"),
+                          (dict(key=key, verdict="handover", reason="Compacted twice."), "handover needs text"),
                           (dict(key=key, verdict="done", reason=" "), "reason")):
             with self.assertRaisesRegex(ValueError, why):
                 self.tool(self.ld, "lead_recommend", **args)
@@ -652,8 +654,24 @@ class JudgeTest(LeadBase):
         self.assertEqual(self.api()["advice"], [])     # judged by the user: it stays judged
 
     def test_ask_user_is_no_agreement(self):
-        out = self.api("advice", id=self.advise("ask_user", "")["id"], decision="same")
+        out = self.api("advice", id=self.advise("ask_user", "Yes, push it.")["id"], decision="same")
         self.assertEqual((out["score"]["judged"], out["score"]["asked"]), (0, 1))
+
+    def test_the_choice_the_lead_leaves_to_you_reaches_the_session_with_your_agreement(self):
+        # the turn ended with a question to the user: the lead names its choice, and its words go to the session with one click
+        a = self.advise("ask_user", "Yes, rebase the branch once more; clean up the artefacts.")
+        out = self.api("advice", id=a["id"], decision="same", send=True)
+        self.assertEqual(self.typed, [(self.s.id, "Yes, rebase the branch once more; clean up the artefacts.")])
+        self.assertEqual((out["advice"], out["score"]["judged"], out["score"]["asked"]), ([], 0, 1))   # still no agreement with a verdict
+        self.assertEqual(out["history"][0]["decision"], "sent")
+        for part in ("leaves the user no\n  question", "nobody looks at the session again", "without them their agreement reaches nobody"):
+            self.assertIn(part.replace("\n", "\n"), lead.ROLE)   # the role says when done is wrong and what ask_user carries
+
+    def test_a_question_dialog_keeps_its_ask_user_without_words(self):
+        self.s.state, self.s.idle, self.s.questions = "attention", False, [{"id": "q1", "text": "A or B?", "ts": time.time() - 60}]
+        x = self.tool(self.ld, "lead_overview")["to_judge"][0]
+        self.tool(self.ld, "lead_recommend", key=x["key"], verdict="ask_user", reason="Both are outside the assignment.")   # nothing can be typed into a dialog
+        self.assertEqual(self.api()["advice"][0]["verdict"], "ask_user")
 
     def test_a_question_dialog_can_be_answered_by_the_human_only(self):
         self.s.state, self.s.idle, self.s.questions = "attention", False, [{"id": "q1", "text": "A or B?", "ts": time.time() - 60}]

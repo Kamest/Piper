@@ -222,6 +222,31 @@ test('a question of the agent is answered in its session: the card opens it and 
   assert.deepEqual(opened, ['s1']);
 });
 
+test('a recommendation without words for the session says that agreeing sends nothing, and opens the session first', async () => {
+  const opened = [];
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select: sid => opened.push(sid), hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  for (const [verdict, says] of [['done', /holds this work for finished\. Agreeing sends the session nothing/], ['ask_user', /prepared no words for the session: agreeing sends it nothing/]]) {
+    answer = { projects: [proj({ advice: [advice({ verdict, text: '' })] })] };
+    v.show('acme/shop');
+    await settle();
+    assert.match(v.el.textContent, says);
+    assert.deepEqual(buttons(v.el).filter(b => /^Agree/.test(b.textContent)).map(b => [b.textContent, b.className ?? '']), [['Agree, send nothing', '']]);
+    assert.equal(buttons(v.el).find(b => b.textContent === 'Open the session').className, 'primary');
+  }
+  press(v.el, 'Open the session');
+  assert.deepEqual(opened, ['s1']);
+  // with words: the click that sends them leads
+  answer = { projects: [proj({ advice: [advice({ verdict: 'ask_user', text: 'Yes, push it.' })] })] };
+  v.show('acme/shop');
+  await settle();
+  assert.doesNotMatch(v.el.textContent, /sends it nothing|sends the session nothing/);
+  assert.equal(buttons(v.el).find(b => b.textContent === 'Agree and send').className, 'primary');
+  asked.length = 0;
+  press(v.el, 'Agree and send');
+  await settle();
+  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true });
+});
+
 test('a recommended handover says that sending it starts a new session', async () => {
   const v = createLead({ on: () => true, toast: t => assert.fail(t), select() {}, hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
   answer = { projects: [proj({ advice: [advice({ verdict: 'handover', text: 'Hand the rest over.' })] })] };

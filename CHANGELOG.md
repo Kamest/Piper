@@ -6,6 +6,13 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lead: a choice it leaves to you comes with the words for the session.** A recommendation "your decision" for a
+  finished turn now carries the exact words the session gets when you take the lead's choice ("Agree and send"); the
+  tool refuses one without them, and a handover without them too. The lead no longer calls work finished while the
+  session's last message asks you something or leaves items open: what the agent can do itself is "continue", the rest is
+  your decision. A card with nothing to send says so, its Agree is "Agree, send nothing" and "Open the session" leads.
+  Before, an Agree on such a card sent nothing and the session waited for good. Verified by `test_lead.py` and
+  `lead.test.mjs`.
 - **Lead: a session that took the work over is led too.** When a led session hands its work to a new session, the new one
   goes under the project's lead by itself; taken out by you it stays out. A recommended handover says on its card that
   sending it starts a new session ("Agree and hand over"), and a session that handed its work over is not recommended

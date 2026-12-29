@@ -74,7 +74,7 @@ VERDICTS = {
 WITH_TEXT = ("continue", "return", "answer")      # what the agent would be told
 BLOCKING = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NOT DONE"}
 TOOLS = ("lead_overview", "lead_read", "lead_recommend", "lead_tell", "lead_answer", "lead_delegate")
-TOOLS_REV = 7             # a running lead with older tools is replaced before it hears anything new
+TOOLS_REV = 8             # a running lead with older tools is replaced before it hears anything new
 CHAT_TRIES = 2            # a question the lead's turn left unanswered is asked once more
 MAX_CHAT = 300
 PROJECT = "*"             # the `ref` of a chat entry about the whole project
@@ -120,12 +120,17 @@ How to judge:
   At the gate of review findings or of a red pipeline `continue` lets the agent fix them; to leave them as they are is the user's call: ask_user.
 - `return`: something required is missing, unproven or outside the assignment. Say in `text` what and why.
 - `handover`: the session was compacted %(handover)d times or more and stands at a finished part; a fresh session should go on from the
-  task record. Say in `reason` whether the record holds the goal, the open items, the failed attempts and the next step.
+  task record. Say in `reason` whether the record holds the goal, the open items, the failed attempts and the next step, and in
+  `text` the words that ask the session to hand its work over.
   A session with `handed_over_to` has done that already: judge only what is left for it here.
-- `done`: every requirement has evidence and nothing is left that the agent could do itself.
+- `done`: every requirement has evidence, nothing is left that the agent could do itself, and its last message leaves the user no
+  question, no choice and no open item. After `done` nobody looks at the session again, so anything still open is not `done`: what
+  the agent can do itself is `continue`, what waits for the user's word is `ask_user`.
 - `ask_user`: a change of the assignment, a contradiction in it, production, a deployment, a push or merge into a shared branch, anything
-  sent to other people, money, or a third attempt along a way that failed twice. Say in `reason` what has to be decided,
-  what you would choose and what waits meanwhile.
+  sent to other people, money, or a third attempt along a way that failed twice; also a turn that ends with questions to the user or
+  with items left for them. Say in `reason` what has to be decided, what you would choose and what waits meanwhile.
+  For a finished turn write in `text` the exact words the session gets when the user takes your choice: an answer to every question it
+  asked and to every item it left open. The user sends them with one click; without them their agreement reaches nobody.
 - When you are not sure, use ask_user. A wrong `continue` costs more than a question.
 - `reason` is one or two short sentences for the user, in the user's language. Use facts you have read, not guesses.
 - `summary` goes with every recommendation for a line. The user reads it first, often without having seen the line for
@@ -1079,6 +1084,11 @@ class Lead:
                 raise ValueError("%s needs text: what the agent should be told" % verdict)
             if verdict == "return" and not text:
                 raise ValueError("return needs text: what is missing")
+            if verdict == "handover" and not text:
+                raise ValueError("handover needs text: the words that ask the session to hand its work over")
+            if verdict == "ask_user" and x["what"] == "turn" and not text:   # an agreement without words reaches nobody: the session would wait for good
+                raise ValueError("ask_user needs text here: the exact words the session gets when the user takes your choice, "
+                                 "with an answer to everything it asked or left open")
             rec["advice"] = [a for a in rec["advice"] if a["key"] != akey or a.get("outcome")]
             a = {"id": "a" + secrets.token_hex(5), "key": akey, "what": x["what"], "kind": x["kind"], "ref": x["id"], "title": x["title"],
                  "gate": x.get("gate", ""), "session": x["session"], "verdict": verdict, "text": text, "reason": reason, "at": now}
