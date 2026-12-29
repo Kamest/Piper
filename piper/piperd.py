@@ -1307,6 +1307,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.line_branches(arg("project"), arg("iid")))
             elif body is None and len(parts) == 3:
                 self._json(200, MANAGER.line_get(parts[2]))
+            elif body is None and len(parts) == 4 and parts[3] == "after":
+                self._json(200, MANAGER.line_after(parts[2]))
+            elif body is not None and len(parts) == 4 and parts[3] == "review":
+                self._json(200, MANAGER.line_review(parts[2]))
             elif body is not None and len(parts) == 2:
                 self._json(200, MANAGER.line_start(str(body.get("project") or ""), body.get("text") or "",
                                                    body.get("issue"), str(body.get("title") or ""), str(body.get("branch") or ""),

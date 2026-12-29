@@ -9,8 +9,8 @@ import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import lineevents
 import lines
 import settings
-from test_linerun import RunBase
-from test_piperd import post
+from test_linerun import RunBase, git
+from test_piperd import get, post
 
 
 class LineEventsTest(RunBase):
@@ -168,6 +168,112 @@ class LineEventsTest(RunBase):
         self.assertFalse(lineevents.watched(lines.load_run(rid), lines.load_run(rid)["updated"] + lineevents.WATCH_S + 60))
 
     # ------------------------------------------------------------ news of the issue (lineconductor.py finds it)
+    # ------------------------------------------------------------ what came after the end (linelap.line_after, line_review)
+    def after(self, rid) -> dict:
+        c, _h, body = get("/api/lines/%s/after" % rid, token=self.gui)
+        self.assertEqual(c, 200, body)
+        return json.loads(body)
+
+    def review(self, rid, code=200) -> dict:
+        c, _h, body = post("/api/lines/%s/review" % rid, {}, token=self.gui)
+        self.assertEqual(c, code, body)
+        return json.loads(body)
+
+    def by_hand(self, rid, name, push=False) -> str:
+        """A commit somebody makes in the finished line's worktree."""
+        top = self.top(rid)
+        with open(os.path.join(top, name), "w") as f:
+            f.write("x\n")
+        git(top, "add", "-A", "--", name)
+        git(top, "commit", "-qm", "By hand: " + name)
+        if push:
+            git(top, "push", "-q", "origin", "HEAD")
+        return git(top, "rev-parse", "HEAD").strip()
+
+    def reviewed(self, rid, text) -> dict:
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"]), ("active", "review"))
+        self.agent(rid, handoff={"findings.md": text})
+        return self.settle(rid)
+
+    def test_what_came_after_the_end_is_shown_and_asking_changes_nothing(self):
+        rid = self.done_line()
+        before = lines.load_run(rid)
+        self.assertEqual(self.after(rid), {})
+        self.review(rid, code=409)
+        self.by_hand(rid, "pushed.txt", push=True)
+        self.by_hand(rid, "local.txt")
+        a = self.after(rid)
+        self.assertEqual((a["commits"], a["files"], a["unpushed"], a["dirty_count"], a["can"]), (2, ["local.txt", "pushed.txt"], 1, 0, True))
+        self.assertEqual(sorted(a["subjects"]), ["By hand: local.txt", "By hand: pushed.txt"])
+        with open(os.path.join(self.top(rid), "left.txt"), "w") as f:
+            f.write("x")
+        a = self.after(rid)
+        self.assertEqual((a["dirty"], a["can"]), (["left.txt"], False))
+        self.review(rid, code=409)                             # no agent reviews what is not committed
+        self.assertEqual(lines.load_run(rid), before)
+
+    def test_a_rewritten_branch_is_said_not_to_be_known(self):
+        rid = self.done_line()
+        top = self.top(rid)
+        git(top, "commit", "-q", "--amend", "-m", "Another history")
+        git(top, "push", "-q", "-f", "origin", "HEAD")
+        a = self.after(rid)
+        self.assertEqual((a["known"], a["can"]), (False, False))
+        self.review(rid, code=409)
+
+    def test_a_clean_review_of_pushed_commits_ends_without_the_push_gate(self):
+        rid = self.done_line()
+        base, made = lines.load_run(rid)["pushed_head"], self.p_create_mr.call_count
+        head = self.by_hand(rid, "pushed.txt", push=True)
+        r = self.review(rid)
+        self.assertEqual((r["status"], r["at"], r["part"]), ("queued", "review", 1))
+        self.assertEqual([x["node"] for x in r["rail"] if x["state"] == "todo"], ["G4"])
+        self.assertEqual(self.settle(rid)["at"], "review")
+        self.assertIn("since %s " % base, self.started[-1].task)   # only the later commits
+        r = self.reviewed(rid, "No findings.\n")
+        self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "G4"))
+        self.decide(rid)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], self.p_create_mr.call_count, self.after(rid)), ("done", made, {}))
+        self.assertEqual(lines.load_run(rid)["pushed_head"], head)
+
+    def test_a_finding_in_later_commits_is_fixed_and_asks_before_the_push(self):
+        rid = self.done_line()
+        self.by_hand(rid, "pushed.txt", push=True)
+        self.m._line_update(rid, lambda r: r["rounds"].update(fix=lines.FIX_ROUNDS))   # the rounds of the line itself are used up
+        self.review(rid)
+        r = self.reviewed(rid, "- [high] pushed.txt:1 - wrong\n")
+        self.assertEqual((r["gate"]["gate"], r["gate"]["ctx"]["exhausted"]), ("G4", False))
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "fix")
+        r = self.to_gate(rid, "G5")
+        self.assertEqual(r["status"], "gate")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["status"], "done")
+        self.assertEqual((self.after(rid), len(self.mrs)), ({}, 1))
+
+    def test_a_review_that_was_stopped_or_skipped_leaves_the_commits_unreviewed(self):
+        rid = self.done_line()
+        self.by_hand(rid, "pushed.txt", push=True)
+        self.review(rid)
+        self.assertEqual(self.settle(rid)["at"], "review")
+        self.assertEqual(post("/api/lines/%s/skip" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual((self.settle(rid)["status"], self.after(rid)["commits"]), ("done", 1))
+        self.review(rid)
+        self.settle(rid)
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual((self.line(rid)["status"], self.after(rid)["commits"]), ("stopped", 1))
+
+    def test_nothing_is_reviewed_in_a_merged_branch(self):
+        rid = self.done_line()
+        self.by_hand(rid, "pushed.txt", push=True)
+        started = len(self.started)
+        self.review(rid)
+        with mock.patch.object(self.m, "_line_mrs", return_value=[{"iid": 7, "web_url": "", "title": "", "target_branch": "main", "state": "merged"}]):
+            r = self.tick(rid, 2)
+        self.assertEqual((r["status"], r["mr"]["state"], len(self.started), self.after(rid)), ("done", "merged", started, {}))
+
     def news(self, rid, *events) -> bool:
         return self.m.line_issue_news(rid, 8, ["new comment"], "https://example.com/i/8", list(events))
 

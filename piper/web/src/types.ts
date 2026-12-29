@@ -1616,6 +1616,27 @@ export interface LineThen {
   deploy: { to: string; refused: string; new: number } | null;
 }
 
+/** what came to a finished line's branch after the line's last push (GET /api/lines/<id>/after); {} = nothing */
+export interface LineAfter {
+  /** false: the branch was rewritten or git did not answer */
+  known?: boolean;
+  commits?: number;
+  /** there are more than were counted */
+  more?: boolean;
+  at?: number;
+  subjects?: string[];
+  files?: string[];
+  file_count?: number;
+  dirty?: string[];
+  dirty_count?: number;
+  unpushed?: number;
+  /** null: the line has no test branch, or this computer never saw it */
+  in_test?: boolean | null;
+  can?: boolean;
+  /** why it cannot be reviewed now */
+  why?: string;
+}
+
 export interface LineRun {
   /** what you agreed to at the push and what still stands */
   agreed?: { head: string; mr?: object | null; deploy?: string } | null;

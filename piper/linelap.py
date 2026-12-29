@@ -33,6 +33,7 @@ import lines
 from common import audit, scrub
 
 MAX_HISTORY = 50
+MAX_AFTER = 200   # commits after a line's end that are counted
 MAX_BRANCH = 100
 REQUEST_FILE = "request.md"      # what the new part is about
 TASK_FILE = "task.md"
@@ -93,7 +94,7 @@ def next_part(run: dict, now: float, reopen: dict) -> None:
     run["part"], run["part_at"] = lines.part(run) + 1, now
     run["rounds"], run["loop"], run["step"], run["heard"] = {"fix": 0, "ci": 0}, "", None, now
     for k in ("pending_note", "typed", "answered", "stalled", "wait", "tried", "waits_since", "event", "requirements", "req_status", "brief",
-              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended", "deployed", "howto", "unfixed", "left_out", "resent", "agreed"):
+              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended", "deployed", "howto", "unfixed", "left_out", "resent", "agreed", "recheck", "unreviewed"):
         run.pop(k, None)
     run["sessions"].pop("writer", None)   # a fresh writer: the files carry what matters, not a weeks-old conversation
     run["reopen"] = reopen
@@ -105,6 +106,12 @@ def pick_mr(mrs: list[dict], target: str, own: dict | None) -> tuple[dict | None
     and that work is not in the target."""
     mine = [m for m in mrs if m.get("target_branch") == target or m.get("state") == "opened" and m.get("iid") == (own or {}).get("iid")]
     return (mine[0] if mine else None), [m for m in mrs if m not in mine]
+
+
+def reviewed_to(run: dict) -> str:
+    """The commit up to which the line itself answers for its branch: its last push, or what a review of later commits
+    that did not come to its end started from."""
+    return str(run.get("unreviewed") or (run.get("pushed_head") if run.get("status") == "done" else "") or "")
 
 
 def nothing_to_do(run: dict, now: float) -> bool:
@@ -164,6 +171,97 @@ class LineParts:
             lines.note(run, "continued", "You continued the line: part %d" % run["part"], now)
             audit({"event": "line-continue", "line": rid, "part": run["part"]})
             self._line_enter(run, "intake", {}, now)
+        run = self._line_update(rid, fn)
+        if run is None:
+            lines.load_run(rid)   # KeyError: no such line
+            raise lines.LineError(err[0] if err else "the line did not change")
+        self._line_feed(run, "Line: %s" % run["title"], run["timeline"][-1]["text"])
+        self._lines_wake()
+        return lines.public(run)
+
+    def line_after(self, rid: str) -> dict:
+        """GET /api/lines/<id>/after: what came to a finished line's branch after the line's last push, from what git knows
+        on this computer (nothing is fetched). {}: nothing, or not such a line. Asked for the line on screen only."""
+        run = lines.load_run(rid)
+        base, branch = reviewed_to(run), run.get("branch") or ""
+        if not base or not branch or not lines.finished(run) or (run.get("mr") or {}).get("state") == "merged":
+            return {}
+        try:
+            return self._line_after(run, base, branch)
+        except (gitops.GitError, ValueError, KeyError, OSError):   # no reading is no "nothing changed"
+            return {"known": False, "can": False, "why": "git could not say what changed"}
+
+    def _line_after(self, run: dict, base: str, branch: str) -> dict:
+        import linerun   # noqa: PLC0415
+        top = self._top(self.gui_project(run["project"]))
+        remote, target = gitops.branch_remote(top, "HEAD"), self._line_target(run, top)
+        ours, theirs = "refs/heads/" + branch, "refs/remotes/%s/%s" % (remote, branch)
+        tips = [r for r in (ours, theirs) if gitops.ref_exists(top, r)]
+        if not tips:
+            return {}
+        if not gitops.ref_exists(top, base) or not any(self._line_holds(top, r, base) for r in tips):
+            return {"known": False, "can": False, "why": "the branch was rewritten after the line ended"}
+        into = "refs/remotes/%s/%s" % (remote, target)
+        cut = ["^" + base] + (["^" + into] if gitops.ref_exists(top, into) else [])   # the target's own work merged in is not this line's
+        out = gitops._git(top, *gitops.VIEW, "-c", "core.quotepath=false", "log", "--no-color", "--no-merges", "-n", str(MAX_AFTER), "--name-only", "--format=%x00%ct %s", *tips, *cut, "--")
+        rows, files = [], set()
+        for block in out.split("\0")[1:]:
+            first, *names = block.splitlines()
+            at, _, subject = first.partition(" ")
+            rows.append((int(at), scrub(common.no_bidi(subject))[:200]))
+            files.update(n for n in names if n)
+        dirty: list = []
+        if self._line_open_worktree(run.get("worktree") or ""):
+            wt = self._line_top(run)
+            if gitops.current_branch(wt) == branch:
+                dirty = [f["path"] for f in gitops.status(wt)["files"] if not f["path"].startswith(linerun.HANDOFF_DIR + "/")]
+        if not rows and not dirty:
+            return {}
+        test = "refs/remotes/%s/%s" % (remote, run.get("deploy_to") or "")
+        return {"known": True, "base": base, "commits": len(rows), "more": len(rows) == MAX_AFTER, "at": max((r[0] for r in rows), default=0),
+                "subjects": [r[1] for r in rows[:20]], "files": [scrub(common.no_bidi(f))[:300] for f in sorted(files)[:200]], "file_count": len(files),
+                "dirty": [scrub(common.no_bidi(p))[:200] for p in dirty[:5]], "dirty_count": len(dirty),
+                "unpushed": self._line_unpushed(top, ours, theirs, tips, cut),
+                "in_test": all(self._line_holds(top, test, r) for r in tips) if run.get("deploy_to") and gitops.ref_exists(top, test) else None,
+                "can": bool(rows) and not dirty,
+                "why": "commit or discard the uncommitted files first: the review reads commits" if dirty else ""}
+
+    @staticmethod
+    def _line_holds(top: str, ref: str, commit: str) -> bool:
+        """The ref contains the commit."""
+        return not gitops._git(top, "rev-list", "-n", "1", "--end-of-options", commit, "^" + ref, "--").strip()
+
+    @staticmethod
+    def _line_unpushed(top: str, ours: str, theirs: str, tips: list, cut: list) -> int:
+        """The branch's commits here that the server does not have."""
+        return int(gitops._git(top, "rev-list", "--count", "--no-merges", ours, *(["^" + theirs] if theirs in tips else []), *cut, "--").strip() or 0) if ours in tips else 0
+
+    def line_review(self, rid: str) -> dict:
+        """POST /api/lines/<id>/review: another agent reviews only what came after the line's last push. The line goes on
+        from its review step: findings ask as ever, and nothing is pushed without the push gate."""
+        if not features.on(lines.MODULE):
+            raise lines.LineError("Lines are switched off (Settings > Features)")
+        after = self.line_after(rid)
+        if not after.get("can"):
+            raise lines.LineError(after.get("why") or "nothing came to the branch after the line ended")
+        now, err = time.time(), []
+
+        def fn(run):
+            if not lines.finished(run) or reviewed_to(run) != after["base"]:
+                err.append("the line changed meanwhile: look at it again")
+            elif (other := lines.open_line((run.get("source") or {}).get("issue"), run["project"])) is not None:
+                err.append("this issue already has an open line (%s)" % other["title"])
+            if err:
+                return False
+            run["reopen"], run["step"], run["unreviewed"] = {"kind": "review", "at": now, "base": after["base"]}, None, after["base"]
+            run["loop"], run["rounds"] = "", {"fix": 0, "ci": 0}   # the findings of this review get their own fix rounds
+            for k in ("event", "unfixed", "left_out", "resent"):
+                run.pop(k, None)
+            run["recheck"] = {"sent": not after["unpushed"]}   # nothing to push unless the review brings a fix
+            lines.note(run, "continued", "You asked for a review of %s that came after the line ended" % (
+                "1 commit" if after["commits"] == 1 else "%d commits" % after["commits"]), now)
+            audit({"event": "line-review", "line": rid, "commits": after["commits"]})
+            self._line_enter(run, "review", {}, now)
         run = self._line_update(rid, fn)
         if run is None:
             lines.load_run(rid)   # KeyError: no such line
@@ -457,6 +555,16 @@ class LineParts:
                 self._line_enter(r, "intake", {}, now)
             self._line_update(rid, turn)
             return False
+        if merged and re_["kind"] == "review":   # what was to be reviewed is out already; the line stays as it was
+
+            def back(r):
+                if not placing(r):
+                    return False
+                r.pop("reopen")
+                r["status"], r["at"], r["step"], r["mr"] = "done", "done", None, dict(r.get("mr") or {}, state="merged")
+                lines.note(r, "done", "The merge request is merged already: the later commits were not reviewed", now)
+            self._line_update(rid, back)
+            return False
         key = run.get("worktree") or ""
         have = self._line_open_worktree(key)
         if not have and not key:   # a branch from before the line: its worktree may exist
@@ -543,12 +651,13 @@ class LineParts:
                     rows.append({"text": "%s is %d commit(s) ahead of what the branch knows; the line does not merge it by itself" % (target, behind), "chips": ["UNVERIFIED"]})
         run.update(worktree=key, branch=branch)
         wt = self._line_top(run)
-        head = gitops._git(wt, "rev-parse", "HEAD").strip()
+        head = tip = gitops._git(wt, "rev-parse", "HEAD").strip()
         seen = self._line_remote_head(wt, branch)
         if not merged and since:   # the gates and the review show everything the push will send, not only the new commits
             head = gitops._git(wt, "merge-base", "HEAD", since).strip()
-        run["base"], run["start"] = head if re_["kind"] not in ("ci", "comment") else run.get("base") or head, rows
-        if re_["kind"] not in ("ci", "comment"):
+        same = re_["kind"] in ("ci", "comment", "review")   # the part goes on: its brief and its task stay
+        run["base"], run["start"] = re_.get("base") or (run.get("base") if same else "") or head, rows
+        if not same:
             self._line_handoff(run, self._line_request(run, rows))
         elif self._line_file(run, TASK_FILE) is None:
             self._line_handoff(run)
@@ -562,6 +671,8 @@ class LineParts:
                 return False
             r.pop("reopen")
             r.update(worktree=key, branch=branch, base=run["base"], start=rows)
+            if same and seen and r.get("pushed_head") and seen != r["pushed_head"]:
+                r.setdefault("unreviewed", r["pushed_head"])   # pushed by hand meanwhile: still to be reviewed, whatever the line fixes now
             r["pushed_head"], r["pushed"], r["remote_at"] = seen or None, bool(seen), time.time()   # what was pushed meanwhile is no step's doing
             if merged or not mr or mr["state"] == "closed":
                 r.pop("mr", None)
@@ -569,6 +680,8 @@ class LineParts:
                     r["history"][-1]["mr"] = dict(r["history"][-1].get("mr") or {}, **{k: mr[k] for k in ("iid", "web_url", "title", "state") if mr and mr.get(k)}) or None
             elif mr:
                 r["mr"] = {k: mr.get(k) for k in ("iid", "web_url", "title", "state")}
+            if re_["kind"] == "review":
+                r["recheck"] = {"sent": seen == tip}
             lines.note(r, "place", "\n".join(x["text"] for x in rows), time.time())
         if self._line_update(rid, settle) is None:
             return False

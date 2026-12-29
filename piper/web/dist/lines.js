@@ -277,6 +277,8 @@ export function lineStrip(strip) {
         return h('li', { class: `fstep ${STRIP_CLASS[st.state] ?? ''}`, title: `${st.kind === 'gate' ? st.node + ' ' : ''}${st.label}: ${st.state}` }, mark + label);
     }));
 }
+const AFTER_MS = 30_000;
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** a row of the steps: a gate often has the name of the step it decides about */
 export const stepName = (r) => (r.kind === 'gate' ? `Decision: ${r.label}` : r.label);
 /** a record's words without the inner numbers of the gates ("Gate G2 opened: Implementation done"); older records have them */
@@ -344,6 +346,7 @@ export function createLines(deps) {
     let shown = false;
     let detailSig = '';
     const openParts = new Set();
+    const afters = new Map(); // what came after a line's end, as last read
     const drafts = new Map();
     const openBrief = new Set(); // parts of a brief the reader unfolded
     const mandatory = () => data?.mandatory ?? ['G1', 'G5', 'G7', 'G8'];
@@ -676,6 +679,9 @@ export function createLines(deps) {
         if (run.status === 'gate' && run.gate)
             detail.append(gateCard(run));
         detail.append(standBox(run));
+        const after = afterBox(run);
+        if (after)
+            detail.append(after);
         const howto = tryBox(run);
         if (howto)
             detail.append(howto);
@@ -718,6 +724,43 @@ export function createLines(deps) {
         else
             openParts.delete(key); });
         return box;
+    }
+    /** a line that ended: what somebody still did on its branch, and a review of that alone. Asked for the line on screen. */
+    function afterBox(run) {
+        if (run.status !== 'done' && run.status !== 'stopped')
+            return null;
+        const had = afters.get(run.id);
+        if (!had || had.updated !== run.updated || Date.now() - had.at > AFTER_MS) {
+            afters.set(run.id, { updated: run.updated, at: Date.now(), data: had?.data ?? {} });
+            void call('GET', `/api/lines/${encodeURIComponent(run.id)}/after`).then(({ data }) => {
+                const now = data ?? {};
+                const was = afters.get(run.id);
+                afters.set(run.id, { updated: run.updated, at: Date.now(), data: now });
+                if (JSON.stringify(was?.data) !== JSON.stringify(now) && shown && sel === run.id)
+                    draw(true);
+            }, () => undefined); // no answer: what is known stays, the next look asks again
+        }
+        const a = had?.data ?? {};
+        if (a.known === undefined)
+            return null;
+        const head = (when) => h('div', { class: 'pe-head' }, h('span', {}, 'Changed after the line ended'), when ? h('time', {}, ago(when)) : null);
+        if (!a.known)
+            return h('section', { class: 'pevidence ln-after', 'aria-label': 'changed after the line ended' }, head(0), h('div', { class: 'pe-row mut' }, `What changed is not known: ${a.why ?? ''}.`));
+        const n = a.commits ?? 0, subjects = a.subjects ?? [], more = n - 2;
+        const chips = [
+            a.in_test === false && n ? h('div', { class: 'pe-row' }, h('span', { class: 'pe-chip warn' }, 'NOT IN TEST'), h('span', { class: 'mut' }, a.unpushed ? `${a.unpushed} of them not pushed either` : 'as this computer last saw the server'))
+                : a.unpushed ? h('div', { class: 'pe-row' }, h('span', { class: 'pe-chip warn' }, 'NOT PUSHED'), h('span', { class: 'mut' }, plural(a.unpushed, 'commit'))) : null,
+            a.dirty_count ? h('div', { class: 'pe-row' }, h('span', { class: 'pe-chip warn' }, 'NOT COMMITTED'), h('span', { class: 'mut' }, `${plural(a.dirty_count, 'file')}: ${showBidi((a.dirty ?? []).join(', '))}${a.dirty_count > (a.dirty ?? []).length ? ', …' : ''}`)) : null
+        ];
+        const key = `${run.id} after`;
+        const open = openParts.has(key);
+        const list = open ? [h('div', { class: 'pe-row mut' }, 'Commits'), ...subjects.map((x) => h('div', { class: 'pe-row' }, showBidi(x))), n > subjects.length ? h('div', { class: 'pe-row mut' }, `and ${n - subjects.length} more`) : null,
+            h('div', { class: 'pe-row mut' }, 'Files'), ...(a.files ?? []).map((x) => h('div', { class: 'pe-row mono' }, showBidi(x)))] : [];
+        return h('section', { class: 'pevidence ln-after', 'aria-label': 'changed after the line ended' }, head(a.at), n ? h('div', { class: 'pe-row' }, h('b', {}, `${plural(n, 'commit')}${a.more ? ' or more' : ''}, ${plural(a.file_count ?? 0, 'file')}`), h('span', { class: 'mut' }, 'the line did not review them')) : null, n && !open ? h('div', { class: 'pe-row mut' }, `${showBidi(subjects.slice(0, 2).join(' · '))}${more > 0 ? ` · and ${more} more` : ''}`) : null, ...chips, ...list, n ? h('div', { class: 'row pbtns' }, h('button', { class: 'link small', 'aria-expanded': String(open), 'data-f': 'after', onclick: () => { if (open)
+                openParts.delete(key);
+            else
+                openParts.add(key); draw(true); } }, open ? 'Hide the changes' : 'Show the changes'), h('span', { class: 'grow' }), h('button', { class: 'primary', disabled: busy || !a.can, title: a.can ? 'another agent reads only these changes against the brief; its findings ask you here, and nothing is pushed without you' : a.why ?? '',
+            onclick: () => void post(run, 'review') }, 'Review these changes')) : null, n && !a.can && a.why ? h('p', { class: 'mut small' }, `To review them, ${a.why}.`) : null);
     }
     /** a line that ended: how a person tries the change, step by step; the agent that made it wrote it */
     function tryBox(run) {

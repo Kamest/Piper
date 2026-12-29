@@ -492,6 +492,8 @@ class LineRunner:
                 node, ctx = lines.GATE_MANUAL, {"trouble": True, "from": run.get("at") or node, "then": {"node": node, "ctx": ctx}}
             if node in lines.EXTRA_GATES:
                 run.pop("typed", None)
+            if node in lines.EXTRA_GATES or node in ("implement", "fix"):   # the branch may change: what was sent is not all of it any more
+                (run.get("recheck") or {}).update(sent=False)
             kind = lines.NODES.get(node, ("gate" if node in lines.EXTRA_GATES else "", ""))[0]
             if kind == "gate":
                 if run.pop("answered", None):
@@ -517,6 +519,8 @@ class LineRunner:
             if kind == "end":
                 run["status"], run["at"], run["step"], run["ended"] = "done", "done", None, now
                 run.pop("agreed", None)
+                run.pop("recheck", None)
+                run.pop("reopen", None)
                 lines.note(run, "done", "Line done", now)
                 audit({"event": "line-done", "line": run["id"]})
                 return
@@ -1113,6 +1117,8 @@ class LineRunner:
                 run["left_out"] = [n for n in run["left_out"] if n != node]
             if node == "push" and result.get("ok"):
                 run["pushed"], run["pushed_at"] = True, now
+            if node == "review" and result.get("ok"):
+                run.pop("unreviewed", None)   # linelap.reviewed_to
             if result.get("remote_head"):   # what the line pushed, or what the human saw at the scope gate
                 run["pushed_head"], run["remote_at"] = result["remote_head"], now
             if "requirements" in extra:

@@ -641,3 +641,52 @@ test('the events of a line stand inside its steps, not as a second list beside t
   assert.doesNotMatch(steps.textContent, /G[1-8]/);
   g.done();
 });
+
+// a finished line whose branch got more commits: GET /api/lines/<id>/after as linelap.py answers it
+const AFTER = { known: true, commits: 5, more: false, at: 100, subjects: ['Prices without VAT', 'Empty translation', 'c', 'd', 'e'], files: ['a.java', 'b.java'], file_count: 2, dirty: [], dirty_count: 0, unpushed: 2, in_test: false, can: true, why: '' };
+async function afterOf(after, more = {}) {
+  const run = { ...base, status: 'done', at: 'done', gate: null, rail: [], ...more }, asked = [], sent = [];
+  const v = L.createLines({ on: () => true, phone: () => false, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {} });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'POST') sent.push(String(url)); else asked.push(String(url));
+    return new Response(JSON.stringify(String(url).endsWith('/after') ? after : { ...LIST, lines: [run, { ...run, id: 'l9999999999' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
+  v.show(run.id);
+  await new Promise(r => setTimeout(r, 30));
+  const box = () => cls(v.el, 'ln-after')[0];
+  const press = async (text) => { const b = walk(box()).find(e => e.tagName === 'button' && e.textContent === text); assert.ok(b && !b.disabled, text); b.listeners.click({ stopPropagation() {} }); await new Promise(r => setTimeout(r, 30)); };
+  return { box, press, asked, sent, done: () => { globalThis.fetch = real; v.hide(); } };
+}
+
+test('a finished line shows what came after its end and offers a review of that alone', async () => {
+  const x = await afterOf(AFTER);
+  assert.match(x.box().textContent, /5 commits, 2 files/);
+  assert.match(x.box().textContent, /Prices without VAT · Empty translation · and 3 more/);
+  assert.match(x.box().textContent, /NOT IN TEST2 of them not pushed either/);
+  assert.equal(x.asked.filter(u => u.endsWith('/after')).length, 1, 'asked once, and only for the line on screen');
+  await x.press('Show the changes');
+  assert.match(x.box().textContent, /b\.java/);
+  assert.deepEqual(x.sent, [], 'looking starts nothing');
+  await x.press('Review these changes');
+  assert.deepEqual(x.sent.map(u => u.replace(/^.*\/api/, '/api')), [`/api/lines/${base.id}/review`]);
+  x.done();
+});
+
+test('nothing after the end: no block; not known or not committed is said and cannot be reviewed', async () => {
+  let x = await afterOf({});
+  assert.equal(x.box(), undefined);
+  x.done();
+  x = await afterOf({ known: false, can: false, why: 'the branch was rewritten after the line ended' });
+  assert.match(x.box().textContent, /not known: the branch was rewritten/);
+  assert.equal(walk(x.box()).some(e => e.tagName === 'button'), false);
+  x.done();
+  x = await afterOf({ ...AFTER, dirty: ['left.txt'], dirty_count: 1, can: false, why: 'commit or discard the uncommitted files first' });
+  assert.match(x.box().textContent, /NOT COMMITTED1 file: left\.txt/);
+  assert.equal(walk(x.box()).find(e => e.textContent === 'Review these changes').disabled, true);
+  x.done();
+  x = await afterOf(AFTER, { status: 'gate', at: 'G5', gate: { id: 'g9', gate: 'G5', opened: 1, ctx: {}, evidence: EV() } });
+  assert.deepEqual([x.box(), x.asked.some(u => u.endsWith('/after'))], [undefined, false], 'a running line is not asked about');
+  x.done();
+});

@@ -382,6 +382,12 @@ def past_ci(run: dict) -> str:
     return end(run) if run.get("mr") else "mr_draft"
 
 
+def past_review(run: dict) -> str:
+    """After the review: the push - or, when only what is on the server already was reviewed and nothing was changed
+    (linelap.line_review), the end."""
+    return end(run) if (run.get("recheck") or {}).get("sent") and run.get("mr") else "G5"
+
+
 def after_step(run: dict, node: str, result: dict) -> tuple[str, dict]:
     """The node after a finished step and the context of the gate it may open.
     result: {ok, host_verified?, findings?, status?, scope?: [what the step did beyond its scope], manual?}"""
@@ -452,7 +458,7 @@ def _after_gate(run: dict, gate: str, ctx: dict) -> str:
     if gate == "G4":
         if ctx.get("findings") and not ctx.get("exhausted"):
             return "fix"
-        return "G5"
+        return past_review(run)
     if gate == "G5":
         return "push"
     if gate == "G6":
@@ -499,7 +505,7 @@ def after_skip(run: dict, gate: str, ctx: dict) -> str:
     """The node after "Go on without fixing"; what stays unfixed is kept for the gates before the push and the merge request."""
     if gate == "G4" and ctx.get("findings"):
         run["unfixed"] = dict(run.get("unfixed") or {}, findings=int(ctx["findings"]))
-        return "G5"
+        return past_review(run)
     if gate == "G6":
         run["unfixed"], run["loop"] = dict(run.get("unfixed") or {}, pipeline=True), ""
         return past_ci(run)
@@ -522,11 +528,11 @@ def after_step_skip(run: dict, node: str) -> str:
     if node == "verify":
         return "G5" if run.get("loop") == "ci" else "review"
     if node == "review":
-        return "G5"
+        return past_review(run)
     if node == "fix" and run.get("loop") != "ci":
         last = next((s for s in reversed(run.get("steps") or []) if s.get("node") == "review"), None)
         run["unfixed"] = dict(run.get("unfixed") or {}, findings=int(((last or {}).get("result") or {}).get("findings") or 0))
-        return "G5"
+        return past_review(run)
     if node == "fix":
         run["unfixed"] = dict(run.get("unfixed") or {}, pipeline=True)
     run["loop"] = ""
@@ -740,6 +746,8 @@ def rail(run: dict) -> list[dict]:
         out += todo(after("mr_draft"))
     elif run.get("loop") == "ci" and at in ("verify", "G3"):
         out += todo((["G3"] if at == "verify" else []) + after("G5"))
+    elif at in ("review", "G4") and past_review(run) != "G5":
+        out += todo((["G4"] if at == "review" else []) + ([x for x in DEPLOY_PATH] if run.get("deploy_to") else []))
     elif at in way:
         out += todo(after(at)[1:])
     return out

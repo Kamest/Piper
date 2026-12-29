@@ -11,6 +11,9 @@ running sessions survive it.
   line's session take the place of older unsent ones, also when you wrote about the whole project. When your message says to send them, Piper sends them to a
   session in a sandbox and shows the exact words under your message; to a session without one they wait for your click. The push,
   the merge request and the merge stay on the line's card.
+- **A finished line shows what came after it.** Commits made on its branch after its last push stand under the summary, with
+  what is not in the test branch, not pushed or not committed. "Review these changes" has another agent review only those
+  commits; findings go through the same decisions as in the line, and nothing is pushed without the push gate.
 - **Lines read more plainly.** The inner numbers of the gates (G1 to G8) are gone from the lines, the lead's view and the
   settings, which now name the gate. The timeline is folded inside the steps instead of a second list beside them. An
   approval card no longer covers the field where you write to the lead.
