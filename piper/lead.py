@@ -348,16 +348,24 @@ def prove(advice: list[dict], runs: dict) -> dict:
     out = {}
     for rid in {a["ref"] for a in advice if a.get("what") == "gate"} & set(runs):
         run, last = runs[rid], ""
+        ends = [(h.get("next") or 0, h.get("status")) for h in run.get("history") or []]   # a further part is another assignment: it says nothing about the one before
         said = {a["key"].rsplit(":", 1)[1]: a["id"] for a in advice if a.get("what") == "gate" and a["ref"] == rid and a.get("outcome") in ("same", "acted")}
         for g in run.get("gates") or []:
+            while ends and (g.get("opened") or 0) >= ends[0][0]:
+                if last and ends[0][1] == "done":
+                    out[last] = "held"
+                last = ""
+                ends.pop(0)
+            if g.get("proposal"):   # closed by news from the forge
+                continue
             does = lines.meant(g["gate"], g.get("ctx") or {}, g.get("decision") or "")
             if last and (g["gate"] == "G6" or g.get("decision") == "return" and not (g.get("ctx") or {}).get("findings")):
                 out[last], last = "back", ""
             if g["id"] in said and does == "continue" and g["gate"] != "G6":
-                if last and run.get("status") == "done":
+                if last and (ends[0][1] if ends else run.get("status")) == "done":
                     out[last] = "held"
                 last = said[g["id"]]
-        if last and run.get("status") == "done":
+        if last and (ends[0][1] if ends else run.get("status")) == "done":
             out[last] = "held"
     return out
 
@@ -1267,7 +1275,7 @@ class Lead:
         shown = self._lead_mr_shown(run)
         if not shown:
             raise ValueError("no merge request is written at this moment: leave mr out")
-        if shown.get("yours") and not any(c["kind"] == "ask" and c["state"] in ("new", "told") and c["ref"] in (PROJECT, x["id"]) for c in rec["chat"]):
+        if shown.get("yours") and not any(c["kind"] == "ask" and c["state"] in ("new", "told") and c["ref"] in (PROJECT, x["id"]) and not c.get("session") for c in rec["chat"]):
             raise ValueError("the user wrote this merge request: leave mr out unless their open message asks for other words")
         out = {"title": " ".join(_clip(given.get("title"), 255).split()), "description": _clip(given.get("description"), 20000), "target": _clip(given.get("target"), 200)}
         to = out["target"]
@@ -1933,7 +1941,7 @@ class Lead:
             s = self.get(session)   # KeyError: no such session
             if s.kind != "project" or s.hidden or base(s.project) != project:
                 raise LeadError("the session is not one of project %s" % project)
-            if s.origin == "line":
+            if s.origin == "line" or any(c.get("helper") == session for c in (load().get(project) or _blank())["chat"]):
                 raise LeadError("this session works for a line: ask beside the line")
         text = _clip(text, MAX_TEXT)
         if not text:

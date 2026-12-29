@@ -633,6 +633,12 @@ class JudgeTest(LeadBase):
         self.assertIn("beside the line", self.api("say", code=409, text="?", session=self.work(origin="line").id)["error"])
         self.assertIn("not one of project", self.api("say", code=409, text="?", session=self.ld.id)["error"])
         self.api("say", code=404, text="?", session="nope")
+        helper = self.work(origin="lead")   # it finds out what a question about a line asks
+        self.ask("Is it on test?")
+        st = lead.load()
+        st[KEY]["chat"][-1]["helper"] = helper.id
+        lead.save(st)
+        self.assertIn("beside the line", self.api("say", code=409, text="?", session=helper.id)["error"])
 
     def test_a_session_that_handed_its_work_over_is_not_handed_over_again(self):
         self.assertIn("handover", self.tool(self.ld, "lead_overview")["to_judge"][0]["verdicts"])
@@ -864,6 +870,15 @@ class LineTest(LeadBase):
         red = good + [("G6", "continue", {})]
         self.assertEqual(lead.prove(advice, {"a": run("a", "done", *red)}), {"ag2": "held", "ag6": "back"})
         self.assertEqual(lead.prove(advice, {"a": run("a", "gate", *good)}), {})
+        # a further part of the line returned at its brief: the finished part before it keeps its result
+        two = run("a", "gate", *good, ("G1", "return", {}))
+        for i, g in enumerate(two["gates"]):
+            g["opened"] = 10 + i
+        two["history"] = [{"part": 1, "status": "done", "next": 10 + len(good)}]
+        self.assertEqual(lead.prove(advice, {"a": two}), {"ag2": "held", "ag6": "held"})
+        news = run("a", "done", *good, ("G7", "return", {}))
+        news["gates"][-1]["proposal"] = "p1"   # closed by news from the forge, nobody returned the work
+        self.assertEqual(lead.prove(advice, {"a": news}), {"ag2": "held", "ag6": "held"})
 
     def test_the_lead_does_not_return_a_build_that_never_ran(self):
         # the line refuses that Return: a fix step would have nothing to fix
@@ -1862,6 +1877,11 @@ class OrderTest(LeadBase):
         ld = self.lead_session()
         self.assertTrue(self.tool(ld, "lead_read", id=self.rid)["gate"]["merge_request"]["written_by_the_user"])
         args = dict(key=next(x for x in self.tool(ld, "lead_overview")["to_judge"] if x["what"] == "gate")["key"], verdict="ask_user", reason="It was refused.", summary="Again.")
+        with self.assertRaisesRegex(ValueError, "the user wrote this merge request"):
+            self.tool(ld, "lead_recommend", mr={"title": "Better"}, **args)
+        other = sessions.Session(project=KEY, path=self.root, title="Import", state="waiting", kind="project")
+        self.m.sessions[other.id] = other
+        self.api("say", text="What do you think of it?", session=other.id)   # about something else: no word about the merge request
         with self.assertRaisesRegex(ValueError, "the user wrote this merge request"):
             self.tool(ld, "lead_recommend", mr={"title": "Better"}, **args)
         self.say("Word the title better.")
