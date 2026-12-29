@@ -89,15 +89,18 @@ export function createLead(deps: LeadDeps) {
       ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
       : asks ? [h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
         h('button', { class: 'primary', disabled: !deps.hasSession(a.ref), title: 'the session waits for your choice in its terminal', onclick: () => openRef(a) }, 'Answer in the session')]
-      : [h('button', { class: 'small', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
+      // without words for the session an agreement reaches nobody: the way on is the session itself
+      : [h('button', { class: send ? 'small' : 'primary', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
         h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
-        h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, send ? 'Agree, send nothing' : 'Agree'),
+        h('button', { disabled: busy, title: 'counts for the lead; nothing is sent, the session stays as it is', onclick: () => judge('same') }, 'Agree, send nothing'),
         send ? h('button', { class: 'primary', disabled: busy, title: over ? 'the text goes to the session as your message; it then starts a new session that takes the work over, also led' : 'the text goes to the session as your message',
           onclick: () => judge('same', true) }, empty ? EMPTY : over ? 'Agree and hand over' : 'Agree and send') : null];
     return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` },
       h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)),
       h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)),
         asks ? h('div', { class: 'pctx mut' }, 'The session asks you in its terminal and waits there. This is what the lead would answer; nothing is sent from here.') : null,
+        !send && !asks && a.what === 'turn' ? h('div', { class: 'pctx mut' }, a.verdict === 'done' ? 'The lead holds this work for finished. Agreeing sends the session nothing.'
+          : 'The lead prepared no words for the session: agreeing sends it nothing. What you decide goes into the session itself.') : null,
         send && over ? h('div', { class: 'pctx mut' }, 'Sending this asks the session to start a new session for the rest of the work. The lead watches the new one too.') : null, empty ? h('div', { class: 'pwarn' }, TYPED) : null)),
       h('div', { class: 'row pbtns' }, ...buttons));
   }
