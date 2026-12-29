@@ -89,7 +89,7 @@ def next_part(run: dict, now: float, reopen: dict) -> None:
     hist = run.setdefault("history", [])
     hist.append({"part": lines.part(run), "status": run.get("status"), "branch": run.get("branch") or "", "base": run.get("base") or "",
                  "mr": run.get("mr"), "brief": run.get("brief") or "", "approved": approved(run), "deployed": run.get("deployed"), "howto": run.get("howto"),
-                 "ended": lines.ended(run) or now, "next": now})
+                 "reviewed": reviewed_to(run), "ended": lines.ended(run) or now, "next": now})
     del hist[:-MAX_HISTORY]
     run["part"], run["part_at"] = lines.part(run) + 1, now
     run["rounds"], run["loop"], run["step"], run["heard"] = {"fix": 0, "ci": 0}, "", None, now
@@ -125,6 +125,8 @@ def nothing_to_do(run: dict, now: float) -> bool:
         run.pop("mr")
     if was.get("howto"):
         run["howto"] = was["howto"]
+    if was.get("reviewed") and was.get("branch") == run.get("branch"):
+        run["unreviewed"] = was["reviewed"]   # what came after the end before is still not reviewed
     run.pop("reopen", None)
     lines.note(run, "done", "You closed part %d: nothing was changed. The line is finished as before." % lines.part(run), now)
     return True

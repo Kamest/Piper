@@ -351,6 +351,15 @@ class LineEventsTest(RunBase):
             a = self.after(rid)
             self.assertEqual((a.get("commits"), a.get("subjects"), a.get("files")), (1, ["Merge own.txt"], ["own.txt"]) if text else (None, None, None))
 
+    def test_a_part_closed_before_any_work_leaves_the_later_commits_unreviewed(self):
+        rid = self.done_line()
+        self.by_hand(rid, "pushed.txt", push=True)
+        c, _h, body = post("/api/lines/%s/continue" % rid, {"text": "One more thing"}, token=self.gui)
+        self.assertEqual(c, 200, body)
+        self.assertEqual(self.settle(rid)["at"], "intake")
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual((self.line(rid)["status"], self.after(rid)["files"]), ("done", ["pushed.txt"]))
+
     def test_looking_asks_no_forge(self):
         rid = self.done_line()
         self.by_hand(rid, "local.txt")
