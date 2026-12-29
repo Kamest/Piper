@@ -13,6 +13,8 @@ running sessions survive it.
   your decision. A card with nothing to send says so, its Agree is "Agree, send nothing" and "Open the session" leads.
   Before, an Agree on such a card sent nothing and the session waited for good. Verified by `test_lead.py` and
   `lead.test.mjs`.
+- **Lead: a question Codex asks is judged too.** Codex asks while its turn goes on, so its session stays "working"; the
+  lead looked for questions only in a session that waits and never heard of them. Verified by `test_lead.py`.
 - **Lead: a session that took the work over is led too.** When a led session hands its work to a new session, the new one
   goes under the project's lead by itself; taken out by you it stays out. A recommended handover says on its card that
   sending it starts a new session ("Agree and hand over"), and a session that handed its work over is not recommended
