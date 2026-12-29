@@ -1782,7 +1782,7 @@ class LineRunner:
             if by == "lead" and g not in lines.SKIPPABLE_GATES or by == "order" and decision == "continue" and g in lines.OUT_GATES:
                 err.append("gate %s always asks the user" % g)
                 return False
-            if by and ctx.get("held"):
+            if by == "lead" and ctx.get("held"):   # an order is the user's own word: that is who is asked
                 err.append("the user agreed to finish the line and it stopped here: they are asked")
                 return False
             if by and still is not None and not still():   # asked again at the moment of the decision itself

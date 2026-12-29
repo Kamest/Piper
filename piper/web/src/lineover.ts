@@ -131,7 +131,7 @@ export function gateDiff(run: Pick<LineRun, 'gate' | 'deploy_to' | 'branch'>): {
   }
 }
 
-const LOUD = ['NOT FIXED', 'SCOPE', 'MANUAL', 'ANSWERED', 'NOT COMMITTED', 'UNVERIFIED', 'NEEDS YOU'];
+const LOUD = ['NOT DONE', 'NOT FIXED', 'SCOPE', 'MANUAL', 'ANSWERED', 'NOT COMMITTED', 'UNVERIFIED', 'NEEDS YOU'];
 /** what must stay in sight on the card while its details are folded: every bad or unverified fact, also an extension's */
 export function gateWarns(run: Pick<LineRun, 'gate' | 'deploy_to' | 'branch'>): string[] {
   const g = run.gate, out: string[] = [];

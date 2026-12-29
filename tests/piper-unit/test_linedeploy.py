@@ -510,6 +510,22 @@ class FinishTogetherTest(DeployTest):
                 self.ci = {"status": "success"}
                 self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
 
+    def test_a_skipped_pipeline_is_not_a_green_one_and_the_users_order_counts_where_it_asks(self):
+        self.ci = {"status": "running"}
+        rid, _r = self.to_g5()
+        self.decide(rid, values=self.ALL)
+        for _ in range(6):
+            r = self.tick(rid)
+        self.assertEqual((r["at"], bool(r["agreed"])), ("ci", True))
+        self.m.line_skip(rid, "ci")
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], self.mrs, self.merges), ("G7", None, [], []))
+        self.assertIn("not green: skipped by you", r["gate"]["ctx"]["held"])
+        for by, decision in (("lead", "return"), ("order", "continue")):
+            with self.assertRaises(lines.LineError):
+                self.m.line_decide(rid, r["gate"]["id"], decision, "x", by=by)
+        self.assertEqual(self.m.line_decide(rid, r["gate"]["id"], "takeover", by="order")["status"], "paused")
+
     def test_a_pipeline_that_was_seen_and_is_gone_is_not_known_and_a_new_merge_request_gets_time_to_start_one(self):
         run = {"agreed": {"head": "a", "ci": False}, "steps": [{"node": "ci", "result": {"ok": True, "status": "success"}}]}
         self.assertIn("not green", lines.ci_lost(run, {"status": "", "skipped": lines.NO_PIPELINE}))

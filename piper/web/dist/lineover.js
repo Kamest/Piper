@@ -124,7 +124,7 @@ export function gateDiff(run) {
         default: return say(ev?.summary ?? '');
     }
 }
-const LOUD = ['NOT FIXED', 'SCOPE', 'MANUAL', 'ANSWERED', 'NOT COMMITTED', 'UNVERIFIED', 'NEEDS YOU'];
+const LOUD = ['NOT DONE', 'NOT FIXED', 'SCOPE', 'MANUAL', 'ANSWERED', 'NOT COMMITTED', 'UNVERIFIED', 'NEEDS YOU'];
 /** what must stay in sight on the card while its details are folded: every bad or unverified fact, also an extension's */
 export function gateWarns(run) {
     const g = run.gate, out = [];
