@@ -647,7 +647,8 @@ class Lead:
                 s = self.sessions.get(m["id"])
                 if s is None or s.hidden or s.pid is None:
                     continue
-                if s.state == "attention" and s.questions:
+                # Codex asks while its turn goes on: the session stays `working`, only its question is open (feed.derive_actions)
+                if s.questions and (s.state == "attention" or s.state == "working" and not s.idle):
                     q = s.questions[-1]
                     out.append({"key": "ask:%s:%s" % (s.id, q["id"]), "what": "question", "kind": "session", "id": s.id,
                                 "title": s.title, "since": q["ts"], "session": s.id, "question": _clip(q["text"], 2000)})

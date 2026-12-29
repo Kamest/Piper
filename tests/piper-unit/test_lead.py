@@ -687,6 +687,20 @@ class JudgeTest(LeadBase):
         self.tool(self.ld, "lead_recommend", key=x["key"], verdict="ask_user", reason="Both are outside the assignment.")   # nothing can be typed into a dialog
         self.assertEqual(self.api()["advice"][0]["verdict"], "ask_user")
 
+    def test_a_question_codex_asks_while_it_works_is_judged_too(self):
+        # Codex's request_user_input leaves the session `working` (the audit of a real session: questions 1, state working)
+        self.s.agent, self.s.state, self.s.idle = "codex", "working", False
+        self.assertEqual(self.tool(self.ld, "lead_overview")["to_judge"], [])     # it works and asks nothing
+        self.s.questions = [{"id": "call_1", "text": "Push once more?", "ts": time.time() - 60, "tool": "request_user_input", "items": []}]
+        x = self.tool(self.ld, "lead_overview")["to_judge"][0]
+        self.assertEqual((x["key"], x["what"], x["question"]), ("ask:%s:call_1" % self.s.id, "question", "Push once more?"))
+        self.ld.state, self.ld.idle = "waiting", True
+        with mock.patch.object(self.m, "type_text", return_value=True) as typed, mock.patch.object(self.m, "auto_type_ok", return_value=True):
+            self.m.lead_tick()
+        self.assertIn("session %s (question)" % self.s.id, typed.call_args.args[1])   # the lead is woken for it
+        self.tool(self.ld, "lead_recommend", key=x["key"], verdict="ask_user", reason="A push is yours to allow; I would allow it.")
+        self.assertEqual([(a["what"], a["verdict"]) for a in self.api()["advice"]], [("question", "ask_user")])
+
     def test_a_question_dialog_can_be_answered_by_the_human_only(self):
         self.s.state, self.s.idle, self.s.questions = "attention", False, [{"id": "q1", "text": "A or B?", "ts": time.time() - 60}]
         x = self.tool(self.ld, "lead_overview")["to_judge"][0]
