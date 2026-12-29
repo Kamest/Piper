@@ -53,11 +53,11 @@ const SESSION_OVER = ['exited', 'error', 'blocked'];
 export const taskOver = (t) => (t.kind === 'line' ? LINE_OVER : SESSION_OVER).includes(t.state);
 const LINE_WAITS = ['gate', 'asks', 'stalled', 'paused'];
 export const taskWaits = (t) => (t.kind === 'line' ? LINE_WAITS : ['waiting', 'attention', 'trust']).includes(t.state);
-/** a line's task in words: "G2 The plan · waits for you" */
+/** a line's task in words: "The plan · waits for you" */
 export function taskWord(t) {
     if (t.kind === 'session')
         return taskOver(t) ? 'ended' : taskWaits(t) ? 'waits for you' : t.state === 'working' ? 'working' : 'starting';
-    const step = t.state === 'gate' ? `${t.at} ${t.step}` : t.step ?? '';
+    const step = t.step ?? '';
     const how = { gate: 'waits for you', asks: 'the agent waits for you', stalled: 'stalled', paused: 'you took it over', queued: 'waits for a free slot',
         done: 'done', stopped: 'stopped', active: 'running' };
     return LINE_OVER.includes(t.state) ? how[t.state] : [step, how[t.state] ?? t.state].filter(Boolean).join(' · ');

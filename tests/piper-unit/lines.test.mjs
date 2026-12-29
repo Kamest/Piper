@@ -119,7 +119,7 @@ test('the context panel shows a line\'s session the steps of the line as one bar
   const bar = L.lineBar([{ node: 'intake', kind: 'agent', label: 'Intake and analysis', state: 'done' }, { node: 'G2', kind: 'gate', label: 'Look at the change', state: 'skipped' },
     { node: 'G3', kind: 'gate', label: 'Build and tests', state: 'now' }, { node: 'push', kind: 'fixed', label: 'Push', state: 'todo' }]);
   assert.deepEqual(cls(bar, 'fbar')[0].children.map(c => c.className), ['done', 'skipped', 'next', '']);
-  assert.equal(cls(bar, 'fwords')[0].textContent, '2 of 4 passed · now: G3 Build and tests');
+  assert.equal(cls(bar, 'fwords')[0].textContent, '2 of 4 passed · now: Build and tests');
   const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
   assert.match(main, /if \(flow && !line\) sec\.body\.append\(flowBar\(flow\)\)/, 'never both bars');
 });
@@ -356,7 +356,7 @@ test('where the line stands: what is done, what is on, what is left', () => {
   const rail = [r('intake', 'agent', 'Intake and analysis', 'done'), r('G1', 'gate', 'Brief', 'done'), r('implement', 'agent', 'Implementation', 'done'), r('verify', 'fixed', 'Build and tests', 'bad'),
     r('G3', 'gate', 'Build and tests', 'done'), r('review', 'agent', 'Review by another agent', 'done'), r('G4', 'gate', 'Review findings', 'now'), r('push', 'fixed', 'Push', 'todo'), r('ci', 'fixed', 'Pipeline', 'todo')];
   assert.deepEqual(L.lineFacts({ status: 'gate', step: { label: 'Review findings' }, rail }),
-    { done: 'Analysis, Implementation, Review; not passed: Build', now: 'G4 Review findings waits for your decision', left: 'Push, Pipeline' });
+    { done: 'Analysis, Implementation, Review; not passed: Build', now: 'Review findings waits for your decision', left: 'Push, Pipeline' });
   // built again and green: the red one is history
   const again = [...rail.slice(0, 6), r('fix', 'agent', 'Fix', 'done'), r('verify', 'fixed', 'Build and tests', 'done'), r('push', 'fixed', 'Push', 'now')];
   assert.deepEqual(L.lineFacts({ status: 'active', step: { label: 'Push' }, rail: again }), { done: 'Analysis, Implementation, Review, Fix, Build', now: 'Push is running', left: '' });
@@ -622,4 +622,10 @@ test('a step whose agent works can be skipped or started anew, after a question'
   await new Promise(r => setTimeout(r, 20));
   globalThis.fetch = real;
   assert.deepEqual(seen[1], ['/api/lines/l1/skip', { at: 'review' }]);
+});
+
+test('the words you read carry no inner numbers of the gates; the record of an older version neither', () => {
+  assert.equal(L.noCodes('Gate G2 Implementation done opened'), 'Gate Implementation done opened');
+  assert.equal(L.noCodes('You continued at G5 Push the branch, and agreed to the merge request'), 'You continued at Push the branch, and agreed to the merge request');
+  assert.equal(L.noCodes('Sheet G2 has a total'), 'Sheet G2 has a total');
 });

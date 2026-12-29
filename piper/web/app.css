@@ -5899,6 +5899,7 @@ details.ln-part[open] > summary { margin-bottom: 8px; }
 .ld-kids { margin-left: 20px; border-left: 1px solid var(--line); }
 .ld-lead .qi-title { white-space: nowrap; }
 .ld-say { width: 100%; }
+body.pending-inline .ld-view > .ln-detail { padding-bottom: var(--pending-room, 0px); }
 .ld-acts .atext button.link { padding: 0; }
 .ld-acts .atext p { margin: 4px 0 0; white-space: pre-wrap; }
 .ld-view { height: 100%; }

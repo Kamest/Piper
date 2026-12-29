@@ -219,7 +219,7 @@ export function lineFacts(run: Pick<LineRun, 'rail' | 'status' | 'step' | 'wait'
   const done = names(work.filter((r) => r.state === 'done')).filter((x) => !failed.includes(x));
   const over = run.status === 'done' || run.status === 'stopped';
   const at = rows.find((r) => r.state === 'now');
-  const name = at ? (at.kind === 'gate' ? `${at.node} ${at.label}` : STRIP_SHORT[at.node] ?? at.label) : run.step?.label || 'the line';
+  const name = at ? (at.kind === 'gate' ? at.label : STRIP_SHORT[at.node] ?? at.label) : run.step?.label || 'the line';
   const now = run.status === 'shadow' ? 'a record only, nothing was started' : run.status === 'done' ? 'the line is finished' : run.status === 'stopped' ? 'you stopped the line'
     : run.status === 'gate' ? `${name} waits for your decision` : lineAsks(run) ? `${name}: the agent waits for your answer`
     : run.status === 'stalled' ? `${name} stopped without a result` : run.status === 'paused' ? (run.paused_from === 'takeover' ? 'you took the line over' : 'the line is paused')
@@ -282,6 +282,9 @@ export function lineStrip(strip: LineStripStep[]): HTMLElement {
   }));
 }
 
+/** a record's words without the inner numbers of the gates ("Gate G2 Implementation done opened") */
+export const noCodes = (text: string): string => text.replace(/\b(Gate|at) G[1-8MX] (?=\S)/g, '$1 ');
+
 /** the same steps as one bar for the context panel, where an ordinary session shows its workflow (board.ts flowBar) */
 export function lineBar(strip: LineStripStep[]): HTMLElement {
   const bar = h('ol', { class: 'fbar', 'aria-label': 'line steps' }, ...strip.map((st) =>
@@ -289,7 +292,7 @@ export function lineBar(strip: LineStripStep[]): HTMLElement {
   const over = strip.filter((x) => x.state === 'done' || x.state === 'skipped').length;
   const at = strip.find((x) => x.state === 'now' || x.state === 'failed');
   const words = h('p', { class: 'fwords' }, `${over} of ${strip.length} passed`);
-  if (at) words.append(at.state === 'failed' ? ' · failed: ' : ' · now: ', h('b', {}, at.kind === 'gate' ? `${at.node} ${at.label}` : at.label));
+  if (at) words.append(at.state === 'failed' ? ' · failed: ' : ' · now: ', h('b', {}, at.label));
   return h('div', { class: 'fbox' }, bar, words);
 }
 
@@ -743,11 +746,10 @@ export function createLines(deps: LinesDeps) {
     const parts = railParts(run.rail ?? []);
     const steps = parts.reduce((n, p) => n + p.rows.filter((r) => r.kind !== 'gate' && (r.state === 'done' || r.state === 'bad')).length, 0);
     detail.append(fold(run, 'steps', `Steps · ${steps}${run.rounds.fix ? `, ${run.rounds.fix} fix ${run.rounds.fix === 1 ? 'round' : 'rounds'}` : ''}`, () => parts.flatMap((p) => [
-      parts.length > 1 ? h('div', { class: 'prop-h' }, `${p.label} · ${stamp(p.since || run.created)}`) : null, railOf(p.rows)]), run.status === 'shadow'));
+      parts.length > 1 ? h('div', { class: 'prop-h' }, `${p.label} · ${stamp(p.since || run.created)}`) : null, railOf(p.rows)]).concat(fold(run, 'timeline', 'Every event by time', () => [timeline(run)])), run.status === 'shadow'));
     const brief = [...(run.gates ?? [])].reverse().find((g) => g.gate === 'G1' && g.evidence?.text);
     if (brief && brief.id !== run.gate?.id) detail.append(fold(run, 'brief', 'Brief', () => [briefView(showBidi(brief.evidence!.text), { openRel: () => undefined,
       isOpen: (k) => openBrief.has(`${brief.id}:${k}`), setOpen: (k, on) => { if (on) openBrief.add(`${brief.id}:${k}`); else openBrief.delete(`${brief.id}:${k}`); } })]));
-    detail.append(fold(run, 'timeline', 'Timeline', () => [timeline(run)]));
     mainEl.append(detail);
     detail.scrollTop = scrollTop;
     if (focus) {
@@ -872,7 +874,7 @@ export function createLines(deps: LinesDeps) {
 
   function step(r: LineRailRow, meta = railMeta(r, mandatory())): HTMLElement {
     const cls = `ln-step ${r.state === 'now' ? 'next' : r.state}${r.kind === 'gate' ? ' gate' : ''}`;
-    const name = r.kind === 'gate' ? `${r.node} ${r.label}` : r.label;
+    const name = r.label;
     return h('li', { class: cls },
       h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, railMark(r)),
       r.session && deps.hasSession(r.session)
@@ -1071,14 +1073,14 @@ export function createLines(deps: LinesDeps) {
         p.url && /^https?:\/\//.test(p.url) ? h('a', { class: 'pe-link', href: p.url, target: '_blank', rel: 'noopener' }, 'Open on the forge ↗') : null),
         h('div', { class: 'pwhy' }, `Nothing happens until you decide. ${!news ? 'Fix it sends the line through fix, build and tests, and the push gate again.'
           : over ? 'Hand it to the line: it goes on with its next part, from a new brief and every gate again.'
-          : brief ? 'Hand it to the line: the brief is written anew and G1 asks again.'
+          : brief ? 'Hand it to the line: the brief is written anew and asks for your approval again.'
             : 'Hand it to the line: it goes through fix, build and tests, review and the push gate again.'}`)),
       h('div', { class: 'row pbtns' }, h('span', { class: 'grow' }), dismiss, accept));
   }
 
   function timeline(run: LineRun): HTMLElement {
     const rows = [...(run.timeline ?? [])].reverse().map((t) => {
-      const [first = '', ...rest] = showBidi(t.text).split('\n');
+      const [first = '', ...rest] = showBidi(noCodes(t.text)).split('\n');
       const cut = first.indexOf(': ');
       const title = cut > 0 ? first.slice(0, cut) : first;
       const more = cut > 0 ? first.slice(cut + 2) : '';
@@ -1348,9 +1350,9 @@ export function createLines(deps: LinesDeps) {
       toggle.classList.toggle('hidden', !forge.any);
       target.placeholder = markBidi(p?.target || 'the default branch');
       leadBox.classList.toggle('hidden', !!p?.shadow_effective || (deps.led?.(pick.value, '') ?? null) === null);
-      const off = p?.disabled_gates.length ? ` ${p.disabled_gates.join(', ')} ${p.disabled_gates.length === 1 ? 'is' : 'are'} switched off at level ${p.level}.` : '';
+      const off = p?.disabled_gates.length ? ` ${p.disabled_gates.map((g) => data?.gates[g] ?? g).join(', ')} ${p.disabled_gates.length === 1 ? 'is' : 'are'} switched off at level ${p.level}.` : '';
       hint.textContent = markBidi(p?.shadow_effective ? 'Shadow mode: the line only records what it would do; nothing starts.'
-        : `Starts with Intake and analysis and stops at G1 with a brief for you. Only you approve the brief, the push, the merge request${p?.deploy ? ' and the merge into the test branch' : ''}; the last ones can be agreed to at the push.${off}`);
+        : `Starts with Intake and analysis and stops with a brief for you. Only you approve the brief, the push, the merge request${p?.deploy ? ' and the merge into the test branch' : ''}; the last ones can be agreed to at the push.${off}`);
     };
     const setIssue = (to: LineStart['issue']) => {
       ++refSeq;
@@ -1547,14 +1549,14 @@ export function createLines(deps: LinesDeps) {
       field('Level', LEVEL_HELP,
         choices('Level', (data?.levels ?? ['L0', 'L1', 'L2', 'L3']).map((l) => [l, l]), () => v.level, (x) => { v.level = x; })),
       field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch, unless most merged merge requests went elsewhere - then the line waits until you set it.', target),
-      field('Test branch', 'After the merge request, G8 asks whether to merge the line’s branch into this one too, for a test by the client. The line’s branch stays; the deployment is up to the project’s pipeline. Empty: no such step.', deploy),
+      field('Test branch', 'After the merge request the line asks whether to merge the line’s branch into this one too, for a test by the client. The line’s branch stays; the deployment is up to the project’s pipeline. Empty: no such step.', deploy),
       field('Test environment', 'The address where the test branch runs. It stands in the overview of a line and the lead names it when you ask where to try the change. No login in it.', testUrl),
-      field('Build and test command', 'A line without a sandbox (Direct): Piper runs it itself in the line’s worktree and measures the result and the time. In Hole the line’s session runs it in its sandbox and G3 says “reported by the agent”. Empty: the project’s own build, or none.', p.verify_hint ? h('div', { class: 'row' }, verify, h('button', { type: 'button', class: 'small', title: 'found in the project’s files; nothing is saved before Save', onclick: () => { verify.value = p.verify_hint!; verify.focus(); } }, `Use “${p.verify_hint}”`)) : verify),
+      field('Build and test command', 'A line without a sandbox (Direct): Piper runs it itself in the line’s worktree and measures the result and the time. In Hole the line’s session runs it in its sandbox and the result says “reported by the agent”. Empty: the project’s own build, or none.', p.verify_hint ? h('div', { class: 'row' }, verify, h('button', { type: 'button', class: 'small', title: 'found in the project’s files; nothing is saved before Save', onclick: () => { verify.value = p.verify_hint!; verify.focus(); } }, `Use “${p.verify_hint}”`)) : verify),
       h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Gates'),
         ...gates.map(([id, label]) => {
           const locked = mandatory().includes(id);
-          return field(`${id} ${label}`, locked ? 'Always asks.' : GATE_HELP[id] ?? 'Asks; switched off it is passed when nothing is wrong.',
-            sw(`${id} ${label}`, !v.disabled_gates.includes(id), locked, (on) => { v.disabled_gates = v.disabled_gates.filter((g) => g !== id).concat(on ? [] : [id]); }, ['asks', 'skipped']), 'sc-option');
+          return field(label, locked ? 'Always asks.' : GATE_HELP[id] ?? 'Asks; switched off it is passed when nothing is wrong.',
+            sw(label, !v.disabled_gates.includes(id), locked, (on) => { v.disabled_gates = v.disabled_gates.filter((g) => g !== id).concat(on ? [] : [id]); }, ['asks', 'skipped']), 'sc-option');
         })),
       led ? h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Lead'), h('p', { class: 'mut small' }, POWERS_HELP),
         ...POWERS.map(([k, label, help]) => field(label, help, sw(label, powers.includes(k), false, (on) => { powers = POWERS.map(([x]) => x).filter((x) => (x === k ? on : powers.includes(x))); }, ['by itself', 'asks you']), 'sc-option'))) : null,
@@ -1579,6 +1581,8 @@ export function createLines(deps: LinesDeps) {
 
   return {
     el,
+    /** where you write to the lead: an approval card stands above it */
+    field: chat.field,
     /** the view is on screen (optionally on one line) */
     show(id = ''): void {
       shown = true;

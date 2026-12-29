@@ -62,8 +62,8 @@ test('led work is under its lead and not in Running; the lead itself is no sessi
   const q = buildQueue(input({ sessions, lead }));
   assert.deepEqual(q.led.map(x => [x.led.kind, x.title]), [['lead', 'Lead · acme/shop'], ['session', 's1'], ['line', 'Line · Add export']]);
   assert.deepEqual(q.running.map(x => x.session), ['free']);
-  assert.equal(q.led[2].sub, 'G2 Scope · waits for you');
-  assert.deepEqual([rowSummary(q.led[0]), rowSummary(q.led[2])], [q.led[0].sub, 'G2 Scope · waits for you'], 'the row really shows it');
+  assert.equal(q.led[2].sub, 'Scope · waits for you');
+  assert.deepEqual([rowSummary(q.led[0]), rowSummary(q.led[2])], [q.led[0].sub, 'Scope · waits for you'], 'the row really shows it');
   assert.deepEqual(q.led[1].chips.map(c => c.label).slice(0, 1), ['2 compactions']);
   assert.ok(!q.led[2].chips.some(c => /compaction/.test(c.label)), 'not known is not said as 0');
   assert.equal(new Set(Object.values(q).flat().filter(x => x?.key).map(x => x.key)).size, 4);
@@ -106,7 +106,7 @@ test('an open line is one row, wherever it stands, and its sessions are under it
   const gate = { key: 'line:l1:g04', kind: 'action', level: 'confirm', source: 'line', title: 'Gate G4 · Review findings', body: 'x', quote: null, since: NOW - 60, subject: { type: 'line', key: 'l1', label: 'acme/shop', project: 'acme/shop' }, actions: [] };
   q = buildQueue(input({ sessions, actions: [turn('w1'), gate], lines: [line({ state: 'gate', at: 'G4', step: 'Review findings' })], lead }));
   assert.deepEqual(all(q).filter(x => /Line/.test(x[1])), [['needs', 'Line · Add export']]);
-  assert.match(rowSummary(q.needs[0]), /^G4 Review findings · waits for you · /);
+  assert.match(rowSummary(q.needs[0]), /^Review findings · waits for you · /);
   assert.equal(q.needs[0].line.kids.length, 3);
   // what an agent asks, and a line you took over, still reach you by the session
   const ask = { ...turn('w1'), key: 'question:w1:q1', body: 'Which one?' };

@@ -57,7 +57,7 @@ globalThis.WebSocket = FakeSocket;
 const moduleUrl = new URL('../../piper/web/dist/term.js', import.meta.url);
 const source = readFileSync(moduleUrl, 'utf8').replace(/from '([^']+)'/g, (_match, specifier) =>
   `from '${specifier.startsWith('@xterm/') ? 'data:text/javascript;base64,' + Buffer.from(renderer).toString('base64') : new URL(specifier, moduleUrl).href}'`);
-const { TermView, TERM_FLAGS, terminalFontSize } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n//# sourceURL=' + moduleUrl.href).toString('base64'));
+const { TermView, TERM_FLAGS, terminalFontSize, textDots } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n//# sourceURL=' + moduleUrl.href).toString('base64'));
 
 /** a connected view that has fitted the PTY to its pane (124x47) */
 function connected(info = {}) {
@@ -724,4 +724,14 @@ test('a queued foreign geometry event cannot resize a respawned emulator',()=>{
     assert.equal(view.term.cols,124,'old epoch queued geometry must be discarded');
     assert.equal(view.lastSize,'');
   }finally{delete globalThis.WRITES;view.dispose();flush()}
+});
+
+test('on iOS the bullet is drawn as text: same number of bytes, everything else as it came', async () => {
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const text = '\u23fa Done \u23f5 \u2500 \u23fa', bytes = enc.encode(text);
+  assert.equal(textDots(bytes, false), bytes);
+  const out = textDots(bytes, true);
+  assert.equal(dec.decode(out), '\u25cf Done \u23f5 \u2500 \u25cf');
+  assert.deepEqual([out.length, dec.decode(bytes)], [bytes.length, text]);   // the message itself is not touched
+  assert.deepEqual([...textDots(bytes.slice(0, 2), true)], [0xe2, 0x8f]);   // cut in the middle
 });

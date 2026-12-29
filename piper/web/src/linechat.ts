@@ -167,8 +167,9 @@ export function createLineChat(deps: ChatDeps) {
   const input = h('textarea', { class: 'feed-input', rows: '2', placeholder: 'Talk to the lead about this line…', 'aria-label': 'Talk to the lead about this line' });
   const send = h('button', { class: 'primary small feed-send' }, 'Send ', h('kbd', {}, '⏎'));
   const check = h('button', { class: 'small', title: 'a Claude session without a sandbox starts for this one question; it asks for permissions in its own terminal, changes no code and answers here' }, 'Check it yourself');
-  const el = h('div', { class: 'ln-chat' }, scroll, h('div', { class: 'feed-compose' }, input,
-    h('div', { class: 'feed-keys mut small' }, h('kbd', {}, '⇧⏎'), ' new line', h('span', { class: 'feed-spacer' }), check, send)));
+  const field = h('div', { class: 'feed-compose' }, input,
+    h('div', { class: 'feed-keys mut small' }, h('kbd', {}, '⇧⏎'), ' new line', h('span', { class: 'feed-spacer' }), check, send));
+  const el = h('div', { class: 'ln-chat' }, scroll, field);
   const drafts = new Map<string, string>();
   let run: LineRun | null = null;
   let sig = '';
@@ -233,5 +234,5 @@ export function createLineChat(deps: ChatDeps) {
   }
   /** a question put into the field; you send it */
   const draft = (text: string) => { input.value = text; if (run) drafts.set(run.id, text); sync(); input.focus(); };
-  return { el, draw, draft, focus: () => input.focus() };
+  return { el, field, draw, draft, focus: () => input.focus() };
 }

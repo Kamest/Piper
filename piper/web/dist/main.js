@@ -7248,6 +7248,7 @@ const toastLayoutObserver = new ResizeObserver(scheduleToastPosition);
 toastLayoutObserver.observe(main);
 toastLayoutObserver.observe(composer.el);
 toastLayoutObserver.observe(headEl);
+toastLayoutObserver.observe(linesView.field);
 window.addEventListener('resize', scheduleToastPosition);
 /** Resize observers only schedule: layout writes during their delivery can cause a resize loop. */
 function scheduleToastPosition() {
@@ -7265,7 +7266,8 @@ function syncToastPosition() {
     const box = document.getElementById('toasts');
     const m = main.getBoundingClientRect();
     if (pending) {
-        const c = composer.el.getBoundingClientRect(), header = headEl.getBoundingClientRect();
+        // the field you write into: a session's, or the lead's beside a line
+        const own = composer.el.getBoundingClientRect(), c = own.height > 0 ? own : linesView.field.getBoundingClientRect(), header = headEl.getBoundingClientRect();
         main.style.setProperty('--pending-bottom', `${c.height > 0 ? Math.max(0, m.bottom - c.top) : 0}px`);
         main.style.setProperty('--pending-top', `${Math.max(0, header.bottom - m.top)}px`);
     }
@@ -7286,6 +7288,7 @@ function syncToastPosition() {
     const p = pending?.getBoundingClientRect();
     const inline = !!p && p.height > 0 && p.width > 0;
     document.body.classList.toggle('pending-inline', inline);
+    main.style.setProperty('--pending-room', `${inline ? Math.ceil(p.height) + 24 : 0}px`); // the lead's view scrolls its field above the card
     if (!box)
         return;
     if (!inline) {

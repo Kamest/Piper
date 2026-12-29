@@ -1493,6 +1493,8 @@ export interface LeadAdvice {
   decided?: number | null;
   /** why Piper did not carry it out although a power covers it */
   left?: string | null;
+  /** the gate in words */
+  gate_label?: string;
   /** how the followed "go on" turned out; null = not known yet */
   proved?: 'held' | 'back' | null;
   /** the merge request as the lead words it, at the gate of the push or of the merge request */

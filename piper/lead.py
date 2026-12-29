@@ -2134,7 +2134,8 @@ class Lead:
         s = self._lead_session(rec)
         live = {x["key"] for x in self._lead_subjects(rec, time.time())} if rec["members"] else set()
         fields = ("id", "key", "what", "kind", "ref", "title", "gate", "session", "verdict", "text", "reason", "at", "outcome", "decision", "decided", "left", "mr")
-        now_ = [{k: a.get(k) for k in fields} for a in rec["advice"] if not a.get("outcome") and a["key"] in live]
+        named = lambda a: dict({k: a.get(k) for k in fields}, gate_label=lines.GATES.get(a.get("gate") or "") or lines.EXTRA_GATES.get(a.get("gate") or "", ""))   # noqa: E731
+        now_ = [named(a) for a in rec["advice"] if not a.get("outcome") and a["key"] in live]
         out = {"project": key, "session": s.id if s is not None else "", "state": s.state if s is not None else "", "asks": self._lead_asks(s, time.time()), "paused": rec["paused"],
                "hold": rec["hold"], "needs": sum(1 for c in talk(rec) if c.get("needs")), "tasks": self._lead_tasks(rec), "advice": now_,
                "powers": list(powers(key))}
@@ -2144,7 +2145,7 @@ class Lead:
             out["talk"] = [dict({k: c.get(k) for k in CHAT_FIELDS}, line="" if c["ref"] == PROJECT else c["ref"], title=titles.get(c["ref"], "") or getattr(self.sessions.get(c.get("session") or ""), "title", "")) for c in talk(rec)[-60:]]
             day = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
             out["acts"] = [dict(x, title=x["title"] or titles.get(x["line"], "")) for x in acts(rec, day)]
-            out.update(history=[dict({k: a.get(k) for k in fields}, proved=proved.get(a["id"])) for a in rec["advice"][:-61:-1]],
+            out.update(history=[dict(named(a), proved=proved.get(a["id"])) for a in rec["advice"][:-61:-1]],
                        score=dict(score(rec["advice"]), held=sum(1 for x in proved.values() if x == "held"), back=sum(1 for x in proved.values() if x == "back")),
                        wakes=rec["wakes"] if rec["day"] == time.strftime("%Y-%m-%d") else 0, wakes_max=config()["wakes_max"])
         return out

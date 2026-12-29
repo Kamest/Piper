@@ -84,7 +84,7 @@ export function createLead(deps: LeadDeps) {
   function card(p: LeadProject, a: LeadAdvice): HTMLElement {
     const empty = typed?.id === a.id ? typed.confirmation : '';
     const judge = (decision: 'same' | 'different', send = false) => void post('advice', { project: p.project, id: a.id, decision, send, ...(send && empty ? { empty } : {}) });
-    const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
+    const what = a.what === 'gate' ? `decision: ${a.gate_label || 'gate'}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
     const send = a.what === 'turn' && !!a.text;
     const over = a.verdict === 'handover';
     const asks = a.what === 'question';   // a dialog in the session's terminal: nothing can be sent into it from here
@@ -209,7 +209,7 @@ export function createLead(deps: LeadDeps) {
       past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null,
       past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' || a.proved === 'back' ? ' risk-push' : '') },
         h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })),
-        h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)),
+        h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate_label ? a.gate_label + ' · ' : ''}${outcomeWord(a)}`)),
         h('span', { class: 'aproj' }, ''))))) : null);
     el.append(detail);
     detail.scrollTop = top;

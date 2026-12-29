@@ -169,6 +169,23 @@ export function termDiagText(sid: string, views: Iterable<{ diag(): TermDiag }>,
 type TermLink = { range: { start: { x: number; y: number }; end: { x: number; y: number } }; text: string;
   activate(e: MouseEvent, text: string): void };
 
+/** iOS draws Claude's bullet (U+23FA) as a colour emoji; the plain dot (U+25CF) has the same width and the same number of
+ *  bytes, so the stream's offsets stay. A bullet cut between two messages stays as it is. */
+export function textDots(bytes: Uint8Array, ios = appleTouch()): Uint8Array {
+  if (!ios) return bytes;
+  let out = bytes;
+  for (let i = bytes.indexOf(0xe2); i >= 0 && i + 2 < bytes.length; i = bytes.indexOf(0xe2, i + 1)) {
+    if (bytes[i + 1] !== 0x8f || bytes[i + 2] !== 0xba) continue;
+    if (out === bytes) out = bytes.slice();
+    out[i + 1] = 0x97;
+    out[i + 2] = 0x8f;
+  }
+  return out;
+}
+function appleTouch(): boolean {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent ?? '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
 export class TermView {
   readonly el: HTMLDivElement;
   /** pane bar (title, state), shown in the grid only */
@@ -1260,11 +1277,11 @@ export class TermView {
       ws.close();
     };
     const write = (bytes: Uint8Array) => {
-      if (!checkpointProtocol) { this.term.write(bytes); return; }
+      if (!checkpointProtocol) { this.term.write(textDots(bytes)); return; }
       if (wireEnd === null || bytes.byteLength > remaining) { corrupt(); return; }
       const end = wireEnd + bytes.byteLength, checkpoint = this.checkpoint, screen = this.screenGeneration;
       remaining -= bytes.byteLength; wireEnd = end;
-      this.term.write(bytes, () => {
+      this.term.write(textDots(bytes), () => {
         if (!this.closed && this.screenGeneration === screen && this.checkpoint === checkpoint && checkpoint) checkpoint.offset = end;
       });
     };

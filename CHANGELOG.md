@@ -11,6 +11,10 @@ running sessions survive it.
   line's session take the place of older unsent ones, also when you wrote about the whole project. When your message says to send them, Piper sends them to a
   session in a sandbox and shows the exact words under your message; to a session without one they wait for your click. The push,
   the merge request and the merge stay on the line's card.
+- **Lines read more plainly.** The inner numbers of the gates (G1 to G8) are gone from the lines, the lead's view and the
+  settings, which now name the gate. The timeline is folded inside the steps instead of a second list beside them. An
+  approval card no longer covers the field where you write to the lead.
+- **iPhone: the bullet of Claude's messages is a plain dot**, not a colour emoji.
 - **Ask the lead's opinion of any session.** A session's menu has "Ask the lead's opinion…", also when the lead does not
   lead it: the lead reads that one session and answers in its view, with the exact words for the session when it should be
   told something. Asking sends the session nothing and does not put it under the lead.

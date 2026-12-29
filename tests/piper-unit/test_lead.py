@@ -847,7 +847,8 @@ class LineTest(LeadBase):
         self.assertEqual(self.line(self.rid)["status"], "gate")   # the lead moved nothing
         self.decide(self.rid)
         self.m.lead_tick()
-        self.assertEqual(self.api()["score"]["same"], 1)
+        p = self.api()
+        self.assertEqual((p["score"]["same"], p["history"][0]["gate_label"]), (1, lines.GATES["G1"]))   # the GUI names the gate, no code
         self.at("G2")
         self.recommend("return", "The test is missing.")
         self.decide(self.rid)
