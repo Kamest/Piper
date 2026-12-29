@@ -27,6 +27,8 @@ export function lineSection(status, proposals = [], asks = false) {
 }
 /** the running step's session waits for the human: a question, a permission, or its start */
 export const lineAsks = (run) => run.status === 'active' && !!run.current?.blocked;
+/** the step a line stands at, as its buttons name it */
+export const stepWord = (run) => `“${run.step?.label || run.at}”`;
 const sectionOf = (run) => lineSection(run.status, run.proposals, lineAsks(run));
 export const SECTIONS = [
     { id: 'needs', cls: 'needs blocked', title: 'Waits for you', hint: 'a gate is open, or the line stopped' },
@@ -636,11 +638,13 @@ export function createLines(deps) {
             run.setup && run.status !== 'shadow' && { label: 'Agent and sandbox of this line…', hint: setupText(run.setup, (k) => deps.startOpt(k).label), run: () => setupDialog(run) },
             settings && { label: 'Lines of this project…', hint: `level ${settings.level}`, run: () => projectDialog(settings) },
             open && null,
+            run.can_skip && { label: `Skip ${stepWord(run)}…`, disabled: busy, title: 'the line goes on without this step', run: () => skipDialog(run) },
+            run.can_again && { label: `Run ${stepWord(run)} again…`, disabled: busy, title: 'the step starts anew from its beginning', run: () => againDialog(run) },
             open && { label: closesPart(run) ? 'Close this part' : 'Stop the line…', danger: true, disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', run: () => stopDialog(run) }
         ];
         const more = h('button', { class: 'small ghost', 'aria-label': 'more actions', title: 'more actions' }, '⋯');
         more.addEventListener('click', () => toggleMenu(more, () => entries, { label: 'the line' }));
-        mainEl.append(h('header', { class: 'head detail one', 'data-state': run.status === 'gate' ? 'waiting' : run.status }, h('div', { class: 'dh-top' }, h('span', { class: `st ${lineGlyph(run.status, run.proposals, lineAsks(run))}`, role: 'img', 'aria-label': asks ? 'waits for you' : run.status }), h('div', { class: 'title session-identity', title: `${showBidi(run.project)} · ${showBidi(run.title)}` }, h('span', { class: 'session-project' }, showBidi(run.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, showBidi(run.title))), h('span', { class: 'grow' }), h('div', { class: 'actions' }, run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null, canContinue(run) ? h('button', { class: 'small', disabled: busy, title: 'a change request or a further task: the same line goes on with its next part', onclick: () => continueDialog(run) }, 'Continue the line') : null, canClose(run) ? h('button', { class: 'small', disabled: busy, title: 'out of the list; asks whether its running sessions end too', onclick: () => closeDialog(run) }, 'Close') : null, lineClosed(run) ? h('button', { class: 'small', disabled: busy, title: 'back in the list', onclick: () => void close(run, false) }, 'Back to the list') : null, deps.leadOn?.() && pane !== LEAD ? h('button', { class: 'small', title: 'ask the lead about this line', onclick: () => openPane(LEAD) }, 'Lead') : null, worker && !pane && deps.hasSession(worker) ? h('button', { class: 'small', title: run.current?.session ? 'the session of the running step' : 'the session that writes for this line', onclick: () => openPane(worker) }, 'Session') : null, more))));
+        mainEl.append(h('header', { class: 'head detail one', 'data-state': run.status === 'gate' ? 'waiting' : run.status }, h('div', { class: 'dh-top' }, h('span', { class: `st ${lineGlyph(run.status, run.proposals, lineAsks(run))}`, role: 'img', 'aria-label': asks ? 'waits for you' : run.status }), h('div', { class: 'title session-identity', title: `${showBidi(run.project)} · ${showBidi(run.title)}` }, h('span', { class: 'session-project' }, showBidi(run.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, showBidi(run.title))), h('span', { class: 'grow' }), h('div', { class: 'actions' }, run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null, run.can_skip ? h('button', { class: 'small', disabled: busy, title: `the line goes on without ${stepWord(run)}; the gates before the push say that nobody did it`, onclick: () => skipDialog(run) }, 'Skip step') : null, canContinue(run) ? h('button', { class: 'small', disabled: busy, title: 'a change request or a further task: the same line goes on with its next part', onclick: () => continueDialog(run) }, 'Continue the line') : null, canClose(run) ? h('button', { class: 'small', disabled: busy, title: 'out of the list; asks whether its running sessions end too', onclick: () => closeDialog(run) }, 'Close') : null, lineClosed(run) ? h('button', { class: 'small', disabled: busy, title: 'back in the list', onclick: () => void close(run, false) }, 'Back to the list') : null, deps.leadOn?.() && pane !== LEAD ? h('button', { class: 'small', title: 'ask the lead about this line', onclick: () => openPane(LEAD) }, 'Lead') : null, worker && !pane && deps.hasSession(worker) ? h('button', { class: 'small', title: run.current?.session ? 'the session of the running step' : 'the session that writes for this line', onclick: () => openPane(worker) }, 'Session') : null, more))));
         const detail = h('div', { class: 'ln-detail' });
         detail.append(standBox(run));
         if (run.status !== 'shadow')
@@ -1030,6 +1034,15 @@ export function createLines(deps) {
             }, () => { });
         };
         return { el: box, value: () => (box.firstChild ? pick.value : ''), load };
+    }
+    const ask = (title, text, label, go) => deps.modal(title, h('p', {}, text), h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { deps.closeModal(); go(); } }, label)));
+    /** any step but the push and what follows it may be left out, also while its agent works */
+    function skipDialog(run) {
+        const session = run.current?.session ? ' Its session ends; what it changed stays in the worktree.' : '';
+        ask(`Skip ${stepWord(run)}`, `“${showBidi(run.title)}” goes on without this step.${session} The gates before the push and the merge request say that nobody did it.`, 'Skip the step', () => void post(run, 'skip', { at: run.at }));
+    }
+    function againDialog(run) {
+        ask(`Run ${stepWord(run)} again`, 'The step starts from its beginning. Its session ends if it still works; what it changed stays in the worktree.', 'Run it again', () => void post(run, 'resume'));
     }
     function stopDialog(run) {
         if (closesPart(run)) {

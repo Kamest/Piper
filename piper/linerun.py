@@ -38,6 +38,7 @@ CI_EVERY = 20.0
 CI_NO_PIPELINE_S = 180  # no pipeline for the pushed branch after this long: unverified, said on G7
 CI_MAX_S = 3600
 ASK_DIALOG_S = 20       # an agent's own dialog (a question, a permission) is open this long: the line says that it waits
+TASK_LOST_S = 30        # a task without a proof that it reached the agent, and no turn began: the step starts again
 START_HELD_S = 20   # a Direct session that has not started by then asks something in its terminal
 VERIFY_MAX_S = 3600     # the project's build command, run by piperd itself (_line_run_command)
 VERIFY_SHELLS = ("sh", "bash", "zsh", "dash")
@@ -928,11 +929,17 @@ class LineRunner:
                 self._line_stall(rid, node, "the session %s" % ("is gone" if s is None else "ended (%s) without report_result" % s.state))
                 return
             quiet = s.state == "waiting" and bool(getattr(s, "idle", False))
-            stopped = quiet or s.state == "attention"
+            lost = self._line_task_lost(s)
+            stopped = quiet or lost or s.state == "attention"
             for_s = time.time() - max(s.since or 0, step["started"])
+            if lost and for_s > TASK_LOST_S and run.get("resent") != node and not (self._last_key(s) or {"key_at": 1}).get("key_at"):
+                self._line_again(rid, "", "The task did not reach the agent of %s: the step starts again in a new session" % lines.NODES[node][1],
+                                 only=s.id, resent=node)   # once, and only where nobody touched the terminal
+                return
             if quiet and for_s > ASK_IDLE_S and self._line_limited(run, step, s):
                 return
-            ask = "" if not stopped or for_s <= (ASK_IDLE_S if quiet else ASK_DIALOG_S) else \
+            ask = "" if not stopped or for_s <= (TASK_LOST_S if lost else ASK_IDLE_S if quiet else ASK_DIALOG_S) else \
+                "the task did not reach the agent: its session waits at an empty prompt - run the step again" if lost else \
                 "the agent stopped without a result - it may wait for your answer" if quiet else \
                 feed.QUESTION_DETAIL if getattr(s, "detail", "") == feed.QUESTION_DETAIL else "a dialog in its session waits for you"
             # its question, or any dialog the line said it waits at: closing it sends no prompt, and is an answer too
@@ -1027,6 +1034,12 @@ class LineRunner:
                 pass
         self._line_step_done(rid, node, result, extra)
 
+    @staticmethod
+    def _line_task_lost(s) -> bool:
+        """The session of a step runs, but its task was typed without a proof that it arrived, and no turn began."""
+        return bool(s.task) and bool(getattr(s, "task_held", False)) and not getattr(s, "task_sent", True) and not s.turns \
+            and s.state in ("ready", "waiting", "attention")
+
     def _line_limited(self, run: dict, step: dict, s) -> bool:
         """The step's agent sits at its prompt and never reported. A used-up plan limit is the one reason that
         passes by itself: the line waits for the reset and then asks the human to run the step again (Resume).
@@ -1089,6 +1102,9 @@ class LineRunner:
                                  "result": {k: v for k, v in result.items() if k != "summary"} | {"summary": (result.get("summary") or "")[:2000]}})
             del run["steps"][:-200]
             run.pop("pending_note", None)
+            run.pop("resent", None)
+            if node in (run.get("left_out") or []):   # skipped in an earlier round, done now
+                run["left_out"] = [n for n in run["left_out"] if n != node]
             if node == "push" and result.get("ok"):
                 run["pushed"], run["pushed_at"] = True, now
             if result.get("remote_head"):   # what the line pushed, or what the human saw at the scope gate
@@ -1581,6 +1597,9 @@ class LineRunner:
         if g in ("G5", "G7", "G8") and left:
             boxes.insert(0, evidence.box("Left as it is by you", rows=[{"text": x, "chips": ["NOT FIXED"]} for x in (
                 "%d finding(s) of the review" % left["findings"] if left.get("findings") else "", "The pipeline is red" if left.get("pipeline") else "") if x]))
+        if g in ("G5", "G7", "G8") and run.get("left_out"):
+            boxes.insert(0, evidence.box("Skipped on this line", rows=[
+                {"text": "%s was skipped: nobody did it" % lines.NODES[n][1], "chips": ["NOT DONE"]} for n in run["left_out"] if n in lines.NODES]))
         boxes.append(_requirements_box(run, g))
         if ctx.get("stale") and g in ("G3", "G4", "G6"):
             boxes.insert(0, evidence.box("Result from before the last gate", rows=[
@@ -1608,10 +1627,12 @@ class LineRunner:
     def line_decide(self, rid: str, gate_id: str, decision: str, note: str = "", values: dict | None = None, by: str = "", still=None) -> dict:
         """POST /api/lines/<id>/gate: Continue, Return with a note, Take over, Stop - at the line's open gate; Finish where the line may
         be done without the rest of its path (lines.can_finish). `by` = "lead": piperd carries out the lead's recommendation under
-        a power of the project (lead._lead_act) - only Continue and Return, only at a gate that may be switched off, said as such."""
-        if by and (by != "lead" or decision not in ("continue", "return")):
+        a power of the project (lead._lead_act) - only Continue and Return, only at a gate that may be switched off, said as such.
+        `by` = "order": the user told the lead to in their own message (lead._lead_line) - every decision but Continue where the
+        user has to see what the push, the merge request or the test branch would send out."""
+        if by and (by not in ("lead", "order") or by == "lead" and decision not in ("continue", "return")):
             raise lines.LineError("only the user decides this")
-        who = "The lead" if by else "You"
+        who = _who(by)
         if not features.on(lines.MODULE):
             raise lines.LineError("Lines are switched off (Settings > Features)")
         if decision not in lines.DECISIONS:
@@ -1631,7 +1652,7 @@ class LineRunner:
                 err.append("this gate is not open any more")
                 return False
             g, ctx = gate["gate"], gate.get("ctx") or {}
-            if by and g not in lines.SKIPPABLE_GATES:
+            if by == "lead" and g not in lines.SKIPPABLE_GATES or by == "order" and decision == "continue" and g in lines.OUT_GATES:
                 err.append("gate %s always asks the user" % g)
                 return False
             if by and still is not None and not still():   # asked again at the moment of the decision itself
@@ -1680,10 +1701,10 @@ class LineRunner:
                     nctx["stale"] = True
                 self._line_enter(run, lines.after_gate(run, g, "continue", ctx), nctx, now)
             elif decision == "skip":
-                lines.note(run, "decision", "You went on without the fix at %s %s" % (g, label), now, gate=g)
+                lines.note(run, "decision", "%s went on without the fix at %s %s" % (who, g, label), now, gate=g)
                 self._line_enter(run, lines.after_skip(run, g, ctx), {}, now)
             elif decision == "again":
-                lines.note(run, "decision", "You let the build run once more", now, gate=g)
+                lines.note(run, "decision", "%s let the build run once more" % who, now, gate=g)
                 self._line_enter(run, "verify", {}, now)
             elif decision == "return":
                 target = lines.return_target(g, ctx)
@@ -1698,7 +1719,7 @@ class LineRunner:
                 run["status"], run["paused_from"], run["taken_from"] = "paused", "takeover", ctx.get("from") or _step_before(run)
                 # after the hand-made change the line comes back to what this gate asked, with what it showed
                 run["taken_then"] = ctx.get("then") if g in lines.EXTRA_GATES else {"node": g, "ctx": {k: v for k, v in ctx.items() if k != "then"}}
-                lines.note(run, "decision", "You took the line over at %s %s: it waits, its session stays" % (g, label), now, gate=g)
+                lines.note(run, "decision", "%s took the line over at %s %s: it waits, its session stays" % (who, g, label), now, gate=g)
             elif decision == "finish":
                 linelap.finish(run, g, now)
             else:
@@ -1707,7 +1728,7 @@ class LineRunner:
                     audit({"event": "line-gate", "line": rid, "gate": g, "decision": decision, "note_chars": 0})
                     return
                 run["status"], run["ended"] = "stopped", now
-                lines.note(run, "decision", "You stopped the line at %s %s. The worktree, the branch and the sessions stay." % (g, label), now, gate=g)
+                lines.note(run, "decision", "%s stopped the line at %s %s. The worktree, the branch and the sessions stay." % (who, g, label), now, gate=g)
             audit(dict({"event": "line-gate", "line": rid, "gate": g, "decision": decision, "note_chars": len(note)}, **({"by": by} if by else {})))
         run = self._line_update(rid, fn)
         if run is None:
@@ -1728,15 +1749,109 @@ class LineRunner:
         except (gitops.GitError, KeyError, OSError, ValueError):
             return False
 
-    def line_resume(self, rid: str) -> dict:
-        """POST /api/lines/<id>/resume: a stalled step is tried again, also one whose agent stopped and waits for the
+    def _line_again(self, rid: str, by: str, text: str = "", only: str = "", resent: str = "", note: str = "") -> dict | None:
+        """The agent step the line stands at starts anew, whatever its session does now: that session ends, its conversation
+        and its changes stay (the writer goes on in it). None: no such step runs (any more). `only`: while this session has it."""
+        old: list = []
+
+        def fn(run):
+            step = run.get("step") or {}
+            if run.get("status") != "active" or step.get("kind") != "agent" or step.get("result") is not None or only and step.get("session") != only:
+                return False
+            old.append(step.get("session"))
+            run["status"], run["step"], run["wait"] = "queued", None, ""
+            if resent:
+                run["resent"] = resent
+            if note:   # the step's prompt carries it (_line_prompt)
+                run["pending_note"] = note
+            lines.note(run, "resumed", text or "%s let the step %s run again" % (_who(by), lines.NODES[run["at"]][1]), time.time())
+            audit(dict({"event": "line-resume", "line": rid, "from": "active"}, **({"by": by} if by else {})))
+        run = self._line_update(rid, fn)
+        if run is not None:
+            self._line_end_sessions(old)
+            self._lines_wake()
+        return run
+
+    def _line_end_sessions(self, ids: list) -> None:
+        for sid in filter(None, ids):
+            s = self.sessions.get(sid)
+            if s is not None and s.state in _active():
+                try:
+                    self.stop(sid)
+                except (ValueError, KeyError):
+                    pass
+
+    def line_skip(self, rid: str, at: str = "", by: str = "") -> dict:
+        """POST /api/lines/<id>/skip: the line goes on without the step it stands at, running, waiting or stalled. Its session
+        ends; what it changed stays in the worktree. The gates before the push and the merge request say what was left out.
+        `at`: the step the caller saw - a line that went on meanwhile is left alone."""
+        if not features.on(lines.MODULE):
+            raise lines.LineError("Lines are switched off (Settings > Features)")
+        now, err, old = time.time(), [], []
+        ready = self._line_skip_ready(rid)   # git, outside the lines lock
+
+        def fn(run):
+            node, step = run.get("at"), run.get("step") or {}
+            if at and at != node or ready[0] != node:
+                err.append("the line went on meanwhile: look at it again")
+                return False
+            if run.get("status") not in ("active", "queued", "stalled"):
+                err.append("no step runs: the line is %s" % run.get("status"))
+                return False
+            nxt = lines.after_step_skip(run, node)   # LineError: not this step
+            if ready[1]:
+                err.append(ready[1])
+                return False
+            if step.get("kind") == "agent":
+                old.append(step.get("session"))
+            run["steps"].append({"node": node, "kind": step.get("kind") or lines.NODES[node][0], "started": step.get("started") or now, "ended": now,
+                                 "session": step.get("session"), "how": step.get("how"), "agent": step.get("agent") or "",
+                                 "result": {"ok": False, "left_out": True, "skipped": "skipped by you"}})
+            del run["steps"][:-200]
+            run["left_out"] = [n for n in run.get("left_out") or [] if n != node] + [node]
+            for k in ("stalled", "wait", "waits_since", "resent", "pending_note"):
+                run.pop(k, None)
+            lines.note(run, "decision", "%s skipped the step %s" % (_who(by), lines.NODES[node][1]), now, node=node)
+            audit(dict({"event": "line-skip", "line": rid, "node": node}, **({"by": by} if by else {})))
+            self._line_enter(run, nxt, {}, now)
+        run = self._line_update(rid, fn)
+        if run is None:
+            raise lines.LineError(err[0] if err else "the line did not change")
+        self._line_end_sessions(old)
+        self._line_feed(run, "Line: %s" % run["title"], run["timeline"][-1]["text"])
+        self._lines_wake()
+        return lines.public(run)
+
+    def _line_skip_ready(self, rid: str) -> tuple[str, str]:
+        """(the step, why the next one could not work without it - "" when it can). A skipped analysis leaves the task itself as
+        the brief; without a commit there is nothing to go on with after the implementation."""
+        run = lines.load_run(rid)
+        node = run.get("at") or ""
+        if run.get("status") not in ("active", "queued", "stalled") or node not in ("intake", "implement"):
+            return node, ""
+        try:
+            top = self._line_top(run)
+            if node == "implement":
+                return node, "" if self._line_ahead(run, top) or run.get("base") and linelap.count(top, "%s..HEAD" % run["base"]) else \
+                    "there is no commit on the line's branch yet, so nothing to build, review or push: stop the line instead"
+            if not (self._line_file(run, "brief.md") or "").strip():
+                self._line_put(top, "brief.md", "# Brief\n\nThe human skipped the analysis: the task below is the whole brief.\n\n%s"
+                               % (self._line_file(run, linelap.TASK_FILE) or run.get("title") or ""))
+            return node, ""
+        except (gitops.GitError, KeyError, OSError, ValueError) as e:
+            return node, "the line's worktree is not ready: %s" % scrub(str(e))[:200]
+
+    def line_resume(self, rid: str, by: str = "", note: str = "") -> dict:
+        """POST /api/lines/<id>/resume: a stalled step is tried again, also one whose agent works or waits for the
         human; a line paused by the module going off
         returns to where it was; a line taken over opens the gate "the state changed by hand"."""
         if not features.on(lines.MODULE):
             raise lines.LineError("Lines are switched off (Settings > Features)")
         now = time.time()
+        note = scrub(common.no_bidi(note)).strip()[:4000]
+        if (again := self._line_again(rid, by, note=note)) is not None:
+            return lines.public(again)
         err: list[str] = []
-        old: list = []
         head = ""
         try:   # what you pushed while the line was yours is known, not a step's doing
             was = lines.load_run(rid)
@@ -1750,12 +1865,10 @@ class LineRunner:
             if st == "stalled":
                 run["status"], run["step"], run["wait"] = "queued", None, ""
                 run.pop("stalled", None)
-                lines.note(run, "resumed", "You let the step %s run again" % lines.NODES[run["at"]][1], now)
-            elif st == "active" and (run.get("step") or {}).get("ask"):
-                if run["at"] in READ_ONLY_STEPS:   # it gets a new session: the old one is no orphan
-                    old.append(run["step"].get("session"))
-                run["status"], run["step"], run["wait"] = "queued", None, ""
-                lines.note(run, "resumed", "You let the step %s run again" % lines.NODES[run["at"]][1], now)
+                run.pop("resent", None)
+                if note:
+                    run["pending_note"] = note
+                lines.note(run, "resumed", "%s let the step %s run again" % (_who(by), lines.NODES[run["at"]][1]), now)
             elif st == "paused" and run.get("paused_from") == "takeover":
                 run.pop("paused_from", None)
                 if head:
@@ -1769,22 +1882,17 @@ class LineRunner:
                     run["status"], run["step"] = "queued", None
                 lines.note(run, "resumed", "The line goes on", now)
             else:
-                err.append("the line is %s" % st)
+                err.append("Piper runs this step itself: wait for it, or skip it" if st == "active" else "the line is %s" % st)
                 return False
-            audit({"event": "line-resume", "line": rid, "from": st})
+            audit(dict({"event": "line-resume", "line": rid, "from": st}, **({"by": by} if by else {})))
         run = self._line_update(rid, fn)
         if run is None:
             lines.load_run(rid)
             raise lines.LineError(err[0] if err else "the line did not change")
-        for sid in old:
-            try:
-                self.stop(sid)
-            except (ValueError, KeyError):
-                pass
         self._lines_wake()
         return lines.public(run)
 
-    def line_stop(self, rid: str) -> dict:
+    def line_stop(self, rid: str, by: str = "") -> dict:
         """POST /api/lines/<id>/stop: the line ends here. Nothing is deleted or stopped: the worktree, the branch,
         the stack and the sessions stay for the usual cleanup."""
         now = time.time()
@@ -1802,7 +1910,7 @@ class LineRunner:
             if linelap.nothing_to_do(run, now):
                 return
             run["status"], run["step"], run["ended"] = "stopped", None, now
-            lines.note(run, "decision", "You stopped the line. The worktree, the branch and the sessions stay.", now)
+            lines.note(run, "decision", "%s stopped the line. The worktree, the branch and the sessions stay." % _who(by), now)
         run = self._line_update(rid, fn)
         if run is None:
             lines.load_run(rid)
@@ -1919,6 +2027,11 @@ def _is_soon(e: Exception) -> bool:
 def _active() -> set:
     import sessions   # noqa: PLC0415 - sessions imports this module
     return sessions.ACTIVE
+
+
+def _who(by: str) -> str:
+    """Who moved the line, in its timeline: you, the lead under a power, or the lead on your order in its chat."""
+    return "The lead, as you told it," if by == "order" else "The lead" if by else "You"
 
 
 def _approved(run: dict, gate: str) -> dict:

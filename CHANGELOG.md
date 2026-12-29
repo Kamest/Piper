@@ -6,6 +6,17 @@ running sessions survive it.
 
 ## Unreleased
 
+- **A line can be steered at any moment, by you and through the lead.** "Skip step" leaves out the step a line stands at,
+  also while its agent works or never got its task: the analysis, the implementation once something is committed, the
+  build, the review, a fix, or waiting for the pipeline. The gates before the push and the merge request say "Skipped on
+  this line - NOT DONE". A working step can start anew. The push, the merge request and the merge are never skipped.
+  Tell the lead in its chat "skip the review", "let it run again", "go on", "send it back" or "stop it" and it does so
+  (`lead_line`); only your own open message covers that, never an agent's text, and what goes out stays your click.
+  `lead_read` shows the session of the running step with any agent: its state, whether its task arrived, its question,
+  its turns and the end of its terminal. A step that stands still is told to you at once.
+- **A task that never reached the agent does not hold a line.** After 30 seconds the step starts once more in a new
+  session; if that fails too, or somebody typed there, the line says it and waits for you. Verified by
+  `test_linerun.py` and `test_lead.py`.
 - **Sessions get their task again while an older ptyhost runs.** ptyhost outlives Piper's updates, and one from before
   v10 knows no input versions. Piper refused to type into every session there: a new Codex session sat at an empty
   prompt, the lead did not hear you, `host_run` and "Send now" failed, and after each restart every terminal was covered

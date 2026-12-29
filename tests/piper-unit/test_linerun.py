@@ -564,6 +564,145 @@ class LineRunTest(RunBase):
         self.assertEqual((r["status"], r["gate"]["gate"]), ("gate", "GM"))
 
 
+class LineSkipTest(RunBase):
+    """2026-12-29: a review whose agent sat at an empty prompt could be neither skipped nor started anew."""
+
+    def setUp(self):
+        super().setUp()
+        self.enroll()
+        self.rid = self.start()
+
+    def post(self, op, code=200, **body):
+        c, _h, raw = post("/api/lines/%s/%s" % (self.rid, op), body, token=self.gui)
+        self.assertEqual(c, code, raw)
+        return json.loads(raw)
+
+    def to_step(self, node):
+        """Play the line until this step's agent works."""
+        for _ in range(30):
+            r = self.settle(self.rid)
+            if r["at"] == node:
+                return r
+            if r["status"] == "gate":
+                self.decide(self.rid)
+            else:
+                self.to_gate(self.rid, {"intake": "G1", "implement": "G2", "fix": "G3", "verify": "G3", "review": "G4"}[r["at"]])
+        self.fail(node)
+
+    def test_a_running_review_is_skipped_and_the_gates_before_the_push_say_so(self):
+        r = self.to_step("review")
+        reviewer = self.started[-1]
+        self.assertEqual((r["can_skip"], r["can_again"], reviewer.state), (True, True, "working"))
+        self.post("skip", code=409, at="verify")                                   # the caller saw another step
+        self.assertEqual(self.post("skip", at="review")["at"], "G5")
+        self.assertIn(reviewer.id, self.stopped)                                   # no orphan goes on reviewing
+        r = self.settle(self.rid)
+        self.assertEqual((r["gate"]["gate"], r["can_skip"]), ("G5", False))
+        self.assertEqual([(b["title"], b["rows"][0]["chips"]) for b in r["gate"]["evidence"]["boxes"]][0], ("Skipped on this line", ["NOT DONE"]))
+        self.assertEqual({x["node"]: x["state"] for x in r["strip"]}["review"], "skipped")
+        self.assertEqual([(x["state"], x["why"]) for x in r["rail"] if x["node"] == "review"], [("skipped", "nobody did it")])
+        self.assertIn("You skipped the step %s" % lines.NODES["review"][1], [t["text"] for t in r["timeline"]])
+        r = self.to_gate(self.rid, "G7")                                            # and the line goes to its end
+        self.assertIn("Skipped on this line", [b["title"] for b in r["gate"]["evidence"]["boxes"]])
+        self.decide(self.rid)
+        self.assertEqual(self.settle(self.rid)["status"], "done")
+
+    def test_every_step_until_the_push_can_be_left_out(self):
+        self.to_step("intake")
+        self.assertEqual(self.post("skip")["at"], "implement")
+        self.assertIn("with details", open(os.path.join(self.top(self.rid), ".piper-line", "brief.md")).read())   # the task is the brief
+        self.settle(self.rid)
+        self.assertIn("no commit on the line's branch", self.post("skip", code=409)["error"])
+        self.agent(self.rid, files={"a.txt": "x\n"}, commit="Half", report=None)      # committed, never reported
+        self.assertEqual(self.post("skip")["at"], "verify")
+        self.settle(self.rid)
+        self.assertEqual(self.post("skip")["at"], "review")
+        r = self.settle(self.rid)
+        self.assertEqual((r["at"], r["status"]), ("review", "active"))
+        self.agent(self.rid, handoff={"findings.md": "- [high] a.txt:1 wrong\n"})
+        self.assertEqual(self.settle(self.rid)["gate"]["gate"], "G4")
+        self.decide(self.rid)
+        self.assertEqual(self.settle(self.rid)["at"], "fix")
+        self.assertEqual(self.post("skip")["at"], "G5")
+        r = self.settle(self.rid)
+        self.assertEqual(lines.load_run(self.rid)["unfixed"], {"findings": 1})
+        self.assertIn("1 finding(s) of the review", [x["text"] for b in r["gate"]["evidence"]["boxes"] for x in b["rows"]])
+        self.assertEqual(self.post("skip", code=409)["error"], "no step runs: the line is gate")
+        self.ci = {"status": "running"}
+        self.decide(self.rid)
+        for _ in range(4):
+            r = self.tick(self.rid)
+        self.assertEqual((r["at"], r["status"]), ("ci", "active"))
+        self.post("skip")
+        r = self.settle(self.rid)
+        self.assertEqual(r["gate"]["gate"], "G7")
+        self.assertIn("pipeline: not verified (skipped by you)", [x["text"] for b in r["gate"]["evidence"]["boxes"] for x in b["rows"]])
+
+    def test_what_leaves_the_machine_is_never_skipped(self):
+        for node in ("push", "mr_draft", "mr", "deploy"):
+            with self.assertRaisesRegex(lines.LineError, "cannot be skipped"):
+                lines.after_step_skip({"rounds": {}}, node)
+
+    def test_a_skipped_step_done_later_is_no_longer_left_out(self):
+        self.to_step("review")
+        self.post("skip")
+        self.assertEqual(self.settle(self.rid)["gate"]["gate"], "G5")
+        self.decide(self.rid, "return", "The name is wrong.")
+        self.to_step("review")
+        self.assertEqual(lines.load_run(self.rid)["left_out"], ["review"])
+        r = self.to_gate(self.rid, "G5")
+        self.assertEqual(lines.load_run(self.rid)["left_out"], [])
+        self.assertNotIn("Skipped on this line", [b["title"] for b in r["gate"]["evidence"]["boxes"]])
+
+    def test_a_working_step_starts_anew_and_the_writer_keeps_its_session(self):
+        self.to_step("implement")
+        writer = self.started[-1]
+        self.post("resume")
+        self.assertIn(writer.id, self.stopped)
+        self.settle(self.rid)
+        self.assertEqual([x[0] for x in self.resumed], [writer.id])
+        self.to_step("review")
+        first = self.started[-1]
+        self.post("resume")
+        self.settle(self.rid)
+        self.assertNotEqual(self.started[-1].id, first.id)
+        self.assertIn(first.id, self.stopped)
+
+    def lose(self, s):
+        """As ptyhost of another version left it: the CLI is up, the task was refused, nobody typed."""
+        s.state, s.idle, s.task_held, s.task_sent = "ready", False, True, False
+        run = lines.load_run(self.rid)
+        run["step"]["started"] = s.since = time.time() - 120
+        lines.save_run(run)
+
+    def test_a_task_that_never_reached_the_agent_is_sent_once_more_and_then_the_line_says_it(self):
+        self.to_step("review")
+        first = self.started[-1]
+        with mock.patch.object(self.m, "_last_key", return_value={"key_at": 0.0, "enter_at": 0.0}):
+            self.lose(first)
+            self.settle(self.rid)
+            self.settle(self.rid)
+            second = self.started[-1]
+            self.assertNotEqual(second.id, first.id)
+            self.assertIn(first.id, self.stopped)
+            self.lose(second)
+            r = self.settle(self.rid)
+        self.assertEqual((self.started[-1].id, r["current"]["blocked"]), (second.id, True))   # not again and again
+        self.assertIn("did not reach the agent", r["current"]["ask"])
+        self.agent(self.rid, handoff={"findings.md": "No findings.\n"})
+        self.settle(self.rid)
+        self.assertNotIn("resent", lines.load_run(self.rid))
+
+    def test_a_terminal_somebody_typed_into_is_never_ended_for_a_lost_task(self):
+        self.to_step("review")
+        s = self.started[-1]
+        self.lose(s)
+        with mock.patch.object(self.m, "_last_key", return_value={"key_at": time.time(), "enter_at": 0.0}):
+            r = self.settle(self.rid)
+        self.assertNotIn(s.id, self.stopped)
+        self.assertTrue(r["current"]["blocked"])
+
+
 class LineViewTest(RunBase):
     """What the GUI reads: the rail of a line with a fix round, the gate's evidence, the line on its session's card."""
 

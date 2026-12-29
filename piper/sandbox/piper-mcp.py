@@ -310,6 +310,12 @@ LEAD = [
     tool("lead_start", "Start a work session of this project, only when `you_may` of lead_overview lists start. task: the whole "
          "assignment as the session gets it; title: a few words. It is under you from its first turn.",
          {"task": S, "title": S}, ["task", "title"]),
+    tool("lead_line", "Move a line as the user told you to in an open message under `questions` (question: its id). skip: go on without the "
+         "step that runs, waits or stalled, or without the fix a gate offers; again: the step, or the build at its gate, runs anew (text: what its agent is to do differently); resume: a stalled or "
+         "paused line goes on; continue, return (text: what is missing), takeover, finish: the answers at an open gate; stop: the line "
+         "ends. `now.you_can` of lead_read says what fits. The push, the merge request and the merge stay the user's click.",
+         {"question": S, "line": S, "action": {"type": "string", "enum": ["continue", "return", "skip", "again", "resume", "takeover", "finish", "stop"]}, "text": S},
+         ["question", "line", "action"]),
 ]
 PROPERTIES = [
     tool("properties_keys", "List decoded key NAMES in one Java .properties file of this project, including hidden "

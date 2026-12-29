@@ -51,6 +51,7 @@ LEVELS = ("L0", "L1", "L2", "L3")
 DEFAULT_LEVEL = "L1"
 MANDATORY_GATES = ("G1", "G5", "G7", "G8")       # never switched off, by anything
 SKIPPABLE_GATES = ("G2", "G3", "G4", "G6")
+OUT_GATES = ("G5", "G7", "G8")   # Continue sends something out: only with a click beside what it shows
 GATES = {
     "G1": "Approve the brief",
     "G2": "Implementation done",
@@ -505,6 +506,34 @@ def after_skip(run: dict, gate: str, ctx: dict) -> str:
     raise LineError("there is no fix to leave out at this gate")
 
 
+STEP_SKIPS = ("intake", "implement", "verify", "review", "fix", "ci")   # the human may leave these out; what leaves the machine is never skipped
+
+
+def after_step_skip(run: dict, node: str) -> str:
+    """The node after a step the human leaves out (linerun.line_skip). What was left out stands on the gates before the
+    push and the merge request (`left_out`, `unfixed`): left out is never the same as done."""
+    if node not in STEP_SKIPS:
+        raise LineError("%s cannot be skipped: it is what the line is for. Stop the line, or decide at its gate"
+                        % NODES.get(node, ("", node))[1])
+    if node == "intake":
+        return "implement"
+    if node == "implement":
+        return "verify"
+    if node == "verify":
+        return "G5" if run.get("loop") == "ci" else "review"
+    if node == "review":
+        return "G5"
+    if node == "fix" and run.get("loop") != "ci":
+        last = next((s for s in reversed(run.get("steps") or []) if s.get("node") == "review"), None)
+        run["unfixed"] = dict(run.get("unfixed") or {}, findings=int(((last or {}).get("result") or {}).get("findings") or 0))
+        return "G5"
+    if node == "fix":
+        run["unfixed"] = dict(run.get("unfixed") or {}, pipeline=True)
+    run["loop"] = ""
+    run.pop("event", None)
+    return past_ci(run)
+
+
 def can_finish(run: dict, gate: dict | None) -> bool:
     """May the line be done here, without the rest of its path: nothing was changed (G1, or G2 when the part has no
     commit), or everything is on the forge and only the test branch is asked about (G8)."""
@@ -522,7 +551,8 @@ def strip(run: dict) -> list[dict]:
     for s in run.get("steps") or []:
         if (s.get("started") or 0) < since:
             continue
-        done[s.get("node")] = "done" if (s.get("result") or {}).get("ok", True) else "failed"
+        res = s.get("result") or {}
+        done[s.get("node")] = "skipped" if res.get("left_out") else "done" if res.get("ok", True) else "failed"
     for g in run.get("gates") or []:
         if g.get("decided") and (g.get("opened") or 0) >= since:
             done[g["gate"]] = "skipped" if g.get("skipped") else "done"
@@ -554,13 +584,15 @@ def rail(run: dict) -> list[dict]:
         if node not in NODES:
             continue
         res = s.get("result") or {}
-        row = {"node": node, "kind": NODES[node][0], "label": NODES[node][1], "state": "done" if res.get("ok", True) else "bad",
+        row = {"node": node, "kind": NODES[node][0], "label": NODES[node][1], "state": "skipped" if res.get("left_out") else "done" if res.get("ok", True) else "bad",
                "secs": round(max(0.0, (s.get("ended") or 0) - (s.get("started") or 0))), "agent": s.get("agent") or "",
                "how": s.get("how") or "", "session": s.get("session")}
         if s.get("model"):
             row["model"] = s["model"]
         if s.get("tokens"):
             row["tokens"] = s["tokens"]
+        if res.get("left_out"):
+            row["why"] = "nobody did it"
         for k in ("exit", "status", "findings", "skipped", "host_verified"):
             if res.get(k) is not None:
                 row[k] = res[k]
@@ -779,6 +811,8 @@ def public(run: dict) -> dict:
     out["strip"] = strip(run)
     out["rail"] = rail(run)
     out["current"] = run.get("step")
+    out["can_skip"] = run.get("status") in ("active", "queued", "stalled") and run.get("at") in STEP_SKIPS
+    out["can_again"] = run.get("status") == "stalled" or run.get("status") == "active" and (run.get("step") or {}).get("kind") == "agent"
     if run.get("deployed"):   # current: nothing was pushed since
         out["deployed"] = dict(run["deployed"], current=run["deployed"].get("sha") == run.get("pushed_head"))
     src = run.get("source") or {}

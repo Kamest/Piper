@@ -31,6 +31,8 @@ export function lineSection(status: LineStatus, proposals: { decided?: number }[
 
 /** the running step's session waits for the human: a question, a permission, or its start */
 export const lineAsks = (run: { status: LineStatus; current?: { blocked?: boolean } | null }): boolean => run.status === 'active' && !!run.current?.blocked;
+/** the step a line stands at, as its buttons name it */
+export const stepWord = (run: { at: string; step?: { label: string } | null }): string => `“${run.step?.label || run.at}”`;
 const sectionOf = (run: LineRun): LineSection => lineSection(run.status, run.proposals, lineAsks(run));
 
 export const SECTIONS: { id: LineSection; cls: string; title: string; hint: string }[] = [
@@ -687,6 +689,8 @@ export function createLines(deps: LinesDeps) {
       run.setup && run.status !== 'shadow' && { label: 'Agent and sandbox of this line…', hint: setupText(run.setup, (k) => deps.startOpt(k).label), run: () => setupDialog(run) },
       settings && { label: 'Lines of this project…', hint: `level ${settings.level}`, run: () => projectDialog(settings) },
       open && null,
+      run.can_skip && { label: `Skip ${stepWord(run)}…`, disabled: busy, title: 'the line goes on without this step', run: () => skipDialog(run) },
+      run.can_again && { label: `Run ${stepWord(run)} again…`, disabled: busy, title: 'the step starts anew from its beginning', run: () => againDialog(run) },
       open && { label: closesPart(run) ? 'Close this part' : 'Stop the line…', danger: true, disabled: busy, title: 'the line ends here: its branch, worktree and sessions stay', run: () => stopDialog(run) }];
     const more = h('button', { class: 'small ghost', 'aria-label': 'more actions', title: 'more actions' }, '⋯');
     more.addEventListener('click', () => toggleMenu(more, () => entries, { label: 'the line' }));
@@ -699,6 +703,7 @@ export function createLines(deps: LinesDeps) {
         h('span', { class: 'grow' }),
         h('div', { class: 'actions' },
           run.status === 'stalled' || run.status === 'paused' ? h('button', { class: 'small primary', disabled: busy, title: 'the line goes on from this step', onclick: () => void post(run, 'resume') }, 'Resume') : null,
+          run.can_skip ? h('button', { class: 'small', disabled: busy, title: `the line goes on without ${stepWord(run)}; the gates before the push say that nobody did it`, onclick: () => skipDialog(run) }, 'Skip step') : null,
           canContinue(run) ? h('button', { class: 'small', disabled: busy, title: 'a change request or a further task: the same line goes on with its next part', onclick: () => continueDialog(run) }, 'Continue the line') : null,
           canClose(run) ? h('button', { class: 'small', disabled: busy, title: 'out of the list; asks whether its running sessions end too', onclick: () => closeDialog(run) }, 'Close') : null,
           lineClosed(run) ? h('button', { class: 'small', disabled: busy, title: 'back in the list', onclick: () => void close(run, false) }, 'Back to the list') : null,
@@ -1022,7 +1027,7 @@ export function createLines(deps: LinesDeps) {
     if (on && sel === run.id && !showClosed) { sel = pickFirst(); draw(true); }
   }
 
-  async function post(run: LineRun, op: 'close' | 'resume' | 'stop' | 'gate' | 'proposal' | 'continue' | 'setup' | 'tried', body: Record<string, unknown> = {}): Promise<boolean> {
+  async function post(run: LineRun, op: 'close' | 'resume' | 'skip' | 'stop' | 'gate' | 'proposal' | 'continue' | 'setup' | 'tried', body: Record<string, unknown> = {}): Promise<boolean> {
     if (busy || !deps.on()) return false;
     busy = true;
     draw(true);
@@ -1097,6 +1102,22 @@ export function createLines(deps: LinesDeps) {
       }, () => { /* the line's first gate names such a branch too */ });
     };
     return { el: box, value: () => (box.firstChild ? pick.value : ''), load };
+  }
+
+  const ask = (title: string, text: string, label: string, go: () => void) => deps.modal(title, h('p', {}, text),
+    h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'),
+      h('button', { class: 'primary', onclick: () => { deps.closeModal(); go(); } }, label)));
+
+  /** any step but the push and what follows it may be left out, also while its agent works */
+  function skipDialog(run: LineRun): void {
+    const session = run.current?.session ? ' Its session ends; what it changed stays in the worktree.' : '';
+    ask(`Skip ${stepWord(run)}`, `“${showBidi(run.title)}” goes on without this step.${session} The gates before the push and the merge request say that nobody did it.`,
+      'Skip the step', () => void post(run, 'skip', { at: run.at }));
+  }
+
+  function againDialog(run: LineRun): void {
+    ask(`Run ${stepWord(run)} again`, 'The step starts from its beginning. Its session ends if it still works; what it changed stays in the worktree.',
+      'Run it again', () => void post(run, 'resume'));
   }
 
   function stopDialog(run: LineRun): void {

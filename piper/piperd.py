@@ -1328,6 +1328,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.line_proposal(parts[2], str(body.get("proposal") or ""), str(body.get("decision") or "")))
             elif body is not None and len(parts) == 4 and parts[3] == "resume":
                 self._json(200, MANAGER.line_resume(parts[2]))
+            elif body is not None and len(parts) == 4 and parts[3] == "skip":
+                self._json(200, MANAGER.line_skip(parts[2], str(body.get("at") or "")))
             elif body is not None and len(parts) == 4 and parts[3] == "stop":
                 self._json(200, MANAGER.line_stop(parts[2]))
             elif body is not None and len(parts) == 4 and parts[3] == "tried":

@@ -325,7 +325,7 @@ class WakeTest(LeadBase):
         q = self.tool(ld, "lead_overview")["questions"][0]
         self.assertEqual((q["text"], "line" in q), ("What comes next?", False))
         self.assertNotIn("What comes next", ld.task)      # ids only
-        for bad, args in (("about no line", {"tool": "lead_delegate", "say": "It is looked at.", "task": "Look."}), ("line that is over", {"tool": "lead_answer", "text": "x", "send": "Go."})):
+        for bad, args in (("about no line", {"tool": "lead_delegate", "say": "It is looked at.", "task": "Look."}), ("send belongs to a line", {"tool": "lead_answer", "text": "x", "send": "Go."})):
             with self.assertRaisesRegex(ValueError, bad):
                 self.tool(ld, args.pop("tool"), question=q["question"], **args)
         with self.assertRaises(ValueError):
@@ -888,7 +888,6 @@ class LineTest(LeadBase):
         keys = {"key_at": 200.0, "enter_at": 100.0}
         with mock.patch.object(self.m, "auto_type_ok", side_effect=lambda row: type(self.m).auto_type_ok(self.m, row)), \
                 mock.patch.object(self.m, "_last_key", return_value=keys):
-            self.assertNotIn("confirmation", self.api("send", code=409, id=cid, text="Finish R1."))
             keys.update(input_epoch="terminal", input_version=1)
             token = self.api("send", code=409, id=cid, text="Finish R1.")["confirmation"]
             self.api("send", code=409, id=cid, text="Changed.", empty=token)
@@ -957,7 +956,10 @@ class LineTest(LeadBase):
         self.assertEqual(len(got), 4, got)
         for x in ("finished", "fix round 2", "compacted (1)", "no sign of life for 16 minutes"):
             self.assertTrue(any(x in g for g in got), (x, got))
-        with self.assertRaisesRegex(ValueError, "line that is over"):
+        run = lines.load_run(self.rid)
+        run["status"] = "gate"
+        lines.save_run(run)
+        with self.assertRaisesRegex(ValueError, "waits at a gate"):
             self.tool(self.lead_session(), "lead_tell", signal=[c["id"] for c in lead.load()[KEY]["chat"] if c["kind"] == "note"][-1], text="x", send="Go.")
 
     def test_a_summary_the_lead_never_wrote_is_not_asked_for_again_and_again(self):
@@ -1624,3 +1626,123 @@ class PowerLineTest(LeadBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrderTest(LeadBase):
+    """The user tells the lead in the chat what to do with a line; no power is switched on."""
+
+    def setUp(self):
+        super().setUp()
+        self.enroll()
+        self.enable()
+        self.rid = self.start()
+        self.api("member", kind="line", id=self.rid, on=True)
+        self.settle(self.rid)
+
+    def say(self, text, line=True):
+        self.api("ask", line=self.rid if line else "", text=text)
+        self.m.lead_tick(now=time.time() + 60)
+        return lead.load()[KEY]["chat"][-1]["id"]
+
+    def order(self, q, action, **kw):
+        return self.tool(self.lead_session(), "lead_line", question=q, line=self.rid, action=action, **kw)
+
+    def to_review(self):
+        self.to_gate(self.rid, "G3")
+        self.decide(self.rid)
+        return self.settle(self.rid)
+
+    def test_without_the_users_open_message_nothing_moves(self):
+        self.to_review()
+        q = self.say("What does it do now?")
+        for question in ("", "q1"):
+            with self.assertRaisesRegex(ValueError, "needs the open message of the user"):
+                self.order(question, "skip")
+        self.tool(self.lead_session(), "lead_answer", question=q, text="It reviews.")
+        with self.assertRaisesRegex(ValueError, "needs the open message of the user"):   # answered: it covers nothing more
+            self.order(q, "stop")
+        self.assertEqual(self.line(self.rid)["at"], "review")
+
+    def test_the_review_is_skipped_on_the_users_word(self):
+        self.to_review()
+        reviewer = self.started[-1]
+        self.order(self.say("Skip the review."), "skip")
+        r = self.settle(self.rid)
+        self.assertEqual((r["at"], reviewer.id in self.stopped), ("G5", True))
+        self.assertIn("The lead, as you told it, skipped the step %s" % lines.NODES["review"][1], [t["text"] for t in r["timeline"]])
+        self.assertIn(("lead-line", "skip"), [(e.get("event"), e.get("action")) for e in common.audit_tail(20)])
+
+    def test_the_whole_line_can_be_led_from_the_chat_except_what_goes_out(self):
+        self.to_gate(self.rid, "G1")
+        self.order(self.say("Go on."), "continue")
+        self.assertEqual(self.settle(self.rid)["at"], "implement")
+        writer = self.started[-1]
+        self.order(self.say("Let it start again, without the new library."), "again", text="Leave the new library out.")
+        self.settle(self.rid)
+        self.assertEqual(self.resumed[-1][0], writer.id)
+        self.assertIn("Leave the new library out.", self.resumed[-1][1])
+        self.to_gate(self.rid, "G2")
+        self.order(self.say("Send it back, the test is missing."), "return", text="Add the test.")
+        self.settle(self.rid)
+        self.assertIn("Add the test.", self.typed[-1][1])
+        self.to_gate(self.rid, "G5")
+        q = self.say("Push it.")
+        with self.assertRaisesRegex(ValueError, "confirmed by the user on the line's card"):
+            self.order(q, "continue")
+        with self.assertRaisesRegex(lines.LineError, "always asks the user"):
+            self.m.line_decide(self.rid, self.line(self.rid)["gate"]["id"], "continue", by="order")
+        self.order(q, "takeover")
+        self.assertEqual(self.line(self.rid)["status"], "paused")
+        self.order(q, "resume")
+        self.assertEqual(self.line(self.rid)["at"], lines.GATE_MANUAL)
+        self.order(q, "stop")
+        self.assertEqual(self.line(self.rid)["status"], "stopped")
+
+    def test_words_reach_an_agent_without_a_sandbox_only_under_a_power(self):
+        self.to_gate(self.rid, "G2")
+        q = self.say("Send it back.")
+        with mock.patch.object(self.m, "_line_runs_direct", return_value=True):
+            with self.assertRaisesRegex(ValueError, "without a sandbox"):
+                self.order(q, "return", text="Add the test.")
+            self.api("powers", powers=["return"])
+            self.order(q, "return", text="Add the test.")
+        self.assertEqual(lines.load_run(self.rid)["at"], "implement")
+
+    def test_the_lead_sees_the_session_of_the_running_step_also_one_without_its_task(self):
+        self.to_review()
+        s = self.started[-1]
+        s.agent, s.state, s.task_held, s.task_sent, s.hold = "codex", "ready", True, False, "check the prompt"
+        os.makedirs(s.dir, exist_ok=True)
+        with open(os.path.join(s.dir, "pty.log"), "wb") as f:
+            f.write(b"\x1b]0;codex\x07\x1b[2J\x1b[1;1HOpenAI Codex\x1b[3;1H\x1b[1m>\x1b[0m\x1b[2CAsk\x1b[1Canything\r\n")
+        self.say("What is it doing?")
+        now = self.tool(self.lead_session(), "lead_read", id=self.rid)["now"]
+        self.assertEqual((now["at"], now["session"]["agent"], now["session"]["state"]), (lines.NODES["review"][1], "codex", "ready"))
+        self.assertIn("NOT delivered", now["session"]["task"])
+        self.assertEqual(now["session"]["terminal"], "OpenAI Codex\n> Ask anything")
+        self.assertEqual(now["you_can"], ["skip", "again", "stop"])
+
+    def test_a_step_that_stands_still_is_told_to_the_user_once(self):
+        self.to_review()
+        self.m.lead_tick()
+        s = self.started[-1]
+        s.state, s.detail, s.since = "attention", "Codex asks", time.time() - 120
+        run = lines.load_run(self.rid)
+        run["step"]["started"] = time.time() - 120
+        lines.save_run(run)
+        self.settle(self.rid)
+        for _ in range(3):
+            self.m.lead_tick()
+        why = [w for c in lead.load()[KEY]["chat"] if c["kind"] == "note" for w in c["why"] if w["kind"] == "stuck"]
+        self.assertEqual(len(why), 1)
+        self.assertIn("does not go on", why[0]["text"])
+
+    def test_words_for_the_running_session_wait_for_the_users_click(self):
+        self.to_review()
+        s = self.started[-1]
+        q = self.say("Tell it to look at the import.")
+        self.tool(self.lead_session(), "lead_answer", question=q, text="Prepared.", send="Look at the import too.")
+        self.assertFalse(any(t[1] == "Look at the import too." for t in self.typed))
+        s.state, s.idle = "waiting", True
+        self.api("send", id=q, text="Look at the import too.")
+        self.assertEqual(self.typed[-1], (s.id, "Look at the import too."))

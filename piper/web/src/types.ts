@@ -1602,6 +1602,9 @@ export interface LineRun {
   status: LineStatus;
   /** what a paused line was before; `takeover`: you took it over */
   paused_from?: string | null;
+  /** the step it stands at may be left out, or start anew, also while its agent works */
+  can_skip?: boolean;
+  can_again?: boolean;
   at: string;
   created: number;
   updated: number;
