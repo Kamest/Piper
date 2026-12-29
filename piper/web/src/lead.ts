@@ -10,9 +10,26 @@ const DECIDED: Record<string, string> = { same: 'you agreed', different: 'you di
 
 export const verdictWord = (v: string): string => VERDICT[v] ?? v;
 
+/** what Piper may carry out for a project's lead without your click: [power, switch label, what it means]. lead.py POWERS */
+export const POWERS: [string, string, string][] = [
+  ['continue', 'Send the next step', 'The lead’s words for the next step inside the assignment go to the session as a message, and a gate that may be switched off is passed when nothing is wrong.'],
+  ['return', 'Return unfinished work', 'The work goes back to its agent with the lead’s note when something required is missing.'],
+  ['fix', 'Let the agent fix it', 'A failed build, review findings or a red pipeline go back to the agent, within the fix rounds.'],
+  ['handover', 'Hand over to a fresh session', 'A session that was compacted is told to pass its work to a new one. The new session still asks you where Security says so.'],
+  ['start', 'Start a work session', 'A new session of this project with the task the lead writes: in a sandbox only, at most three at a time.'],
+];
+export const POWERS_HELP = 'What Piper carries out for the project’s lead without your click, also in a session without a sandbox. All off until you switch them on; switched off it holds at once. The brief, the push, the merge request, the merge and anything sent to other people always stay yours. After two returns or fixes in a row, or eight steps without you, the next one waits for you. What it did stands in the conversation with the lead.';
+const POWER_SHORT: Record<string, string> = { continue: 'next step', return: 'return', fix: 'fix', handover: 'handover', start: 'new session' };
+/** the chip of a lead that may act: short, so five of them fit a header; '' while every power is off */
+export const powersWord = (p: Pick<LeadProject, 'powers'> | undefined): string => {
+  const on = POWERS.filter(([k]) => p?.powers?.includes(k)).map(([k]) => POWER_SHORT[k] ?? k);
+  return on.length ? `by itself: ${on.join(', ')}` : '';
+};
+
 /** what came of a recommendation, for the history */
 export function outcomeWord(a: LeadAdvice): string {
   if (a.outcome === 'stale') return 'outdated before you decided';
+  if (a.outcome === 'acted') return 'carried out by Piper, without your click';
   if (!a.outcome) return 'waits for you';
   const did = DECIDED[a.decision ?? ''] ?? '';
   return a.outcome === 'different' && a.decision !== 'different' ? `${did || 'you decided'}, not as recommended` : did || 'decided';

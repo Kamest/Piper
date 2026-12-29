@@ -240,6 +240,28 @@ test('the project dialog scrolls, keeps Save in sight and asks for the branches 
   assert.ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), String(at));
 });
 
+test('the dialog says about levels and gates what piperd does, and a gate the lead decided says so', () => {
+  const py = readFileSync(new URL('../../piper/lines.py', import.meta.url), 'utf8');
+  const rule = py.slice(py.indexOf('def gate_skipped'), py.indexOf('def end(run'));
+  // the rules the words stand on: G2 at L2/L3 or switched off; G3 only a green build the host saw; G4 no findings; G6 at L3, the first failure
+  assert.match(rule, /if gate == "G2":\n\s+return "level %s" % level if level in \("L2", "L3"\) else "switched off for the project" if disabled else ""/);
+  assert.match(rule, /if not \(ctx\.get\("ok"\) and ctx\.get\("host_verified"\)\):\n\s+return ""/);
+  assert.match(rule, /first pipeline failure" % level if level == "L3" else "switched off for the project" if disabled/);
+  assert.match(L.LEVEL_HELP, /L1: every gate asks, except those switched off below\. L2 also passes Implementation done, a green build that Piper ran itself and a review without findings\. L3 also lets the agent fix the first red pipeline/);
+  assert.doesNotMatch(L.LEVEL_HELP, /L2 and L3 skip the gates switched off below/);
+  assert.deepEqual(Object.keys(L.GATE_HELP), ['G2', 'G3', 'G4', 'G6']);
+  assert.match(L.GATE_HELP.G2, /Switched off it is passed at L1 too/);
+  assert.match(L.GATE_HELP.G3, /one only reported by the agent always ask/);
+  assert.match(L.GATE_HELP.G6, /L3 lets the agent fix the first red pipeline/);
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /A line without a sandbox \(Direct\): Piper runs it itself in the line’s worktree and measures the result and the time/);
+  const m = (row) => L.railMeta(row, ['G1']);
+  assert.equal(m({ node: 'G2', kind: 'gate', label: 'x', state: 'done', decision: 'continue', by: 'lead', secs: 4 }), 'continued by the lead · waited 4 s');
+  assert.equal(m({ node: 'G2', kind: 'gate', label: 'x', state: 'done', decision: 'return', by: 'lead' }), 'returned by the lead');
+  assert.equal(m({ node: 'G2', kind: 'gate', label: 'x', state: 'done', decision: 'continue', secs: 4 }), 'continued by you · waited 4 s');
+  assert.equal(m({ node: 'verify', kind: 'fixed', label: 'Build', state: 'done', exit: 0, host_verified: true, secs: 12 }), 'fixed · exit 0 · measured by the host · 12 s');
+});
+
 test('Start a line takes the project defaults and says in words where a line works', () => {
   const p = { key: 'acme/shop', agent: 'codex', review_agent: 'codex', runtime: '', opts: ['docker'] };
   assert.deepEqual(L.lineSetup(p, 'hole', true), { agent: 'codex', review_agent: 'codex', runtime: 'hole', opts: ['docker'] });

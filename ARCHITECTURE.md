@@ -160,6 +160,12 @@ the line's own worktree `<project>@line-<id>`; what the step produced is read fr
 same host code a human's click does: the push is bound to what G5 showed, the merge request is created after G7.
 A line started from an inbox item takes the issue as the host read it and binds its sessions to it. Extensions
 reach a line only through `LINE_TEMPLATES`, `LINE_VERIFY`, `LINE_MR_TARGET` and `LINE_EVIDENCE`.
+The build step runs, in this order: an extension's `LINE_VERIFY`; the project's own command run by piperd itself
+(`linerun.run_command`: the user's login shell in the line's worktree, an environment without Piper's and the forge's
+secrets, its own process group, a time limit) when every session of the line ran without a sandbox (the sessions' own
+records, never the settings as they are now; an unknown one counts as sandboxed), where that adds nothing to what the line's agent may do already; the same command in the writer's sandbox, whose result is the agent's report; the isolated
+build. Only a result piperd or the host measured (`host_verified`) lets a green G3 be passed; the export
+(`/api/lines/export`, `builds`) says for every build who measured it, on which commit and how long it took.
 What an agent says about its work - a build it ran, the state of the brief's requirements (`status.md`) - is shown on
 the gate cards as its word and never decides about a gate. The model of a step is a property of its session
 (`Session.model`, the CLI's `--model`), set only by host code from the project's Lines settings. Tokens of a step come
@@ -213,7 +219,13 @@ reading anything.
 Lead (module `lead`, `lead.py`, a Manager mixin, off by default and in no preset) keeps a record of each project under
 `$PIPER_HOME/lead/`: the led sessions and lines, what was judged and the pairs recommendation x decision. It
 recommends, speaks first when something happens on a line, answers what the human says and hands work over; no path in it decides a gate, types into a
-session or stops one, except the text a human sends from its view or the chat (`lead_send`), which goes the way of any message of theirs. The lead's session (kind `lead`) runs in an empty
+session or stops one, except the text a human sends from its view or the chat (`lead_send`), which goes the way of any message of theirs, and what
+piperd carries out under a power. Powers (`lead.POWERS`: continue, return, fix, handover, start) are switches per project in the lead's own
+config, all off, written only by `POST /api/lead/powers` behind the GUI token and read anew at every act. `_lead_act` then does what the human's
+click does, behind the same guards (`_lead_type` never clears a prompt and never answers a dialog; `line_decide(by="lead")` takes Continue and
+Return at a gate that may be switched off, never at G1, G5, G7, G8 or an extra gate). `act_power` fixes in code which power covers which act;
+two returns or fixes in a row, or `ACT_RUN` acts without the human, leave the next one to them. An act is the outcome `acted` (outside the
+score), an entry of the conversation and the audit event `lead-act`. `lead_start` starts a work session only in a sandbox. The lead's session (kind `lead`) runs in an empty
 folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
 not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from the led work of that
 project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and

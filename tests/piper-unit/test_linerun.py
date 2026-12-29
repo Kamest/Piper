@@ -688,6 +688,162 @@ class LineExtensionTest(RunBase):
         self.assertNotIn("secret-looking", json.dumps(ev))
 
 
+class LineCommandTest(RunBase):
+    """The project's build command run and measured by piperd itself: a line without a sandbox (Direct)."""
+
+    def setUp(self):
+        super().setUp()
+        real = self.fake_create
+
+        def create(key, **kw):   # the fake session runs where the line asked it to
+            s = real(key, **kw)
+            s.runtime = kw.get("runtime") or "hole"
+            return s
+        self.p_create.side_effect = create
+        p = mock.patch.dict(os.environ, {"SHELL": "/bin/sh", "PIPER_TEST_SECRET": "pst-1", "GITLAB_TOKEN": "glt-1", "LINE_PLAIN": "plain-1"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def direct(self, verify, **more):
+        self.enroll(dict({"runtime": "direct", "verify": verify}, **more))
+        return self.start()
+
+    def test_piper_runs_the_projects_command_itself_measures_it_and_the_export_says_so(self):
+        rid = self.direct("echo built; test -f README.md")
+        r = self.to_gate(rid, "G3")
+        ctx = r["gate"]["ctx"]
+        self.assertEqual((ctx["ok"], ctx["host_verified"], ctx["exit"], ctx["command"]), (True, True, 0, "echo built; test -f README.md"))
+        self.assertIsInstance(ctx["seconds"], float)
+        self.assertEqual(ctx["head"], git(self.top(rid), "rev-parse", "HEAD"))    # the commit that was built
+        self.assertIn("built", ctx["tail"])
+        self.assertFalse(any("echo built" in t[1] for t in self.typed))            # no agent was asked to run it
+        self.assertEqual(lines.load_run(rid)["steps"][-1]["kind"], "fixed")
+        box = next(b for b in r["gate"]["evidence"]["boxes"] if b["title"] == "Build and tests")
+        self.assertEqual([x["chips"] for x in box["rows"]], [["OK"], ["OK"]])
+        self.assertEqual(box["rows"][1]["text"], "Run and measured by Piper at commit %s" % ctx["head"][:10])
+        self.assertIs(ctx["dirty"], False)
+        self.assertNotIn("Reported by the agent", json.dumps(box))
+        m = json.loads(get("/api/lines/export", token=self.gui)[2])["lines"][0]
+        self.assertEqual([(b["by"], b["ok"], b["exit"], b["skipped"], b["head"]) for b in m["builds"]], [("piper", True, 0, False, ctx["head"])])
+        self.assertEqual((m["builds_measured"], m["builds"][0]["secs"]), (1, ctx["seconds"]))
+        self.assertIn("line-verified", self.events(rid))
+        with open(os.path.join(self.top(rid), "left.txt"), "w") as f:              # the command would see more than the commit
+            f.write("not committed\n")
+        again = self.m._line_run_command(lines.load_run(rid))
+        self.assertIs(again["dirty"], True)
+        self.assertIn("with changes not committed yet", json.dumps(self.m._line_evidence(lines.load_run(rid), {"gate": "G3", "ctx": dict(ctx, dirty=True)})))
+
+    def test_a_green_build_piper_measured_is_passed_at_l2_and_a_red_one_always_asks(self):
+        rid = self.direct("true", level="L2")
+        self.to_gate(rid, "G5")                                                   # past the build without a question
+        skipped = {g["gate"]: g["skipped"] for g in lines.load_run(rid)["gates"] if g.get("skipped")}
+        self.assertEqual(skipped["G3"], "level L2, the build passed")
+
+        common.write_json(lines.CONFIG_FILE, {"projects": [KEY], "project": {KEY: {"runtime": "direct", "level": "L3", "disabled_gates": ["G3"], "verify": "echo broke; exit 3"}}})
+        rid2 = self.start("Another one")
+        r = self.to_gate(rid2, "G3")
+        self.assertEqual((r["gate"]["ctx"]["ok"], r["gate"]["ctx"]["host_verified"], r["gate"]["ctx"]["exit"]), (False, True, 3))
+        m = next(x for x in json.loads(get("/api/lines/export", token=self.gui)[2])["lines"] if x["id"] == rid2)
+        self.assertEqual([(b["by"], b["ok"], b["exit"]) for b in m["builds"]], [("piper", False, 3)])
+
+    def test_a_command_that_cannot_start_was_not_run_and_is_never_passed(self):
+        rid = self.direct("piper-no-such-program-for-this-test --all", level="L3", disabled_gates=["G3"])
+        r = self.to_gate(rid, "G3")
+        ctx = r["gate"]["ctx"]
+        self.assertEqual((ctx["ok"], ctx["host_verified"]), (True, False))
+        self.assertIn("could not start", ctx["skipped"])
+        m = json.loads(get("/api/lines/export", token=self.gui)[2])["lines"][0]
+        self.assertEqual((m["builds_measured"], m["builds"][0]["skipped"]), (0, True))
+
+    def test_the_command_sees_no_secret_of_piper_or_the_forge_and_is_the_projects_own_as_it_is_now(self):
+        rid = self.direct("true")
+        self.to_gate(rid, "G2")
+        common.write_json(lines.CONFIG_FILE, {"projects": [KEY], "project": {KEY: {"runtime": "direct", "verify": "env; pwd"}}})   # changed by the human meanwhile
+        ctx = self.to_gate(rid, "G3")["gate"]["ctx"]
+        self.assertEqual(ctx["command"], "env; pwd")
+        self.assertIn("LINE_PLAIN=plain-1", ctx["tail"])
+        for secret in ("pst-1", "glt-1", "PIPER_HOME="):
+            self.assertNotIn(secret, ctx["tail"])
+        self.assertIn(os.path.realpath(self.top(rid)), os.path.realpath(ctx["tail"].splitlines()[-1]))   # in the line's worktree
+
+    def test_in_hole_and_under_strict_security_the_command_stays_with_the_agent(self):
+        direct = {"verify": "make test", "runtime": "direct"}
+        d = sessions.Session(project=KEY, path=self.root, state="working")
+        d.runtime = "direct"
+        h = sessions.Session(project=KEY, path=self.root, state="working")   # the writer really runs in Hole, whatever the setting says now
+        self.m.sessions.update({d.id: d, h.id: h})
+        in_direct, in_hole = {"sessions": {"writer": d.id}, "project": KEY}, {"sessions": {"writer": h.id}, "project": KEY}
+        self.assertEqual(self.m._line_verify_mode(in_direct, direct), "command")
+        self.assertEqual(self.m._line_verify_mode(in_direct, {"verify": "", "runtime": "direct"}), "host")
+        with mock.patch.dict(self.m.policy, {"security_strict": True}):
+            self.assertEqual(self.m._line_verify_mode(in_direct, direct), "agent")
+        d.state = "exited"                                                   # closed while the line waited: it still says where it ran
+        self.assertEqual(self.m._line_verify_mode(in_direct, direct), "command")
+        with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "direct"}):
+            for state in ("working", "exited"):                              # a Hole line of a Direct project, its writer closed or not
+                h.state = state
+                self.assertEqual(self.m._line_verify_mode(in_hole, direct), "agent", state)
+            # switched to Direct on its way: what the Hole session wrote is still in the worktree
+            mixed = {"sessions": {"writer": d.id, "all": [h.id, d.id]}, "project": KEY}
+            self.assertEqual(self.m._line_verify_mode(mixed, direct), "agent")
+            self.assertEqual(self.m._line_verify_mode({"sessions": {"writer": d.id, "all": ["gone", d.id]}, "project": KEY}, direct), "agent")
+            self.assertEqual(self.m._line_verify_mode({"sessions": {"writer": d.id, "all": [d.id]}, "project": KEY}, direct), "command")
+            # nobody knows where the code was written: never on the host
+            self.assertEqual(self.m._line_verify_mode({"sessions": {}, "project": KEY}, direct), "agent")
+            self.assertEqual(self.m._line_verify_mode({"sessions": {"writer": "gone"}, "project": KEY}, direct), "agent")
+
+    def test_a_command_that_hangs_is_stopped_with_everything_it_started(self):
+        t0 = time.time()
+        r = linerun.run_command("sleep 30 & sleep 30", self.root, {"PATH": os.environ["PATH"]}, lambda: True, limit=0.3)
+        self.assertTrue(r.get("timeout"), r)
+        r = linerun.run_command("echo one; sleep 30", self.root, {"PATH": os.environ["PATH"]}, lambda: False)
+        self.assertEqual((r.get("stopped"), r["tail"].splitlines()[-1]), (True, "one"))
+        self.assertLess(time.time() - t0, 15)
+        self.assertEqual(linerun.run_command("exit 7", self.root, {"PATH": os.environ["PATH"]}, lambda: True)["exit"], 7)
+        # a child that ignores the first signal while the shell itself ends at once is gone too
+        mark = os.path.join(self.root, "child.pid")
+        r = linerun.run_command("(trap '' TERM; echo $$ > %s; exec sleep 60) & sleep 60" % mark, self.root, {"PATH": os.environ["PATH"]}, lambda: os.path.exists(mark) is False)
+        self.assertTrue(r.get("stopped"), r)
+        with open(mark) as f:
+            pid = int(f.read())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the child of the stopped command still runs")
+        # piperd ends while a command runs: the command ends with it, and one a killed piperd left ends before the next run
+        got, mark = {}, os.path.join(self.root, "build.json")
+        t = threading.Thread(target=lambda: got.update(linerun.run_command("sleep 60", self.root, {"PATH": os.environ["PATH"]}, lambda: True, mark=mark)))
+        t.start()
+        for _ in range(100):
+            if os.path.exists(mark):
+                break
+            time.sleep(0.05)
+        left = json.load(open(mark))["pid"]
+        self.assertIn(left, linerun.RUNNING)
+        linerun.stop_commands()
+        t.join(10)
+        self.assertEqual((got.get("exit"), os.path.exists(mark), left in linerun.RUNNING), (-9, False, False))
+        p = subprocess.Popen(["/bin/sh", "-c", "sleep 60"], start_new_session=True)
+        linerun.common.write_json(mark, {"pid": p.pid, "born": linerun._born(p.pid)})
+        self.assertEqual(linerun.run_command("true", self.root, {"PATH": os.environ["PATH"]}, lambda: True, mark=mark)["exit"], 0)
+        self.assertEqual(p.wait(5), -9)
+        q = subprocess.Popen(["/bin/sh", "-c", "sleep 60"], start_new_session=True)   # the same number, another process: left alone
+        try:
+            linerun.common.write_json(mark, {"pid": q.pid, "born": "Mon Jan  1 00:00:00 2001"})
+            self.assertFalse(linerun.end_left(mark))
+            self.assertIsNone(q.poll())
+        finally:
+            q.kill()
+            q.wait()
+        with mock.patch.object(linerun.extensions, "collect", return_value=("ACME_",)), mock.patch.dict(os.environ, {"ACME_DEPLOY_KEY": "x", "KEEP_ME": "1"}):
+            env = linerun.command_env()
+        self.assertEqual(("ACME_DEPLOY_KEY" in env, env.get("KEEP_ME")), (False, "1"))   # what an extension keeps from a Direct session
+
+
 class LineLimitTest(RunBase):
     def at_gate_with_full_slots(self):
         self.enroll()

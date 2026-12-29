@@ -575,7 +575,7 @@ def rail(run: dict) -> list[dict]:
             row.update(state="skipped", why=str(g["skipped"]))
         elif g.get("decided"):
             row.update(state="bad" if g.get("decision") == "stop" else "done", decision=g.get("decision") or "",
-                       secs=round(max(0.0, g["decided"] - g.get("opened", g["decided"]))))
+                       secs=round(max(0.0, g["decided"] - g.get("opened", g["decided"]))), **({"by": g["by"]} if g.get("by") else {}))
         else:
             row.update(state="now", since=g.get("opened"))
         rows.append((g.get("opened") or 0, 1, row))
@@ -744,6 +744,8 @@ def facts(run: dict) -> dict:
     if "verify" in last:
         v = last["verify"]
         out["build"] = {"ok": bool(v.get("ok")), "exit": v.get("exit"), "by": "host" if v.get("host_verified") else "agent"}
+        if v.get("seconds") is not None:
+            out["build"]["seconds"] = v["seconds"]
         if v.get("skipped"):
             out["build"]["skipped"] = str(v["skipped"])[:200]
     if "ci" in last:

@@ -1266,6 +1266,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.lead_list())
             elif body is not None and parts[2:] == ["member"]:
                 self._json(200, MANAGER.lead_member(text("project"), text("kind"), text("id"), body.get("on") is True))
+            elif body is not None and parts[2:] == ["powers"]:
+                self._json(200, MANAGER.lead_powers_set(text("project"), body.get("powers")))
             elif body is not None and parts[2:] == ["pause"]:
                 self._json(200, MANAGER.lead_pause(text("project"), body.get("on") is True))
             elif body is not None and parts[2:] == ["say"]:

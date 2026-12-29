@@ -139,6 +139,28 @@ test('the words: compactions, outcomes, agreement, the lead row', () => {
   assert.equal(M.leadOf({ projects: [proj()] }, 'acme/shop2'), undefined);
 });
 
+test('the powers of a lead: the same five as piperd knows, their words, and what Piper did by itself is said as such', () => {
+  const py = readFileSync(new URL('../../piper/lead.py', import.meta.url), 'utf8');
+  const names = [...py.match(/^POWERS = \(([^)]*)\)/m)[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(M.POWERS.map(([k]) => k), names);
+  assert.ok(M.POWERS.every(([, label, help]) => label && help.length > 30));
+  assert.equal(M.powersWord(proj()), '');
+  assert.equal(M.powersWord(proj({ powers: ['return', 'continue'] })), 'by itself: next step, return');
+  assert.equal(M.powersWord(proj({ powers: M.POWERS.map(([k]) => k) })), 'by itself: next step, return, fix, handover, new session');
+  assert.match(M.POWERS_HELP, /All off until you switch them on/);
+  assert.match(M.POWERS_HELP, /the push, the merge request, the merge .* always stay yours/);
+  assert.equal(M.outcomeWord(advice({ outcome: 'acted', decision: 'lead' })), 'carried out by Piper, without your click');
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  const dialog = src.slice(src.indexOf('function projectDialog'), src.indexOf('function draw(force'));
+  assert.match(dialog, /if \(led && powers\.join\(\) !== had\.join\(\)\) await call\('POST', '\/api\/lead\/powers', \{ project: led\.project, powers \}\)/);   // saved with the dialog, only when changed
+  assert.match(dialog, /led \? h\('div', \{ class: 'st-fieldgroup' \}, h\('h3', \{ class: 'sc-heading' \}, 'Lead'\)/);            // a project without a lead shows no such switches
+  const view = readFileSync(new URL('../../piper/web/src/leadview.ts', import.meta.url), 'utf8');
+  assert.match(view, /a\.left \? h\('div', \{ class: 'pctx mut' \}, `Piper did not carry this out by itself/);
+  const chat = readFileSync(new URL('../../piper/web/src/linechat.ts', import.meta.url), 'utf8');
+  assert.match(chat, /c\.act \? 'Piper sent it for the lead' : 'you sent it'/);
+  assert.match(chat, /DONE WITHOUT YOU/);
+});
+
 test('the view: a session recommendation is judged or sent here, a gate is decided in the line, off asks nothing', async () => {
   let on = false;
   const opened = [];

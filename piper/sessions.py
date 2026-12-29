@@ -1094,6 +1094,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             self._stop_event.set()
             self._watch_stop.set()
             self._events_q.put(None)
+        linerun.stop_commands()   # a build piperd runs itself ends with it
         self.mm.close()
         if self.pty is not None:
             self.pty.close()

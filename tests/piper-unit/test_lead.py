@@ -1314,5 +1314,303 @@ class LineTest(LeadBase):
         self.assertIn(self.started[0].id, t["sessions"])
 
 
+
+
+class PowerSwitchTest(LeadBase):
+    """What the lead may have carried out without a click: one switch per kind of act, all off, the human's only."""
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.s = self.led()
+        self.m.lead_tick()
+        self.ld = self.lead_session()
+
+    def power(self, *names):
+        return self.api("powers", powers=list(names))
+
+    def again(self):
+        """The led session's next turn ended: another moment to judge."""
+        self.s.state, self.s.idle, self.s.stop_ts = "waiting", True, self.s.stop_ts + 1
+
+    def advise(self, verdict="continue", text="Go on with the test."):
+        return self.tool(self.ld, "lead_recommend", key=self.key(self.ld), verdict=verdict, text=text, reason="Inside the assignment.")
+
+    def test_every_power_is_off_until_the_human_switches_it_on_and_no_session_can(self):
+        self.assertEqual((self.api()["powers"], lead.powers(KEY), self.tool(self.ld, "lead_overview")["you_may"]), ([], (), []))
+        self.assertEqual(self.advise(), {"stored": True})
+        self.assertEqual(self.typed, [])
+        self.assertEqual(self.api("powers", code=409, powers=["continue", "push"])["error"], "powers must be a list of continue, return, fix, handover, start")
+        self.api("powers", code=409, powers="continue")
+        self.assertIn(post("/api/lead/powers", {"project": KEY, "powers": ["continue"]}, token="x" * 40)[0], (401, 403))
+        self.assertEqual(post("/api/lead/powers", {"project": "team-x/other", "powers": ["continue"]}, token=self.gui)[0], 409)
+        self.assertNotIn("powers", json.dumps(settings.agent_describe()))          # no settings field: nothing to read or to propose
+        # no other way in: a terminal's token, the settings form, a session's proposal, the lead's own tools
+        self.assertEqual(post("/api/lead/powers", {"project": KEY, "powers": ["continue"]}, token=common.mint_token("tty"))[0], 403)
+        self.assertEqual(post("/api/settings", {"section": "lead", "values": {"powers": {KEY: ["continue"]}}}, token=self.gui)[0], 400)
+        with self.assertRaises(settings.SettingsError):
+            settings.update("lead", {"powers": {KEY: ["continue"]}})
+        with self.assertRaises(settings.SettingsError) as refused:
+            settings.agent_preview("lead", {"powers": {KEY: ["continue"]}})
+        self.assertEqual(refused.exception.errors, {"powers": "a session cannot change this field"})
+        for name in ("lead_powers", "lead_powers_set", "piper_settings_change"):
+            with self.assertRaises(ValueError):
+                self.tool(self.ld, name, project=KEY, powers=["continue"], section="lead", values={"powers": {KEY: ["continue"]}})
+        self.assertEqual((self.api()["powers"], lead.powers(KEY)), ([], ()))
+        self.assertEqual(self.power("start", "continue")["powers"], ["continue", "start"])
+        self.assertEqual(self.tool(self.ld, "lead_overview")["you_may"], ["continue", "start"])
+        self.assertEqual(common.read_json(lead.CONFIG_FILE, {})["projects"], [KEY])   # the rest of the file stays
+        self.assertIn(("lead-powers", ["continue", "start"]), [(e.get("event"), e.get("powers")) for e in common.audit_tail(50)])
+
+    def test_with_the_power_piper_sends_the_next_step_itself_and_says_so(self):
+        self.power("continue")
+        self.assertEqual(self.advise(), {"stored": True, "carried_out": "the next step was sent on"})
+        self.assertEqual(self.typed, [(self.s.id, "Go on with the test.")])
+        p = self.api()
+        self.assertEqual((p["advice"], p["history"][0]["outcome"], p["history"][0]["decision"]), ([], "acted", "lead"))
+        self.assertEqual((p["score"]["judged"], p["score"]["acted"]), (0, 1))       # nobody judged it: it is no agreement
+        said = [c for c in p["talk"] if c.get("act")]
+        self.assertEqual([(c["act"], c["line"], c["state"]) for c in said], [("continue", "", "done")])
+        self.assertIn("Done by me, without your click: the next step was sent on (Import).", said[0]["answer"])
+        self.assertIn("> Go on with the test.", said[0]["answer"])
+        acts = [e for e in common.audit_tail(50) if e.get("event") == "lead-act" and e.get("id") == self.s.id]
+        self.assertEqual([(e["power"], e["id"]) for e in acts], [("continue", self.s.id)])
+        self.assertNotIn("Go on with the test", json.dumps(common.audit_tail(50)))   # the audit holds no text
+
+    def test_a_power_covers_its_own_kind_of_act_only_and_switched_off_it_holds_at_once(self):
+        self.power("continue")
+        self.assertEqual(self.advise("return", "The test is missing."), {"stored": True})   # no such power: a recommendation as ever
+        self.again()
+        for verdict, text in (("done", ""), ("ask_user", "Take the second way.")):   # the words of a choice left to the user wait for them
+            self.assertEqual(self.tool(self.ld, "lead_recommend", key=self.key(self.ld), verdict=verdict, text=text, reason="Open."), {"stored": True})
+            self.again()
+        self.assertEqual(self.typed, [])
+        self.power()
+        self.assertEqual(self.advise(), {"stored": True})
+        self.assertEqual(self.typed, [])
+        self.again()
+        self.power("handover")
+        self.assertEqual(self.tool(self.ld, "lead_recommend", key=self.key(self.ld), verdict="handover", text="Hand the rest over.", reason="Compacted twice.")["carried_out"],
+                         "the session was told to hand its work to a fresh one")
+        self.assertEqual(self.typed, [(self.s.id, "Hand the rest over.")])
+
+    def test_text_the_user_may_have_left_in_the_prompt_is_never_cleared(self):
+        self.power("continue")
+        with mock.patch.object(self.m, "auto_type_ok", return_value=False), mock.patch.object(self.m, "input_clear") as clear, \
+                mock.patch.object(self.m, "input_hold", return_value="h1"):
+            out = self.advise()
+        self.assertIn("keys were pressed", out["left_to_the_user"])           # a confirmation of the prompt is the user's alone to give
+        self.assertEqual((self.typed, clear.called), ([], False))
+        a = self.api()["advice"][0]                                                 # it waits for the user as any recommendation
+        self.assertEqual((a["verdict"], a["left"]), ("continue", out["left_to_the_user"]))
+        self.s.state, self.s.detail = "attention", "Claude is asking a question"
+        self.s.questions = [{"id": "q1", "text": "Which one?", "ts": time.time()}]
+        x = self.tool(self.ld, "lead_overview")["to_judge"][0]
+        self.assertEqual(x["what"], "question")
+        self.power(*lead.POWERS)
+        self.assertEqual(self.tool(self.ld, "lead_recommend", key=x["key"], verdict="answer", text="The first.", reason="As the brief says."), {"stored": True})
+        self.assertEqual(self.typed, [])                                            # a dialog in the terminal is the user's
+
+    def test_after_two_returns_in_a_row_the_next_one_is_the_users(self):
+        self.power("return", "continue")
+        for _ in range(2):
+            self.assertIn("carried_out", self.advise("return", "The test is missing."))
+            self.again()
+        out = self.advise("return", "The test is still missing.")
+        self.assertEqual(out["left_to_the_user"], "2 attempts in a row did not get it done: the next one is yours to decide")
+        self.again()
+        self.assertIn("left_to_the_user", self.advise("continue", "The test is still missing."))   # the same words under another name
+        self.assertEqual(len(self.typed), 2)
+        self.again()
+        self.s.turns = [{"n": 1, "prompt": "x", "started": time.time(), "ended": time.time(), "human": True}]   # the user stepped in
+        time.sleep(0.02)
+        self.assertIn("carried_out", self.advise("return", "And now the docs."))
+        self.assertEqual(lead.load()[KEY]["members"][0]["acts"]["bad"], 1)
+        self.again()
+        self.assertIn("carried_out", self.advise("continue", "Go on."))
+        self.assertEqual(lead.load()[KEY]["members"][0]["acts"]["bad"], 1)          # a return called "continue" clears nothing
+        self.again()
+        self.assertIn("carried_out", self.advise("return", "Still no docs."))
+        self.again()
+        for verdict in ("return", "continue"):                                      # it stands, whatever the next act is called
+            self.assertIn("left_to_the_user", self.advise(verdict, "Still no docs."))
+            self.again()
+        self.assertEqual(len(self.typed), 5)
+        heir = self.work(title="Import, continued")                               # the work handed over: the count goes with it
+        heir.origin, heir.parent, heir.created = "handoff", self.s.id, time.time() + 1
+        self.m.lead_tick()
+        m = next(m for m in lead.load()[KEY]["members"] if m["id"] == heir.id)
+        self.assertEqual((m["from"], m["acts"]["bad"]), (self.s.id, 2))
+
+    def test_so_many_steps_in_a_row_without_the_user_and_the_next_one_waits_for_them(self):
+        self.power("continue")
+        for _ in range(lead.ACT_RUN):
+            self.assertIn("carried_out", self.advise())
+            self.again()
+        self.assertIn("%d steps in a row went without you" % lead.ACT_RUN, self.advise()["left_to_the_user"])
+        a = self.api()["advice"][0]
+        self.api("advice", id=a["id"], decision="same")                            # the user looked: the count starts anew
+        self.again()
+        self.assertIn("carried_out", self.advise())
+
+    def test_the_lead_starts_a_work_session_only_with_the_power_and_only_in_a_sandbox(self):
+        with self.assertRaisesRegex(ValueError, "did not let this project's lead start sessions"):
+            self.tool(self.ld, "lead_start", task="Write the importer's docs.", title="Docs")
+        self.power("start")
+        with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "direct"}), self.assertRaisesRegex(ValueError, "only the user starts such a session"):
+            self.tool(self.ld, "lead_start", task="Write the importer's docs.", title="Docs")
+        self.assertEqual(self.started, [])
+        with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "hole"}):
+            got = self.tool(self.ld, "lead_start", task="Write the importer's docs.", title="Docs")
+            n = self.started[0]
+            self.assertEqual((got["started"], n.origin, n.project, n.task, n.asked["runtime"]), (n.id, "lead", KEY, "Write the importer's docs.", "hole"))
+            m = lead.load()[KEY]["members"][-1]
+            self.assertEqual((m["id"], m["by"]), (n.id, "lead"))                    # led from its first turn
+            self.assertIn("a session was started (Docs)", [c for c in self.api()["talk"] if c.get("act") == "start"][0]["answer"])
+            self.assertIsNone(self.m.lead_report(n, "done"))                         # no helper: its report answers no question
+            for i in range(lead.MAX_STARTED - 1):
+                self.tool(self.ld, "lead_start", task="More.", title="More %d" % i)
+            with self.assertRaisesRegex(ValueError, "still run"):
+                self.tool(self.ld, "lead_start", task="More.", title="Too many")
+            self.api("member", kind="session", id=n.id, on=False)                   # taken out of the lead it still runs: it counts
+            with self.assertRaisesRegex(ValueError, "still run"):
+                self.tool(self.ld, "lead_start", task="More.", title="Too many")
+            n.state = "exited"
+            self.api("powers", powers=[])                                           # a place is free, the power is gone
+            with self.assertRaisesRegex(ValueError, "did not let this project's lead start sessions"):
+                self.tool(self.ld, "lead_start", task="More.", title="One more")
+
+    def test_a_project_that_leaves_the_lead_loses_its_powers(self):
+        self.power("continue", "return")
+        common.write_json(lead.CONFIG_FILE, dict(common.read_json(lead.CONFIG_FILE, {}), projects=[]))
+        self.m.lead_settings_changed()
+        self.assertEqual(common.read_json(lead.CONFIG_FILE, {})["powers"], {})
+        common.write_json(lead.CONFIG_FILE, dict(common.read_json(lead.CONFIG_FILE, {}), projects=[KEY]))
+        self.assertEqual(lead.powers(KEY), ())
+
+    def test_which_power_covers_which_act_is_fixed_in_the_code(self):
+        act = self.m.act_power
+        turn = lambda v, text="x": {"what": "turn", "verdict": v, "text": text}   # noqa: E731
+        gate = lambda v, text="": {"what": "gate", "verdict": v, "text": text}    # noqa: E731
+        g = lambda name, **ctx: {"gate": name, "ctx": ctx, "evidence": {"boxes": []}}   # noqa: E731
+        self.assertEqual([act(turn(v), None)[0] for v in ("continue", "return", "handover", "done", "ask_user")], ["continue", "return", "handover", "", ""])
+        self.assertEqual(act({"what": "question", "verdict": "answer", "text": "x"}, None)[0], "")
+        for name in (*lines.MANDATORY_GATES, *lines.EXTRA_GATES):                   # the brief, the push, the merge request, the merge; scope and by hand
+            for v in ("continue", "return"):
+                self.assertEqual(act(gate(v, "note"), g(name, ok=True)), ("", "this gate always asks you"), name)
+        self.assertEqual(act(gate("continue"), g("G2", ok=True))[0], "continue")
+        self.assertEqual(act(gate("continue"), g("G3", ok=True, host_verified=True))[0], "continue")
+        self.assertEqual(act(gate("continue"), g("G3", ok=True, host_verified=False, trouble=True))[0], "")   # a build only reported by the agent
+        self.assertEqual(act(gate("continue"), g("G3", ok=False, host_verified=True, trouble=True))[0], "")
+        self.assertEqual(act(gate("continue"), g("G2", ok=True, stale=True))[0], "")
+        self.assertEqual(act(gate("continue"), g("G4", ok=True, findings=0))[0], "continue")
+        self.assertEqual(act(gate("continue"), g("G4", ok=True, findings=2))[0], "fix")           # Continue there starts a fix
+        self.assertEqual(act(gate("continue"), g("G6", ok=False, round=0))[0], "")                 # a failed step: never passed on
+        self.assertEqual([act(gate("return", "note"), g(n, ok=False, trouble=True))[0] for n in ("G2", "G3", "G4", "G6")], ["return", "fix", "fix", "fix"])
+        self.assertEqual(act(gate("return", "note"), g("G4", findings=2, exhausted=True, trouble=True)), ("", "the fix rounds are used up"))
+        self.assertEqual(act(gate("return"), g("G2", ok=False))[0], "")
+        self.assertEqual([act(gate(v), g("G2", ok=True))[0] for v in ("finish", "ask_user", "handover")], ["", "", ""])
+
+
+class PowerLineTest(LeadBase):
+    """A line under a lead with powers: piperd decides the gates that may be switched off, never the others."""
+
+    def setUp(self):
+        super().setUp()
+        self.enroll()
+        self.enable(powers={KEY: list(lead.POWERS)})
+        self.rid = self.start()
+        self.api("member", kind="line", id=self.rid, on=True)
+
+    def at(self, gate):
+        r = self.to_gate(self.rid, gate)
+        self.m.lead_tick(now=time.time() + 60)
+        return r
+
+    def recommend(self, verdict, text=""):
+        ld = self.lead_session()
+        x = next(x for x in self.tool(ld, "lead_overview")["to_judge"] if x["what"] == "gate")
+        return self.tool(ld, "lead_recommend", key=x["key"], verdict=verdict, text=text, reason="R1 has a commit.", summary="It goes on.")
+
+    def test_the_brief_the_push_and_the_merge_request_stay_the_users_whatever_is_switched_on(self):
+        for gate in ("G1", "G5", "G7"):
+            r = self.at(gate)
+            self.assertEqual(self.recommend("continue"), {"stored": True}, gate)
+            self.assertEqual((self.line(self.rid)["status"], self.line(self.rid)["at"]), ("gate", gate))
+            for decision in ("continue", "return"):
+                with self.assertRaisesRegex(lines.LineError, "always asks the user"):
+                    self.m.line_decide(self.rid, r["gate"]["id"], decision, "a note", by="lead")
+        r = self.at("G7")
+        for decision, by in (("skip", "lead"), ("finish", "lead"), ("stop", "lead"), ("takeover", "lead"), ("continue", "agent")):
+            with self.assertRaisesRegex(lines.LineError, "only the user decides this"):
+                self.m.line_decide(self.rid, r["gate"]["id"], decision, by=by)
+
+    def test_at_a_gate_that_may_be_switched_off_piper_goes_on_and_the_line_says_who_did(self):
+        self.at("G2")
+        self.assertEqual(self.recommend("continue")["carried_out"], "the next step was sent on")
+        run = lines.load_run(self.rid)
+        g2 = next(g for g in run["gates"] if g["gate"] == "G2")
+        self.assertEqual((g2["decision"], g2["by"], run["at"]), ("continue", "lead", "verify"))
+        self.assertIn("The lead continued at G2 Implementation done", [t["text"] for t in run["timeline"]])
+        self.assertEqual(next(r for r in self.line(self.rid)["rail"] if r["node"] == "G2")["by"], "lead")
+        self.assertIn(("line-gate", "lead"), [(e.get("event"), e.get("by")) for e in common.audit_tail(50)])
+        self.m.lead_tick()
+        p = self.api()
+        self.assertEqual((p["history"][0]["outcome"], p["score"]["judged"], p["score"]["acted"]), ("acted", 0, 1))
+        said = [c for c in json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]["lead_chat"] if c.get("act")]
+        self.assertEqual([c["act"] for c in said], ["continue"])                     # beside the line, where the user reads
+        self.at("G3")                                                               # reported by the agent only: never passed on
+        ld = self.lead_session()
+        x = next(x for x in self.tool(ld, "lead_overview")["to_judge"] if x["what"] == "gate")
+        with self.assertRaisesRegex(ValueError, "continue is not possible here"):
+            self.tool(ld, "lead_recommend", key=x["key"], verdict="continue", reason="Green.")
+        self.assertEqual(self.line(self.rid)["at"], "G3")
+
+    def test_a_step_that_would_type_beside_the_users_text_or_after_the_switch_went_off_is_left(self):
+        r = self.at("G2")
+        writer = self.m.sessions[lines.load_run(self.rid)["sessions"]["writer"]]
+        writer.state, writer.idle = "waiting", True
+        with mock.patch.object(self.m, "auto_type_ok", return_value=False):          # the user began to write in the line's session
+            out = self.recommend("return", "The export has no test.")
+        self.assertIn("keys were pressed in the line's session", out["left_to_the_user"])
+        self.assertEqual((self.line(self.rid)["at"], lines.load_run(self.rid).get("returns") or 0), ("G2", 0))
+        with self.assertRaisesRegex(lines.LineError, "switched off meanwhile"):       # asked again at the decision itself
+            self.m.line_decide(self.rid, r["gate"]["id"], "continue", by="lead", still=lambda: False)
+        self.assertEqual(self.line(self.rid)["at"], "G2")
+
+    def test_unfinished_work_goes_back_with_the_leads_note_and_without_the_power_it_waits(self):
+        self.at("G2")
+        self.api("powers", powers=["continue"])
+        self.assertEqual(self.recommend("return", "The export has no test."), {"stored": True})
+        self.assertEqual(self.line(self.rid)["at"], "G2")
+        self.api("powers", powers=["return"])
+        again = self.tool(self.lead_session(), "lead_recommend", key=self.api()["advice"][0]["key"], verdict="return", text="The export has no test.", reason="R2 has no test.")
+        self.assertEqual(again["carried_out"], "the work went back with a note")
+        run = lines.load_run(self.rid)
+        self.assertEqual((run["at"], run["pending_note"], run["returns"], run["gates"][-1]["by"]), ("implement", "The export has no test.", 1, "lead"))
+
+    def test_the_words_for_a_finished_lines_session_go_there_by_themselves_only_with_the_power(self):
+        self.at("G2")
+        self.api("powers", powers=[])
+        lines.save_run(dict(lines.load_run(self.rid), status="done", at="done", step=None, ended=time.time()))
+        self.m.lead_tick()
+        writer = self.m.sessions[lines.load_run(self.rid)["sessions"]["writer"]]
+        writer.state, writer.idle = "waiting", True
+        ld, n = self.lead_session(), len(self.typed)
+
+        def answer(text):
+            self.api("ask", line=self.rid, text="What now?")
+            q = next(x for x in self.tool(ld, "lead_overview")["questions"] if x["text"] == "What now?")
+            return self.tool(ld, "lead_answer", question=q["question"], text="Run the migration.", send=text)
+        self.assertEqual(answer("Run the migration and report."), {"stored": True})
+        self.assertEqual(len(self.typed), n)                                        # prepared: the user sends it with a click
+        self.api("powers", powers=["continue"])
+        writer.state, writer.idle = "waiting", True
+        self.assertEqual(answer("Run the migration and report it.")["carried_out"], "the words were sent to the line's session")
+        self.assertEqual(self.typed[-1], (writer.id, "Run the migration and report it."))
+        chat = json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]["lead_chat"]
+        self.assertTrue(any(c.get("sent") and c.get("act") == "continue" for c in chat))
+
+
 if __name__ == "__main__":
     unittest.main()

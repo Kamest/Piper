@@ -96,7 +96,7 @@ export function createTalk(deps: TalkDeps) {
   /** what the lead prepared for the session: you read it, change it, send it */
   function prepared(c: LeadChat): HTMLElement | null {
     if (!c.send) return null;
-    if (c.sent) return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `you sent it to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)), c.to ? h('div', { class: 'mut small' }, sentWord(c, deps.phase(c.to)), ' ',
+    if (c.sent) return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `${c.act ? 'Piper sent it for the lead' : 'you sent it'} to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)), c.to ? h('div', { class: 'mut small' }, sentWord(c, deps.phase(c.to)), ' ',
       deps.hasSession(c.to) ? h('button', { class: 'link small', onclick: () => deps.open(c.to!) }, 'Open the session') : null) : null);
     const empty = typed.get(c.id);
     const edit = edits.get(c.id);
@@ -110,7 +110,7 @@ export function createTalk(deps: TalkDeps) {
 
   function entry(c: LeadChat, lead: LeadProject, about: () => Node | null = () => null): HTMLElement[] {
     const end = [prepared(c), c.needs ? h('button', { class: 'link small', disabled: !!busy, title: 'it stops waiting for you; nothing is sent', onclick: () => void send(c.id, null) }, 'Leave it be') : null];
-    const chip = c.needs ? h('span', { class: 'pe-chip warn' }, 'NEEDS YOU') : null;
+    const chip = c.needs ? h('span', { class: 'pe-chip warn' }, 'NEEDS YOU') : c.act && c.kind === 'note' ? h('span', { class: 'pe-chip' }, 'DONE WITHOUT YOU') : null;
     if (c.kind === 'note') return [bubble('lead', c.answered ?? 0, c.answer ?? '', { id: c.id, head: [about(), chip], more: end })];
     const out = [bubble('you', c.at, c.text, { head: [about(), c.about ? h('span', { class: 'pe-chip' }, 'VERIFY THE ANSWER') : null] })];
     if (c.said) out.push(bubble('lead', c.told ?? 0, c.said));

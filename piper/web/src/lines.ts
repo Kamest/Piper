@@ -10,7 +10,7 @@ import { fmtTokens } from './convo.js';
 import { ago, clear, h } from './dom.js';
 import { evidenceBox } from './evidence.js';
 import { issueList } from './issuepick.js';
-import { atGate, HOW, tryOf, verdictWord } from './lead.js';
+import { atGate, HOW, POWERS, POWERS_HELP, tryOf, verdictWord } from './lead.js';
 import { briefView } from './linebrief.js';
 import { chatWaits, createLineChat } from './linechat.js';
 import { checkRows, factGrid, gateWords, lineFactRows, linePhases, phaseBar } from './lineover.js';
@@ -66,6 +66,7 @@ export function dur(secs: number): string {
 
 const AGENT: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
 const DECIDED: Record<string, string> = { continue: 'continued by you', return: 'returned by you', takeover: 'taken over by you', stop: 'stopped by you', finish: 'finished by you', skip: 'went on without the fix', again: 'run once more by you' };
+const BY_LEAD: Record<string, string> = { continue: 'continued by the lead', return: 'returned by the lead' };
 const WAITS: Record<string, string> = { queued: 'waits for a free slot', you: 'waits for you', stalled: 'stalled', paused: 'paused' };
 
 /** the list row's second line */
@@ -113,7 +114,7 @@ export function railMeta(row: LineRailRow, mandatory: string[], sinceText: (ts: 
     if (row.state === 'skipped') return `skipped · ${row.why ?? ''}`;
     if (row.state === 'now') return `waits for you${row.since ? ' · ' + sinceText(row.since) : ''}`;
     if (row.state === 'todo') return mandatory.includes(row.node) ? 'always asks' : '';
-    return [DECIDED[row.decision ?? ''] ?? row.decision ?? '', row.secs !== undefined ? `waited ${dur(row.secs)}` : ''].filter(Boolean).join(' · ');
+    return [row.by === 'lead' ? BY_LEAD[row.decision ?? ''] ?? 'decided by the lead' : DECIDED[row.decision ?? ''] ?? row.decision ?? '', row.secs !== undefined ? `waited ${dur(row.secs)}` : ''].filter(Boolean).join(' · ');
   }
   if (row.state === 'todo') return '';
   const who = row.kind === 'agent' ? ['agent', AGENT[row.agent ?? ''] ?? row.agent ?? ''].filter(Boolean).join(' · ') : 'fixed';
@@ -125,7 +126,7 @@ export function railMeta(row: LineRailRow, mandatory: string[], sinceText: (ts: 
     row.exit !== undefined ? `exit ${row.exit}` : '',
     row.status ? `pipeline ${row.status}` : '',
     row.findings !== undefined ? `${row.findings} ${row.findings === 1 ? 'finding' : 'findings'}` : '',
-    row.node === 'verify' && row.host_verified === false && !row.skipped ? 'reported by the agent' : '',
+    row.node === 'verify' && !row.skipped ? (row.host_verified === false ? 'reported by the agent' : row.host_verified ? 'measured by the host' : '') : '',
   ].filter(Boolean);
   if (row.kind === 'agent') {
     // the name the agent's own transcript gives, else what the line asked for
@@ -218,6 +219,15 @@ export function lineFacts(run: Pick<LineRun, 'rail' | 'status' | 'step' | 'wait'
   return { done: [done.join(', '), failed.length ? `not passed: ${failed.join(', ')}` : ''].filter(Boolean).join('; '), now,
     left: over || run.status === 'shadow' ? '' : names(work.filter((r) => r.state === 'todo')).join(', ') };
 }
+
+/** the project dialog's words about levels and gates: what lines.py gate_skipped does, no more */
+export const LEVEL_HELP = 'L0 shadow: the line only records what it would do. L1: every gate asks, except those switched off below. L2 also passes Implementation done, a green build that Piper ran itself and a review without findings. L3 also lets the agent fix the first red pipeline. Nothing is passed when something is wrong, and the brief, the push, the merge request and the test branch always ask.';
+export const GATE_HELP: Record<string, string> = {
+  G2: 'L2 and L3 pass it. Switched off it is passed at L1 too.',
+  G3: 'L2 and L3 pass a green build that Piper or the host ran itself. Switched off the same holds at L1. A red build and one only reported by the agent always ask.',
+  G4: 'L2 and L3 pass a review without findings. Switched off the same holds at L1. Findings always ask.',
+  G6: 'L3 lets the agent fix the first red pipeline. Switched off the same holds at L1 and L2. A second red pipeline always asks.',
+};
 
 /** why the gate asks: said on its card */
 export function gateWhy(run: LineRun, mandatory: string[]): string {
@@ -1402,6 +1412,9 @@ export function createLines(deps: LinesDeps) {
       return h('label', { class: 'so-choice', title: o.enforced ? 'Enabled globally' : o.hint }, input, o.label);
     }));
     holeOpts();
+    const led = deps.leader?.(p.key);
+    const had = POWERS.map(([k]) => k).filter((k) => led?.powers?.includes(k));
+    let powers = [...had];
     const save = h('button', { class: 'primary' }, 'Save');
     save.addEventListener('click', () => {
       save.disabled = true;
@@ -1410,6 +1423,7 @@ export function createLines(deps: LinesDeps) {
       v.deploy = deploy.value.trim();
       v.test_url = testUrl.value.trim();
       void call('POST', '/api/lines/project', { project: p.key, values: v }).then(async () => {
+        if (led && powers.join() !== had.join()) await call('POST', '/api/lead/powers', { project: led.project, powers });
         deps.closeModal();
         await load();
         draw(true);
@@ -1417,18 +1431,20 @@ export function createLines(deps: LinesDeps) {
     });
     deps.modal(`Lines › ${p.key}`, h('div', { class: 'settings ln-project' },
       h('p', { class: 'mut' }, 'Set by you only. A session can neither read nor propose anything here.'),
-      field('Level', 'L0 shadow: the line only records what it would do. L1 every gate asks. L2 and L3 skip the gates switched off below when nothing is wrong.',
+      field('Level', LEVEL_HELP,
         choices('Level', (data?.levels ?? ['L0', 'L1', 'L2', 'L3']).map((l) => [l, l]), () => v.level, (x) => { v.level = x; })),
       field('Target branch', 'A line starts from this branch as the server has it, and its merge request goes there. Empty: the repository’s default branch, unless most merged merge requests went elsewhere - then the line waits until you set it.', target),
       field('Test branch', 'After the merge request, G8 asks whether to merge the line’s branch into this one too, for a test by the client. The line’s branch stays; the deployment is up to the project’s pipeline. Empty: no such step.', deploy),
       field('Test environment', 'The address where the test branch runs. It stands in the overview of a line and the lead names it when you ask where to try the change. No login in it.', testUrl),
-      field('Build and test command', 'Run by the line’s session in its sandbox; G3 then says “reported by the agent”. Empty: the project’s own build, or none.', p.verify_hint ? h('div', { class: 'row' }, verify, h('button', { type: 'button', class: 'small', title: 'found in the project’s files; nothing is saved before Save', onclick: () => { verify.value = p.verify_hint!; verify.focus(); } }, `Use “${p.verify_hint}”`)) : verify),
+      field('Build and test command', 'A line without a sandbox (Direct): Piper runs it itself in the line’s worktree and measures the result and the time. In Hole the line’s session runs it in its sandbox and G3 says “reported by the agent”. Empty: the project’s own build, or none.', p.verify_hint ? h('div', { class: 'row' }, verify, h('button', { type: 'button', class: 'small', title: 'found in the project’s files; nothing is saved before Save', onclick: () => { verify.value = p.verify_hint!; verify.focus(); } }, `Use “${p.verify_hint}”`)) : verify),
       h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Gates'),
         ...gates.map(([id, label]) => {
           const locked = mandatory().includes(id);
-          return field(`${id} ${label}`, locked ? 'Always asks.' : 'Asks; switched off it is passed at L2 and L3 when nothing is wrong.',
+          return field(`${id} ${label}`, locked ? 'Always asks.' : GATE_HELP[id] ?? 'Asks; switched off it is passed when nothing is wrong.',
             sw(`${id} ${label}`, !v.disabled_gates.includes(id), locked, (on) => { v.disabled_gates = v.disabled_gates.filter((g) => g !== id).concat(on ? [] : [id]); }, ['asks', 'skipped']), 'sc-option');
         })),
+      led ? h('div', { class: 'st-fieldgroup' }, h('h3', { class: 'sc-heading' }, 'Lead'), h('p', { class: 'mut small' }, POWERS_HELP),
+        ...POWERS.map(([k, label, help]) => field(label, help, sw(label, powers.includes(k), false, (on) => { powers = POWERS.map(([x]) => x).filter((x) => (x === k ? on : powers.includes(x))); }, ['by itself', 'asks you']), 'sc-option'))) : null,
       field('Shadow', 'The lines of this project only record their plan.', sw('Shadow', v.shadow, false, (on) => { v.shadow = on; }, ['on', 'off'])),
       field('Keep the session at a gate', 'Off: a session waiting at a gate is stopped after the timeout and resumed when you continue.', sw('Keep the session at a gate', v.hold, false, (on) => { v.hold = on; }, ['kept', 'stopped'])),
       field('Agent', 'Who writes: implementation and fixes.', choices('Agent', [['', 'Default'], ['claude', 'Claude'], ['codex', 'Codex']], () => v.agent, (x) => { v.agent = x; })),

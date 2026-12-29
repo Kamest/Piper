@@ -4,7 +4,7 @@
 
 import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
-import { compactionWord, leadGlyph, outcomeWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
+import { compactionWord, leadGlyph, outcomeWord, powersWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
 import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
@@ -99,6 +99,7 @@ export function createLead(deps: LeadDeps) {
       h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)),
       h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)),
         asks ? h('div', { class: 'pctx mut' }, 'The session asks you in its terminal and waits there. This is what the lead would answer; nothing is sent from here.') : null,
+        a.left ? h('div', { class: 'pctx mut' }, `Piper did not carry this out by itself: ${showBidi(a.left)}.`) : null,
         !send && !asks && a.what === 'turn' ? h('div', { class: 'pctx mut' }, a.verdict === 'done' ? 'The lead holds this work for finished. Agreeing sends the session nothing.'
           : 'The lead prepared no words for the session: agreeing sends it nothing. What you decide goes into the session itself.') : null,
         send && over ? h('div', { class: 'pctx mut' }, 'Sending this asks the session to start a new session for the rest of the work. The lead watches the new one too.') : null, empty ? h('div', { class: 'pwarn' }, TYPED) : null)),
@@ -138,7 +139,8 @@ export function createLead(deps: LeadDeps) {
       h('div', { class: 'title session-identity', title: `${showBidi(p.project)} · Lead` }, h('span', { class: 'session-project' }, showBidi(p.project)),
         h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, 'Lead')),
       h('div', { class: 'dh-chips' },
-        h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'),
+        powersWord(p) ? h('span', { class: 'chip warn', title: 'Piper carries these out for the lead without your click. Switched on by you for this project (Lines › the project’s settings › Lead); what it did stands in the conversation below' }, powersWord(p))
+          : h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'),
         score ? h('span', { class: 'chip', title: 'recommendations you followed, of those you decided about; outdated ones do not count' }, score) : null,
         h('span', { class: 'chip', title: 'wake-ups today and their daily limit (Settings › Lead)' }, `${p.wakes ?? 0} of ${p.wakes_max ?? 0} wake-ups today`),
         p.paused ? h('span', { class: 'chip warn' }, 'paused') : null),

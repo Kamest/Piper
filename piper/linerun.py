@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import os
 import re
+import signal
+import subprocess
+import tempfile
 import threading
 import time
 
@@ -36,6 +39,9 @@ CI_NO_PIPELINE_S = 180  # no pipeline for the pushed branch after this long: unv
 CI_MAX_S = 3600
 ASK_DIALOG_S = 20       # an agent's own dialog (a question, a permission) is open this long: the line says that it waits
 START_HELD_S = 20   # a Direct session that has not started by then asks something in its terminal
+VERIFY_MAX_S = 3600     # the project's build command, run by piperd itself (_line_run_command)
+VERIFY_SHELLS = ("sh", "bash", "zsh", "dash")
+VERIFY_NOT_RUN = (126, 127)   # the shell found no such program, or could not run it: nothing was built, so nothing failed
 ASK_IDLE_S = 60         # the agent stopped without report_result this long: it asked in its text, or gave up
 HANDOFF_DIR = ".piper-line"    # in the line's worktree, kept out of git (info/exclude): brief, findings, verify, status
 CHIPS_OK = {"OK", "MERGED", "BRANCH", "COMMIT", "PUSH", "NEW BRANCH", "TITLE", "DRAFT", "ROUND", "DEPLOYED"}
@@ -204,6 +210,127 @@ def parse_verify(text: str) -> dict | None:
     return {"exit": int(m.group(1)), "tail": scrub(common.no_bidi("\n".join(rows[1:61])))[:6000]}
 
 
+def command_env(selected=()) -> dict:
+    """The environment of the project's build command when piperd runs it: piperd's own without Piper's and the forge's
+    secrets, and without what a project passes only to its own sessions (`selected`)."""
+    return {k: v for k, v in os.environ.items()
+            if k not in selected and k not in ("GITLAB_TOKEN", "GITLAB_PAT", "GITHUB_TOKEN", "GH_TOKEN", "HOLE_SETTINGS_FILE")
+            and not k.startswith(("PIPER_", "ORCH_", *extensions.collect("daemon_env")))}   # as a Direct session's (directruntime)
+
+
+RUNNING: set = set()         # the process groups of the commands piperd runs now
+RUNNING_LOCK = threading.Lock()
+BUILDS_DIR = os.path.join(lines.DIR, "builds")   # <line>.json: the command running for a line, for the piperd that comes after
+
+
+def _group_end(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def stop_commands() -> None:
+    """piperd ends: so does every command it runs. Nothing of them may outlive it and meet the step's next run."""
+    with RUNNING_LOCK:
+        pids = list(RUNNING)
+    for pid in pids:
+        _group_end(pid)
+
+
+def _born(pid: int) -> str:
+    """When the process started, as ps says it: the same number later is another process."""
+    try:
+        return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def end_left(mark: str) -> bool:
+    """End the command an earlier piperd left running for this line (it was killed before it could): True = one was ended."""
+    try:
+        was = common.read_json(mark, {})
+        os.unlink(mark)
+    except (OSError, ValueError):
+        return False
+    pid = was.get("pid") if isinstance(was, dict) else None
+    if not isinstance(pid, int) or pid <= 1 or _born(pid) != (was.get("born") or ""):
+        return False
+    try:
+        if os.getpgid(pid) != pid:   # ours led its own group; where ps says nothing this is all there is to tell it by
+            return False
+    except OSError:
+        return False
+    _group_end(pid)
+    return True
+
+
+def run_command(cmd: str, cwd: str, env: dict, active, limit: float = VERIFY_MAX_S, mark: str = "") -> dict:
+    """Run one command line in the user's login shell and measure it: {exit, seconds, tail} | {timeout} | {stopped} |
+    {error} (it never started). Its whole process group ends with it, with piperd (stop_commands), and - through the
+    file `mark` - with the next piperd when this one was killed."""
+    if mark:
+        end_left(mark)
+    shell = os.environ.get("SHELL") or ""
+    shell = shell if os.path.basename(shell) in VERIFY_SHELLS and os.path.isabs(shell) else "/bin/sh"
+    t0 = time.monotonic()
+    with tempfile.TemporaryFile() as out:
+        try:
+            p = subprocess.Popen([shell, "-lc", cmd], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+        except OSError as e:
+            return {"error": "%s: %s" % (type(e).__name__, e.strerror or e)}
+        with RUNNING_LOCK:
+            RUNNING.add(p.pid)
+        if mark:
+            try:
+                os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
+                common.write_json(mark, {"pid": p.pid, "born": _born(p.pid)})
+            except OSError:
+                pass
+
+        def kill():
+            # the whole group, twice: a child that outlives the shell or ignores the first signal ends with the second
+            for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+                try:
+                    os.killpg(p.pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                try:
+                    p.wait(timeout=grace)
+                except subprocess.TimeoutExpired:
+                    pass
+                if sig == signal.SIGTERM:
+                    time.sleep(0.2)   # what the shell's end let go of gets a moment to end by itself
+
+        why = ""
+        while True:
+            try:
+                p.wait(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                why = "timeout" if time.monotonic() - t0 > limit else "" if active() else "stopped"
+                if why:
+                    kill()
+                    break
+        if not why and p.returncode is not None and p.returncode < 0 and not active():
+            why = "stopped"   # ended by piperd's own end (stop_commands), not by the command
+        secs = round(time.monotonic() - t0, 1)
+        with RUNNING_LOCK:
+            RUNNING.discard(p.pid)
+        if mark:
+            try:
+                os.unlink(mark)
+            except OSError:
+                pass
+        out.seek(max(0, out.seek(0, os.SEEK_END) - 64000))
+        tail = "\n".join(out.read().decode("utf-8", "replace").splitlines()[-60:])
+    tail = scrub(common.no_bidi(tail))[-6000:]
+    if why:
+        return {why: True, "seconds": secs, "tail": tail}
+    return {"exit": p.returncode, "seconds": secs, "tail": tail}
+
+
 def metrics(run: dict, now: float | None = None) -> dict:
     """D9: what a line cost - per step, waiting for the human, rounds. Computed from the record."""
     now = now or time.time()
@@ -211,6 +338,7 @@ def metrics(run: dict, now: float | None = None) -> dict:
                   **({"agent": s.get("agent") or "", "model": s.get("model") or "", "tokens": s.get("tokens")}
                      if s.get("kind") == "agent" else {}))
              for s in run.get("steps") or [] if isinstance(s.get("started"), (int, float))]
+    builds = [build_row(s) for s in run.get("steps") or [] if s.get("node") == "verify" and isinstance(s.get("result"), dict)]
     agents = [s for s in steps if s["kind"] == "agent"]
     known = [s["tokens"] for s in agents if isinstance(s["tokens"], dict)]
     asked = [g for g in run.get("gates") or [] if not g.get("skipped")]
@@ -227,11 +355,22 @@ def metrics(run: dict, now: float | None = None) -> dict:
             "gate_wait_secs": round(waited, 1), "gates_asked": len(asked),
             "gates_skipped": sum(1 for g in run.get("gates") or [] if g.get("skipped")),
             "decisions": {d: sum(1 for g in asked if g.get("decision") == d) for d in lines.DECISIONS},
+            # every build of the line: who measured it (piper: the project's command run by piperd; host: an extension or the
+            # isolated build; agent: reported only), so lines can be compared by what was really measured
+            "builds": builds, "builds_measured": sum(1 for b in builds if b["by"] != "agent" and not b["skipped"]),
             "returns": run.get("returns", 0), "fix_rounds": run["rounds"]["fix"], "ci_rounds": run["rounds"]["ci"],
             "sessions": sorted({s.get("session") for s in run.get("steps") or [] if s.get("session")})}
 
 
 TOKEN_PARTS = ("input", "output", "cache_read", "cache_write")
+
+
+def build_row(step: dict) -> dict:
+    """One build of a line for the export: who measured it, what came out, how long the command itself took, on which commit."""
+    r = step.get("result") or {}
+    by = "agent" if not r.get("host_verified") else "piper" if r.get("what") == "run by Piper" else "host"
+    return {"at": step.get("ended"), "by": by, "ok": bool(r.get("ok")), "exit": r.get("exit"), "skipped": bool(r.get("skipped")),
+            "secs": r.get("seconds"), "head": str(r.get("head") or "")[:40], "dirty": bool(r.get("dirty")), "command": str(r.get("command") or r.get("what") or "")[:200]}
 
 
 class LineRunner:
@@ -960,7 +1099,7 @@ class LineRunner:
                                                       ": " + result["error"] if result.get("error") else ""), now, node=node)
             audit({"event": "line-step-done", "line": rid, "node": node, "ok": bool(result.get("ok")),
                    "scope": len(result.get("scope") or []), "manual": bool(result.get("manual"))})
-            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits", "answered", "ahead")
+            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits", "answered", "ahead", "seconds", "head", "dirty")
             nxt, ctx = lines.after_step(run, node, result)
             if result.get("answered") and lines.NODES.get(nxt, ("gate",))[0] not in ("gate", "end"):
                 run["answered"] = True   # a fix goes to the build, not to a gate: the next gate says it, whichever it is
@@ -981,13 +1120,26 @@ class LineRunner:
 
     # ------------------------------------------------------------ fixed steps
     def _line_verify_mode(self, run: dict, settings: dict) -> str:
-        """How step 3 runs: an extension's runner, the project's command in the writer's sandbox (reported by
-        the agent), the isolated Node build of the host, or not at all (said on G3, never hidden)."""
+        """How step 3 runs: an extension's runner, the project's command run and measured by piperd (a line without a
+        sandbox), the same command in the writer's sandbox (reported by the agent), the isolated Node build of the host,
+        or not at all (said on G3, never hidden)."""
         if any(callable(f) for f in extensions.items("LINE_VERIFY")):
             return "extension"
         if settings.get("verify"):
-            return "agent"
+            return "command" if self._line_runs_direct(run, settings) else "agent"
         return "host"
+
+    def _line_runs_direct(self, run: dict, settings: dict) -> bool:
+        """The line's agent works without a sandbox, in the user's account. Only then piperd runs the project's command
+        itself: there it adds nothing to what the agent's code may do already. In Hole the command stays in the sandbox."""
+        if getattr(self, "policy", {}).get("security_strict"):
+            return False
+        # where the sessions that wrote the code really ran, running or closed - never what the settings say now: a line
+        # started in Hole inside a Direct project, a line switched to Direct on its way, or one whose session nobody
+        # knows any more keeps its command in the sandbox. Every session of the line counts, not only its last writer.
+        ids = run.get("sessions") or {}
+        every = {i for i in [ids.get("writer"), *(ids.get("all") or [])] if i}
+        return bool(ids.get("writer")) and all(getattr(self.sessions.get(i), "runtime", "") == "direct" for i in every)
 
     def _line_fixed(self, rid: str, node: str, started: float, mode: str) -> None:
         threading.current_thread()._line = rid   # type: ignore[attr-defined]
@@ -1014,6 +1166,8 @@ class LineRunner:
                     if isinstance(r, dict):   # {ok, exit?, tail?, what?}: run by trusted host code in its own sandbox
                         return {"ok": bool(r.get("ok")), "host_verified": True, "exit": r.get("exit"),
                                 "tail": scrub(str(r.get("tail") or ""))[:6000], "what": str(r.get("what") or "extension")[:200]}
+        if mode == "command":
+            return self._line_run_command(run)
         import projectbuild   # noqa: PLC0415
         s = self.sessions.get(run["sessions"].get("writer") or "")
         if s is None or s.state not in _active():
@@ -1031,6 +1185,41 @@ class LineRunner:
             return {"ok": True, "host_verified": False, "what": "isolated build (no tests)", "skipped": scrub("the build could not start: %s" % (r.get("error") or "no reason given"))[:300]}
         return {"ok": bool(r.get("ok")), "host_verified": True, "what": "isolated build (no tests)", "exit": r.get("code"),
                 "tail": scrub(str(r.get("output") or r.get("error") or ""))[-6000:]}
+
+    def _line_run_command(self, run: dict) -> dict:
+        """The project's build and test command, run by piperd in the line's worktree: the exit code and the time are
+        piperd's own, nobody's report. Only the command the human saved for the project (Lines > Projects), as it is now -
+        never a line's, an agent's or a proposal's. What could not start was not run: said on G3, never a failure."""
+        rid, started = run["id"], (run.get("step") or {}).get("started")
+        cmd = lines.project_settings(lines.config(), run["project"]).get("verify") or ""
+        if not cmd:
+            return {"ok": True, "host_verified": False, "skipped": "the project's build command was removed meanwhile"}
+        top = self._line_top(run)
+        head = gitops._git(top, "rev-parse", "HEAD").strip()
+        # the command sees the files, not the commit: say so when they differ (the handoff folder is the line's own)
+        dirty = any(not f["path"].startswith(HANDOFF_DIR + "/") for f in gitops.status(top)["files"])
+
+        def active() -> bool:
+            if self._stop_event.is_set():
+                return False
+            try:
+                now = lines.load_run(rid)
+            except KeyError:
+                return False
+            return now.get("status") == "active" and (now.get("step") or {}).get("started") == started
+
+        audit({"event": "line-verify", "line": rid, "by": "piperd", "head": head})
+        r = run_command(cmd, top, command_env(self._sandbox_env_selected()), active, mark=os.path.join(BUILDS_DIR, rid + ".json"))
+        out = {"command": cmd, "what": "run by Piper", "seconds": r.get("seconds"), "head": head, "dirty": dirty, "tail": r.get("tail") or ""}
+        if r.get("error") or r.get("exit") in VERIFY_NOT_RUN:
+            why = r.get("error") or "the shell could not run it (exit %d)" % r["exit"]
+            return dict(out, ok=True, host_verified=False, skipped=scrub("the command could not start: %s" % why)[:300])
+        if r.get("stopped"):
+            return dict(out, ok=False, host_verified=True, error="the command was stopped with the line")
+        if r.get("timeout"):
+            return dict(out, ok=False, host_verified=True, error="the command did not end within %d minutes and was stopped" % (VERIFY_MAX_S // 60))
+        audit({"event": "line-verified", "line": rid, "by": "piperd", "exit": r["exit"], "seconds": r["seconds"], "head": head})
+        return dict(out, ok=r["exit"] == 0, host_verified=True, exit=r["exit"])
 
     def _line_do_push(self, run: dict) -> dict:
         """The push after G5: the push card's refusals (hooks in the config, a protected target, commits that
@@ -1241,8 +1430,12 @@ class LineRunner:
             if ctx.get("skipped"):
                 rows.append({"text": "Not run: %s" % ctx["skipped"], "chips": ["UNVERIFIED"]})
             else:
-                rows.append({"text": "%s%s" % (ctx.get("command") or ctx.get("what") or "build",
-                                               "" if ctx.get("exit") is None else " - exit %s" % ctx["exit"]), "chips": chip(ctx.get("ok"))})
+                rows.append({"text": "%s%s%s" % (ctx.get("command") or ctx.get("what") or "build",
+                                                 "" if ctx.get("exit") is None else " - exit %s" % ctx["exit"],
+                                                 "" if ctx.get("seconds") is None else " in %s s" % ctx["seconds"]), "chips": chip(ctx.get("ok"))})
+                if ctx.get("host_verified") and ctx.get("command"):
+                    rows.append({"text": "Run and measured by Piper%s%s" % (" at commit %s" % str(ctx["head"])[:10] if ctx.get("head") else "",
+                                                                            " with changes not committed yet" if ctx.get("dirty") else ""), "chips": ["OK"]})
                 if not ctx.get("host_verified"):
                     rows.append({"text": "Reported by the agent, not verified by the host", "chips": ["UNVERIFIED"]})
             if ctx.get("error"):
@@ -1337,9 +1530,13 @@ class LineRunner:
                 "summary": ((last or {}).get("result") or {}).get("summary", "") if g in ("G1", "G2", "G4", lines.GATE_SCOPE) else ""}
 
     # ------------------------------------------------------------ the human's decisions (the GUI token)
-    def line_decide(self, rid: str, gate_id: str, decision: str, note: str = "", values: dict | None = None) -> dict:
+    def line_decide(self, rid: str, gate_id: str, decision: str, note: str = "", values: dict | None = None, by: str = "", still=None) -> dict:
         """POST /api/lines/<id>/gate: Continue, Return with a note, Take over, Stop - at the line's open gate; Finish where the line may
-        be done without the rest of its path (lines.can_finish)."""
+        be done without the rest of its path (lines.can_finish). `by` = "lead": piperd carries out the lead's recommendation under
+        a power of the project (lead._lead_act) - only Continue and Return, only at a gate that may be switched off, said as such."""
+        if by and (by != "lead" or decision not in ("continue", "return")):
+            raise lines.LineError("only the user decides this")
+        who = "The lead" if by else "You"
         if not features.on(lines.MODULE):
             raise lines.LineError("Lines are switched off (Settings > Features)")
         if decision not in lines.DECISIONS:
@@ -1359,6 +1556,12 @@ class LineRunner:
                 err.append("this gate is not open any more")
                 return False
             g, ctx = gate["gate"], gate.get("ctx") or {}
+            if by and g not in lines.SKIPPABLE_GATES:
+                err.append("gate %s always asks the user" % g)
+                return False
+            if by and still is not None and not still():   # asked again at the moment of the decision itself
+                err.append("the power was switched off meanwhile")
+                return False
             if decision in ("continue", "skip") and gate.get("evidence") is None:
                 err.append("the gate's evidence is still being collected - look at it first")
                 return False
@@ -1386,11 +1589,11 @@ class LineRunner:
                     if isinstance(values.get(k), str) and values[k].strip():
                         d[k] = scrub(common.no_bidi(values[k])).strip()[:cap]
                 run["mr_draft"] = d
-            gate.update(decided=now, decision=decision, note_chars=len(note))
+            gate.update(decided=now, decision=decision, note_chars=len(note), **({"by": by} if by else {}))
             label = lines.GATES.get(g) or lines.EXTRA_GATES[g]
             self._line_deploy_to(run)
             if decision == "continue":
-                lines.note(run, "decision", "You continued at %s %s" % (g, label), now, gate=g)
+                lines.note(run, "decision", "%s continued at %s %s" % (who, g, label), now, gate=g)
                 then = (ctx.get("then") or {}) if g in lines.EXTRA_GATES else {}
                 nctx = dict(then.get("ctx") or {})
                 if changed:   # by hand, after a step that changed nothing
@@ -1411,7 +1614,7 @@ class LineRunner:
                     run["rounds"]["ci" if run.get("loop") == "ci" else "fix"] += 1
                 run["returns"] = run.get("returns", 0) + 1
                 run["pending_note"] = note
-                lines.note(run, "decision", "You returned the work at %s %s to %s" % (g, label, lines.NODES[target][1]), now, gate=g)
+                lines.note(run, "decision", "%s returned the work at %s %s to %s" % (who, g, label, lines.NODES[target][1]), now, gate=g)
                 self._line_enter(run, target, {}, now)
             elif decision == "takeover":
                 run["status"], run["paused_from"], run["taken_from"] = "paused", "takeover", ctx.get("from") or _step_before(run)
@@ -1427,7 +1630,7 @@ class LineRunner:
                     return
                 run["status"], run["ended"] = "stopped", now
                 lines.note(run, "decision", "You stopped the line at %s %s. The worktree, the branch and the sessions stay." % (g, label), now, gate=g)
-            audit({"event": "line-gate", "line": rid, "gate": g, "decision": decision, "note_chars": len(note)})
+            audit(dict({"event": "line-gate", "line": rid, "gate": g, "decision": decision, "note_chars": len(note)}, **({"by": by} if by else {})))
         run = self._line_update(rid, fn)
         if run is None:
             lines.load_run(rid)   # KeyError: no such line

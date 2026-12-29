@@ -6,6 +6,27 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lead: powers per project.** A project's lead can be let to act without your click, one switch per kind of act, all
+  off by default: send the next step inside the assignment, return unfinished work, let the agent fix a failed build,
+  findings or a red pipeline, tell a session to hand over, start a work session (Lines › the project's settings › Lead,
+  `POST /api/lead/powers`, the GUI token only; no session can read or propose it). Piper then does what your click would,
+  behind the same checks, also in a session without a sandbox: it never clears text in a prompt, never answers a question
+  in a terminal, and decides only gates that may be switched off - the brief, the push, the merge request and the merge
+  stay yours. After two returns or fixes in a row, or eight steps without you, the next one waits for you; switched off it
+  holds at once. What it did stands in the conversation ("Done without you"), on the line's timeline ("continued by the
+  lead"), in the audit (`lead-act`) and outside the score. The new tool `lead_start` starts a session only in a sandbox.
+  A running lead is replaced by one with the new tools at its next wake-up. Verified: `test_lead.py` (PowerSwitchTest,
+  PowerLineTest), `lead.test.mjs`.
+- **Lines: Piper runs and measures the project's build command itself.** In a line without a sandbox (Direct) the
+  project's "Build and test command" is run by piperd in the line's worktree, not by the agent: the exit code, the time
+  and the commit are Piper's own, the environment holds no secret of Piper or the forge, and a command that could not
+  start counts as not run; G3 says when the worktree held changes not committed yet. Whether Piper runs it is decided by
+  where the line's sessions really ran, all of them: a Hole line of a Direct project, or a line switched to Direct on
+  its way, keeps it in the sandbox. Such a green build lets G3 be passed at L2 and L3; a red one always asks. In Hole the command
+  stays in the agent's sandbox and its result stays "reported by the agent". `/api/lines/export` lists every build of a
+  line (`builds`: measured by piper, host or agent, exit, seconds, commit) so lines can be compared. The help of the
+  levels and gates in the project dialog now says what the code does: L2 and L3 pass these gates without the switches,
+  and a gate switched off is passed at L1 too. Verified: `test_linerun.py` (LineCommandTest), `lines.test.mjs`.
 - **Lead: a choice it leaves to you comes with the words for the session.** A recommendation "your decision" for a
   finished turn now carries the exact words the session gets when you take the lead's choice ("Agree and send"); the
   tool refuses one without them, and a handover without them too. The lead no longer calls work finished while the
