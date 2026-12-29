@@ -364,6 +364,10 @@ def policy_unreadable(rule) -> str:
     return str(getattr(rule, "unreadable", "") or "")
 
 
+class InputUnknown(ValueError):
+    """The terminal's host did not say what the human typed: nothing was written."""
+
+
 def claude_screen(text: str, agent: str = "claude") -> str:
     """'dialog' while the agent CLI shows a dialog after its last main-screen draw, 'ready' once
     the main screen came after every dialog, '' before either (still starting)."""
@@ -3367,6 +3371,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         if not self.type_text(s, self._shared_tree_note(s) + s.task):
                             return
                         s.task_held, s.task_sent = False, True
+                    except InputUnknown:   # refused before the first byte: nothing to protect, the next output tries again
+                        s.task_held = False
+                        s.save()
+                        raise
                     finally:
                         if s.task_held:
                             s.hold = self.HOLD_SUBMIT_TEXT
@@ -7020,7 +7028,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.request_run != run or s.cancel or s.state == "stopping":
             raise ValueError("The target session changed before sending.")
         if not before:
-            raise ValueError("Cannot verify terminal input. Check the terminal and its host version before sending.")
+            raise InputUnknown("Cannot verify terminal input. Check the terminal and its host version before sending.")
         # ptyhost outlives piperd's updates, for weeks: one from before v10 has no receipts and no input version. There the
         # human's last key is what is known, as before - refusing would leave every session without its task and its messages.
         versioned = "input_epoch" in before and "input_version" in before

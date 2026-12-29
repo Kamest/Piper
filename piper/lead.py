@@ -1438,6 +1438,8 @@ class Lead:
             return
         rec["chat"] = (rec["chat"] + [{"id": "q" + secrets.token_hex(4), "ref": rid, "kind": kind, "text": text, "at": time.time(),
                                        "state": "new", "ended": ended}])[-MAX_CHAT:]
+        if kind == "ask":
+            rec["retry_at"] = 0.0   # the user writes: a lead whose session failed is tried now, not after its wait
 
     # ------------------------------------------------------------ what piperd carries out for the lead (POWERS)
     @staticmethod

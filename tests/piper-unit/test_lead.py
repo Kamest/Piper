@@ -352,6 +352,19 @@ class WakeTest(LeadBase):
             self.lead_session().state = "working"
         self.assertEqual(len(self.leads), 3)
 
+    def test_a_message_of_the_user_starts_a_failed_lead_without_the_wait(self):
+        self.enable()
+        self.led()
+        self.m.lead_tick()
+        first, t = self.lead_session(), time.time()
+        first.state, first.pid = "exited", None
+        self.m.lead_tick(now=t)
+        self.m.lead_tick(now=t + 5)
+        self.assertEqual(len(self.leads), 1)   # by itself it waits
+        self.api("say", text="Are you there?")
+        self.m.lead_tick(now=t + 10)
+        self.assertEqual((len(self.leads), self.api()["hold"]), (2, ""))
+
     def test_a_turn_that_broke_off_is_given_to_a_new_session(self):
         self.enable()
         self.led()

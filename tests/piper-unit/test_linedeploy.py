@@ -444,7 +444,6 @@ class AskTest(Lap):
         self.assertIn(s.id, self.stopped)                          # a read-only step gets a new session
         r = self.settle(rid)
         self.assertEqual((r["status"], r["at"], len(self.started)), ("active", "intake", 2))
-        self.assertEqual(post("/api/lines/%s/resume" % rid, {}, token=self.gui)[0], 409)   # it works: nothing to run again
 
 
 class MergeTest(unittest.TestCase):

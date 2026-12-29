@@ -225,7 +225,10 @@ config, all off, written only by `POST /api/lead/powers` behind the GUI token an
 click does, behind the same guards (`_lead_type` never clears a prompt and never answers a dialog; `line_decide(by="lead")` takes Continue and
 Return at a gate that may be switched off, never at G1, G5, G7, G8 or an extra gate). `act_power` fixes in code which power covers which act;
 two returns or fixes in a row, or `ACT_RUN` acts without the human, leave the next one to them. An act is the outcome `acted` (outside the
-score), an entry of the conversation and the audit event `lead-act`. `lead_start` starts a work session only in a sandbox. The lead's session (kind `lead`) runs in an empty
+score), an entry of the conversation and the audit event `lead-act`. An order is another way in: `lead_line` moves a line (skip, again, resume,
+continue, return, takeover, finish, stop) only while the human's own chat message is open, so no text of an agent can cause it; it goes through the
+same `line_decide(by="order")`, `line_skip` and `line_resume` as a click, never Continue at `lines.OUT_GATES` (G5, G7, G8), and words of the lead
+reach an agent without a sandbox only under a power. `lead_start` starts a work session only in a sandbox. The lead's session (kind `lead`) runs in an empty
 folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
 not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from the led work of that
 project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and

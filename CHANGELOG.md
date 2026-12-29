@@ -17,6 +17,10 @@ running sessions survive it.
 - **A task that never reached the agent does not hold a line.** After 30 seconds the step starts once more in a new
   session; if that fails too, or somebody typed there, the line says it and waits for you. Verified by
   `test_linerun.py` and `test_lead.py`.
+- **Your message wakes a lead whose session ended.** After a failed or ended session the lead waits up to 30 minutes
+  before it starts another; what you write to it now starts one at once. Verified by `test_lead.py`, by the new section
+  `LINES-LEAD` of `tests/piper-e2e/run.py` (a line led from the chat, also over an older ptyhost with
+  `PIPER_E2E_PTYHOST`) and by a line played with the real Claude Code and Codex over ptyhost v9.
 - **Sessions get their task again while an older ptyhost runs.** ptyhost outlives Piper's updates, and one from before
   v10 knows no input versions. Piper refused to type into every session there: a new Codex session sat at an empty
   prompt, the lead did not hear you, `host_run` and "Send now" failed, and after each restart every terminal was covered

@@ -219,6 +219,8 @@ test('an agent that stopped in the middle of a step puts its line among what wai
   assert.equal(L.lineAsks(run), true);
   assert.equal(L.lineAsks({ ...run, current: { session: 's1', blocked: false, ask: '' } }), false);
   assert.equal(L.lineAsks({ ...run, status: 'gate' }), false);
+  assert.equal(L.stepWord({ at: 'review', step: { label: 'Review by another agent' } }), '“Review by another agent”');
+  assert.equal(L.stepWord({ at: 'G1', step: null }), '“G1”');
   assert.deepEqual([L.lineSection('active', [], true), L.lineSection('active'), L.lineGlyph('active', [], true)], ['needs', 'running', 'wait']);
   assert.equal(L.lineSub(run), 'Implementation · the agent waits for you');
 });
@@ -436,4 +438,26 @@ test('closing a finished line asks about the sessions that still run', async () 
   globalThis.fetch = real;
   assert.deepEqual(calls, ['Close the line'], 'the cross in the list asks as the button does');
   assert.match(readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8'), /\.ln-list \.ln-pills \{ flex-wrap: wrap; \}/);
+});
+
+test('a step whose agent works can be skipped or started anew, after a question', async () => {
+  const seen = [];
+  const run = { id: 'l1', project: 'acme/shop', title: 'A small fix', status: 'active', at: 'review', can_skip: true, can_again: true, created: 1, updated: 2, rounds: { fix: 0, ci: 0 }, loop: '',
+    step: { node: 'review', kind: 'agent', label: 'Review by another agent' }, current: { session: 'r', blocked: false }, timeline: [], steps: [], gates: [], gate: null, strip: [], rail: [], sessions: {}, proposals: [], lead_chat: [] };
+  const v = L.createLines({ on: () => true, toast: t => seen.push(t), select() {}, hasSession: () => true, running: () => true, phase: () => 'working',
+    modal: (t, ...body) => seen.push([t, body]), closeModal() {}, openSettings() {}, changed() {}, startOpt: () => ({ label: '' }) });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => { if (opts?.method === 'POST') seen.push([String(url), JSON.parse(opts.body)]); return new Response(JSON.stringify({ projects: [], conductor: [], lines: [run] }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 0, shadow: false });
+  v.show('l1');
+  await new Promise(r => setTimeout(r, 20));
+  const skip = walk(v.el).find(e => e.tagName === 'button' && e.textContent === 'Skip step');
+  assert.ok(skip, 'the button stands in the head of the line, no gate is needed');
+  skip.listeners.click();
+  assert.equal(seen[0][0], 'Skip “Review by another agent”');
+  assert.match(seen[0][1][0].textContent, /nobody did it/);
+  walk(seen[0][1][1]).find(e => e.tagName === 'button' && e.textContent === 'Skip the step').listeners.click();
+  await new Promise(r => setTimeout(r, 20));
+  globalThis.fetch = real;
+  assert.deepEqual(seen[1], ['/api/lines/l1/skip', { at: 'review' }]);
 });

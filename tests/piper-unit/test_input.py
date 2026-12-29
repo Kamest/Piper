@@ -168,6 +168,19 @@ class OldHostTest(unittest.TestCase):
         self.m._note_submit(self.s, {"ts": time.time()})
         self.assertTrue(self.m.type_text(self.s, "review the change"))
 
+    def test_a_task_refused_before_the_first_byte_is_not_held(self):
+        import sessions
+        self.s.task, self.s.state = "First task", "ready"
+        with mock.patch.object(self.m, "_screen", return_value="ready"), mock.patch.object(sessions, "claude_screen", return_value="ready"), \
+                mock.patch.object(self.m, "auto_type_ok", return_value=True), \
+                mock.patch.object(self.m, "_last_key", return_value=None):
+            self.m._deliver_task(self.s)
+            limit = time.monotonic() + 5
+            while self.s.task_sending and time.monotonic() < limit:
+                time.sleep(.01)
+        self.assertEqual((self.calls, self.s.task_held, self.s.task_sent), ([], False, False))
+        self.assertTrue(self.m._task_pending(self.s))   # the next output tries again
+
     def test_a_host_that_does_not_answer_is_still_refused(self):
         self.m.pty = mock.Mock()
         self.m.pty.call.return_value = {"ok": False, "error": "unknown op"}

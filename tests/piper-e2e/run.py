@@ -3611,6 +3611,153 @@ def lines_scheduler_e2e(pj) -> None:
     post("/api/settings", {"section": "lines", "values": {"scheduler": False, "scheduler_max": 2}})
 
 
+@section("LINES-LEAD")
+def lines_lead_e2e():
+    """A small fix led from the chat (2026-12-29): the reviewer is Codex, the user's words go to the lead's own terminal, the
+    lead sees the running step and moves the line with lead_line. A step is skipped, started anew and returned, piperd
+    restarts on the way, and the line ends with its merge request. With PIPER_E2E_PTYHOST the terminals are held by an
+    older ptyhost, as after an update of a running Piper."""
+    pj, root = "e2e/line", PROJECTS["e2e/line"]
+    gl_token(True)
+    try:
+        lines_setup(shadow="", level="L2", review_agent="codex")
+        post("/api/features", {"modules": {"lead": True, "codex": True}})
+        c, j, b = post("/api/settings", {"section": "lead", "values": {"projects": [pj]}})
+        check("the project has a lead", c == 200 and not (j or {}).get("errors"), b[:300])
+        lines_lead_body(pj, root)
+    finally:
+        post("/api/settings", {"section": "lead", "values": {"projects": []}})
+        for s in state()["sessions"]:
+            if s.get("origin") in ("line", "lead") and s["state"] not in ("exited", "error"):
+                stop(s["id"])
+        post("/api/settings", {"section": "lines", "values": {"projects": []}})
+        post("/api/features", {"modules": {"lines": False, "lead": False}})
+        gl_token(False)
+
+
+def lead_say(pj, rid, text) -> tuple:
+    """The user writes to the lead beside the line: (the message's id, the lead's session once its terminal got it)."""
+    c, j, b = post("/api/lead/ask", {"project": pj, "line": rid, "text": text})
+    check("the message is taken: %s" % text, c == 200, b[:200])
+    lead_of = lambda: next(p for p in (get("/api/lead")[1] or {})["projects"] if p["project"] == pj)   # noqa: E731
+
+    def heard():
+        sid = lead_of().get("session")
+        if not sid:
+            return None
+        s = sess(sid)
+        if s.get("state") == "blocked":
+            post("/api/sessions/%s/approve" % sid)
+        r = tool(sid, "lead_overview")
+        q = next((q for q in (r.get("result") or {}).get("questions") or [] if q["text"] == text), None)
+        return (q["question"], sid) if q and q["question"].encode() in pty_log(sid) else None
+    got = wait(heard, 60, 0.5)
+    check("it reached the lead's terminal", bool(got), (lead_of().get("hold"), lead_of().get("state")))
+    return got or ("", lead_of().get("session") or "")
+
+
+def lead_does(pj, rid, said, action, **kw) -> dict:
+    """The user's order, the lead's lead_line and its answer; afterwards the lead's turn is over."""
+    q, ld = lead_say(pj, rid, said)
+    hook(ld, "UserPromptSubmit", prompt="step")
+    r = tool(ld, "lead_line", dict({"question": q, "line": rid, "action": action}, **kw))
+    a = tool(ld, "lead_answer", {"question": q, "text": "Done." if r.get("ok") else "That one is yours."})
+    check("the lead answers", a.get("ok"), a)
+    hook(ld, "Stop")
+    return r
+
+
+def lines_lead_body(pj, root):
+    delivered = lambda sid: wait(lambda: b"Piper line" in pty_log(sid), 40)   # noqa: E731
+    at_step = lambda rid, node, but="": line_wait(rid, lambda x: x.get("status") == "active" and x.get("at") == node   # noqa: E731
+                                                  and (x.get("current") or {}).get("session") not in (None, "", but), 60)
+    c, j, b = post("/api/lines", {"project": pj, "text": "Fix the total of an empty basket"})
+    rid = j["id"]
+    c, j, b = post("/api/lead/member", {"project": pj, "kind": "line", "id": rid, "on": True})
+    check("the line is under the lead", c == 200, b[:200])
+    r = line_play(rid, "G1")
+    r = lead_does(pj, rid, "Go on with the brief", "continue")
+    check("the lead approves the brief on the user's word", r.get("ok"), r)
+    r = at_step(rid, "implement")
+    writer = r["current"]["session"]
+    check("the writer got its task", delivered(writer), pty_log(writer)[-300:])
+    line_agent(rid, files={"basket.txt": "0\n"}, commit="An empty basket costs nothing", handoff={"try.md": "1. Open an empty basket.\n"})
+    line_wait(rid, lambda x: x.get("at") == "verify" and x.get("status") == "active", 60)
+    line_agent(rid, handoff={"verify.txt": "exit: 0\n12 passed\n"})
+    line_wait(rid, lambda x: x.get("at") == "G3" and x.get("status") == "gate", 60)
+    line_decide(rid)
+
+    r = at_step(rid, "review")
+    first = r["current"]["session"]
+    check("the review runs in Codex", sess(first).get("agent") == "codex", sess(first).get("agent"))
+    check("Codex got its task", delivered(first), (sess(first).get("state"), pty_log(first)[-300:]))
+    q, ld = lead_say(pj, rid, "What is the review doing?")
+    now = ((tool(ld, "lead_read", {"id": rid}).get("result") or {}).get("now") or {})
+    see = now.get("session") or {}
+    check("the lead sees Codex's session, its task and its terminal", see.get("id") == first and see.get("agent") == "codex"
+          and see.get("task") == "delivered" and "Piper line" in see.get("terminal", ""), now)
+    check("the lead knows what it can do", now.get("you_can") == ["skip", "again", "stop"], now.get("you_can"))
+    tool(ld, "lead_answer", {"question": q, "text": "It reads the change."})
+    hook(ld, "Stop")
+    r = tool(ld, "lead_line", {"question": q, "line": rid, "action": "stop"})
+    check("an answered message covers no action", not r.get("ok") and line(rid).get("at") == "review", r)
+
+    kill_piperd()   # piperd goes away and comes back, the terminals stay
+    start_piperd()
+    r = lead_does(pj, rid, "Let the review start again", "again")
+    check("the lead starts the review anew after a restart of piperd", r.get("ok"), r)
+    r = at_step(rid, "review", first)
+    second = r["current"]["session"]
+    check("a new Codex session got the task", second != first and delivered(second), (first, second))
+    check("the first one ended", wait_state(first, ("exited", "error"), 30).get("state") == "exited", sess(first).get("state"))
+    r = lead_does(pj, rid, "Skip the review", "skip")
+    check("the lead skips the running review", r.get("ok"), r)
+    r = line_wait(rid, lambda x: x.get("at") == "G5" and x.get("status") == "gate", 60)
+    boxes = [bx["title"] for bx in ((r.get("gate") or {}).get("evidence") or {}).get("boxes", [])]
+    check("G5 says that nobody reviewed it", r.get("at") == "G5" and boxes[:1] == ["Skipped on this line"], (r.get("at"), boxes))
+    check("the skipped session ended", wait_state(second, ("exited", "error"), 30).get("state") == "exited", sess(second).get("state"))
+
+    r = lead_does(pj, rid, "Push it", "continue")
+    check("the push stays the user's click", not r.get("ok") and "confirmed by the user" in json.dumps(r) and line(rid).get("at") == "G5", r)
+    r = lead_does(pj, rid, "Send it back, the test is missing", "return", text="Add a test of the empty basket.")
+    check("the lead returns the work with its note", r.get("ok"), r)
+    r = at_step(rid, "fix")
+    with open(os.path.join(PH, "lines", "runs", rid + ".json")) as f:   # the fake CLI's line buffer is full by now: the record and the audit tell
+        note = json.load(f).get("pending_note")
+    check("the writer got a new prompt with the note", note == "Add a test of the empty basket." and r["current"]["session"] == writer
+          and wait(lambda: len(audit_events(writer, "line-send")) == 2, 20), (note, r["current"], audit_events(writer, "line-send")))
+    line_agent(rid, files={"basket-test.txt": "ok\n"}, commit="A test of the empty basket")
+    at_step(rid, "verify")
+    c, j, b = post("/api/lines/%s/skip" % rid, {"at": "verify"})
+    check("the user skips the build with a click", c == 200, b[:200])
+    r = at_step(rid, "review")
+    check("the review after the fix got its task", delivered(r["current"]["session"]), "")
+    line_agent(rid, handoff={"findings.md": "No findings.\n"})
+    r = line_wait(rid, lambda x: x.get("at") == "G5" and x.get("status") == "gate", 60)
+    rows = [x["text"] for bx in ((r.get("gate") or {}).get("evidence") or {}).get("boxes", []) if bx["title"] == "Skipped on this line" for x in bx["rows"]]
+    check("only the build is still missing", len(rows) == 1 and "uild" in rows[0], rows)
+    gl_state(pipelines=[{"id": 91, "status": "running", "ref": "line-" + rid[1:], "sha": git(line_top(rid), "rev-parse", "HEAD").strip(),
+                         "web_url": "https://%s/grp/app/-/pipelines/91" % GL_HOST}])
+    line_decide(rid)
+    line_wait(rid, lambda x: x.get("at") == "ci" and x.get("status") == "active", 60)
+    r = lead_does(pj, rid, "Do not wait for the pipeline", "skip")
+    check("the lead leaves the running pipeline", r.get("ok"), r)
+    r = line_wait(rid, lambda x: x.get("at") == "G7" and x.get("status") == "gate", 60)
+    line_decide(rid, values={"title": "Empty basket"})
+    r = line_wait(rid, lambda x: x.get("status") in ("done", "stalled") or x.get("status") == "gate" and x.get("at") != "G7", 60)
+    check("the line ends with its merge request", r.get("status") == "done" and bool(r.get("mr")), (r.get("status"), r.get("at"), r.get("stalled")))
+
+    c, j, b = post("/api/lines", {"project": pj, "text": "A second small fix"})
+    rid = j["id"]
+    at_step(rid, "intake")
+    r = lead_does(pj, rid, "Skip the analysis", "skip")
+    check("a line the lead was not given goes too, on the user's word", r.get("ok"), r)
+    r = at_step(rid, "implement")
+    check("the task stands in for the brief", "A second small fix" in open(os.path.join(line_top(rid), ".piper-line", "brief.md")).read(), "")
+    r = lead_does(pj, rid, "Stop it", "stop")
+    check("the lead stops the line", r.get("ok") and line(rid).get("status") == "stopped", r)
+
+
 @section("END")
 def end():
     with open(os.path.join(WORK, "piperd.out"), "rb") as f:
@@ -3644,6 +3791,12 @@ def main() -> int:
     start_git_daemon()
     setup_projects()
     mint()
+    old = os.environ.get("PIPER_E2E_PTYHOST")   # an older checkout's piper/ptyhost.py: it held the terminals before this Piper came
+    if old:
+        with open(os.path.join(WORK, "ptyhost-old.out"), "ab") as f:
+            subprocess.Popen([sys.executable, old], env=ENV, stdout=f, stderr=f, stdin=subprocess.DEVNULL, start_new_session=True)
+        if not wait(ptyhost_pid, 15):
+            raise RuntimeError("the older ptyhost did not start")
     try:
         start_piperd()
         for sid_, fn in SECTIONS:
