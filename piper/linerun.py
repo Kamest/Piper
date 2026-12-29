@@ -54,6 +54,7 @@ MAX_FILE = 64 << 10
 MAX_SUMMARY = 8000
 TRY_FILE = "try.md"            # how a person tries the change by hand; the line keeps it (run["howto"]) and shows it at its end
 TRY_MAX = 8000
+UNBUILT = "The change outside the Node projects was not built: the project has no build command (Lines > the project's settings)"
 MAX_BUILDS = 3   # Node projects one step builds; a change across more is told as unverified
 STEP_FILES = {"implement": TRY_FILE, "intake": "brief.md", "review": "findings.md", "verify": "verify.txt"}   # what these steps leave for the next one
 WRITER_STEPS = ("implement", "fix", "verify")   # one writer session per line
@@ -96,7 +97,7 @@ TESTS_ASK = (
     "once (the project's whole suite where it has no modules), and no more: a failure there that your change did not cause "
     "you name in report_result - do not run the old code again to prove that it is old.")
 BUILD_ASK = (
-    "\n\nThe change also touches {dirs}. After the command, build {each} with the tool piper_build (directory: its path) "
+    "\n\nOne thing besides the command: the change also touches {dirs}. After the command, build {each} with the tool piper_build (directory: its path) "
     "and put the last lines of each build under the command's in {dir}/verify.txt. The first line is then `exit: 0` only "
     "when the command and every build passed; otherwise the exit code of what failed first.")
 
@@ -665,7 +666,7 @@ class LineRunner:
             news += linelap.part_brief(run, HANDOFF_DIR)
         elif node == "intake" and run.get("adopted"):
             news += linelap.ADOPT_BRIEF.format(dir=HANDOFF_DIR)
-        builds = self._line_build_plan(run)[0] if node == "verify" else []
+        builds = [d for d in self._line_build_plan(run)[0] if d != "."] if node == "verify" else []   # the root is the command's own
         if builds:   # the command covers what lies outside the Node projects; those the host's container builds
             names = ", ".join("`%s`" % d for d in builds)
             news += BUILD_ASK.format(dir=HANDOFF_DIR, dirs="the Node project%s %s" % ("" if len(builds) == 1 else "s", names),
@@ -1142,22 +1143,24 @@ class LineRunner:
         or not at all (said on G3, never hidden)."""
         if any(callable(f) for f in extensions.items("LINE_VERIFY")):
             return "extension"
-        dirs, rest = self._line_build_plan(run)
-        if settings.get("verify") and (rest or not dirs):   # a change in Node projects alone is the host's build to make
+        dirs, rest, known = self._line_build_plan(run)
+        # the command is the project's own word on what proves a change; only a change that lies wholly in Node projects
+        # below the root, where that command does not reach, is the host's build to make
+        if settings.get("verify") and not (known and dirs and "." not in dirs and not rest):
             return "command" if self._line_runs_direct(run, settings) else "agent"
         return "host"
 
-    def _line_build_plan(self, run: dict) -> tuple[list[str], bool]:
+    def _line_build_plan(self, run: dict) -> tuple[list[str], bool, bool]:
         """What the branch changed, for step 3: (the Node projects among it - the topmost directory with a package.json
-        above each changed file -, whether anything changed outside them). What cannot be read is the whole project,
-        as before: (["."], True)."""
+        above each changed file -, whether anything changed outside them, whether this is known). What cannot be read
+        is the project's root and nothing else, as before the step looked: (["."], False, False)."""
         try:
             top = self._line_top(run)
             names = gitops._git(top, "diff", "--name-only", "%s..HEAD" % run["base"]).splitlines() if run.get("base") else None
         except (gitops.GitError, OSError, KeyError, ValueError, TypeError):
             names = None
         if not names:
-            return ["."], True
+            return ["."], False, False
         dirs, rest = [], False
         for name in names:
             parts = name.split("/")[:-1]
@@ -1170,7 +1173,7 @@ class LineRunner:
                     break
             else:
                 rest = True
-        return dirs[:MAX_BUILDS], rest or len(dirs) > MAX_BUILDS
+        return dirs, rest, True
 
     def _line_runs_direct(self, run: dict, settings: dict) -> bool:
         """The line's agent works without a sandbox, in the user's account. Only then piperd runs the project's command
@@ -1209,17 +1212,33 @@ class LineRunner:
                     if isinstance(r, dict):   # {ok, exit?, tail?, what?}: run by trusted host code in its own sandbox
                         return {"ok": bool(r.get("ok")), "host_verified": True, "exit": r.get("exit"),
                                 "tail": scrub(str(r.get("tail") or ""))[:6000], "what": str(r.get("what") or "extension")[:200]}
-        if mode == "command":
-            return self._line_run_command(run)
+        dirs, rest, _known = self._line_build_plan(run)
+        if mode != "command":
+            return self._line_build_nodes(run, dirs, rest)
+        out, nested = self._line_run_command(run), [d for d in dirs if d != "."]
+        if not nested or out.get("skipped") or not out["ok"]:
+            return out
+        # the command went through; what the change touches in the Node projects below the root is not its business
+        b = self._line_build_nodes(run, nested, False)
+        if b.get("skipped"):
+            return dict(out, host_verified=False, unbuilt="%s was not built: %s" % (", ".join(nested), b["skipped"]))
+        both = dict(out, tail=("%s\n%s" % (out["tail"], b.get("tail") or ""))[-6000:])
+        if b.get("unbuilt"):
+            both.update(host_verified=False, unbuilt=b["unbuilt"])
+        return both if b["ok"] else dict(both, ok=False, exit=b.get("exit"), error=b.get("error") or "the build of %s failed" % ", ".join(nested))
+
+    def _line_build_nodes(self, run: dict, dirs: list[str], rest: bool) -> dict:
+        """The host's isolated build of these Node projects; `rest`: the change has more than them, which nobody builds."""
         import projectbuild   # noqa: PLC0415
         s = self.sessions.get(run["sessions"].get("writer") or "")
         if s is None or s.state not in _active():
             return {"ok": True, "host_verified": False, "skipped": "no build command is set for the project and the "
                     "isolated build needs the writer session running"}
         pid = s.pid
-        dirs, rest = self._line_build_plan(run)
         if not dirs:   # said before anything is asked of Docker: there is nothing a container could build
             return {"ok": True, "host_verified": False, "skipped": "no build command is set for the project and the change touches no Node project"}
+        left, dirs = dirs[MAX_BUILDS:], dirs[:MAX_BUILDS]
+        unbuilt = "; ".join([UNBUILT] * rest + ["Not built, more than %d Node projects changed: %s" % (MAX_BUILDS, ", ".join(left))] * bool(left))
         what, tails, r = "isolated build (no tests)", [], {}
         if dirs != ["."]:
             what = "isolated build of %s (no tests)" % ", ".join(dirs)
@@ -1237,8 +1256,8 @@ class LineRunner:
             if not r.get("ok"):
                 break
         # what lies outside the Node projects nobody built: a green of this build alone is not the host's word on the change
-        return {"ok": bool(r.get("ok")), "host_verified": not rest or not r.get("ok"), "what": what, "exit": r.get("code"),
-                "tail": "\n".join(tails)[-6000:], **({"unbuilt": True} if rest and r.get("ok") else {})}
+        return {"ok": bool(r.get("ok")), "host_verified": not unbuilt or not r.get("ok"), "what": what, "exit": r.get("code"),
+                "tail": "\n".join(tails)[-6000:], **({"unbuilt": unbuilt} if unbuilt and r.get("ok") else {})}
 
     def _line_run_command(self, run: dict) -> dict:
         """The project's build and test command, run by piperd in the line's worktree: the exit code and the time are
@@ -1491,7 +1510,7 @@ class LineRunner:
                     rows.append({"text": "Run and measured by Piper%s%s" % (" at commit %s" % str(ctx["head"])[:10] if ctx.get("head") else "",
                                                                             " with changes not committed yet" if ctx.get("dirty") else ""), "chips": ["OK"]})
                 if ctx.get("unbuilt"):
-                    rows.append({"text": "The change outside the Node projects was not built: the project has no build command (Settings > Lines)", "chips": ["UNVERIFIED"]})
+                    rows.append({"text": str(ctx["unbuilt"])[:400], "chips": ["UNVERIFIED"]})
                 elif not ctx.get("host_verified"):
                     rows.append({"text": "Reported by the agent, not verified by the host", "chips": ["UNVERIFIED"]})
             if ctx.get("error"):

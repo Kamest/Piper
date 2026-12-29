@@ -209,6 +209,27 @@ class RunBase(unittest.TestCase):
                 self.agent(rid, handoff={"findings.md": "No findings.\n"})
         self.fail("gate %s never opened: %s at %s, %s" % (gate, r["status"], r["at"], [t["text"] for t in r["timeline"][-6:]]))
 
+    def node_project(self, where=""):
+        """A package.json in the project before the line starts: `where` is its directory."""
+        os.makedirs(os.path.join(self.root, where), exist_ok=True)
+        with open(os.path.join(self.root, where, "package.json"), "w") as f:
+            f.write('{"scripts": {"build": "true"}}\n')
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "a Node project")
+        git(self.root, "push", "-q", "origin", "main")
+
+    def implement(self, rid, files):
+        """The line up to an implementation that changed these files, then on to step 3."""
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "implement")
+        for name in files:
+            os.makedirs(os.path.dirname(os.path.join(self.top(rid), name)), exist_ok=True)
+        self.agent(rid, files=dict.fromkeys(files, "x\n"), commit="The change")
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")
+        self.decide(rid)
+        return self.settle(rid)
+
     def events(self, rid) -> list[str]:
         return [e["event"] + (":" + str(e.get("gate") or e.get("node") or "")).rstrip(":") for e in reversed(common.audit_tail(2000))
                 if e.get("line") == rid]
@@ -733,6 +754,43 @@ class LineCommandTest(RunBase):
         self.assertIs(again["dirty"], True)
         self.assertIn("with changes not committed yet", json.dumps(self.m._line_evidence(lines.load_run(rid), {"gate": "G3", "ctx": dict(ctx, dirty=True)})))
 
+    def test_after_pipers_own_command_the_changed_node_projects_are_built_too(self):
+        import projectbuild
+        self.node_project("web")
+        rid = self.direct("echo built")
+        both = ["src/Main.java", "web/src/a.ts"]
+        with mock.patch.object(projectbuild, "tool", return_value={"ok": True, "stage": "build", "code": 0, "output": "web built"}) as build:
+            ctx = self.implement(rid, both)["gate"]["ctx"]
+            self.assertEqual([c.args[2]["directory"] for c in build.call_args_list], ["web"])
+            self.assertEqual((ctx["ok"], ctx["host_verified"], ctx["command"], ctx.get("unbuilt")), (True, True, "echo built", None))
+            self.assertIn("web built", ctx["tail"])
+            # a build that could not start leaves the command's green standing, but not as the word on the whole change
+            build.return_value = {"ok": False, "stage": "setup", "error": "Docker image x is missing."}
+            r = self.decide(rid, "again") and self.settle(rid)
+            ctx = r["gate"]["ctx"]
+            self.assertEqual((ctx["ok"], ctx["host_verified"], ctx["trouble"]), (True, False, True))
+            self.assertIn("web was not built: the build could not start: Docker image x is missing", ctx["unbuilt"])
+            build.return_value = {"ok": False, "stage": "build", "code": 1, "output": "boom"}
+            r = self.decide(rid, "again") and self.settle(rid)
+            self.assertEqual((r["gate"]["ctx"]["ok"], r["gate"]["ctx"]["host_verified"]), (False, True))
+            # a red command is the answer already: nothing is built after it
+            calls = build.call_count
+            cfg = common.read_json(lines.CONFIG_FILE, {})
+            cfg["project"][KEY]["verify"] = "false"
+            common.write_json(lines.CONFIG_FILE, cfg)
+            r = self.decide(rid, "again") and self.settle(rid)
+            self.assertEqual((r["gate"]["ctx"]["ok"], build.call_count), (False, calls))
+
+    def test_more_node_projects_than_one_step_builds_are_named(self):
+        import projectbuild
+        for d in "abcd":
+            self.node_project(d)
+        rid = self.direct("")
+        with mock.patch.object(projectbuild, "tool", return_value={"ok": True, "stage": "build", "code": 0, "output": "ok"}) as build:
+            ctx = self.implement(rid, [d + "/x.ts" for d in "abcd"])["gate"]["ctx"]
+        self.assertEqual((build.call_count, ctx["host_verified"]), (3, False))
+        self.assertIn("more than 3 Node projects changed: d", ctx["unbuilt"])
+
     def test_a_green_build_piper_measured_is_passed_at_l2_and_a_red_one_always_asks(self):
         rid = self.direct("true", level="L2")
         self.to_gate(rid, "G5")                                                   # past the build without a question
@@ -1137,27 +1195,6 @@ class LineReviewedTest(RunBase):
             self.decide(rid, "again")
             self.assertEqual(self.settle(rid)["gate"]["ctx"]["ok"], False)                             # this one did run
 
-    def node_project(self, where=""):
-        """A package.json in the project before the line starts: `where` is its directory."""
-        os.makedirs(os.path.join(self.root, where), exist_ok=True)
-        with open(os.path.join(self.root, where, "package.json"), "w") as f:
-            f.write('{"scripts": {"build": "true"}}\n')
-        git(self.root, "add", "-A")
-        git(self.root, "commit", "-q", "-m", "a Node project")
-        git(self.root, "push", "-q", "origin", "main")
-
-    def implement(self, rid, files):
-        """The line up to an implementation that changed these files, then on to step 3."""
-        self.to_gate(rid, "G1")
-        self.decide(rid)
-        self.assertEqual(self.settle(rid)["at"], "implement")
-        for name in files:
-            os.makedirs(os.path.dirname(os.path.join(self.top(rid), name)), exist_ok=True)
-        self.agent(rid, files=dict.fromkeys(files, "x\n"), commit="The change")
-        self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")
-        self.decide(rid)
-        return self.settle(rid)
-
     def test_a_project_with_nothing_to_build_says_so_once_and_sends_nobody_to_fix_it(self):
         # a Java project without a command (the real line: two reasons for one state, then a fix round with nothing to fix)
         import projectbuild
@@ -1202,6 +1239,18 @@ class LineReviewedTest(RunBase):
         self.assertIn("build it with the tool piper_build", self.typed[-1][1])
         self.assertIn("the Node project `web`", self.typed[-1][1])
 
+    def test_a_package_json_in_the_root_never_takes_the_projects_command_away(self):
+        # `pnpm test` is the project's proof; a build without tests must not stand in for it, least of all as the host's green
+        import projectbuild
+        self.node_project()
+        self.enroll({"verify": "pnpm test"})
+        rid = self.start()
+        with mock.patch.object(projectbuild, "tool") as build:
+            r = self.implement(rid, ["src/a.ts"])
+        self.assertEqual((build.call_count, r["at"], r["status"]), (0, "verify", "active"))
+        self.assertIn("pnpm test", self.typed[-1][1])
+        self.assertNotIn("piper_build", self.typed[-1][1])       # the root is the command's own
+
     def test_without_a_command_the_node_project_is_built_and_the_rest_is_said_to_be_unbuilt(self):
         import projectbuild
         self.node_project("web")
@@ -1211,7 +1260,7 @@ class LineReviewedTest(RunBase):
             r = self.implement(rid, ["src/Main.java", "web/src/a.ts"])
         self.assertEqual([c.args[2]["directory"] for c in build.call_args_list], ["web"])
         ctx = r["gate"]["ctx"]
-        self.assertEqual((ctx["ok"], ctx["host_verified"], ctx["trouble"], ctx.get("unbuilt")), (True, False, True, True))   # it asks: a part was not built
+        self.assertEqual((ctx["ok"], ctx["host_verified"], ctx["trouble"], ctx.get("unbuilt")), (True, False, True, linerun.UNBUILT))   # it asks: a part was not built
         self.assertIn("was not built", json.dumps(r["gate"]["evidence"]))
 
     def test_the_writer_is_told_how_far_to_test(self):

@@ -376,6 +376,17 @@ test('a gate\'s button asks piperd for what it says', async () => {
   assert.equal(w('G3', { ok: true, skipped: 'no image' }).title, 'Build and tests did not run');
 });
 
+test('a gate where nothing was built offers no Return, and a build of a part says what was left out', async () => {
+  const gate = (ctx) => ({ status: 'gate', gate: { gate: 'G3', ctx, evidence: {} } });
+  assert.deepEqual(L.gateCan(gate({ ok: true, skipped: 'no build command' }), 'install it', false), { cont: true, ret: false, other: true });
+  assert.equal(L.gateCan(gate({ ok: false }), 'fix it', false).ret, true);
+  assert.equal(L.gateWhy(gate({ ok: true, host_verified: false, skipped: 'no build command' }), []), 'Asks because nothing was built.');
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../piper/web/dist/lines.js', import.meta.url), 'utf8');
+  assert.match(src, /Nothing was built, so the agent has nothing to fix/);
+  assert.match(src, /g\.ctx\.unbuilt \? 'A part of the change was not built'/);
+});
+
 test('a gate is announced once, and after a decision the longest waiting line is next', () => {
   const a = [{ key: 'line:l1:g1' }, { key: 'line:l2:g1' }];
   assert.deepEqual(L.lineNews(null, a), [], 'a load announces nothing');

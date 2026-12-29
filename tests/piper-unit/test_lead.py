@@ -744,6 +744,16 @@ class LineTest(LeadBase):
         self.m.lead_tick()
         self.assertEqual((self.api()["score"]["same"], self.api()["score"]["different"]), (1, 1))
 
+    def test_the_lead_does_not_return_a_build_that_never_ran(self):
+        # the line refuses that Return: a fix step would have nothing to fix
+        cfg = common.read_json(lines.CONFIG_FILE, {})
+        cfg["project"][KEY]["verify"] = ""
+        common.write_json(lines.CONFIG_FILE, cfg)
+        self.assertIn("touches no Node project", self.at("G3")["gate"]["ctx"]["skipped"])
+        with self.assertRaisesRegex(ValueError, "nothing was built"):
+            self.recommend("return", "Install it.")
+        self.recommend("ask_user")
+
     def test_the_lead_writes_what_stands_at_the_head_of_the_line(self):
         note = lambda: json.loads(get("/api/lines", token=self.gui)[2])["lines"][0]["lead_note"]   # noqa: E731
         self.at("G1")

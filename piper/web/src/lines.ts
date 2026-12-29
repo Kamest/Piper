@@ -240,6 +240,7 @@ export function gateWhy(run: LineRun, mandatory: string[]): string {
   if (g.ctx.unchanged) return 'Asks because the step changed nothing.';
   if (g.ctx.ok === false) return 'Asks because the step failed.';
   if (g.ctx.answered) return 'Asks because you answered the agent during the step.';
+  if (g.gate === 'G3' && g.ctx.skipped) return 'Asks because nothing was built.';
   if (g.ctx.host_verified === false) return g.ctx.unbuilt ? 'Asks because a part of the change was not built.' : 'Asks because the result is reported by the agent only.';
   return 'Asks at this project’s level.';
 }
@@ -257,7 +258,8 @@ export const nextWaiting = (list: LineRun[], id: string): LineRun | null => list
 /** what the card's buttons may do now */
 export function gateCan(run: LineRun, note: string, busy: boolean, fix = ''): { cont: boolean; ret: boolean; other: boolean } {
   const open = run.status === 'gate' && !!run.gate && !busy;
-  return { cont: open && !!run.gate?.evidence, ret: open && !!(note.trim() || fix) && !['GX', 'GM'].includes(run.gate?.gate ?? ''), other: open };
+  const unbuilt = run.gate?.gate === 'G3' && !!run.gate.ctx.skipped;   // nothing was built: the agent would have nothing to fix
+  return { cont: open && !!run.gate?.evidence, ret: open && !!(note.trim() || fix) && !['GX', 'GM'].includes(run.gate?.gate ?? '') && !unbuilt, other: open };
 }
 
 const STRIP_SHORT: Record<string, string> = { intake: 'Analysis', implement: 'Implementation', verify: 'Build', review: 'Review', fix: 'Fix', push: 'Push', ci: 'Pipeline', mr_draft: 'MR draft', mr: 'Merge request', deploy: 'Test branch' };
@@ -876,7 +878,7 @@ export function createLines(deps: LinesDeps) {
     const loop = run.loop === 'ci' ? `pipeline fix ${run.rounds.ci} of 2` : run.rounds.fix ? `fix round ${run.rounds.fix} of 2` : '';
     const body = h('div', { class: 'pbody' });
     if (typeof g.ctx.command === 'string' && g.ctx.command) body.append(h('div', { class: 'pfact' }, showBidi(g.ctx.command)));
-    if (g.gate === 'G3' && g.ctx.host_verified === false && !g.ctx.skipped) body.append(h('div', { class: 'pwarn' }, g.ctx.unbuilt ? 'Only the Node projects were built; the rest of the change has no build command' : 'Reported by the agent, not verified by the host'));
+    if (g.gate === 'G3' && g.ctx.host_verified === false && !g.ctx.skipped) body.append(h('div', { class: 'pwarn' }, g.ctx.unbuilt ? 'A part of the change was not built' : 'Reported by the agent, not verified by the host'));
     if (words.title === 'Build and tests did not run') body.append(h('div', { class: 'pwarn' }, showBidi(String(g.ctx.skipped))), h('div', { class: 'row' },
       h('button', { class: 'small', onclick: () => { const p = data?.projects.find((x) => x.key === run.project); if (p) projectDialog(p); } }, 'Set the test command…'),
       h('button', { class: 'small', disabled: busy, onclick: () => void decide(run, 'again') }, 'Run it again')));
@@ -920,7 +922,7 @@ export function createLines(deps: LinesDeps) {
         onclick: () => void decide(run, 'finish') }, g.gate === 'G8' ? 'Finish without it' : 'Finish without a change') : null;
     const same = g.gate === 'G2' && g.ctx.unchanged === true;   // Finish is the usual way on; the host lets Continue pass when there is something to push
     const ret = h('button', { title: words.fix ? `Sends your note to the agent; without one: ${words.fix}` : 'Send the note to the agent and repeat the step', onclick: () => void decide(run, 'return', words.fix) }, words.ret);
-    if (g.gate === 'G3' && g.ctx.skipped) { ret.disabled = true; ret.title = 'Nothing was built, so the agent has nothing to fix: go on without the build, run it again or set the command'; }
+    if (g.gate === 'G3' && g.ctx.skipped) ret.title = 'Nothing was built, so the agent has nothing to fix: go on without the build, run it again or set the command';
     const first = same && finish ? finish : words.fix || g.ctx.ok === false ? ret : ['GX', 'GM'].includes(g.gate) ? null : cont;   // never the one that cannot be pressed
     first?.classList.add('primary');
     first?.append(' ', h('kbd', {}, kbd('⌘⏎', 'Ctrl')));

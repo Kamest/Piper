@@ -702,7 +702,7 @@ class Lead:
                             "title": r["title"], "since": gate.get("opened") or r.get("updated") or now,
                             "session": (r.get("step") or {}).get("session") or (r.get("sessions") or {}).get("writer") or "",
                             "gate": gate["gate"], "gate_label": name, "can_finish": lines.can_finish(r, gate),
-                            "problem": gate_problem(gate)})
+                            "problem": gate_problem(gate), "unbuilt": gate["gate"] == "G3" and bool((gate.get("ctx") or {}).get("skipped"))})
         return out
 
     def _lead_settle(self, key: str, rec: dict, now: float) -> None:
@@ -1123,6 +1123,8 @@ class Lead:
                 raise ValueError("verdict must be one of %s" % ", ".join(v for v in VERDICTS[x["what"]] if v != "finish" or x.get("can_finish")))
             if verdict == "handover" and (heir := self._lead_heir(x["id"], self._lead_since(rec, x["id"]))) is not None:
                 raise ValueError("this session already handed its work over to %s (%s). Use done when nothing is left for it here, or ask_user" % (heir.id, _clip(heir.title, 80)))
+            if verdict == "return" and x.get("unbuilt"):   # the line refuses it too: a fix step would have nothing to fix
+                raise ValueError("return is not possible here: nothing was built, so the agent has nothing to fix. Use continue or ask_user")
             if verdict == "continue" and x.get("problem"):
                 raise ValueError("continue is not possible here: %s. Use return or ask_user" % x["problem"])
             if verdict in WITH_TEXT and x["what"] != "gate" and not text:
