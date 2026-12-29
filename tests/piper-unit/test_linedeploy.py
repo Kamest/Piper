@@ -42,6 +42,9 @@ class DeployTest(Lap):
         self.refuse, self.targets = None, ["main"] * 9
 
     # the forge module of the line
+    def latest_pipeline(self, *_a):
+        return None
+
     def merged_targets(self, *_a):
         return self.targets
 
@@ -375,6 +378,73 @@ class FinishTogetherTest(DeployTest):
         r = self.settle(rid)
         self.assertEqual((r["at"], self.mrs), ("G7", []))
         self.assertIn("not at the commit you agreed to", r["gate"]["ctx"]["held"])
+
+    def test_a_commit_that_comes_between_the_gate_and_the_merge_request_stops_it(self):
+        rid, _r = self.to_g5()
+        real = self.m._line_do_mr
+
+        def late(run):
+            self.colleague(BRANCH, "late.txt")
+            return real(run)
+        with mock.patch.object(self.m, "_line_do_mr", side_effect=late):
+            self.decide(rid, values=self.ALL)
+            r = self.settle(rid)
+        self.assertEqual((r["at"], self.mrs, r["agreed"], self.merges), ("G7", [], None, []))
+        self.assertIn("not at the commit you agreed to", r["gate"]["ctx"]["error"])
+
+    def test_a_first_red_pipeline_asks_also_at_a_level_that_would_fix_it_by_itself(self):
+        rid, _r = self.to_g5(level="L3")
+        self.ci = {"status": "failed"}
+        self.decide(rid, values=self.ALL)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"], r["agreed"], r["gate"]["ctx"]["held"]), ("gate", "G6", None, "the pipeline is red"))
+        with self.assertRaises(lines.LineError):
+            self.m.line_decide(rid, r["gate"]["id"], "return", "Fix it", by="lead")
+        self.assertEqual(self.line(rid)["at"], "G6")
+
+    def test_a_pipeline_that_fails_or_runs_again_after_the_step_stops_or_waits(self):
+        rid, _r = self.to_g5()
+        real, states = self.m._line_do_mr, []
+
+        def then_running(run):
+            out = real(run)
+            self.ci = {"status": "running"}
+            return out
+        with mock.patch.object(self.m, "_line_do_mr", side_effect=then_running):
+            self.decide(rid, values=self.ALL)
+            for _ in range(14):
+                r = self.tick(rid)
+                states.append((r["at"], r["gate"]["passing"] if r.get("gate") else None))
+        self.assertEqual((states[-1], self.merges), (("G8", True), []))    # it runs once more: nobody is asked yet, nothing is merged
+        self.ci = {"status": "failed"}
+        run = lines.load_run(rid)
+        run["gates"][-1]["polled"] = 0
+        lines.save_run(run)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], self.merges), ("G8", None, []))
+        self.assertIn("not green: failed", r["gate"]["ctx"]["held"])
+
+    def test_a_pipeline_defined_elsewhere_or_of_an_older_commit_is_not_no_pipeline(self):
+        rid, r = self.to_g5(workflow=False)
+        self.assertFalse(r["gate"]["evidence"]["then"]["ci"])
+        run, top = lines.load_run(rid), self.top(rid)
+        with mock.patch.object(self, "latest_pipeline", return_value={"id": 1}):
+            self.assertTrue(self.m._line_has_ci(run, top))
+        with mock.patch.object(self, "latest_pipeline", side_effect=OSError("down")):
+            self.assertTrue(self.m._line_has_ci(run, top))
+        with mock.patch.object(self.m, "git_ci", return_value={"pipeline": {"id": 1, "status": "success", "sha": "0" * 40}}):
+            now = self.m._line_ci_now(run)
+        self.assertEqual(now["status"], "")
+        self.assertNotEqual(now["skipped"], lines.NO_PIPELINE)
+        run.update(agreed={"head": "a", "ci": False, "mr": {}, "deploy": ""}, pushed_head="a", steps=[{"node": "ci", "result": {"ok": True, "status": "success"}}])
+        self.assertIn("older commit", lines.agreed_why(run, {"gate": "G7", "ctx": {}, "evidence": {"boxes": []}}, "a", now))
+
+    def test_a_description_the_human_emptied_is_not_put_back(self):
+        rid, r = self.to_g5()
+        self.assertTrue(r["gate"]["evidence"]["then"]["mr"]["draft"]["description"])
+        self.decide(rid, values=dict(self.ALL, description=""))
+        self.settle(rid)
+        self.assertEqual([m["description"] for m in self.mrs], [""])
 
     def test_a_gate_that_was_agreed_to_does_not_ask_while_the_host_looks(self):
         run = {"id": "l1", "status": "gate", "agreed": {"mr": {}, "deploy": ""}, "gates": [{"id": "g1", "gate": "G7", "evidence": None}]}

@@ -1046,7 +1046,7 @@ export function createLines(deps) {
         const d = draftOf(run);
         const then = g.gate === 'G5' ? d.then ?? [] : [];
         delete d.then; // one press, one answer: a refused one is not repeated by “Only push”
-        const values = decision === 'continue' && (g.gate === 'G7' || then.length) ? { title: d.title ?? '', target: d.target ?? '', description: d.description ?? '', ...(then.length ? { then } : {}) } : undefined;
+        const values = decision === 'continue' && (g.gate === 'G7' || then.length) ? { title: d.title ?? '', target: d.target ?? '', ...(d.description === undefined ? {} : { description: d.description }), ...(then.length ? { then } : {}) } : undefined;
         const note = decision !== 'return' ? '' : d.note.trim() ? d.note : fix; // the text for the agent goes only with the answer that sends the work back
         const done = await post(run, 'gate', { gate: g.id, decision, note, ...(values ? { values } : {}) });
         if (!done)

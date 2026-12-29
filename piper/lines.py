@@ -345,8 +345,8 @@ def open_line(issue: dict | None, project: str) -> dict | None:
 def gate_skipped(gate: str, settings: dict, ctx: dict) -> str:
     """Why this gate is passed without the human ("" = it is shown). ctx: the facts of the step before it -
     {ok, host_verified, findings, round, trouble, stale}. Mandatory and extra gates and any trouble are never skipped."""
-    # stale: the work may have changed since; answered: the human talked to the agent during the step
-    if gate not in SKIPPABLE_GATES or ctx.get("trouble") or ctx.get("stale") or ctx.get("answered"):
+    # held: it stopped what the human had agreed to at the push; stale: the work may have changed since; answered: the human talked to the agent during the step
+    if gate not in SKIPPABLE_GATES or ctx.get("held") or ctx.get("trouble") or ctx.get("stale") or ctx.get("answered"):
         return ""
     level = settings.get("level", DEFAULT_LEVEL)
     disabled = gate in (settings.get("disabled_gates") or [])
@@ -557,7 +557,8 @@ def agree(run: dict, gate: dict, values: dict | None, now: float) -> dict | None
         if run.get("mr") or not (offer.get("mr") or {}).get("draft") or offer["mr"].get("refused"):
             raise LineError("the merge request cannot be agreed to here")
         shown = offer["mr"]["draft"]   # all of what the card showed, not only what was changed on it: the target may be set anew meanwhile
-        out["mr"] = {k: values[k] if isinstance(values.get(k), str) and values[k].strip() else str(shown.get(k) or "")
+        # a description the human emptied stays empty; a merge request without a title or a target is none
+        out["mr"] = {k: values[k] if isinstance(values.get(k), str) and (values[k].strip() or k == "description") else str(shown.get(k) or "")
                      for k in ("title", "target", "description")}
     if "deploy" in then:
         to = offer.get("deploy") or {}
@@ -567,8 +568,9 @@ def agree(run: dict, gate: dict, values: dict | None, now: float) -> dict | None
     return out
 
 
-def agreed_why(run: dict, gate: dict, head: str) -> str | None:
-    """None: nothing was agreed for this gate. "" : it stands on what the human agreed to. Else why it asks after all."""
+def agreed_why(run: dict, gate: dict, head: str, ci_now: dict | None = None) -> str | None:
+    """None: nothing was agreed for this gate. "" : it stands on what the human agreed to. Else why it asks after all.
+    ci_now: the commit's pipeline as the forge has it at this moment, in the shape of the step's result."""
     a, g, ctx, ev = run.get("agreed"), gate.get("gate"), gate.get("ctx") or {}, gate.get("evidence") or {}
     if not isinstance(a, dict) or g not in ("G7", "G8") or (a.get("mr") is None if g == "G7" else not a.get("deploy")):
         return None
@@ -579,8 +581,9 @@ def agreed_why(run: dict, gate: dict, head: str) -> str | None:
     if not head or head != a.get("head") or run.get("pushed_head") != a["head"]:
         return "the branch is not at the commit you agreed to (%s) any more" % str(a.get("head"))[:10]
     ci = next((s.get("result") or {} for s in reversed(run.get("steps") or []) if s.get("node") == "ci"), {})
-    if ci.get("status") != "success" and (a.get("ci") or ci.get("status") or ci.get("skipped") != NO_PIPELINE):
-        return "the pipeline is not green: %s" % (ci.get("status") or ci.get("skipped") or "no result")
+    for ci in (ci, ci_now if ci_now is not None else ci):   # it may have run again, or failed late, since the step
+        if ci.get("status") != "success" and (a.get("ci") or ci.get("status") or ci.get("skipped") != NO_PIPELINE):
+            return "the pipeline is not green: %s" % (ci.get("status") or ci.get("skipped") or "no result")
     if any(set(r.get("chips") or []) & {"REFUSED", "ERROR", "NOT COMMITTED"} for b in ev.get("boxes") or [] for r in b.get("rows") or []) \
             or any(b.get("state") in ("unavailable", "error") for b in ev.get("boxes") or []):
         return "something here needs a look"

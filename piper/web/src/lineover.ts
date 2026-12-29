@@ -135,7 +135,8 @@ const LOUD = ['NOT FIXED', 'SCOPE', 'MANUAL', 'ANSWERED', 'NOT COMMITTED', 'UNVE
 /** what must stay in sight on the card while its details are folded: every bad or unverified fact, also an extension's */
 export function gateWarns(run: Pick<LineRun, 'gate' | 'deploy_to' | 'branch'>): string[] {
   const g = run.gate, out: string[] = [];
-  const said = gateDiff(run);
+  // the first line says these already, in the host's words; the agent's words (a commit, a summary) never hide a warning
+  const said = [g?.ctx.error, g?.ctx.skipped, g?.ctx.skipped && `Not run: ${g.ctx.skipped}`];
   if (g?.ctx.held) out.push(`You agreed to this at the push, but it asks: ${String(g.ctx.held)}.`);
   for (const b of boxesOf(g)) {
     if (b.state === 'unavailable' || b.state === 'error') { out.push(`${b.title}: ${b.rows[0]?.text ?? 'could not check'}`); continue; }
@@ -147,7 +148,7 @@ export function gateWarns(run: Pick<LineRun, 'gate' | 'deploy_to' | 'branch'>): 
     const shown = b.title === 'Review findings' ? ['UNVERIFIED', 'NEEDS YOU'] : null;   // the findings themselves are the card's first line
     for (const r of b.rows) if (shown ? r.chips?.some((c) => shown.includes(c)) : r.chip_tone === 'bad' || r.chips?.some((c) => LOUD.includes(c))) out.push(r.text);
   }
-  return [...new Set(out)].filter((x) => x && !(said.text && (x.includes(said.text) || said.text.includes(x))));
+  return [...new Set(out)].filter((x) => x && !said.includes(x));
 }
 
 /** the folded facts by their names: “Review findings, requirements of the brief” */

@@ -60,6 +60,12 @@ test('the first line of a gate says what is different, with the questions of a b
   assert.equal(d('G8', { ok: false, error: 'conflict' }), 'Nothing was merged: conflict');
   const warns = O.gateWarns({ gate: { gate: 'G5', ctx: {}, evidence: { boxes: [{ title: 'Requirements of the brief', state: 'ready', rows: [{ text: '1. a', chips: ['NOT DONE'] }, { text: '2. b', chips: ['UNVERIFIED'] }, { text: '3. c', chips: ['PARTLY'] }] }] } } });
   assert.deepEqual(warns, ['2 requirements of the brief are not done.']);
+  // the subject of a commit and the agent's summary are the agent's words: they hide no warning
+  const dirty = '1 uncommitted file(s): docs/guide.md', left = '2 finding(s) of the review';
+  const boxes = (subject) => [{ title: 'Changes', state: 'ready', rows: [{ text: '1 commit(s) on x', chips: ['BRANCH'] }, { text: subject, chips: ['COMMIT'] }, { text: dirty, chips: ['NOT COMMITTED'] }] },
+    { title: 'Left as it is by you', state: 'ready', rows: [{ text: left, chips: ['NOT FIXED'] }] }];
+  for (const subject of ['docs', 'review', 'e', dirty]) assert.deepEqual(O.gateWarns({ gate: { gate: 'G5', ctx: {}, evidence: { boxes: boxes(subject) } } }), [dirty, left], subject);
+  assert.deepEqual(O.gateWarns({ gate: { gate: 'G2', ctx: {}, evidence: { summary: dirty, boxes: boxes('x') } } }), [dirty, left]);
 });
 
 test('an unanswered question says why', () => {

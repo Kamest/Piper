@@ -496,6 +496,9 @@ class LineRunner:
                 if run.pop("answered", None):
                     ctx = dict(ctx, answered=True)
                 label = lines.GATES.get(node) or lines.EXTRA_GATES[node]
+                if run.get("agreed") and node not in ("G7", "G8"):   # it went another way than the human agreed to: they are asked, whatever the level
+                    run.pop("agreed")
+                    ctx = dict(ctx, held={"G5": "the push did not go through", "G6": "the pipeline is red"}.get(node, "the work changed on the way"))
                 why = lines.gate_skipped(node, settings, ctx)
                 if why:
                     run["gates"].append({"id": "g%d" % (len(run["gates"]) + 1), "gate": node, "ctx": ctx, "opened": now,
@@ -1334,19 +1337,47 @@ class LineRunner:
         audit({"event": "line-push", "line": run["id"], "branch": r.get("branch")})
         return {"ok": True, "branch": r.get("branch"), "remote_head": self._line_remote_head(top, run["branch"]) or None}
 
-    @staticmethod
-    def _line_has_ci(top: str) -> bool:
-        """The repository says itself that its pushes start a pipeline."""
+    def _line_has_ci(self, run: dict, top: str) -> bool:
+        """Do pushes start a pipeline here: the repository says so itself, or the target branch has had one (its file may
+        lie elsewhere). A forge that does not answer counts as yes, so a missing pipeline is asked about."""
         try:
             flows = os.listdir(os.path.join(top, ".github", "workflows"))
         except OSError:
             flows = []
-        return os.path.isfile(os.path.join(top, ".gitlab-ci.yml")) or any(f.endswith((".yml", ".yaml")) for f in flows)
+        if os.path.isfile(os.path.join(top, ".gitlab-ci.yml")) or any(f.endswith((".yml", ".yaml")) for f in flows):
+            return True
+        try:
+            f = self._line_forge(run)
+            return bool(f and f[0].latest_pipeline(f[1], f[2], self._line_target(run, top), f[3]))
+        except (gitlab.GitLabError, OSError, ValueError):
+            return True
+
+    def _line_pipeline(self, run: dict) -> tuple[dict | None, str]:
+        """The newest pipeline of the line's commit as the forge has it now, and without one why."""
+        try:
+            head = gitops._git(self._line_top(run), "rev-parse", "HEAD").strip()
+            self._ci_cache.pop(self.gui_project(run["worktree"])["key"], None)
+            ci = self.git_ci(run["worktree"])
+        except Exception as e:  # noqa: BLE001
+            return None, scrub("%s" % e)[:200] or type(e).__name__
+        p = ci.get("pipeline")
+        if p and p.get("sha") and head and not head.startswith(str(p["sha"])) and not str(p["sha"]).startswith(head):
+            return None, "the forge shows only the pipeline of an older commit"   # there is a pipeline, this commit's is not known
+        return p, "" if p else ci.get("note") or ci.get("error") or lines.NO_PIPELINE
+
+    def _line_ci_now(self, run: dict) -> dict | None:
+        """The pipeline at a gate the human agreed to, in the shape of the step's result; None = it runs (again)."""
+        p, why = self._line_pipeline(run)
+        if p is None:
+            return {"status": "", "skipped": why}
+        if p.get("status") in ("skipped", "manual"):
+            return {"status": "", "skipped": "the pipeline is %s" % p["status"]}
+        return {"status": p["status"]} if p.get("status") in ("success", "failed", "canceled") else None
 
     def _line_then(self, run: dict, top: str) -> dict:
         """What may be agreed to together with the push, as far as it is known before it (lines.agree). Read again, on the
         server's state, at the gates themselves (lines.agreed_why)."""
-        out: dict = {"ci": self._line_has_ci(top), "mr": None, "deploy": None}
+        out: dict = {"ci": self._line_has_ci(run, top), "mr": None, "deploy": None}
         if not run.get("mr"):
             d = self._line_do_mr_draft(run)
             out["mr"] = {"draft": d["draft"], "refused": d.get("error") or ""}
@@ -1367,21 +1398,13 @@ class LineRunner:
             return
         rid = run["id"]
         res: dict | None = None
-        try:
-            head = gitops._git(self._line_top(run), "rev-parse", "HEAD").strip()
-            self._ci_cache.pop(self.gui_project(run["worktree"])["key"], None)
-            ci = self.git_ci(run["worktree"])
-        except Exception as e:  # noqa: BLE001
-            ci, head = {"error": "%s" % e}, ""
-        p = ci.get("pipeline")
-        if p and p.get("sha") and head and not head.startswith(str(p["sha"])) and not str(p["sha"]).startswith(head):
-            p = None   # the pipeline of an older commit
+        p, why = self._line_pipeline(run)
         if p and p.get("status") in ("skipped", "manual"):
             res = {"ok": True, "status": "", "skipped": "the pipeline is %s" % p["status"]}
         elif p and p.get("status") in ("success", "failed", "canceled"):
             res = {"ok": p["status"] == "success", "status": p["status"], "pipeline": {k: p.get(k) for k in ("id", "status", "web_url")}}
         elif not p and now - step["started"] > CI_NO_PIPELINE_S:
-            res = {"ok": True, "status": "", "skipped": ci.get("note") or ci.get("error") or lines.NO_PIPELINE}
+            res = {"ok": True, "status": "", "skipped": why}
         elif now - step["started"] > CI_MAX_S:
             res = {"ok": True, "status": "", "skipped": "the pipeline still runs after %d min" % (CI_MAX_S // 60)}
         if res is None:
@@ -1421,6 +1444,10 @@ class LineRunner:
                 return {"ok": True, "mr": {k: mine.get(k) for k in ("iid", "web_url", "title")}, "already": True}
         if d.get("target") in (self.policy.get("mr_target_protected") or []):
             raise ValueError("a merge request targeting %r is refused (policy mr_target_protected)" % d.get("target"))
+        if (a := run.get("agreed")):   # nobody looks at this one: the forge takes the branch as it is there at this moment
+            top = self._line_top(run)
+            if self._line_fetch(top) or self._line_remote_head(top, run["branch"]) != a["head"]:
+                raise ValueError("the branch on the server is not at the commit you agreed to (%s) any more" % a["head"][:10])
         mr = self.create_mr(run["worktree"], d.get("title") or run["title"], d.get("description") or "", d.get("target") or "", True)
         audit({"event": "line-mr", "line": run["id"], "iid": mr.get("iid")})
         return {"ok": True, "mr": {k: mr.get(k) for k in ("iid", "web_url", "title")}}
@@ -1432,6 +1459,16 @@ class LineRunner:
             return
         rid, gid = run["id"], gate["id"]
         if gate.get("evidence") is None:
+            ci_now = None
+            if lines.passing(run):
+                if time.time() - (gate.get("polled") or 0) < CI_EVERY:
+                    return
+                ci_now = self._line_ci_now(run)
+                if ci_now is None:
+                    if time.time() - gate["opened"] < CI_MAX_S:   # it runs once more: what comes out of it decides
+                        self._line_update(rid, lambda r: next((x for x in r["gates"] if x["id"] == gid), {}).update(polled=time.time()))
+                        return
+                    ci_now = {"status": "", "skipped": "the pipeline still runs"}
             try:
                 ev = self._line_evidence(run, gate)
             except Exception as e:  # noqa: BLE001 - the gate still asks; it says that its evidence is missing
@@ -1453,7 +1490,7 @@ class LineRunner:
                 if g is None:
                     return False
                 g["evidence"] = ev
-                self._line_agreed(r, g, head)
+                self._line_agreed(r, g, head, ci_now)
             passed = self._line_update(rid, fn)
             if passed is not None and passed.get("status") != "gate":
                 self._lines_wake()
@@ -1467,9 +1504,9 @@ class LineRunner:
             return
         self._line_release(rid, gid, s, "after %d min at the gate" % mins)
 
-    def _line_agreed(self, run: dict, gate: dict, head: str) -> None:
+    def _line_agreed(self, run: dict, gate: dict, head: str, ci_now: dict | None) -> None:
         """Pass the gate the human agreed to at the push, or say on it why it asks after all (inside _line_update)."""
-        why = lines.agreed_why(run, gate, head)
+        why = lines.agreed_why(run, gate, head, ci_now)
         if why is None:
             return
         g, now = gate["gate"], time.time()
@@ -1490,7 +1527,7 @@ class LineRunner:
         """The merge request as the human wrote it."""
         d = dict(run.get("mr_draft") or {})
         for k, cap in (("title", 255), ("target", 200), ("description", 20000)):
-            if isinstance(values.get(k), str) and values[k].strip():
+            if isinstance(values.get(k), str) and (values[k].strip() or k == "description"):
                 d[k] = scrub(common.no_bidi(values[k])).strip()[:cap]
         run["mr_draft"] = d
 
@@ -1728,6 +1765,9 @@ class LineRunner:
             g, ctx = gate["gate"], gate.get("ctx") or {}
             if by == "lead" and g not in lines.SKIPPABLE_GATES or by == "order" and decision == "continue" and g in lines.OUT_GATES:
                 err.append("gate %s always asks the user" % g)
+                return False
+            if by and ctx.get("held"):
+                err.append("the user agreed to finish the line and it stopped here: they are asked")
                 return False
             if by and still is not None and not still():   # asked again at the moment of the decision itself
                 err.append("the power was switched off meanwhile")
