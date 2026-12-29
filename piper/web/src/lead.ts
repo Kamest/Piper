@@ -36,6 +36,9 @@ export function outcomeWord(a: LeadAdvice): string {
   return a.outcome === 'different' && a.decision !== 'different' ? `${did || 'you decided'}, not as recommended` : did || 'decided';
 }
 
+/** what a request for the lead's opinion of a session starts with; you may write anything else */
+export const OPINION = 'What do you think of this work, and what should come next?';
+
 /** "9 of 10 as recommended"; '' until something was judged */
 const agreed = (s: LeadScore | undefined): string => (s?.judged ? `${s.same} of ${s.judged} as recommended` : '');
 /** what came of the advice ("4 of 5 held up"); your agreement only until some line shows it */

@@ -105,7 +105,7 @@ export function createTalk(deps: TalkDeps) {
     if (area) { area.value = edit!; area.dataset.edit = c.id; area.addEventListener('input', () => edits.set(c.id, area.value)); }
     return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)),
       empty ? h('p', { class: 'pwarn' }, TYPED) : null,
-      h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send!, empty) }, empty ? EMPTY : 'Send to the session'),
+      h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send!, empty) }, empty ? EMPTY : 'Send to the session'),
         area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send!); deps.redraw(); } }, 'Edit')));
   }
 

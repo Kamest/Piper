@@ -87,7 +87,7 @@ VERDICTS = {
 WITH_TEXT = ("continue", "return", "answer")      # what the agent would be told
 BLOCKING = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NOT DONE"}
 TOOLS = ("lead_overview", "lead_read", "lead_recommend", "lead_tell", "lead_answer", "lead_delegate", "lead_start", "lead_line")
-TOOLS_REV = 11            # a running lead with older tools is replaced before it hears anything new
+TOOLS_REV = 12            # a running lead with older tools is replaced before it hears anything new
 LINE_ACTIONS = ("continue", "return", "skip", "again", "resume", "takeover", "finish", "stop")   # lead_line: what the user may order
 MAX_ORDERS = 5            # actions one message of the user's covers
 TERMINAL_LINES = 40       # the end of a step's terminal in lead_read
@@ -214,6 +214,9 @@ Under `questions` in lead_overview is what the user says to you about a line, al
 `line`). It is a conversation: lead_read the line, then answer each with lead_answer, short, in the user's language, the answer first.
 When they tell you something instead of asking, say what follows from it and what you will watch. Say when you disagree and why, ask
 back when it is not clear, and end with the next step you recommend when there is one.
+- A question with `session` asks what you think of that one session, also one you do not lead: lead_read it by that id first, then say
+  how the work stands against its assignment, what you would do next and what worries you, if anything. That is your opinion, not
+  a recommendation with a verdict: answer with lead_answer. When the session should be told something, `send` has its exact words.
 - Say only what the record shows, and who reported it. You do not see the test environment: whether a deployment finished,
   a job ran or a page looks right is known only when somebody wrote it down. Otherwise say plainly that it is not checked.
 - Asked where or how to try it: the address and the branch from the line's `facts`, then numbered steps for this change -
@@ -375,7 +378,7 @@ def line_notes() -> dict:
     return out
 
 
-CHAT_FIELDS = ("id", "kind", "text", "at", "state", "answer", "answered", "checks", "helper", "by", "said", "told", "needs", "send", "sent", "to", "back", "about", "act", "kept", "old")
+CHAT_FIELDS = ("id", "kind", "text", "at", "state", "answer", "answered", "checks", "helper", "by", "said", "told", "needs", "send", "sent", "to", "back", "about", "act", "kept", "old", "session")
 
 
 def talk(rec: dict) -> list[dict]:
@@ -956,7 +959,7 @@ class Lead:
                 for x in items))
         if said := [c for c in asks if c["kind"] != "note"]:
             out.append("[piper] To answer: %s. Start with lead_overview, answer with lead_answer." % "; ".join(
-                "question %s about %s" % (c["id"], "the project" if c["ref"] == PROJECT else "line " + c["ref"]) for c in said))
+                "question %s about %s" % (c["id"], "session " + c["session"] if c.get("session") else "the project" if c["ref"] == PROJECT else "line " + c["ref"]) for c in said))
         if notes := [c for c in asks if c["kind"] == "note"]:
             out.append("[piper] To tell the user: %s. Start with lead_overview, speak with lead_tell." % "; ".join(
                 "signal %s on line %s" % (c["id"], c["ref"]) for c in notes))
@@ -1018,7 +1021,7 @@ class Lead:
                              for x in subjects if x["key"] not in done],
                 "open_recommendations": [dict({k: a[k] for k in ("key", "kind", "title", "verdict", "text", "reason")}, id=a["ref"], **({"mr": a["mr"]} if a.get("mr") else {}))
                                          for a in rec["advice"] if not a.get("outcome") and a["key"] in {x["key"] for x in subjects}],
-                "questions": [dict({"question": c["id"], "text": c["text"]}, **({} if c["ref"] == PROJECT else {"line": c["ref"]}))
+                "questions": [dict({"question": c["id"], "text": c["text"]}, **({"session": c["session"]} if c.get("session") else {} if c["ref"] == PROJECT else {"line": c["ref"]}))
                               for c in rec["chat"] if c["state"] in ("new", "told") and c["kind"] != "note"],
                 "signals": [{"signal": c["id"], "line": c["ref"], "noticed": [w["text"] for w in c["why"]]}
                             for c in rec["chat"] if c["state"] in ("new", "told") and c["kind"] == "note"],
@@ -1032,6 +1035,8 @@ class Lead:
         out = []
         for c in [c for c in talk(rec) if c["ref"] == rid and c["state"] == "done"][-12:]:
             row = {"user": _clip(c["text"], 800)} if c["kind"] == "ask" else {}
+            if c.get("session"):
+                row["session"] = c["session"]
             row.update({"you": _clip(" ".join(x for x in (c.get("said"), c["answer"]) if x), 1500), "checks": c.get("checks") or []})
             if c.get("helper"):
                 row["checked_by"] = "a session that looked"
@@ -1046,6 +1051,8 @@ class Lead:
         m = next((m for m in rec["members"] if m["id"] == mid), None)
         if m is None and mid != PROJECT and any(c["ref"] == mid for c in rec["chat"]):   # the user asked about it: finished, or never led
             m = {"kind": "line", "id": mid}
+        if m is None and any(c.get("session") == mid for c in rec["chat"]):   # a session the user asked the lead's opinion of
+            m = {"kind": "session", "id": mid}
         if m is None:
             raise ValueError("%r is not under this lead - see lead_overview" % mid)
         return m
@@ -1239,6 +1246,8 @@ class Lead:
             raise ValueError("%s needs the open message of the user that asks for it - see `questions` in lead_overview" % what)
         if c["ref"] not in (PROJECT, ref):
             raise ValueError("the user's message is about another line")
+        if c.get("session") and c["session"] != ref:
+            raise ValueError("the user's message is about the session %s only" % c["session"])
         if len(c.get("orders") or []) >= MAX_ORDERS:
             raise ValueError("%d actions came of this message already: answer it" % MAX_ORDERS)
         return c
@@ -1284,7 +1293,7 @@ class Lead:
     def _lead_replace(rec: dict, c: dict) -> None:
         """Newer words for a line's session: the older ones nobody sent are passed."""
         for x in rec["chat"]:
-            if c.get("send") and x is not c and x["ref"] == c["ref"] and x.get("send") and not x.get("sent"):
+            if c.get("send") and x is not c and x["ref"] == c["ref"] and x.get("session") == c.get("session") and x.get("send") and not x.get("sent"):
                 x["old"] = True
 
     def _lead_send_text(self, c: dict, args: dict) -> str:
@@ -1294,6 +1303,8 @@ class Lead:
             return ""
         if len(text) > MAX_TEXT:
             raise ValueError("send has more than %d characters: shorten it" % MAX_TEXT)
+        if c.get("session"):
+            return text
         if c["ref"] == PROJECT:
             raise ValueError("send belongs to a line: name it as `line`, or leave send out")
         if lines.load_run(c["ref"]).get("status") == "gate":
@@ -1438,7 +1449,7 @@ class Lead:
             if c is None:
                 raise ValueError("this question does not wait for an answer - see lead_overview")
             if c["kind"] == "ask":
-                if c["ref"] == PROJECT and args.get("send") and args.get("line"):   # said about the project, meant for one line
+                if c["ref"] == PROJECT and not c.get("session") and args.get("send") and args.get("line"):   # said about the project, meant for one line
                     rid = str(args["line"])
                     if not any(r["id"] == rid and base(r["project"]) == key for r in lines.load_runs()):
                         raise ValueError("there is no line %r in your project" % rid[:40])
@@ -1553,13 +1564,13 @@ class Lead:
         raise ValueError("this check does not wait for a report any more")
 
     @staticmethod
-    def _lead_ask(rec: dict, rid: str, text: str, kind: str, ended=None, again: bool = False) -> None:
+    def _lead_ask(rec: dict, rid: str, text: str, kind: str, ended=None, again: bool = False, session: str = "") -> None:
         """`again`: also when this end of the line has its summary, or lost it; one that still waits is enough."""
         if kind == "sum" and any(c["ref"] == rid and c["kind"] == "sum" and c.get("ended") == ended and c["state"] in (("new", "told") if again else ("new", "told", "done", "failed"))
                                  for c in rec["chat"]):
             return
         rec["chat"] = (rec["chat"] + [{"id": "q" + secrets.token_hex(4), "ref": rid, "kind": kind, "text": text, "at": time.time(),
-                                       "state": "new", "ended": ended}])[-MAX_CHAT:]
+                                       "state": "new", "ended": ended, **({"session": session} if session else {})}])[-MAX_CHAT:]
         if kind == "ask":
             rec["retry_at"] = 0.0   # the user writes: a lead whose session failed is tried now, not after its wait
 
@@ -1747,16 +1758,13 @@ class Lead:
         message they answer says so - then only into a sandbox (lead_send is the human's click for the same)."""
         rec = load().get(key) or _blank()
         c = next((c for c in rec["chat"] if c["id"] == cid and c["state"] == "done" and c.get("send") and not c.get("sent") and not c.get("old")), None)
-        if c is None or not order and "continue" not in powers(key):
+        if c is None or not order and ("continue" not in powers(key) or c.get("session")):   # an opinion the user asked for is no act of the lead's
             return {}
         why = "" if order else self._lead_may(key, c["ref"], "continue")
         to = ""
         if not why:
             try:
-                run = lines.load_run(c["ref"])
-                s = self._lead_writer(run)
-                if run["status"] == "gate" or s is None or not self._lead_alive(s):
-                    raise LeadError("the line's session is not running")
+                s = self._lead_to(c)
                 if order and (no := self._lead_unsandboxed(s)):
                     raise LeadError(no)
                 self._lead_type(s, c["send"], "act:" + cid, "")
@@ -1783,9 +1791,24 @@ class Lead:
         if order:   # the user's own word, no act of the lead's: nothing is counted
             self._lead_edit(key, sent)
             audit({"event": "lead-order-send", "project": key, "id": c["ref"], "question": cid})
-            return {"carried_out": "the words were sent to the line's session"}
+            return {"carried_out": "the words were sent to the session"}
         self._lead_acted(key, c["ref"], "continue", c["ref"], "", "the next step was sent to the line's session", "", sent, shown=c["send"])
         return {"carried_out": "the words were sent to the line's session"}
+
+    def _lead_to(self, c: dict):
+        """The running session the words of this message go to: the one it is about, else the line's."""
+        if c.get("session"):
+            s = self.sessions.get(c["session"])
+            if s is None or s.hidden or not self._lead_alive(s):
+                raise LeadError("the session is not running: resume it first, nothing was sent")
+            return s
+        run = lines.load_run(c["ref"])
+        if run["status"] == "gate":
+            raise LeadError("the line waits at a gate meanwhile: decide there")
+        s = self._lead_writer(run)
+        if s is None or not self._lead_alive(s):
+            raise LeadError("the line's session is not running: resume it first, nothing was sent")
+        return s
 
     def _lead_start(self, key: str, args: dict) -> dict:
         """lead_start: a work session of the lead's own project, led from its first turn. Only under the power `start`,
@@ -1903,8 +1926,15 @@ class Lead:
         audit({"event": "lead-pause", "project": project, "on": on})
         return out
 
-    def lead_say(self, project: str, text: str) -> dict:
-        """POST /api/lead/say: the user's words about the whole project; the lead answers them (lead_answer)."""
+    def lead_say(self, project: str, text: str, session: str = "") -> dict:
+        """POST /api/lead/say: the user's words about the whole project, or (`session`) about one session of it that works for
+        no line, led or not; the lead answers them (lead_answer)."""
+        if session:
+            s = self.get(session)   # KeyError: no such session
+            if s.kind != "project" or s.hidden or base(s.project) != project:
+                raise LeadError("the session is not one of project %s" % project)
+            if s.origin == "line":
+                raise LeadError("this session works for a line: ask beside the line")
         text = _clip(text, MAX_TEXT)
         if not text:
             raise LeadError("the message is empty")
@@ -1913,7 +1943,7 @@ class Lead:
             if rec["paused"]:
                 raise LeadError("the lead is paused")
             self._lead_room(rec)
-            self._lead_ask(rec, PROJECT, text, "ask")
+            self._lead_ask(rec, PROJECT, text, "ask", session=session)
         return self._lead_edit(project, fn)
 
     def lead_ask(self, project: str, rid: str, text: str, sum_up: bool = False) -> dict:
@@ -1980,12 +2010,7 @@ class Lead:
                 raise LeadError("the lead prepared newer words meanwhile: send those")
             if not c.get("send") or c.get("sent") or not text:
                 raise LeadError("there is nothing to send")
-            run = lines.load_run(c["ref"])
-            if run["status"] == "gate":
-                raise LeadError("the line waits at a gate meanwhile: decide there")
-            s = self._lead_writer(run)
-            if s is None or not self._lead_alive(s):
-                raise LeadError("the line's session is not running: resume it first, nothing was sent")
+            s = self._lead_to(c)
             self._lead_type(s, text, "send:" + cid, empty)
             to = s.id
 
@@ -1993,7 +2018,7 @@ class Lead:
             b = next((b for b in rec["chat"] if b["id"] == cid), None)
             if b is not None:
                 b.update({"left": True, "needs": False} if leave else {"send": text, "sent": time.time(), "to": to})
-                if not leave:
+                if not leave and not b.get("session"):
                     _settle(rec, b["ref"])
                 b.pop("kept", None)   # the user decided about it: it is not left to them any more
         out = self._lead_edit(project, fn)
@@ -2108,7 +2133,7 @@ class Lead:
         if full:
             runs = {r["id"]: r for r in lines.load_runs()}
             titles, proved = {i: r["title"] for i, r in runs.items()}, prove(rec["advice"], runs)
-            out["talk"] = [dict({k: c.get(k) for k in CHAT_FIELDS}, line="" if c["ref"] == PROJECT else c["ref"], title=titles.get(c["ref"], "")) for c in talk(rec)[-60:]]
+            out["talk"] = [dict({k: c.get(k) for k in CHAT_FIELDS}, line="" if c["ref"] == PROJECT else c["ref"], title=titles.get(c["ref"], "") or getattr(self.sessions.get(c.get("session") or ""), "title", "")) for c in talk(rec)[-60:]]
             day = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
             out["acts"] = [dict(x, title=x["title"] or titles.get(x["line"], "")) for x in acts(rec, day)]
             out.update(history=[dict({k: a.get(k) for k in fields}, proved=proved.get(a["id"])) for a in rec["advice"][:-61:-1]],
@@ -2129,9 +2154,14 @@ class Lead:
             out += [{"key": "lead:" + a["id"], "line": "", "project": key, "title": a["title"], "since": a["at"], "kind": "lead", "session": a["ref"],
                      "what": "the lead leaves a decision to you" if a["verdict"] == "ask_user" else "the lead recommends the next step"}
                     for a in open_ if a["key"] in live]
-            last = {c["ref"]: c for c in talk(rec) if c["state"] == "done"}   # said later about the same line: the older words are passed
+            last = {c.get("session") or c["ref"]: c for c in talk(rec) if c["state"] == "done"}   # said later about the same line: the older words are passed
             for ref, c in last.items():
                 if not c.get("send") or c.get("sent") or c.get("left") or c.get("needs"):
+                    continue
+                if c.get("session"):
+                    if (s := self.sessions.get(ref)) is not None and not s.hidden:
+                        out.append({"key": "lead:" + c["id"], "line": "", "project": key, "title": s.title, "since": c["answered"], "kind": "lead",
+                                    "session": ref, "what": "the lead prepared the next step"})
                     continue
                 runs = runs or {r["id"]: r for r in lines.load_runs()}
                 if ref in runs:

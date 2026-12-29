@@ -594,6 +594,46 @@ class JudgeTest(LeadBase):
         self.tool(self.ld, "lead_recommend", key=self.key(self.ld), verdict=verdict, text=text, reason="Inside the assignment.")
         return self.api()["advice"][0]
 
+    def test_the_user_asks_for_an_opinion_of_a_session_the_lead_does_not_lead(self):
+        other, third = self.work(title="Export"), self.work(title="Import")
+        with self.assertRaisesRegex(ValueError, "not under this lead"):
+            self.tool(self.ld, "lead_read", id=other.id)
+        self.api("say", text="What do you think?", session=other.id)
+        self.m.lead_tick(now=time.time() + 60)
+        self.assertIn("about session " + other.id, "\n".join(t for i, t in self.typed if i == self.ld.id))
+        q = next(x for x in self.tool(self.ld, "lead_overview")["questions"] if x.get("session") == other.id)
+        self.assertEqual(self.tool(self.ld, "lead_read", id=other.id)["title"], "Export")
+        with self.assertRaisesRegex(ValueError, "not under this lead"):   # only the one the user asked about
+            self.tool(self.ld, "lead_read", id=third.id)
+        with self.assertRaisesRegex(ValueError, "about the session %s only" % other.id):   # no order for another one
+            self.tool(self.ld, "lead_recommend", key=self.key(self.ld), verdict="continue", text="Go.", reason="r", question=q["question"])
+        n = len(self.typed)
+        self.tool(self.ld, "lead_answer", question=q["question"], text="It lacks a test.", send="Add the test.")
+        c = self.api()["talk"][-1]
+        self.assertEqual((c["session"], c["title"], c["line"], c["answer"], c["send"], c.get("sent")), (other.id, "Export", "", "It lacks a test.", "Add the test.", None))
+        self.assertEqual(self.typed[n:], [])   # an opinion alone reaches nobody
+        self.assertNotIn(other.id, [t["id"] for t in self.api()["tasks"]])   # asking does not put it under the lead
+        self.assertIn(("lead:" + c["id"], other.id), [(x["key"], x["session"]) for x in self.m.lead_asks()])
+        self.api("send", id=c["id"], text="Add the test.")
+        self.assertEqual(self.typed[n:], [(other.id, "Add the test.")])
+
+    def test_words_for_a_session_asked_about_go_by_themselves_only_on_an_order_and_into_a_sandbox(self):
+        other = self.work(title="Export")
+        for runtime, power, now, sent in (("direct", [], True, 0), ("hole", ["continue"], False, 0), ("hole", [], True, 1)):
+            other.runtime = runtime
+            self.api("powers", powers=power)
+            self.api("say", text="Tell it to add a test.", session=other.id)
+            self.m.lead_tick(now=time.time() + 60)
+            q = lead.load()[KEY]["chat"][-1]["id"]
+            n = len(self.typed)
+            self.tool(self.ld, "lead_answer", question=q, text="Yes.", send="Add a test.", **({"send_now": True} if now else {}))
+            self.assertEqual([t for t in self.typed[n:] if t[0] == other.id], [(other.id, "Add a test.")] * sent, (runtime, power, now))
+
+    def test_an_opinion_is_asked_only_of_a_session_of_the_project_outside_a_line(self):
+        self.assertIn("beside the line", self.api("say", code=409, text="?", session=self.work(origin="line").id)["error"])
+        self.assertIn("not one of project", self.api("say", code=409, text="?", session=self.ld.id)["error"])
+        self.api("say", code=404, text="?", session="nope")
+
     def test_a_session_that_handed_its_work_over_is_not_handed_over_again(self):
         self.assertIn("handover", self.tool(self.ld, "lead_overview")["to_judge"][0]["verdicts"])
         self.work(origin="handoff", parent=self.s.id, created=time.time() - 86400)   # from before the lead: does not count

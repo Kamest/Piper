@@ -1272,7 +1272,7 @@ class Handler(BaseHTTPRequestHandler):
             elif body is not None and parts[2:] == ["pause"]:
                 self._json(200, MANAGER.lead_pause(text("project"), body.get("on") is True))
             elif body is not None and parts[2:] == ["say"]:
-                self._json(200, MANAGER.lead_say(text("project"), text("text")))
+                self._json(200, MANAGER.lead_say(text("project"), text("text"), text("session")))
             elif body is not None and parts[2:] == ["ask"]:
                 self._json(200, MANAGER.lead_ask(text("project"), text("line"), text("text"), body.get("sum") is True))
             elif body is not None and parts[2:] == ["check"]:

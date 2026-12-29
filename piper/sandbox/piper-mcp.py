@@ -299,9 +299,9 @@ LEAD = [
          "session of a finished line; the user sends them with a click. how_to_try: the whole steps for trying the change by hand, in "
          "Markdown, when they changed or there are none yet; the line's card shows them.",
          {"signal": S, "text": S, "needs_you": {"type": "boolean"}, "send": S, "how_to_try": S}, ["signal", "text"]),
-    tool("lead_answer", "Answer one of the user's `questions` about a line, or write the summary Piper asks for when a line ended. "
+    tool("lead_answer", "Answer one of the user's `questions` about a line, a session or the project, or write the summary Piper asks for when a line ended. "
          "checks (optional): what there is to check on the test environment, state reported (say by whom in evidence), failed or open. "
-         "send (optional): the exact words for the line's session, in place of older ones nobody sent; the user sends them with a click. "
+         "send (optional): the exact words for the session of that line or of the question, in place of older ones nobody sent; the user sends them with a click. "
          "send_now: the user's message tells you to send them now. line: the line the words are for, when the message is about the whole project. "
          "how_to_try (optional): the whole steps for trying the change by hand, in Markdown; the line's card shows them.",
          {"question": S, "text": S, "send": S, "send_now": {"type": "boolean"}, "line": S, "how_to_try": S, "checks": {"type": "array", "items": {"type": "object", "properties": {

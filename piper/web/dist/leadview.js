@@ -3,7 +3,7 @@
 // decisions go through POST /api/lead/*; nothing here asks piperd while the module is off.
 import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
-import { compactionWord, leadGlyph, outcomeWord, powersWord, scoreTitle, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
+import { compactionWord, leadGlyph, OPINION, outcomeWord, powersWord, scoreTitle, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
 import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
@@ -17,6 +17,8 @@ export function createLead(deps) {
     let busy = false;
     let error = '';
     let say = '';
+    let toSay = false; // the field takes the cursor once it is there: the record may still be loading
+    let of = null; // the session your message is about
     let sig = '';
     let asked = '';
     let talked = '';
@@ -121,7 +123,7 @@ export function createLead(deps) {
     const draw = (force = false) => keepEdit(el, () => drawAll(force));
     function drawAll(force) {
         const p = current();
-        const next = JSON.stringify([project, p, busy, error, typed, talk.state()]);
+        const next = JSON.stringify([project, p, busy, error, typed, of, talk.state()]);
         if (!force && next === sig)
             return;
         sig = next;
@@ -137,27 +139,31 @@ export function createLead(deps) {
         const score = scoreWord(p.score);
         el.append(h('header', { class: 'head detail one', 'data-state': p.state || 'exited' }, h('div', { class: 'dh-top' }, h('span', { class: `st ${leadGlyph(p)}`, role: 'img', 'aria-label': p.paused ? 'paused' : p.advice.length ? 'waits for you' : p.state === 'working' ? 'working' : 'idle' }), h('div', { class: 'title session-identity', title: `${showBidi(p.project)} · Lead` }, h('span', { class: 'session-project' }, showBidi(p.project)), h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, 'Lead')), h('div', { class: 'dh-chips' }, powersWord(p) ? h('span', { class: 'chip warn', title: 'Piper carries these out for the lead without your click. Switched on by you for this project (Lines › the project’s settings › Lead); what it did stands in the conversation below' }, powersWord(p))
             : h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'), score ? h('span', { class: 'chip', title: scoreTitle(p.score) }, score) : null, h('span', { class: 'chip', title: 'wake-ups today and their daily limit (Settings › Lead)' }, `${p.wakes ?? 0} of ${p.wakes_max ?? 0} wake-ups today`), p.paused ? h('span', { class: 'chip warn' }, 'paused') : null), h('span', { class: 'grow' }), h('div', { class: 'actions' }, p.session && deps.hasSession(p.session) ? h('button', { class: 'small', title: 'what the lead reads and writes', onclick: () => deps.select(p.session) }, 'Session') : null, h('button', { class: 'small', disabled: busy, title: p.paused ? 'the lead watches again' : 'ends the lead’s session; the led work goes on', onclick: () => void post('pause', { project: p.project, on: !p.paused }) }, p.paused ? 'Resume the lead' : 'Pause the lead'), h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings')))));
-        const input = h('input', { class: 'ld-say', 'aria-label': 'message to the lead', placeholder: 'Talk to the lead about the project', disabled: p.paused });
+        const input = h('input', { class: 'ld-say', 'aria-label': of ? 'question to the lead about the session' : 'message to the lead', placeholder: of ? 'What do you want to know about it?' : 'Talk to the lead about the project', disabled: p.paused });
         input.value = say;
         input.addEventListener('input', () => { say = input.value; });
         input.addEventListener('keydown', (e) => {
             if (e.key !== 'Enter' || e.isComposing || !say.trim())
                 return;
             e.preventDefault();
-            const text = say;
-            void post('say', { project: p.project, text }).then((ok) => { if (ok && say === text) {
+            const text = say, at = of;
+            void post('say', { project: p.project, text, ...(at ? { session: at.id } : {}) }).then((ok) => { if (ok && say === text) {
                 say = '';
+                of = null;
                 draw(true);
             } });
         });
         const said = p.talk ?? [];
         const needs = said.filter((c) => c.needs);
         const rest = said.filter((c) => !c.needs);
-        const about = (c) => () => (c.line ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'));
+        const about = (c) => () => (c.session
+            ? deps.hasSession(c.session) ? h('button', { class: 'link small', title: 'open the session', onclick: () => deps.select(c.session) }, showBidi(c.title || c.session)) : h('span', {}, showBidi(c.title || 'a removed session'))
+            : c.line ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'));
         const past = (p.history ?? []).filter((a) => a.outcome);
         let talkEl = null;
         const detail = h('div', { class: 'ln-detail' }, p.hold ? h('p', { class: 'pwarn' }, p.asks ? 'The lead’s own session waits for your answer in its terminal. ' : `The lead rests: ${showBidi(p.hold)}. `, p.asks && deps.hasSession(p.session)
-            ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null, p.advice.length || needs.length ? h('div', { class: 'prop-h' }, 'Needs you') : null, ...p.advice.map((a) => card(p, a)), needs.length ? h('div', { class: 'ln-chat ld-needs' }, ...needs.flatMap((c) => talk.entry(c, p, about(c)))) : null, actsBox(p), rest.length ? h('div', { class: 'prop-h' }, 'Conversation') : null, rest.length ? talkEl = h('div', { class: 'ln-chat ld-talk', 'aria-live': 'polite' }, ...rest.flatMap((c) => talk.entry(c, p, about(c)))) : null, input, h('div', { class: 'prop-h' }, 'Led work'), p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
+            ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null, p.advice.length || needs.length ? h('div', { class: 'prop-h' }, 'Needs you') : null, ...p.advice.map((a) => card(p, a)), needs.length ? h('div', { class: 'ln-chat ld-needs' }, ...needs.flatMap((c) => talk.entry(c, p, about(c)))) : null, actsBox(p), rest.length ? h('div', { class: 'prop-h' }, 'Conversation') : null, rest.length ? talkEl = h('div', { class: 'ln-chat ld-talk', 'aria-live': 'polite' }, ...rest.flatMap((c) => talk.entry(c, p, about(c)))) : null, of ? h('div', { class: 'row ld-of' }, h('span', { class: 'mut small' }, 'About the session ', h('b', {}, showBidi(of.title))), h('button', { class: 'link small', title: 'your message is then about the whole project', onclick: () => { if (say === OPINION)
+                say = ''; of = null; draw(true); } }, 'About the project instead')) : null, input, h('div', { class: 'prop-h' }, 'Led work'), p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
             : h('p', { class: 'mut' }, 'Nothing yet. The project’s lines come under the lead by themselves; a session does by right click › Put under the lead.'), past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null, past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' || a.proved === 'back' ? ' risk-push' : '') }, h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })), h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)), h('span', { class: 'aproj' }, ''))))) : null);
         el.append(detail);
         detail.scrollTop = top;
@@ -169,7 +175,13 @@ export function createLead(deps) {
                 talkEl.scrollTop = heldTalk;
         }
         talked = mark;
-        if (typing) {
+        if (toSay) {
+            toSay = false;
+            input.scrollIntoView?.({ block: 'center' });
+            input.focus();
+            input.select();
+        }
+        else if (typing) {
             input.focus();
             input.setSelectionRange(say.length, say.length);
         }
@@ -182,11 +194,20 @@ export function createLead(deps) {
             if (key && key !== project) {
                 project = key;
                 say = '';
+                of = null;
             }
             if (!project)
                 project = summary?.projects[0]?.project ?? '';
             draw(true);
             void load();
+        },
+        /** your question about one session: the field is ready, nothing is asked before you send it */
+        about(id, title) {
+            if (!say.trim() || say === OPINION)
+                say = OPINION;
+            of = { id, title };
+            toSay = true;
+            draw(true);
         },
         hide() { shown = false; },
         /** every state poll: /api/state `lead`; the full record is asked for only when it changed and the view is open */

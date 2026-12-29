@@ -2280,6 +2280,7 @@ function railEntries(s) {
             : { label: 'Set aside for later', icon: 'fi-later', run: () => setLater(s, true),
                 title: ended ? 'Move to Later without resuming the agent. Opening it shows Conversation.' : 'Keeps it running but out of the way: off the rail, ⌘1–9, the grid and Your turn, folded under Later in the Overview. Its finished turns and questions wait there quietly; approval cards and permission requests still reach you. A click on it there brings it back.' }) : false,
         leadEntry(s),
+        leadAskEntry(s),
         s.kind !== 'advisor' ? { label: 'Rename…', icon: 'fi-pen', run: () => renameSession(s) } : false,
         null,
         on('quiet') && s.kind !== 'prodcheck' && !refHost(s.id) && live ? { label: 'Request a quiet window…', icon: 'fi-settings', run: () => openQuiet(s.id, true), title: 'Ask other sessions to pause for heavy work',
@@ -4048,9 +4049,16 @@ function openLead(project) {
     if (view !== 'lead')
         setView('lead');
 }
+const leadFor = (s) => (on('lead') && s.kind === 'project' && !refHost(s.id) && s.origin !== 'line' ? leadOf(state.lead, s.project) : undefined);
+/** a session's menu: what the project's lead thinks of it, led or not. You write the question, the answer comes in the lead's view. */
+function leadAskEntry(s) {
+    const p = leadFor(s);
+    return !!p && { label: 'Ask the lead’s opinion…', icon: 'fi-later', run: () => { openLead(p.project); leadView.about(s.id, s.title); }, disabled: p.paused && 'The lead is paused.',
+        title: 'the lead reads this session and says what it thinks; the session gets nothing and stays as it is' };
+}
 /** a session's menu: under its project's lead, or out again. A line's session goes with its line. */
 function leadEntry(s) {
-    const p = on('lead') && s.kind === 'project' && !refHost(s.id) && s.origin !== 'line' ? leadOf(state.lead, s.project) : undefined;
+    const p = leadFor(s);
     if (!p)
         return false;
     const led = isLed(p, 'session', s.id);

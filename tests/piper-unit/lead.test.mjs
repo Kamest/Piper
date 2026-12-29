@@ -19,6 +19,7 @@ class Element {
   contains() { return false; }
   querySelector() { return null; }
   focus() {}
+  select() {}
   setSelectionRange() {}
   get textContent() { return this.children.map(c => c.textContent).join(''); }
   set textContent(v) { this.children = [new Text(v)]; }
@@ -291,6 +292,28 @@ test('a prepared message echoes only the confirmation on its own button and drop
     assert.match(draw('n1').textContent, /Send to the session/);
     assert.deepEqual(requests, [{ project, id: 'n1', text: 'Proceed.' }, { project, id: 'n1', text: 'Proceed.', empty: 'first' }]);
   } finally { globalThis.fetch = real; }
+});
+
+test('your question about a session goes with that session, and the answer opens it', async () => {
+  const opened = [];
+  const field = () => walk(v.el).find(e => e.className === 'ld-say');
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select: sid => opened.push(sid), hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  answer = { projects: [proj({ talk: [{ id: 'q1', kind: 'ask', session: 's9', line: '', title: 'Export', text: 'And?', at: 1, state: 'done', answer: 'It lacks a test.', answered: 2 }] })] };
+  v.show('acme/shop');
+  await settle();
+  press(v.el, 'Export');
+  assert.deepEqual(opened, ['s9']);
+  v.about('s7', 'Import');
+  assert.match(v.el.textContent, /About the session Import/);
+  assert.equal(field().value, M.OPINION);
+  asked.length = 0;
+  field().listeners.keydown({ key: 'Enter', preventDefault() {} });
+  await settle();
+  assert.deepEqual(asked.filter(x => x[0] === 'POST').map(x => [x[1].replace(/^.*(?=\/api)/, ''), x[2]]), [['/api/lead/say', { project: 'acme/shop', text: M.OPINION, session: 's7' }]]);
+  assert.doesNotMatch(v.el.textContent, /About the session/);   // the next message is about the project again
+  v.about('s7', 'Import');
+  press(v.el, 'About the project instead');
+  assert.equal(field().value, '');
 });
 
 test('a question of the agent is answered in its session: the card opens it and offers no Agree', async () => {

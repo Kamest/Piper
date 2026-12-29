@@ -11,6 +11,9 @@ running sessions survive it.
   line's session take the place of older unsent ones, also when you wrote about the whole project. When your message says to send them, Piper sends them to a
   session in a sandbox and shows the exact words under your message; to a session without one they wait for your click. The push,
   the merge request and the merge stay on the line's card.
+- **Ask the lead's opinion of any session.** A session's menu has "Ask the lead's opinion…", also when the lead does not
+  lead it: the lead reads that one session and answers in its view, with the exact words for the session when it should be
+  told something. Asking sends the session nothing and does not put it under the lead.
 - **The lead's score says what came of its advice.** The chip in its view counts how often a followed "go on" held up: the
   line came to its end and the work did not come back (returned later, or a red pipeline; the last such advice answers for
   it). Your agreement moved to its tooltip and stands on the chip only until some line shows a result.

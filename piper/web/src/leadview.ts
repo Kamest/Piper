@@ -4,7 +4,7 @@
 
 import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
-import { compactionWord, leadGlyph, outcomeWord, powersWord, scoreTitle, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
+import { compactionWord, leadGlyph, OPINION, outcomeWord, powersWord, scoreTitle, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
 import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
@@ -33,6 +33,8 @@ export function createLead(deps: LeadDeps) {
   let busy = false;
   let error = '';
   let say = '';
+  let toSay = false;   // the field takes the cursor once it is there: the record may still be loading
+  let of: { id: string; title: string } | null = null;   // the session your message is about
   let sig = '';
   let asked = '';
   let talked = '';
@@ -142,7 +144,7 @@ export function createLead(deps: LeadDeps) {
   const draw = (force = false): void => keepEdit(el, () => drawAll(force));
   function drawAll(force: boolean): void {
     const p = current();
-    const next = JSON.stringify([project, p, busy, error, typed, talk.state()]);
+    const next = JSON.stringify([project, p, busy, error, typed, of, talk.state()]);
     if (!force && next === sig) return;
     sig = next;
     const typing = document.activeElement instanceof HTMLInputElement && el.contains(document.activeElement);
@@ -172,19 +174,21 @@ export function createLead(deps: LeadDeps) {
         h('button', { class: 'small', disabled: busy, title: p.paused ? 'the lead watches again' : 'ends the lead’s session; the led work goes on', onclick: () => void post('pause', { project: p.project, on: !p.paused }) },
           p.paused ? 'Resume the lead' : 'Pause the lead'),
         h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings')))));
-    const input = h('input', { class: 'ld-say', 'aria-label': 'message to the lead', placeholder: 'Talk to the lead about the project', disabled: p.paused });
+    const input = h('input', { class: 'ld-say', 'aria-label': of ? 'question to the lead about the session' : 'message to the lead', placeholder: of ? 'What do you want to know about it?' : 'Talk to the lead about the project', disabled: p.paused });
     input.value = say;
     input.addEventListener('input', () => { say = input.value; });
     input.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.isComposing || !say.trim()) return;
       e.preventDefault();
-      const text = say;
-      void post('say', { project: p.project, text }).then((ok) => { if (ok && say === text) { say = ''; draw(true); } });
+      const text = say, at = of;
+      void post('say', { project: p.project, text, ...(at ? { session: at.id } : {}) }).then((ok) => { if (ok && say === text) { say = ''; of = null; draw(true); } });
     });
     const said = p.talk ?? [];
     const needs = said.filter((c) => c.needs);
     const rest = said.filter((c) => !c.needs);
-    const about = (c: { line: string; title: string }) => () => (c.line ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'));
+    const about = (c: { line: string; title: string; session?: string | null }) => () => (c.session
+      ? deps.hasSession(c.session) ? h('button', { class: 'link small', title: 'open the session', onclick: () => deps.select(c.session!) }, showBidi(c.title || c.session)) : h('span', {}, showBidi(c.title || 'a removed session'))
+      : c.line ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'));
     const past = (p.history ?? []).filter((a) => a.outcome);
     let talkEl: HTMLElement | null = null;
     const detail = h('div', { class: 'ln-detail' },
@@ -196,6 +200,8 @@ export function createLead(deps: LeadDeps) {
       actsBox(p),
       rest.length ? h('div', { class: 'prop-h' }, 'Conversation') : null,
       rest.length ? talkEl = h('div', { class: 'ln-chat ld-talk', 'aria-live': 'polite' }, ...rest.flatMap((c) => talk.entry(c, p, about(c)))) : null,
+      of ? h('div', { class: 'row ld-of' }, h('span', { class: 'mut small' }, 'About the session ', h('b', {}, showBidi(of.title))),
+        h('button', { class: 'link small', title: 'your message is then about the whole project', onclick: () => { if (say === OPINION) say = ''; of = null; draw(true); } }, 'About the project instead')) : null,
       input,
       h('div', { class: 'prop-h' }, 'Led work'),
       p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
@@ -210,7 +216,8 @@ export function createLead(deps: LeadDeps) {
     const mark = `${p.project}:${rest.length}`;
     if (talkEl) { if (mark !== talked) toEnd(talkEl); else (talkEl as HTMLElement).scrollTop = heldTalk; }
     talked = mark;
-    if (typing) { input.focus(); input.setSelectionRange(say.length, say.length); }
+    if (toSay) { toSay = false; input.scrollIntoView?.({ block: 'center' }); input.focus(); input.select(); }
+    else if (typing) { input.focus(); input.setSelectionRange(say.length, say.length); }
   }
 
   return {
@@ -218,10 +225,17 @@ export function createLead(deps: LeadDeps) {
     project: () => project,
     show(key = ''): void {
       shown = true;
-      if (key && key !== project) { project = key; say = ''; }
+      if (key && key !== project) { project = key; say = ''; of = null; }
       if (!project) project = summary?.projects[0]?.project ?? '';
       draw(true);
       void load();
+    },
+    /** your question about one session: the field is ready, nothing is asked before you send it */
+    about(id: string, title: string): void {
+      if (!say.trim() || say === OPINION) say = OPINION;
+      of = { id, title };
+      toSay = true;
+      draw(true);
     },
     hide(): void { shown = false; },
     /** every state poll: /api/state `lead`; the full record is asked for only when it changed and the view is open */

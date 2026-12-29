@@ -235,7 +235,8 @@ continue, return, takeover, finish, stop) only while the human's own chat messag
 same `line_decide(by="order")`, `line_skip` and `line_resume` as a click, never Continue at `lines.OUT_GATES` (G5, G7, G8), and words of the lead
 reach an agent without a sandbox only under a power. Prepared words go the same way (`lead_recommend` with `question`, `lead_answer` with
 `send_now`): into a sandbox only, never counted as an act. An open recommendation is rewritten by its `key` under a new id, so a click on the
-older card sends nothing. What the lead writes for the merge request (`mr`) only fills the fields of the card. `lead_start` starts a work session only in a sandbox. The lead's session (kind `lead`) runs in an empty
+older card sends nothing. What the lead writes for the merge request (`mr`) only fills the fields of the card. A message about
+one session outside a line (`lead_say` with `session`) lets the lead read just that session, led or not; its answer never acts by itself. `lead_start` starts a work session only in a sandbox. The lead's session (kind `lead`) runs in an empty
 folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
 not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from the led work of that
 project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and
