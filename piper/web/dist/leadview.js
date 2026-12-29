@@ -5,7 +5,7 @@ import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
 import { compactionWord, leadGlyph, outcomeWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
-import { createTalk, EMPTY, isTyped, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
+import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
 const errText = (e) => String(e instanceof Error ? e.message : e);
 export function createLead(deps) {
@@ -20,7 +20,7 @@ export function createLead(deps) {
     let sig = '';
     let asked = '';
     let talked = '';
-    let typed = ''; // the recommendation whose text was refused: the session's prompt may hold your own
+    let typed;
     const current = () => data?.projects.find((p) => p.project === project);
     async function load() {
         if (!deps.on()) {
@@ -48,10 +48,11 @@ export function createLead(deps) {
         }
         catch (e) {
             ok = false;
-            if (op === 'advice' && isTyped(e))
-                typed = String(body.id);
+            const confirmation = op === 'advice' && inputConfirmation(e);
+            if (confirmation)
+                typed = { id: String(body.id), confirmation };
             else {
-                typed = '';
+                typed = undefined;
                 deps.toast(`Lead: ${errText(e)}`);
             }
         }
@@ -72,7 +73,8 @@ export function createLead(deps) {
             await load();
         } return ok; } });
     function card(p, a) {
-        const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send, ...(send && typed === a.id ? { empty: true } : {}) });
+        const empty = typed?.id === a.id ? typed.confirmation : '';
+        const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send, ...(send && empty ? { empty } : {}) });
         const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
         const send = a.what === 'turn' && !!a.text;
         const over = a.verdict === 'handover';
@@ -86,9 +88,9 @@ export function createLead(deps) {
                     h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
                     h('button', { disabled: busy, title: 'counts for the lead; nothing is sent, the session stays as it is', onclick: () => judge('same') }, 'Agree, send nothing'),
                     send ? h('button', { class: 'primary', disabled: busy, title: over ? 'the text goes to the session as your message; it then starts a new session that takes the work over, also led' : 'the text goes to the session as your message',
-                        onclick: () => judge('same', true) }, typed === a.id ? EMPTY : over ? 'Agree and hand over' : 'Agree and send') : null];
+                        onclick: () => judge('same', true) }, empty ? EMPTY : over ? 'Agree and hand over' : 'Agree and send') : null];
         return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)), asks ? h('div', { class: 'pctx mut' }, 'The session asks you in its terminal and waits there. This is what the lead would answer; nothing is sent from here.') : null, !send && !asks && a.what === 'turn' ? h('div', { class: 'pctx mut' }, a.verdict === 'done' ? 'The lead holds this work for finished. Agreeing sends the session nothing.'
-            : 'The lead prepared no words for the session: agreeing sends it nothing. What you decide goes into the session itself.') : null, send && over ? h('div', { class: 'pctx mut' }, 'Sending this asks the session to start a new session for the rest of the work. The lead watches the new one too.') : null, typed === a.id ? h('div', { class: 'pwarn' }, TYPED) : null)), h('div', { class: 'row pbtns' }, ...buttons));
+            : 'The lead prepared no words for the session: agreeing sends it nothing. What you decide goes into the session itself.') : null, send && over ? h('div', { class: 'pctx mut' }, 'Sending this asks the session to start a new session for the rest of the work. The lead watches the new one too.') : null, empty ? h('div', { class: 'pwarn' }, TYPED) : null)), h('div', { class: 'row pbtns' }, ...buttons));
     }
     function task(p, t) {
         const over = taskOver(t), waits = taskWaits(t);

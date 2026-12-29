@@ -3,6 +3,10 @@ CREATE DATABASE IF NOT EXISTS shop CHARACTER SET utf8mb4;
 CREATE DATABASE IF NOT EXISTS shop_prod CHARACTER SET utf8mb4;
 CREATE DATABASE IF NOT EXISTS e2e CHARACTER SET utf8mb4;   -- the live unit tests' own (PIPER_DB_E2E_MYSQL=...:e2e)
 USE shop;
+CREATE TABLE grid_key (id BIGINT, slot TIME(6), amount INT, PRIMARY KEY (id, slot));
+INSERT INTO grid_key VALUES (9007199254740992,'10:00:00.123456',42),
+                            (9007199254740993,'10:00:00',42),
+                            (9007199254740993,'10:00:00.123456',42);
 CREATE TABLE customer (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(200) NOT NULL, email VARCHAR(200), phone VARCHAR(50), note TEXT, created DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE orders (id INT PRIMARY KEY AUTO_INCREMENT, customer_id INT NOT NULL, total DECIMAL(10,2), status VARCHAR(20), big LONGTEXT, CONSTRAINT fk_cust FOREIGN KEY (customer_id) REFERENCES customer(id));
 INSERT INTO customer (name,email,phone,note) VALUES ('Jürgen Müller','kun@example.org','+44 20 7946 0958','schöne Grüße'),('NULL guy',NULL,NULL,NULL),('<script>alert(1)</script>','x@example.org','1','$(id) `ls`'),('Emoji 🚀 עברית','e@example.org','2',REPEAT('long ',2000));

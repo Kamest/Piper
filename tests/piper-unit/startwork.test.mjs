@@ -148,10 +148,11 @@ test('W15 wiring: New ↔ Issue is one form, Resume is built once and mounted wi
 test('New session from a linked worktree selects its base project and keeps the checkout in Where', () => {
   const m = read('main.ts');
   assert.match(m, /let checkout = prefill\?\.project \?\? pick;\s*let chosen = baseProjectRef\(checkout\);/);
-  assert.match(m, /where\.load\(hasCheckout \? chosen : '', hasCheckout \? checkout : ''\)/);
+  assert.match(m, /where\.load\(hasCheckout \? chosen : '', hasCheckout \? checkout : '', refreshBranches\)/);
   const where = m.slice(m.indexOf('function whereBox('), m.indexOf('const layers ='));
   assert.match(where, /api\.gitBranches\(project\)/, 'list the base project’s branches and worktrees');
-  assert.match(where, /rOld\.checked = initialCheckout !== project;\s*if \(rOld\.checked\) sel\.value = initialCheckout;/);
+  assert.match(where, /rOld\.checked = initialCheckout !== project;/);
+  assert.match(where, /if \(rOld\.checked\) sel\.value = previous\?\.existing \|\| initialCheckout;/);
   assert.match(where, /if \(rOld\.checked\) return \{ project: sel\.value \|\| project \};/, 'launch in the selected checkout');
 });
 

@@ -147,6 +147,7 @@ class FakeManager:
         if not text:
             raise ValueError("empty")
         self.created.append(("send", sid, text))
+        return True
 
     def retry(self, sid):
         self.get(sid)
@@ -350,9 +351,9 @@ class FakeManager:
     def mm_test(self):
         raise ValueError("Mattermost is not configured")
 
-    def input_clear(self, sid):
+    def input_clear(self, sid, run, hold):
         self.get(sid)
-        self.created.append(("input-clear", sid))
+        self.created.append(("input-clear", sid, run, hold))
 
 
 def serve(a: socket.socket) -> None:
@@ -406,6 +407,13 @@ class PiperdHttpTest(unittest.TestCase):
     def setUpClass(cls):
         piperd.MANAGER = FakeManager()
         cls.tok = common.mint_token("test")
+
+    def test_write_after_truncation_has_a_distinct_recovery_code(self):
+        body = {"project": "team-x/app", "path": "a", "text": "17", "sha": "ok"}
+        with mock.patch.object(piperd.MANAGER, "fs_write", side_effect=common.WriteInterference("Inspect recovery.")):
+            status, _, reply = post("/api/fs/write", body, common.own_token("gui"))
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(reply), {"error": "Inspect recovery.", "code": "write_interference"})
 
     def test_mobile_administration_is_local_gui_only_and_never_proxied(self):
         import mobile
@@ -476,6 +484,32 @@ class PiperdHttpTest(unittest.TestCase):
             self.assertEqual(post('/api/mobile/cancel', {'id': '33' * 32}, token=gui)[0], 200)
             cancel.assert_called_once_with('33' * 32)
 
+    def test_local_mvp_defends_routes_before_forwarding_or_parsing_an_action(self):
+        import extensions
+        import remotes
+        token = common.own_token("gui")
+        with mock.patch.object(extensions, "LOCAL_MVP", True, create=True), \
+                mock.patch.object(piperd.MANAGER, "github_hosts", return_value=["example.com"], create=True) as hosts, \
+                mock.patch.object(piperd.MANAGER, "lines_summary", return_value=None, create=True) as lines, \
+                mock.patch.object(remotes, "proxy") as proxy:
+            code, _, data = get("/api/state", token=token)
+            self.assertEqual(code, 200)
+            state = json.loads(data)
+            self.assertEqual(state["github_hosts"], [])
+            self.assertNotIn("lines", state)
+            hosts.assert_not_called()
+            lines.assert_not_called()  # a state poll can wake existing lines
+            for path in ("db/all", "http/files", "stack/overview", "environments", "mobile", "lines",
+                         "sessions/fixture/git?push=1", "sessions/fixture/move", "%64b/connections"):
+                with self.subTest(path=path):
+                    self.assertEqual(get("/api/" + path, token=token)[0], 403)
+            for path in ("db/execute", "http/run", "git/pull", "git/mr", "sessions/fixture/git/push", "lines/project",
+                         "local-provider/fixture", "extensions/trust", "stack/action", "host-terminals"):
+                with self.subTest(path=path):
+                    self.assertEqual(post("/api/" + path, {}, token=token)[0], 403)
+            self.assertEqual(get('/api/fs/read', token=token, extra='X-Piper-Environment: remote\r\n')[0], 403)
+            proxy.assert_not_called()
+
     def test_remote_environment_requires_full_scope_and_forwards_body_once(self):
         import remotes
         token = common.own_token("gui")
@@ -494,14 +528,15 @@ class PiperdHttpTest(unittest.TestCase):
         grant=dict(id='c'*32,environment='dev-west',enabled=True)
         identity='provider-dev-west-'+grant['id']+'-12345678'
         pending={'abc':dict(session=identity)}
-        def decide(eid):
-            raw=json.dumps({'approve':True}).encode()
+        def decide(eid, approve=True):
+            raw=json.dumps({'approve':approve}).encode()
             header=(f'POST /api/pending/local-abc HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer {token}\r\nX-Piper-Environment: {eid}\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n\r\n')
             return request(header.encode()+raw)[0]
         with mock.patch.object(providers,'grants',return_value=[grant]), \
                 mock.patch.object(piperd.MANAGER,'pending',pending,create=True), \
                 mock.patch.object(piperd.MANAGER,'decide',create=True) as call:
             self.assertEqual(decide('dev'),404)
+            self.assertEqual(decide('dev-west', 'false'),400)
             call.assert_not_called()
             self.assertEqual(decide('dev-west'),200)
             call.assert_called_once_with('abc',True,False,False)
@@ -624,6 +659,25 @@ class PiperdHttpTest(unittest.TestCase):
                 method.side_effect = KeyError('abc')
                 self.assertEqual(send(operation, 'dev-west', self.tok), 404)
             proxy.assert_not_called()
+
+    def test_provider_request_liveness_is_gui_only_and_bound_to_the_run_and_call(self):
+        import sessions
+        m = _env.manager(self, background=False)
+        s = sessions.Session(project='fixture', state='ready', pid=42)
+        m.sessions[s.id] = s
+        rid = 'a' * 32
+        path = '/api/sessions/' + s.id + '/provider-request/' + rid
+        gui = common.own_token('gui')
+        with mock.patch.object(piperd, 'MANAGER', m):
+            s.provider_requests[rid] = s.request_run
+            self.assertEqual(get(path)[0], 401)
+            self.assertEqual(get(path, token=common.own_token('tty'))[0], 403)
+            self.assertEqual(json.loads(get(path, token=gui)[2]), {'run': s.request_run})
+            self.assertEqual(json.loads(get(path + '1', token=gui)[2]), {'run': ''})
+            s.state = 'stopping'
+            self.assertEqual(json.loads(get(path, token=gui)[2]), {'run': ''})
+            s.state, s.request_run = 'ready', 'changed'
+            self.assertEqual(json.loads(get(path, token=gui)[2]), {'run': ''})
 
     def test_local_provider_gateway_uses_its_own_capability_not_gui_auth(self):
         import providers
@@ -839,6 +893,18 @@ class PiperdHttpTest(unittest.TestCase):
             self.assertEqual(post("/api/sessions", {"project": "team-x/app", "transfer": "b" * 16}, token=t)[0], 202)
             self.assertEqual(create.call_args.kwargs["transfer_in"], "b" * 16)
 
+    def test_direct_session_links_serve_only_the_unprivileged_shell(self):
+        for prefix in ("s", "session", "sessions"):
+            for suffix in ("", "/history", "/files?path=README.md"):
+                with self.subTest(prefix=prefix, suffix=suffix):
+                    code, headers, body = get(f"/{prefix}/abcd1234{suffix}")
+                    self.assertEqual(code, 200)
+                    self.assertIn("text/html", headers["content-type"])
+                    self.assertIn("nonce-", headers["content-security-policy"])
+                    self.assertNotIn(self.tok.encode(), body)
+        self.assertEqual(get("/api/sessions/abcd1234")[0], 401)
+        self.assertEqual(get("/sessions/abcd1234/history/extra")[0], 401)
+
     def test_shell_csp_nonce(self):
         code, h, body = get("/")
         self.assertEqual(code, 200)
@@ -859,9 +925,12 @@ class PiperdHttpTest(unittest.TestCase):
         code, _, body = get("/api/mattermost", token=t)
         self.assertEqual((code, json.loads(body)["mode"]), (200, "webhook"))
         self.assertEqual(post("/api/mattermost/test", {}, token=t)[0], 409)
-        self.assertEqual(post("/api/sessions/s1/input-clear", {}, token=t)[0], 200)
-        self.assertEqual(m.created[-1], ("input-clear", "s1"))
-        self.assertEqual(post("/api/sessions/zz/input-clear", {}, token=t)[0], 404)
+        held = {"run": "shown-run", "hold": "shown-prompt"}
+        self.assertEqual(post("/api/sessions/s1/input-clear", held, token=t)[0], 200)
+        self.assertEqual(m.created[-1], ("input-clear", "s1", "shown-run", "shown-prompt"))
+        self.assertEqual(post("/api/sessions/zz/input-clear", held, token=t)[0], 404)
+        self.assertEqual(post("/api/sessions/s1/input-clear", {}, token=t)[0], 409)
+        self.assertEqual(m.created[-1], ("input-clear", "s1", "shown-run", "shown-prompt"))
 
     def test_other_methods_and_dropped_connections(self):
         """review 2026-10-05: PUT/DELETE got a 501 HTML page; a reset idle keep-alive connection
@@ -1196,6 +1265,34 @@ class PiperdHttpTest(unittest.TestCase):
             self.assertEqual(post('/api/pending/p1', body, token=self.tok)[0], 200)
             decide.assert_called_once_with('p1', True, False, secret=body['secret'])
 
+    def test_pending_requires_an_explicit_boolean_and_deny_cannot_grant(self):
+        # The web client's api.decide sends a boolean and only adds modifiers to Allow.
+        with mock.patch.object(piperd.MANAGER, "decide", create=True) as decide:
+            for body in ({"always": True}, {"approve": None}, {"approve": "false"},
+                         {"approve": 1}, {"approve": 0}, {"approve": [True]}, {"approve": {"ok": True}}):
+                with self.subTest(body=body):
+                    self.assertEqual(post("/api/pending/p1", body, token=self.tok)[0], 400)
+            decide.assert_not_called()
+            body = {"approve": False, "always": True, "session_always": True, "similar_hour": True}
+            self.assertEqual(post("/api/pending/p1", body, token=self.tok)[0], 200)
+            decide.assert_called_once_with("p1", False, False)
+
+    def test_remote_pending_rejects_ambiguous_decisions_before_forwarding(self):
+        import remotes
+        token = common.own_token("gui")
+        def send(raw):
+            header = (f'POST /api/pending/p1 HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer {token}\r\n'
+                      f'X-Piper-Environment: dev\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\n'
+                      'Connection: close\r\n\r\n')
+            return request(header.encode() + raw)[0]
+        with mock.patch.object(remotes, "proxy", return_value={"status": 200, "ctype": "application/json",
+                                                               "body": "e30="}) as proxy:
+            for raw in (b'{"approve":"false"}', b'{"approve":false,"approve":true}'):
+                self.assertEqual(send(raw), 400)
+            proxy.assert_not_called()
+            self.assertEqual(send(b'{"approve":false,"always":true}'), 200)
+            self.assertEqual(json.loads(proxy.call_args.args[3]), {"approve": False})
+
     def test_pending_session_grant_requires_gui_and_passes_only_a_real_boolean(self):
         with mock.patch.object(piperd.MANAGER, "decide", create=True) as decide:
             for flag in (True, False, "true"):
@@ -1273,6 +1370,20 @@ class PiperdHttpTest(unittest.TestCase):
         self.assertEqual(state["github_hosts"], ["github.com"])
         self.assertEqual([(p["github"], p["repo"]) for p in state["projects"]],
                          [(["acme/shop"], "gh:acme/mapped"), ([], "gh:acme/found")])
+
+    def test_state_skips_repository_links_in_the_local_profile_and_attach(self):
+        import extensions
+        project = {"key": "shop", "title": "shop", "path": "/fixture/shop", "gitlab": [],
+                   "github": ["acme/shop"], "exists": True, "source": "projects.json"}
+        for label, local in (("gui", True), ("tty", False)):
+            with self.subTest(label=label), mock.patch.object(extensions, "LOCAL_MVP", local), \
+                    mock.patch.object(piperd.projects, "load", return_value={"shop": project}), \
+                    mock.patch.object(piperd.MANAGER, "recorded_repo", return_value="gh:example.com/acme/shop", create=True) as repo:
+                code, _, data = get("/api/state", token=common.own_token(label))
+                self.assertEqual(code, 200)
+                row = json.loads(data)["projects"][0]
+                self.assertEqual((row["github"], row["repo"]), ([], None))
+                repo.assert_not_called()
 
     def test_state_exposes_gitlab_notifications_independently(self):
         m = piperd.MANAGER
@@ -1437,6 +1548,11 @@ class PiperdHttpTest(unittest.TestCase):
         self.assertEqual(post("/api/sessions/s1/send", {"text": "hi"})[0], 401)
         self.assertEqual(post("/api/sessions/s1/send", {"text": "hi"}, token=t)[0], 200)
         self.assertIn(("send", "s1", "hi"), piperd.MANAGER.created)
+        with mock.patch.object(piperd.MANAGER, "send", return_value=False) as submit:
+            status, _, reply = post("/api/sessions/s1/send", {"text": "later", "run": "selected"}, token=t)
+            self.assertEqual(status, 409)
+            self.assertIn(b"terminal", reply)
+            submit.assert_called_once_with("s1", "later", expected_run="selected")
         self.assertEqual(post("/api/sessions/s1/send", {"text": ""}, token=t)[0], 409)
         self.assertEqual(post("/api/sessions/zz/send", {"text": "hi"}, token=t)[0], 404)
         self.assertEqual(post("/api/sessions/s1/allow", {"domain": "gitlab.com"}, token=t)[0], 409)
@@ -2064,6 +2180,75 @@ class PiperdWebSocketTest(unittest.TestCase):
         self.addCleanup(lambda: setattr(h, "sessions", {k: v for k, v in h.sessions.items() if k != s.id}))
 
     @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
+    def test_only_accepted_keystrokes_can_take_the_size_from_another_window(self):
+        control = self.ph.client()
+        self.addCleanup(control.close)
+        sid = "input-size"
+        self.assertTrue(control.call("spawn", id=sid, argv=["/bin/cat"], env={"PATH": "/usr/bin:/bin"}, locked=False)["ok"])
+        self.addCleanup(lambda: control.call("signal", id=sid, sig=15))
+        self.addCleanup(piperd._SIZE_HOLDER.pop, sid, None)
+
+        def send(sock, **msg):
+            sock.sendall(ws_frame(json.dumps(msg).encode()))
+
+        def read(sock):
+            while True:
+                op, data = ws_read(sock)
+                if op == wsproto.OP_TEXT:
+                    return json.loads(data)
+
+        with mock.patch.object(piperd.MANAGER, "get", return_value=object()):
+            pc, phone = self.open(sid=sid)[0], self.open(sid=sid)[0]
+            for sock in (pc, phone):
+                send(sock, auth=self.tok)
+                epoch = read(sock)["info"]["input_epoch"]
+            send(pc, t="resize", c=128, r=40, used=True)
+            for sock in (pc, phone):
+                self.assertEqual(read(sock)["c"], 128)
+            send(phone, t="in", seq=1, epoch="old", d="x")
+            self.assertEqual(read(phone)["t"], "refused")
+            send(phone, t="resize", c=36, r=30)
+            self.assertEqual(read(phone)["c"], 128)
+            # DEC focus reports are not typing, including when sent as base64.
+            send(phone, t="in", seq=2, epoch=epoch, binary=True, d=base64.b64encode(b"\x1b[I").decode())
+            self.assertEqual(read(phone), {"t": "input-ack", "seq": 2})
+            send(phone, t="resize", c=36, r=30)
+            self.assertEqual(read(phone)["c"], 128)
+            send(phone, t="in", seq=3, epoch=epoch, d="x")
+            self.assertEqual(read(phone), {"t": "input-ack", "seq": 3})
+            send(phone, t="resize", c=36, r=30)
+            for sock in (pc, phone):
+                self.assertEqual(read(sock)["c"], 36)
+
+    @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
+    def test_input_receipt_rejects_replayed_or_skipped_sequence(self):
+        control = self.ph.client()
+        self.addCleanup(control.close)
+        sid = "input-receipts"
+        self.assertTrue(control.call("spawn", id=sid, argv=["/bin/cat"], env={"PATH": "/usr/bin:/bin"}, locked=False)["ok"])
+        self.addCleanup(lambda: control.call("signal", id=sid, sig=15))
+        with mock.patch.object(piperd.MANAGER, "get", return_value=object()):
+            b, _, _ = self.open(sid=sid)
+            def send(msg):
+                b.sendall(ws_frame(json.dumps(msg).encode()))
+            def read():
+                while True:
+                    op, payload = ws_read(b)
+                    if op == wsproto.OP_TEXT:
+                        return json.loads(payload)
+            send({"auth": self.tok})
+            epoch = read()["info"]["input_epoch"]
+            msg = {"t": "in", "seq": 1, "epoch": epoch, "d": "mark 4"}
+            send(msg)
+            self.assertEqual(read(), {"t": "input-ack", "seq": 1})
+            send(msg)
+            self.assertEqual(read()["t"], "refused")
+            self.assertEqual(read()["t"], "input-held")
+            send(dict(msg, seq=3, d="\r"))
+            self.assertEqual(read()["t"], "refused")
+            self.assertTrue(control.call("subscribe", id=sid)["info"]["input_hold"])
+
+    @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
     def test_two_windows_disconnect_and_reload_keep_other_terminal_and_process_alive(self):
         """Real WS + ptyhost + cat: one renderer may vanish while the other still reads/writes."""
         control = self.ph.client()
@@ -2652,6 +2837,79 @@ class CodeBuildTest(unittest.TestCase):
 
 
 class GuiBuildTest(unittest.TestCase):
+    def test_revision_is_stable_across_copies_and_never_caches_a_mixed_build(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(piperd, "WEB", folder), \
+                mock.patch.object(piperd, "_gui_build_cache", (None, "")):
+            root = Path(folder)
+            (root / "dist").mkdir()
+            (root / "vendor/xterm").mkdir(parents=True)
+            for name in ("app.css", "dist/main.js", "dist/quiet.js", "vendor/xterm/xterm.mjs"):
+                (root / name).write_bytes(b"first")
+            before = piperd.gui_build()
+            self.assertTrue(before)
+            with mock.patch.object(common, "safe_read", side_effect=AssertionError("cache miss")):
+                self.assertEqual(piperd.gui_build(), before)
+            module = root / "vendor/xterm/xterm.mjs"
+            replacement = root / "staged"
+            replacement.write_bytes(b"first")
+            replacement.replace(module)
+            self.assertEqual(piperd.gui_build(), before)
+            read = common.safe_read
+
+            def replace_during_read(*args):
+                data = read(*args)
+                if args[1] == "app.css":
+                    replacement.write_bytes(b"third")
+                    replacement.replace(module)
+                return data
+
+            module.write_bytes(b"other")
+            with mock.patch.object(common, "safe_read", side_effect=replace_during_read):
+                self.assertEqual(piperd.gui_build(), "")
+            current = piperd.gui_build()
+            self.assertTrue(current)
+            self.assertNotEqual(current, before)
+            module.unlink()
+            module.symlink_to(root / "app.css")
+            self.assertEqual(piperd.gui_build(), "")
+
+    def test_import_only_update_invalidates_the_build_and_cached_response(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(piperd, "WEB", folder), \
+                mock.patch.object(piperd, "_gui_build_cache", (None, "")):
+            root = Path(folder)
+            (root / "dist").mkdir()
+            for name in ("app.css", "dist/main.js", "dist/quiet.js"):
+                (root / name).write_bytes(b"unchanged")
+            target = root / "dist/settings.js"
+            target.write_bytes(b"old")
+            os.utime(target, ns=(0, 0))  # unpacked release files can have identical timestamps
+            before = piperd.gui_build()
+            self.assertTrue(before)
+            path = "/piper/dist/settings.js"
+            code, headers, body = get(path)
+            self.assertEqual((code, body), (200, b"old"))
+            conditional = "If-None-Match: %s\r\n" % headers["etag"]
+            self.assertEqual(get(path, extra=conditional)[0], 304)
+            replacement = root / "staged"
+            replacement.write_bytes(b"new")
+            os.utime(replacement, ns=(0, 0))
+            replacement.replace(target)
+            with self.subTest("build"):
+                self.assertNotEqual(before, piperd.gui_build())
+            with self.subTest("cache"):
+                code, current, body = get(path, extra=conditional)
+                self.assertEqual((code, body), (200, b"new"))
+                self.assertNotEqual(headers["etag"], current["etag"])
+            updated = piperd.gui_build()
+            (root / "dist/settings.js.map").write_bytes(b"source map")
+            self.assertEqual(updated, piperd.gui_build())
+            target.rename(root / "dist/other.js")
+            self.assertNotEqual(updated, piperd.gui_build())
+
     def test_gui_revision_tracks_assets_and_missing_files_without_reloading_clients(self):
         import tempfile
         from pathlib import Path

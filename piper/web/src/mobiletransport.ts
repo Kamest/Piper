@@ -260,8 +260,15 @@ export function mobileTransport(connect: () => Promise<QuicConnection>): Transpo
         });
         const body = init.body == null ? new Uint8Array() : new Uint8Array(await interruptible(new Response(init.body).arrayBuffer(), signal));
         signal.throwIfAborted();
-        return await exchange(await interruptible(connect(), signal), { op: 'http', method: init.method ?? 'GET', path, headers,
-          ...(typeof DecompressionStream === 'function' ? { accept_encoding: 'gzip' } : {}) }, body, signal);
+        const connection = await interruptible(connect(), signal);
+        const request = { op: 'http', method, path, headers,
+          ...(typeof DecompressionStream === 'function' ? { accept_encoding: 'gzip' } : {}) };
+        const response = await exchange(connection, request, body, signal);
+        // The bridge refuses excess streams while cancelled reads are draining. Give only the
+        // read-only poll one more chance before disabling the phone, within its original deadline.
+        if (response.status !== 503 || method !== 'GET' || path !== '/api/state') return response;
+        await interruptible(new Promise<void>(resolve => setTimeout(resolve, 300)), signal);
+        return await exchange(connection, request, body, signal);
       } finally { for (const s of signals) s.removeEventListener('abort', cancel); }
     },
     socket(url) {

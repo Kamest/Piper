@@ -27,6 +27,18 @@ class DirectRuntimeTest(unittest.TestCase):
         with mock.patch.object(directruntime.shutil, "which", return_value="/usr/bin/fake-agent"):
             return directruntime.prepare(s, "project")
 
+    def test_new_process_does_not_inherit_pending_mailbox_writes(self):
+        for agent in ("claude", "codex"):
+            s = self.session(agent)
+            self.prepare(s)
+            path = "piper-mailbox/out/" + "f" * 32 + ".json"
+            common.safe_write(s.box, path, b'{"tool":"write_file"}')
+            common.safe_write(s.box, "piper-drop/user.txt", b"keep")
+            self.prepare(s)
+            with self.assertRaises(FileNotFoundError):
+                common.safe_read(s.box, path)
+            self.assertEqual(common.safe_read(s.box, "piper-drop/user.txt"), b"keep")
+
     def test_claude_uses_native_home_and_session_only_hooks(self):
         s = self.session(task="implement --help safely")
         argv, env = self.prepare(s)

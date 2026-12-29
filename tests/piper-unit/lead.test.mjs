@@ -38,7 +38,7 @@ const D = '../../piper/web/dist/';
 const { buildQueue, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
 const M = await import(D + 'lead.js');
 const { createLead } = await import(D + 'leadview.js');
-const { createTalk, sentWord } = await import(D + 'linechat.js');
+const { createTalk, sentWord, sendPrepared } = await import(D + 'linechat.js');
 const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
 const buttons = n => walk(n).filter(e => e.tagName === 'button');
 const press = (n, text) => { const b = buttons(n).find(e => e.textContent === text); assert.ok(b, 'button ' + text); return b.listeners.click(); };
@@ -199,7 +199,7 @@ test('refused for keys in the prompt: the card says why and sends once you say t
   await settle();
   const real = globalThis.fetch;
   globalThis.fetch = async (url, opts = {}) => (opts.method === 'POST' ? (asked.push([opts.method, String(url), JSON.parse(opts.body)]),
-    new Response(JSON.stringify({ error: 'keys were pressed', typed: true }), { status: 409, headers: { 'content-type': 'application/json' } })) : real(url, opts));
+    new Response(JSON.stringify({ error: 'keys were pressed', typed: true, confirmation: 'reviewed' }), { status: 409, headers: { 'content-type': 'application/json' } })) : real(url, opts));
   press(v.el, 'Agree and send');
   await settle();
   globalThis.fetch = real;
@@ -207,7 +207,34 @@ test('refused for keys in the prompt: the card says why and sends once you say t
   asked.length = 0;
   press(v.el, 'It is empty, send');
   await settle();
-  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true, empty: true });
+  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true, empty: 'reviewed' });
+});
+
+test('a prepared message echoes only the confirmation on its own button and drops it on refusal', async () => {
+  const project = 'acme/shop';
+  const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, redraw() {},
+    send: (id, text, empty) => sendPrepared(project, id, text, () => {}, empty) });
+  const draw = id => {
+    const el = new Element('div');
+    el.append(...talk.entry({ id, kind: 'note', text: '', at: 1, state: 'done', answer: 'Ready?', send: 'Proceed.' }, proj()));
+    return el;
+  };
+  const real = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, opts) => {
+    requests.push(JSON.parse(opts.body));
+    const body = requests.length === 1 ? { error: 'keys', typed: true, confirmation: 'first' } : { error: 'changed' };
+    return new Response(JSON.stringify(body), { status: 409, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    press(draw('n1'), 'Send to the session');
+    await settle();
+    assert.match(draw('n2').textContent, /Send to the session/);
+    press(draw('n1'), 'It is empty, send');
+    await settle();
+    assert.match(draw('n1').textContent, /Send to the session/);
+    assert.deepEqual(requests, [{ project, id: 'n1', text: 'Proceed.' }, { project, id: 'n1', text: 'Proceed.', empty: 'first' }]);
+  } finally { globalThis.fetch = real; }
 });
 
 test('a question of the agent is answered in its session: the card opens it and offers no Agree', async () => {

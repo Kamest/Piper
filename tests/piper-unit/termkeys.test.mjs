@@ -55,7 +55,11 @@ class Socket {
   send(message) { this.sent.push(JSON.parse(message)); }
   close() { this.readyState = 3; }
   server(message) { this.onmessage({ data: JSON.stringify(message) }); }
-  open() { this.readyState = 1; this.onopen(); }
+  open() {
+    this.readyState = 1;
+    this.onopen();
+    this.server({ t: 'hello', info: { input_epoch: 'test-pty', bytes: 0 } });
+  }
   disconnect() { this.readyState = 3; this.onclose({ code: 1006 }); }
   input() { return this.sent.filter(m => m.t === 'in').map(m => m.d); }
 }

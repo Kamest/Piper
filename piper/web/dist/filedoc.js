@@ -26,7 +26,7 @@ export function stateText(s, autosaveSeconds) {
 /** what a refused write means, from piperd's typed answer (`code`, 1a). A 409 without a code is not the sha lock
  *  (piperd sends `conflict` for that) but an OS / value error - shown with its own message, like network failures */
 export function saveFailure(status, code) {
-    if (code === 'conflict' || code === 'missing' || code === 'too_large' || code === 'unsupported')
+    if (code === 'conflict' || code === 'write_interference' || code === 'missing' || code === 'too_large' || code === 'unsupported')
         return code;
     if (status === 410)
         return 'missing';

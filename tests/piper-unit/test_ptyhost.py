@@ -211,6 +211,55 @@ class PtyHostTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: b"got:hello" in self._output(sub)))
         self.assertNotIn(b"got:early", self._output(sub))
 
+    @NEEDS_PTY
+    def test_stale_cleanup_cannot_signal_or_forget_a_replacement_process(self):
+        self._spawn()
+        live = self.client.call("list")["sessions"][0]
+        self.assertFalse(self.client.call("signal", id="s1", sig="KILL", input_epoch="stale")["ok"])
+        self.assertTrue(self.client.call("list")["sessions"][0]["alive"])
+        self.assertTrue(self.client.call("signal", id="s1", sig="KILL", input_epoch=live["input_epoch"])["ok"])
+        self.assertTrue(wait_for(lambda: not self.client.call("list")["sessions"][0]["alive"]))
+        self.assertFalse(self.client.call("forget", id="s1", input_epoch="stale")["ok"])
+        self.assertTrue(self.client.call("forget", id="s1", input_epoch=live["input_epoch"])["ok"])
+        self.assertEqual(self.client.call("list")["sessions"], [])
+
+    @NEEDS_PTY
+    def test_input_receipt_and_hold_belong_to_one_process(self):
+        self._spawn(locked=False)
+        details = self.client.call("subscribe", id="s1")["info"]
+        epoch = details["input_epoch"]
+        def send(data, token=epoch):
+            return self.client.call("input", id="s1", data=ptyclient.b64(data), input_epoch=token)
+        self.assertFalse(send(b"wrong\r", "stale")["ok"])
+        self.assertTrue(send(b"mark 4")["written"])
+        hold = self.client.call("input-hold", id="s1", input_epoch=epoch)["hold"]
+        self.assertFalse(send(b"\r")["ok"])
+        self.assertFalse(self.client.call("input", id="s1", data=ptyclient.b64(b"\r"), auto=True)["ok"])
+        self.assertFalse(self.client.call("input-resume", id="s1", input_epoch=epoch, hold="old")["ok"])
+        self.assertTrue(self.client.call("input-resume", id="s1", input_epoch=epoch, hold=hold)["ok"])
+        self.assertTrue(send(b"2\r")["written"])
+        self.assertFalse(self.client.call("input-resume", id="s1", input_epoch=epoch, hold=hold)["ok"])
+
+    def test_partial_paste_stops_at_disconnect_without_queued_submit(self):
+        host = ptyhost.Host()
+        self.addCleanup(host.sel.close)
+        session = ptyhost.Session("partial", 1, 999999, 80, 24, None, False)
+        host.sessions[session.id] = session
+        client = mock.Mock()
+        host.clients.add(client)
+        replies = []
+        host._send = lambda c, msg: replies.append(msg)
+        data = b"mark 42\r"
+        with mock.patch.object(ptyhost.os, "write", side_effect=[6, BlockingIOError()]):
+            self.assertIsNone(host._handle(client, dict(op="input", id=session.id, rid="paste",
+                input_epoch=session.input_epoch, data=ptyclient.b64(data))))
+        self.assertEqual(session.wbuf, b"2\r")
+        self.assertEqual(replies, [])
+        host._drop(client)
+        self.assertFalse(session.wbuf)
+        self.assertTrue(session.input_hold)
+        self.assertFalse(any(r["ok"] for r in replies))
+
     def test_one_failing_event_does_not_end_the_host(self):
         """review 2026-10-05: an exception in one handler killed the loop - and with ptyhost every sandbox"""
         orig, boom = self.host._read_client, []

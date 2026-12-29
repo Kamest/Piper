@@ -50,6 +50,12 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None, op
     if s.opts:
         raise ValueError("Hole start options do not apply to direct sessions")
     sessioncfg.build_box(s.box, common.REAL_HOME, s.box, role, guard_git=True)
+    # A new CLI owns this mailbox. Unlike daemon reattachment, a retry must
+    # never dispatch requests that the previous process left in its outbox.
+    outbox = s.names["mailbox"] + "/out"
+    for name in common.safe_listdir(s.box, outbox):
+        if name.endswith(".json") and not name.startswith("."):
+            common.safe_unlink(s.box, outbox + "/" + name)
     mcp_path = os.path.join(s.box, "piper", "mcp.json")
     mcp_doc = common.read_json(mcp_path, {})
     mcp_doc["mcpServers"]["piper"]["command"] = sys.executable

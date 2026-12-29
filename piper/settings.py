@@ -1106,15 +1106,22 @@ def _projects_rows(data: dict) -> list[dict]:
     return rows
 
 
+_LOCAL_PREFS = {"theme", "ui_font_size", "editor_font_size", "term_font_size", "nav_history", "restore_view",
+                "term_click_opens_files", "files_copy_on_select", "files_copy_on_select_editor", "files_keymap"}
+
+
 def describe() -> dict:
     cache: dict = {}
     out = []
     mods = features.load()["modules"]
     for sec in REGISTRY:
+        if extensions.LOCAL_MVP and sec.id != "interface":
+            continue
         if sec.hidden or sec.module and not mods.get(sec.module, True):
             continue
         try:
-            fields = [_field_value(f, cache) for f in sec.fields if not _governed(f)]
+            fields = [_field_value(f, cache) for f in sec.fields if not _governed(f)
+                      and (not extensions.LOCAL_MVP or f.key in _LOCAL_PREFS)]
             err = ""
         except SettingsError as e:
             fields, err = [], str(e)
@@ -1372,6 +1379,9 @@ def update(sid: str, values: dict, confirm: list | None = None, reset: list | No
     """Validate and write one section. values: {key: new}; reset: keys back to the default
     (removed from the file); clear: secret keys to delete. Raises SettingsError (400),
     NeedsConfirm / Conflict (409), KeyError (404)."""
+    if extensions.LOCAL_MVP and (sid != "interface" or
+                                 (set(values) | set(reset or []) | set(clear or [])) - _LOCAL_PREFS):
+        raise SettingsError("preference unavailable in local MVP")
     sec = section(sid)
     if security_profile is not None:
         if sid != "security" or not isinstance(security_profile, str) or security_profile not in security.presets() or "security" not in values:

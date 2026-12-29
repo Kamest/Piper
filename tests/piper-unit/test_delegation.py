@@ -171,10 +171,13 @@ class DelegationTest(unittest.TestCase):
             send.reset_mock()
             self.assertEqual(self.action("followup", tid, **another)["delivery"], "unknown")
             send.assert_not_called()
-        with mock.patch.object(self.remote, "stop", side_effect=lambda _sid: setattr(child, "state", "stopping")) as stop:
+        def stop_run(_sid, *, expected_run):
+            self.assertEqual(expected_run, child.request_run)
+            child.state = "stopping"
+        with mock.patch.object(self.remote, "stop", side_effect=stop_run) as stop:
             self.assertEqual(self.action("stop", tid)["status"], "stopping")
             self.assertEqual(self.action("stop", tid)["status"], "stopping")
-            stop.assert_called_once_with(child.id)
+            stop.assert_called_once_with(child.id, expected_run=child.request_run)
         self.card.assert_called_once()
 
     def test_refusals(self):
@@ -206,6 +209,157 @@ class DelegationTest(unittest.TestCase):
             self.start(branch="different")
         self.assertFalse(self.remote.sessions)
         self.assertFalse((self.dst / ".claude" / "worktrees").exists())
+
+    def test_stop_before_start_reaches_the_server(self):
+        # An interrupted SSH call may reach the peer after the parent's Stop.
+        def delayed(entry, request, host_env=None):
+            self.last_start = request
+            raise remotes.Unavailable("start not yet received")
+        self.transport.side_effect = delayed
+        tid = self.start()["id"]
+        self.transport.side_effect = self.deliver
+        self.assertEqual(self.action("stop", tid)["status"], "canceled")
+        self.remote._delegation_init()
+        self.assertEqual(self.remote.delegation_request(self.last_start)["status"], "canceled")
+        self.assertEqual(self.action("status", tid)["status"], "canceled")
+        self.assertFalse(self.remote.sessions)
+        self.assertFalse((self.dst / ".claude" / "worktrees").exists())
+
+    def test_stop_during_delegation_preparation_survives_reconnect(self):
+        prepare = self.remote._delegation_worktree
+        receipts = []
+        def interrupt(*args):
+            prepare(*args)
+            receipts.append(self.action("stop", self.last_start["id"])["status"])
+        with mock.patch.object(self.remote, "_delegation_worktree", side_effect=interrupt):
+            started = self.start()
+        self.assertEqual(receipts, ["canceled"])
+        self.assertEqual(started["status"], "canceled")
+        self.assertFalse(self.remote.sessions)
+        self.remote._delegation_init()
+        for action in ("stop", "status"):
+            self.assertEqual(self.action(action, started["id"])["status"], "canceled")
+        self.assertEqual(self.remote.delegation_request(self.last_start)["status"], "canceled")
+        with self.assertRaisesRegex(ValueError, "different inputs"):
+            self.remote.delegation_request(dict(self.last_start, task="different"))
+        self.remote._start.assert_not_called()
+
+    def test_stop_before_patch_preserves_checkout_content(self):
+        (self.src / "code.txt").write_text("new content\n")
+        (self.src / "old.txt").unlink()
+        add = self.remote.git_worktree_op
+        paths = []
+        def finish_checkout(*args, **kwargs):
+            added = add(*args, **kwargs)
+            paths.append(Path(added["path"]))
+            self.action("stop", self.last_start["id"])
+            return added
+        with mock.patch.object(self.remote, "git_worktree_op", side_effect=finish_checkout):
+            self.assertEqual(self.start()["status"], "canceled")
+        self.assertEqual((paths[0] / "code.txt").read_text(), "base\n")
+        self.assertTrue((paths[0] / "old.txt").exists())
+        self.remote._start.assert_not_called()
+
+    def test_parent_replaced_after_card_never_dispatches_start(self):
+        def allow(*args, **kwargs):
+            self.local._set(self.parent, "exited")
+            self.parent.state = "working"
+            return True
+        self.card.side_effect = allow
+        with self.assertRaisesRegex(ValueError, "ended|changed"):
+            self.start()
+        self.transport.assert_not_called()
+
+    def test_conflicting_receipt_never_replaces_request_identity(self):
+        def mismatched(entry, request, host_env=None):
+            return dict(self.deliver(entry, request, host_env), id="b" * 32)
+        self.transport.side_effect = mismatched
+        reply = self.start()
+        tid = self.last_start["id"]
+        self.assertEqual(reply["id"], tid)
+        self.assertEqual(reply["outcome"], "unknown")
+        self.assertNotIn("session", reply)
+        self.assertEqual(self.transport.call_count, 1)
+        self.transport.side_effect = self.deliver
+        child = self.action("status", tid)["session"]
+        self.assertEqual(self.remote.get(child).delegated_from["id"], tid)
+
+    def test_receipt_must_describe_the_approved_target(self):
+        started = self.start(output="out")
+        tid = started["id"]
+        state = self.action("status", tid)
+        raw = delegation._archive({"done": (b"reviewed", 0o644)})
+        for field, value in (("runtime", "direct"), ("agent", "claude"), ("project", "different"),
+                             ("worktree", "other"), ("base", "a" * 40), ("environment", "other")):
+            with self.subTest(field=field):
+                reply = dict(state, reported=True, archive=base64.b64encode(raw).decode(), sha256=delegation._digest(raw))
+                reply[field] = value
+                self.transport.side_effect = lambda entry, req: reply.copy()
+                self.assertEqual(self.action("result", tid).get("outcome"), "unknown")
+        self.assertFalse(list(Path(self.parent.box).rglob("done")))
+
+    def test_older_receipts_need_the_bound_worktree_for_files(self):
+        started = self.start(output="out")
+        raw = delegation._archive({"done": (b"reviewed", 0o644)})
+        reply = dict(reported=True, archive=base64.b64encode(raw).decode(), sha256=delegation._digest(raw))
+        self.transport.side_effect = lambda entry, req: reply.copy()
+        self.assertEqual(self.action("result", started["id"])["outcome"], "unknown")
+        self.assertFalse(list(Path(self.parent.box).rglob("done")))
+        reply["worktree"] = started["worktree"]
+        self.assertEqual(self.action("result", started["id"])["files"], ["done"])
+
+    def test_summary_only_does_not_accept_an_unsolicited_archive(self):
+        tid = self.start()["id"]
+        raw = delegation._archive({"done": (b"extra", 0o644)})
+        self.transport.side_effect = lambda entry, req: dict(id=tid, reported=True,
+                archive=base64.b64encode(raw).decode(), sha256=delegation._digest(raw))
+        self.assertEqual(self.action("result", tid).get("outcome"), "unknown")
+        self.assertFalse(list(Path(self.parent.box).rglob("done")))
+
+    def test_followup_does_not_move_to_a_replacement_process(self):
+        started = self.start()
+        child = self.remote.get(started["session"])
+        child.state = "waiting"
+        def change_run(session):
+            session.request_run = "replacement"
+            return False
+        with (mock.patch.object(self.remote, "input_pending", side_effect=change_run),
+              mock.patch.object(self.remote, "_istate_at_prompt", return_value=True),
+              mock.patch.object(self.remote, "_turn_running", return_value=False),
+              mock.patch.object(self.remote, "_type_text", return_value=True) as deliver):
+            reply = self.action("followup", started["id"], message_id="c" * 32, text="review")
+        deliver.assert_not_called()
+        self.assertNotEqual(reply["delivery"], "sent")
+
+    def test_replaced_parent_cannot_publish_downloaded_result(self):
+        tid = self.start(output="out")["id"]
+        raw = delegation._archive({"done": (b"reviewed", 0o644)})
+        def finish(entry, request):
+            self.local._set(self.parent, "exited")
+            self.parent.state = "working"
+            return dict(id=tid, reported=True, sha256=delegation._digest(raw), archive=base64.b64encode(raw).decode())
+        self.transport.side_effect = finish
+        with self.assertRaisesRegex(ValueError, "ended|changed"):
+            self.action("result", tid)
+        self.assertFalse(list(Path(self.parent.box).rglob("done")))
+
+    def test_stopped_child_cannot_publish_report(self):
+        started = self.start(output="out")
+        child = self.remote.get(started["session"])
+        out = Path(child.path) / "out"
+        out.mkdir()
+        (out / "answer.txt").write_text("result")
+        collect = delegation._project_files
+        def finish(*args, **kwargs):
+            files = collect(*args, **kwargs)
+            self.remote.stop(child.id)
+            return files
+        with mock.patch.object(delegation, "_project_files", side_effect=finish):
+            with self.assertRaisesRegex(ValueError, "ended|changed"):
+                self.remote.tool(child, "report_result", {"summary": "done", "outputs": "out"})
+        self.assertFalse(self.action("status", started["id"])["reported"])
+        root = Path(self.remote._delegation_dir("incoming", started["id"]))
+        self.assertFalse(list(root.glob("*.tgz")))
 
     def test_result_rejects_unapproved_output_and_changed_peer(self):
         started = self.start(output="out")

@@ -163,7 +163,7 @@ export function openGitWindow(deps, project) {
             void loadBranches();
             void loadRows();
         } }) }, 'Push') : null;
-    const toolbar = h('div', { class: 'gw-tools' }, title, where, branchChip, h('span', { class: 'grow' }), h('button', { class: 'mini ghost gw-act', title: 'git fetch --all --prune', onclick: () => remote('fetch') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Fetch'), h('button', { class: 'mini ghost gw-act', title: 'Fetch and pull with fast-forward only; running sessions do not block this action', onclick: () => remote('pull') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Pull'), pushBtn, h('button', { class: 'mini', title: 'close (Esc)', 'aria-label': 'close', onclick: deps.closeModal }, fi('x', 'gi')));
+    const toolbar = h('div', { class: 'gw-tools' }, title, where, branchChip, h('span', { class: 'grow' }), deps.localOnly ? null : h('button', { class: 'mini ghost gw-act', title: 'git fetch --all --prune', onclick: () => remote('fetch') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Fetch'), deps.localOnly ? null : h('button', { class: 'mini ghost gw-act', title: 'Fetch and pull with fast-forward only; running sessions do not block this action', onclick: () => remote('pull') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Pull'), pushBtn, h('button', { class: 'mini', title: 'close (Esc)', 'aria-label': 'close', onclick: deps.closeModal }, fi('x', 'gi')));
     const bfilter = h('input', { type: 'search', placeholder: 'Filter branches', autocomplete: 'off' });
     const blist = h('div', { class: 'gw-blist' });
     const side = h('div', { class: 'gw-side' }, bfilter, blist, h('div', { class: 'gw-foot' }, h('button', { class: 'mini', onclick: () => newBranch() }, '+ Branch'), h('button', { class: 'mini', onclick: () => newWorktree() }, '+ Worktree')));
@@ -186,17 +186,28 @@ export function openGitWindow(deps, project) {
     const win = h('div', { class: 'gw' }, toolbar, columns, sheet);
     deps.modal('Git', win);
     // ---- branches + worktrees
+    let branchRequest = 0;
     async function loadBranches() {
+        const current = ++branchRequest;
+        const pending = h('p', { class: 'mut small', role: 'status' }, h('span', { class: 'spinner' }), ' Loading branches…');
+        blist.prepend(pending);
         try {
-            info = (await api.gitBranches(project)).data;
+            const result = await api.gitBranches(project);
+            if (current !== branchRequest)
+                return;
+            info = result.data;
+            drawBranches();
+            drawRefSelect();
         }
         catch (e) {
+            if (current !== branchRequest)
+                return;
             clear(blist);
             blist.append(h('p', { class: 'bad small' }, errText(e)));
-            return;
         }
-        drawBranches();
-        drawRefSelect();
+        finally {
+            pending.remove();
+        }
     }
     function drawBranches() {
         clear(blist);

@@ -185,7 +185,7 @@ export const api = {
     switchAgent: (id, confirmHidden = false) => call('POST', `/api/sessions/${encodeURIComponent(id)}/switch-agent`, confirmHidden ? { confirm_hidden: true } : {}),
     board: (host = '', gitSessions) => call('GET', '/api/board' + (gitSessions === undefined ? '' : `?${q({ git_sessions: JSON.stringify(gitSessions) })}`), undefined, undefined, 12000, host),
     audit: (session, limit = 300) => call('GET', `/api/audit?${q({ session, limit: String(limit) })}`),
-    send: (id, text) => call('POST', `/api/sessions/${encodeURIComponent(id)}/send`, { text }),
+    send: (id, text, run) => call('POST', `/api/sessions/${encodeURIComponent(id)}/send`, { text, run }),
     unlock: (id, what, on) => call('POST', `/api/sessions/${encodeURIComponent(id)}/unlock`, { what, on }),
     /** 9.54: arm / cancel `hole start -r` for the next start of any session */
     imageRebuild: (on) => call('POST', '/api/image/rebuild', { on }),
@@ -269,7 +269,7 @@ export const api = {
     mmStatus: () => call('GET', '/api/mattermost'),
     mmTest: () => call('POST', '/api/mattermost/test', {}),
     /** the prompt is empty: piperd may type its automatic text (a handoff line) again */
-    inputClear: (id) => call('POST', `/api/sessions/${encodeURIComponent(id)}/input-clear`, {}),
+    inputClear: (id, run, hold) => call('POST', `/api/sessions/${encodeURIComponent(id)}/input-clear`, { run, hold }),
 };
 const refreshing = new Map();
 let hostsChecked = 0;
@@ -468,7 +468,7 @@ export async function rawImage(project, path) {
     return URL.createObjectURL(await r.blob());
 }
 /** Files: the ⌘P index and the search, all=1 = the excluded tooling folders too */
-export const fsIndex = (project, all = false) => call('GET', `/api/fs/files?${q({ project, all: all ? '1' : '' })}`);
+export const fsIndex = (project, all = false, fresh = false) => call('GET', `/api/fs/files?${q({ project, all: all ? '1' : '', fresh: fresh ? '1' : '' })}`);
 /** a terminal link the exact path did not resolve: files and folders ending with `path` (`a/.../b` elides folders) */
 export const fsFind = (project, path) => call('GET', `/api/fs/find?${q({ project, path })}`);
 /** literal / word / perFile / path: the Files search panel's options (1d); without them `text` is a regex */

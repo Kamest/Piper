@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "piper"))
 
@@ -340,6 +342,43 @@ class PreflightTest(unittest.TestCase):
         r = guard.preflight(self.proj, self.base, None, self.policy, {}, [], "/home")
         self.assertEqual(r["repaired"], [])
         self.assertFalse(os.path.exists(path))
+
+    def test_settings_checks_never_repair_or_approve_only_a_prefix(self):
+        path = Path(self.proj, ".hole/settings.json")
+        path.parent.mkdir()
+        for raw in (b" " * (1 << 20) + b'{"files":{"exclude":["local"]}}', b"{}" + b" " * (1 << 20)):
+            with self.subTest(prefix=raw[:2]):
+                path.write_bytes(raw)
+                approved = {str(path): {"sha": hashlib.sha256(raw[:1 << 20]).hexdigest()}}
+                r = guard.preflight(self.proj, self.base, None, self.policy, approved, [], "/home")
+                self.assertEqual(path.stat().st_size, len(raw))
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(self.kinds(r), ["settings-invalid"])
+
+    def test_repair_blank_preserves_another_save_and_does_not_inherit_approval(self):
+        path = Path(self.proj, ".hole/settings.json")
+        path.parent.mkdir()
+        blank = {"sha": hashlib.sha256(b"").hexdigest(), "text": ""}
+        save = guard.common.safe_write
+        fresh = b'{"files":{"exclude":["local"]}}'
+        for when in ("before", "after"):
+            with self.subTest(when=when):
+                path.write_bytes(b"")
+
+                def replace(*args, **kwargs):
+                    if when == "after":
+                        save(*args, **kwargs)
+                    other = path.with_suffix(".new")
+                    other.write_bytes(fresh)
+                    other.replace(path)
+                    if when == "before":
+                        save(*args, **kwargs)
+
+                with mock.patch.object(guard.common, "safe_write", side_effect=replace):
+                    r = guard.preflight(self.proj, self.base, None, self.policy, {str(path): blank}, [], "/home")
+                self.assertEqual(path.read_bytes(), fresh)
+                self.assertFalse(r["ok"])
+                self.assertIn("settings-changed", self.kinds(r))
 
     def test_changed_project_settings_block(self):
         r = guard.preflight(self.proj, self.base, None, self.policy, {}, [], "/home")

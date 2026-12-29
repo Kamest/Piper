@@ -910,7 +910,7 @@ class InboxTest(unittest.TestCase):
         s = self.m.sessions[sid]
         s.state, s.idle, s.pid = "attention", False, s.pid or 4242   # a permission dialog: Enter would answer it
         typed = []
-        with mock.patch.object(self.m, "type_text", lambda sess, text: typed.append((sess.id, text))):
+        with mock.patch.object(self.m, "type_text", lambda sess, text, *, expected_run: typed.append((sess.id, text)) or expected_run == sess.request_run):
             with self.assertRaises(ValueError):
                 self.m.inbox_start("grp/app#issue#7", session=sid)
             s.state, s.idle = "waiting", True   # at its prompt after a turn
@@ -923,6 +923,10 @@ class InboxTest(unittest.TestCase):
             with self.assertRaises(ValueError):   # nor another agent
                 self.m.inbox_start("grp/app#issue#7", session=sid, agent="codex")
             self.assertEqual(typed, [])
+            with mock.patch.object(self.m, "type_text", return_value=False), \
+                    mock.patch.object(self.m, "_ib_handled") as handled, self.assertRaisesRegex(ValueError, "terminal"):
+                self.m.inbox_start("grp/app#issue#7", session=sid)
+            handled.assert_not_called()
             self.assertEqual(self.m.inbox_start("grp/app#issue#7", session=sid), {"sent": True})
             self.assertEqual(typed[0][0], sid)
             self.assertIn("#7 has a new comment note_%d" % n["id"], typed[0][1])
@@ -947,7 +951,7 @@ class InboxTest(unittest.TestCase):
         self.poll()   # a live session: the note waits
         s = self.m.sessions[sid]
         s.state, s.idle, s.pid = "waiting", True, s.pid or 4242   # at its prompt after a turn
-        with mock.patch.object(self.m, "type_text", lambda sess, text: None):
+        with mock.patch.object(self.m, "type_text", lambda sess, text, *, expected_run: expected_run == sess.request_run):
             self.m.inbox_start("grp/app#issue#15", session=sid)
         s.state = "exited"
         self.poll()

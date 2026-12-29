@@ -615,16 +615,30 @@ class JudgeTest(LeadBase):
     def test_keys_pressed_and_deleted_again_do_not_block_the_text_for_good(self):
         a = self.advise()
         self.s.submit_at, self.s.clear_at = 100.0, 0.0
+        keys = {"key_at": 200.0, "enter_at": 100.0, "input_epoch": "first", "input_version": 5}
+        send = dict(id=a["id"], decision="same", send=True)
         real = lambda s: type(self.m).auto_type_ok(self.m, s)   # noqa: E731 - LeadBase replaces it, here it is the point
         with mock.patch.object(self.m, "auto_type_ok", side_effect=real), \
-                mock.patch.object(self.m, "_last_key", return_value={"key_at": 200.0, "enter_at": 100.0}):
-            got = self.api("advice", code=409, id=a["id"], decision="same", send=True)
+                mock.patch.object(self.m, "_last_key", return_value=keys):
+            got = self.api("advice", code=409, **send)
             self.assertEqual((got["typed"], self.typed), (True, []))
             self.assertEqual(self.api()["advice"][0]["id"], a["id"])          # it still waits for you
+            confirm = got["confirmation"]
             with mock.patch.object(self.m, "_dialog_up", return_value=True):  # a dialog is never typed into
-                self.assertNotIn("typed", self.api("advice", code=409, id=a["id"], decision="same", send=True, empty=True))
+                self.assertNotIn("typed", self.api("advice", code=409, empty=confirm, **send))
+            self.api("advice", code=409, empty=True, **send)                  # an older, unversioned client
+            with mock.patch.object(self.s, "request_run", "another-run"):
+                self.api("advice", code=409, empty=confirm, **send)
+            keys["input_version"] += 1
+            self.api("advice", code=409, empty=confirm, **send)
+            self.assertEqual((self.s.clear_at, self.typed), (0.0, []))
+            fresh = self.api("advice", code=409, **send)["confirmation"]
+            self.assertNotEqual(fresh, confirm)
+            with mock.patch.object(self.s, "task_held", True):
+                self.api("advice", code=409, empty=fresh, **send)
             self.assertEqual(self.typed, [])
-            self.api("advice", id=a["id"], decision="same", send=True, empty=True)
+            self.api("advice", empty=fresh, **send)
+            self.assertEqual(self.s.clear_at, 0.0)   # does not release other waiting work
         self.assertEqual(self.typed, [(self.s.id, "Go on with the test.")])
 
     def test_disagree_counts_against_the_lead_and_nothing_is_sent(self):
@@ -853,6 +867,27 @@ class LineTest(LeadBase):
         self.assertEqual(self.typed[typed:], [(s.id, "Finish only R1, please.")])
         self.assertEqual((bool(self.chat()[-1]["sent"]), self.chat()[-1]["needs"]), (True, False))
         self.api("send", id=cid, text="again", code=409)
+
+    def test_confirming_a_prepared_message_cannot_approve_an_edit_or_a_different_terminal(self):
+        ld = self.over()
+        s = self.went_on(3)
+        self.tool(ld, "lead_tell", signal=self.heard(ld)[0]["signal"], text="Only R1 is left.", needs_you=True, send="Finish R1.")
+        cid, typed = self.chat()[-1]["id"], len(self.typed)
+        s.pid, s.state, s.idle = os.getpid(), "waiting", True
+        s.submit_at, s.clear_at = 100.0, 0.0
+        keys = {"key_at": 200.0, "enter_at": 100.0}
+        with mock.patch.object(self.m, "auto_type_ok", side_effect=lambda row: type(self.m).auto_type_ok(self.m, row)), \
+                mock.patch.object(self.m, "_last_key", return_value=keys):
+            self.assertNotIn("confirmation", self.api("send", code=409, id=cid, text="Finish R1."))
+            keys.update(input_epoch="terminal", input_version=1)
+            token = self.api("send", code=409, id=cid, text="Finish R1.")["confirmation"]
+            self.api("send", code=409, id=cid, text="Changed.", empty=token)
+            keys["input_epoch"] = "new-terminal"
+            self.api("send", code=409, id=cid, text="Finish R1.", empty=token)
+            self.assertEqual((s.clear_at, len(self.typed)), (0.0, typed))
+            fresh = self.api("send", code=409, id=cid, text="Finish R1.")["confirmation"]
+            self.api("send", id=cid, text="Finish R1.", empty=fresh)
+        self.assertEqual(self.typed[typed:], [(s.id, "Finish R1.")])
 
     def test_words_prepared_for_the_session_are_announced_until_sent_or_passed(self):
         ld = self.over()

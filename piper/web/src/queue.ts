@@ -754,6 +754,7 @@ export function createQueue(deps: QueueDeps) {
     const f = document.activeElement instanceof HTMLElement && el.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = f?.closest<HTMLElement>('[data-key]')?.dataset.key ?? '';
     const focusIdx = focusKey ? rows().findIndex((x) => x.dataset.key === focusKey) : -1;
+    const wasDecision = !!f?.closest('.qi.confirm');
     const inSearch = f instanceof HTMLInputElement && f.classList.contains('q-search');
     const caret = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] as const : null;
     const top = el.querySelector('.q-scroll')?.scrollTop ?? 0;
@@ -769,9 +770,11 @@ export function createQueue(deps: QueueDeps) {
       s?.focus();
       if (s && caret && caret[0] !== null) s.setSelectionRange(caret[0], caret[1]);
     } else if (focusKey) {
-      // the item went (answered, dismissed): the keyboard goes on with the one now in its place
+      // Never arm a replacement request by restoring a positional focus.
       const list = rows();
-      const back = el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focusKey)}"]`) ?? list[Math.min(focusIdx, list.length - 1)];
+      const neighbour = list[Math.min(focusIdx, list.length - 1)];
+      const back = el.querySelector<HTMLElement>(`[data-key="${CSS.escape(focusKey)}"]`)
+        ?? (wasDecision || neighbour?.matches('.confirm') ? null : neighbour);
       back?.focus({ preventScroll: true });
     }
     armSeen(sec.recent);
@@ -1005,7 +1008,8 @@ export function createQueue(deps: QueueDeps) {
   const deciding = new Set<string>();   // one decision per request, whatever the keyboard repeats
   async function decide(it: QItem, ok: boolean, always = false, sessionAlways = false): Promise<void> {
     const op = it.action?.actions.find((o) => o.op === 'decide' && o.args.ok === ok && (o.args.always === true) === always && (o.args.session_always === true) === sessionAlways);
-    if (!op || deciding.has(it.key)) return;
+    if (!op || deciding.has(it.key) || !op.args.id || !shownItems.some((item) => item.key === it.key &&
+      item.action?.actions.some((a) => a.op === 'decide' && a.args.id === op.args.id))) return;
     if (ok && op.args.prompt === true) { deps.open(it); return; }
     deciding.add(it.key);
     freezeNow();

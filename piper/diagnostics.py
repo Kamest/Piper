@@ -1,7 +1,7 @@
 """Diagnostics from the last build a session ran.
 
-The source is the session's own transcript: the most recent Bash tool_result whose text
-yields at least one compiler / test / lint error. Parsers (best effort, never raise):
+The source is the session's own transcript: the last diagnostic-producing Bash command or its
+latest completed rerun, including a clean result. Parsers (best effort, never raise):
 
   mvn     [ERROR] /abs/F.java:[12,5] msg           (and [WARNING])
   javac   F.java:12: error: msg                    (and warning:)
@@ -167,7 +167,7 @@ def tool_text(content) -> str:
 def from_records(records, max_text: int = 4 << 20) -> dict:
     """{at, source, items} of the most recent Bash tool_result that yields diagnostics."""
     commands: dict[str, str] = {}
-    results: list[tuple[str | None, str, str]] = []   # (timestamp, tool_use_id, text)
+    results: list[tuple[str | None, str, str, bool]] = []   # timestamp, tool_use_id, text, failed
     for rec in records:
         msg = rec.get("message") or {}
         content = msg.get("content") if isinstance(msg, dict) else None
@@ -180,12 +180,23 @@ def from_records(records, max_text: int = 4 << 20) -> dict:
                 cmd = (c.get("input") or {}).get("command") if isinstance(c.get("input"), dict) else None
                 commands[c["id"]] = str(cmd or "")
             elif c.get("type") == "tool_result" and isinstance(c.get("tool_use_id"), str):
-                results.append((rec.get("timestamp"), c["tool_use_id"], tool_text(c.get("content"))[-max_text:]))
-    for ts, tid, text in reversed(results):
+                results.append((rec.get("timestamp"), c["tool_use_id"], tool_text(c.get("content"))[-max_text:],
+                                bool(c.get("is_error"))))
+    # A clean rerun supersedes this command's old errors. Unrelated commands
+    # (e.g. ls after a build) must not clear the last build's diagnostics.
+    latest: dict[str, tuple[str | None, str]] = {}
+    for ts, tid, text, failed in reversed(results):
         if tid not in commands:
             continue   # not a Bash call
+        command = commands[tid].strip()
         items = dedupe(parse(text))
+        if failed and not items:
+            continue   # a refused or interrupted tool call is not a clean build
+        latest.setdefault(command, (ts, text))
         if items:
-            src = (commands[tid].strip().splitlines() or [""])[0][:300]
+            if latest[command] != (ts, text):
+                ts, _ = latest[command]
+                items = []
+            src = (command.splitlines() or [""])[0][:300]
             return {"at": ts if isinstance(ts, str) else None, "source": scrub(src), "items": items}
     return {"at": None, "source": "", "items": []}

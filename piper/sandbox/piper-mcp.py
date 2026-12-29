@@ -617,6 +617,9 @@ def main():
         tools = LEAD
     if role == "local-provider":
         tools = [dict(t, description="LOCAL COMPUTER via optional SSH provider. Unavailable when the laptop disconnects. Paths refer to the mapped LOCAL project. " + t["description"]) for t in HTTP + DB]
+    if role == "local-mvp":
+        tools = [t for t in GIT + SETTINGS if t["name"] in
+                 ("git_status", "git_diff", "git_log", "git_commit", "piper_session")]
     names = {t["name"] for t in tools}
     required = {t["name"]: t["inputSchema"]["required"] for t in tools}
     for line in sys.stdin:

@@ -386,6 +386,23 @@ class TurnReviewTest(unittest.TestCase):
         self.assertEqual(self.read("src/app.txt"), b"changed after preview\n")
         self.assertFalse(self.s.reverts)
 
+    def test_revert_cannot_overwrite_or_delete_an_edit_during_undo_preparation(self):
+        self.turn(b"one\n")
+        self.turn(b"two\n", **{"src/later.txt": b"created\n"})
+        pin = self.m._pin_turn
+        for path in ("src/app.txt", "src/later.txt"):
+            with self.subTest(path=path):
+                write(self.root, "src/app.txt", "two\n")
+                write(self.root, "src/later.txt", "created\n")
+                preview = self.preview()
+                def edit(*args, **kwargs):
+                    pin(*args, **kwargs)
+                    if args[2].startswith("undo-"):
+                        write(self.root, path, "external\n")
+                with mock.patch.object(self.m, "_pin_turn", edit), self.assertRaisesRegex(ValueError, "changed"):
+                    self.apply(preview)
+                self.assertEqual(self.read(path), b"external\n")
+
     def test_sibling_running_and_symlink_guards(self):
         self.turn(b"one\n")
         self.turn(b"two\n")
@@ -569,13 +586,14 @@ class TurnReviewTest(unittest.TestCase):
         self.assertNotIn("one\n", self.s.revert_note)
         self.s.pid = 123
         self.s.state = "working"
+        note, run = self.s.revert_note, self.s.request_run
         with mock.patch.object(self.m, "type_text", return_value=True) as typed:
             self.assertFalse(self.m.send(self.s.id, self.s.revert_note, idle_only=True))
             typed.assert_not_called()
             self.s.state, self.s.idle = "waiting", True
             with mock.patch.object(self.m, "auto_type_ok", return_value=True):
                 self.assertTrue(self.m.send(self.s.id, self.s.revert_note, idle_only=True))
-            self.assertEqual(typed.call_args.kwargs, {"idle_only": True})
+            typed.assert_called_once_with(self.s, note, idle_only=True, expected_run=run)
         self.assertEqual(self.s.revert_note, "")
 
     def test_old_turns_are_pinned_before_revert_is_offered(self):
@@ -763,6 +781,7 @@ class TurnReviewTest(unittest.TestCase):
                          "set PIPER_BROWSER_TESTS=1 for the agent-browser regression")
     def test_browser_review_is_only_a_tab_and_long_history_loads_quickly(self):
         import piperd
+        self.enterContext(mock.patch.object(self.m, "_istate_at_prompt", return_value=True))
         self.turn(b"reviewed change\n")
         turn = self.s.turns[0]
         self.s.turns = [dict(turn, n=n, prompt="Example change %d" % n) for n in range(1, 121)]
@@ -820,6 +839,21 @@ class TurnReviewTest(unittest.TestCase):
                 self.assertEqual(cli("eval", 'window.reviewRequests.filter(u=>/\\/review\\?/.test(u)).length'), 2)
                 screenshot("review-tab.png")
                 print("REVIEW_TIMING 120 turns: %.0f ms; cached comparison: %.0f ms" % (elapsed, cached), flush=True)
+                # A cached comparison must also lose the inline copy when the agent acknowledges delivery.
+                cli("eval", """(async()=>{
+                    const {api}=await import('/piper/dist/api.js');
+                    api.reviewNotes=async (sid,text)=>{window.received=[sid,text];return {data:{sent:true}}};
+                    return true})()""")
+                cli("click", ".tr-line.add .tr-line-no")
+                cli("fill", ".tr-note-editor textarea", "Check the change")
+                cli("click", ".tr-note-editor button:last-child")
+                ready('!!document.querySelector(".tr-saved-note")')
+                cli("click", ".tr-foot button:first-of-type")
+                ready('!!window.received && document.querySelector(".tr-foot button").textContent==="Send notes to the agent"')
+                sid, message = cli("eval", "window.received")
+                self.assertEqual(sid, self.s.id)
+                self.assertIn("Check the change", message)
+                self.assertFalse(cli("eval", '!!document.querySelector(".tr-saved-note")'))
                 cli("eval", 'Array.from(document.querySelectorAll(".tr-foot button")).find(b=>b.textContent==="Done reviewing").click();true')
                 ready('!document.querySelector(".tr-tab-new")')
                 self.assertFalse(self.s.review_pending)
@@ -1013,6 +1047,27 @@ class TurnReviewTest(unittest.TestCase):
         self.apply(self.preview())
         self.assertIn("- app.txt", self.s.revert_note)
         self.assertNotIn("- src/app.txt", self.s.revert_note)
+
+    def test_hidden_undo_refuses_an_open_writer_and_preserves_the_original_undo(self):
+        rel = "config/secrets/config.txt"
+        self.turn(b"same\n", **{rel: b"one\n"})
+        self.turn(b"same\n", **{rel: b"two\n"})
+        self.s.state = "exited"
+        full = os.path.join(self.root, rel)
+        before = os.stat(full)
+        result = self.apply(self.preview())
+        self.assertEqual(self.read(rel), b"one\n")
+        preview = self.preview(undo=result["undo"])
+        with open(full, "r+b"), self.assertRaises(common.NotPinned):
+            self.apply(preview)
+        self.assertEqual(self.read(rel), b"one\n")
+        self.assertFalse(self.s.reverts[0]["undone"])
+        self.assertEqual(self.s.reverts[-1]["status"], "saved")
+        self.assertNotIn(rel, self.s.revert_note)
+        self.apply(self.preview(undo=result["undo"]))
+        self.assertEqual(self.read(rel), b"two\n")
+        self.assertTrue(self.s.reverts[0]["undone"])
+        self.assertTrue(os.path.samestat(before, os.stat(full)))
 
     def test_hidden_file_guard_and_notes_keep_hidden_names_from_agent(self):
         self.turn(b"one\n", **{"config/secrets/config.txt": b"fixture one\n"})

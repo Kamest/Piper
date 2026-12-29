@@ -284,8 +284,10 @@ export function httpView(ctx, st) {
             if (data && !st.explicitNoEnv && (!st.env || !data.envs.some((e) => e.name === st.env)))
                 st.env = pickEnv(data.envs, savedEnv(ctx.project));
             if ((!st.run || recovered && !data?.running) && st.runs[0]) {
+                const request = st.historyRequest = Symbol();
                 const r = await httpApi.run(st.runs[0].id);
-                st.run = r.data;
+                if (st.historyRequest === request)
+                    st.run = r.data;
             }
         }
         catch (e) {
@@ -357,6 +359,7 @@ export function httpView(ctx, st) {
             const dependencies = previews ? Object.fromEntries(Object.entries(previews)
                 .filter(([key, value]) => value.sha && (index === null || String(index) === key)).map(([key, value]) => [key, value.sha])) : undefined;
             const { data } = await httpApi.exec(ctx.project, ctx.path, st.env, index, st.info?.sha ?? '', saveTo, dependencies, st.info?.env_versions?.[st.env]);
+            delete st.historyRequest;
             st.run = data;
             const saved = data?.requests[0]?.saved;
             if (saveTo)
@@ -400,14 +403,25 @@ export function httpView(ctx, st) {
         }
         void load();
     }
-    async function showRun(id) {
+    async function showRun(id, control) {
+        const request = st.historyRequest = Symbol();
         try {
             const { data } = await httpApi.run(id);
+            if (request !== st.historyRequest)
+                return;
+            if (!data || data.id !== id)
+                throw new Error('Run not available');
             st.run = data;
             st.open = new Set();
-            draw();
+            const focused = document.activeElement === control;
+            redraw();
+            if (focused)
+                bar.querySelector('.httphist')?.focus({ preventScroll: true });
         }
         catch (e) {
+            if (request !== st.historyRequest)
+                return;
+            control.value = st.run?.id ?? '';
             ctx.toast(e instanceof Error ? e.message : String(e));
         }
     }
@@ -477,7 +491,18 @@ export function httpView(ctx, st) {
         }
         if (st.runs.length) {
             const hist = h('select', { class: 'httphist', 'aria-label': 'Run history', title: 'earlier runs of this file (yours and the sessions\')' }, ...st.runs.map((r) => h('option', { value: r.id, selected: r.id === st.run?.id }, `${r.ok ? '✓' : '✗'} ${shortEnv(r.env) || 'No environment'} · ${r.index === null ? 'all' : '#' + (r.index + 1)} · ${r.by === 'gui' ? 'you' : 'session'} · ${ago(r.at)}`)));
-            hist.addEventListener('change', () => void showRun(hist.value));
+            hist.addEventListener('change', () => void showRun(hist.value, hist));
+            // On macOS plain arrows open the native popup instead of stepping through previous runs.
+            hist.addEventListener('keydown', e => {
+                if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !['ArrowUp', 'ArrowDown'].includes(e.key))
+                    return;
+                e.preventDefault();
+                const next = hist.selectedIndex + (e.key === 'ArrowDown' ? 1 : -1);
+                if (next < 0 || next >= hist.length)
+                    return;
+                hist.selectedIndex = next;
+                void showRun(hist.value, hist);
+            });
             bar.append(hist);
         }
         if (st.error)

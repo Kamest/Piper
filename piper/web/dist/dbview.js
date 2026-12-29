@@ -255,8 +255,9 @@ export function gridSql(engine, table, where, order, desc, pk) {
         sql += ` WHERE ${where.trim()}`;
     if (order)
         sql += ` ORDER BY ${quoteIdent(order, engine)}${desc ? ' DESC' : ''}`;
-    else if (pk.length)
-        sql += ` ORDER BY ${pk.map((k) => quoteIdent(k, engine)).join(', ')}`;
+    const ties = pk.filter((k) => k !== order);
+    if (ties.length)
+        sql += (order ? ', ' : ' ORDER BY ') + ties.map((k) => quoteIdent(k, engine)).join(', ');
     return sql;
 }
 const HIST_MS = 5000; // N10-C-5: the History / Claude queries poll while the view is on screen
@@ -287,7 +288,7 @@ export function coerceEdit(type, raw) {
         if (v === 'false')
             return 0;
         if (/^\d+$/.test(v))
-            return Number(v);
+            return Number.isSafeInteger(Number(v)) ? Number(v) : v;
     }
     return raw;
 }
@@ -300,11 +301,23 @@ function binaryHex(v) {
         return v.sqlBinary;
     return null;
 }
+function unsafeInteger(v, type) {
+    return typeof v === 'number' && Number.isInteger(v) && !Number.isSafeInteger(v)
+        && !/^(?:real|double|float[48]?|binary_float|binary_double)\b/i.test(type ?? '');
+}
 /** Only a binary column's values become binary; text that happens to start with 0x stays text. */
 function typedValue(v, type) {
+    if (unsafeInteger(v, type))
+        throw new Error('Unsafe number - reload from an updated database worker before writing.');
+    // The driver sends large integers as decimal strings. MySQL compares a string
+    // with an integer as DOUBLE, so bind it as an exact decimal in that dialect.
+    if (typeof v === 'string' && /^(?:bigint|int8|integer|bit)\b/i.test(type ?? '') && /^-?\d{16,20}$/.test(v))
+        return BigInt(v);
     return typeof v === 'string' && isBinary(type) ? coerceEdit(type, v) : v;
 }
 function valueSql(v, engine) {
+    if (typeof v === 'bigint' && engine === 'mysql')
+        return 'CAST(%s AS DECIMAL(20,0))';
     const hex = binaryHex(v);
     if (hex === null)
         return sqlKeyword(v) ?? '%s';
@@ -319,6 +332,8 @@ function valueSql(v, engine) {
     return `X'${hex}'`; // SQLite test driver; validated hex only
 }
 function valueParams(v, engine) {
+    if (typeof v === 'bigint')
+        return [String(v)];
     if (sqlKeyword(v) !== null)
         return [];
     const hex = binaryHex(v);
@@ -425,9 +440,11 @@ export function tableRef(schema, table, engine) {
 export function changeStatements(engine, schema, table, columns, pk, rows, edits, deleted, inserted, types = [], truncatedCells = []) {
     const t = tableRef(schema, table, engine);
     const pki = pk.map((k) => columns.indexOf(k));
-    if (pki.some((i) => i < 0))
+    if ((deleted.size || edits.size) && (!pki.length || pki.some((i) => i < 0) || new Set(columns).size !== columns.length))
         throw new Error('the primary key is not among the loaded columns');
     const where = (row, rowIndex, edited = []) => {
+        if (!row || row.length !== columns.length || row.includes(undefined))
+            throw new Error('Incomplete original row - reload the table.');
         const indices = [...new Set([...pki, ...edited])];
         const params = [];
         const sql = indices.map((i) => {
@@ -437,6 +454,26 @@ export function changeStatements(engine, schema, table, columns, pk, rows, edits
             const column = quoteIdent(columns[i], engine);
             if (v === null)
                 return `${column} IS NULL`;
+            const type = types[i]?.trim() ?? '';
+            if (engine === 'postgres' && type.endsWith('[]')) {
+                // dbworker returns arrays as JSON, not PostgreSQL array literals. Do not silently
+                // compare lossy types (decimal strings, nested bounds) or omit the original cell.
+                const array = typeof v === 'string' ? JSON.parse(v) : null;
+                if (!/^(?:text|character varying(?:\(\d+\))?|smallint|integer|boolean)\[\]$/i.test(type) ||
+                    !Array.isArray(array) || array.some(Array.isArray))
+                    throw new Error('Cannot safely compare this PostgreSQL array. Use the SQL console.');
+                params.push(v);
+                return `COALESCE(array_lower(${column}, 1), 1) = 1 AND to_jsonb(${column}) = CAST(%s AS jsonb)`;
+            }
+            if (engine === 'oracle' && /^(?:timestamp|date)\b/i.test(type)) {
+                // dbworker emits a space-separated ISO datetime. Never depend on NLS session formats.
+                const date = /^date$/i.test(type);
+                if ((!date && !/^timestamp(?:\(\d+\))?$/i.test(type)) || typeof v !== 'string' ||
+                    !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?$/.test(v) || (date && v.includes('.')))
+                    throw new Error('Cannot safely compare this Oracle timestamp. Use the SQL console.');
+                params.push(v);
+                return `${column} = ${date ? 'TO_DATE' : 'TO_TIMESTAMP'}(%s, 'YYYY-MM-DD HH24:MI:SS${v.includes('.') ? '.FF' : ''}')`;
+            }
             const textType = !types[i] || /^(?:(?:n?(?:var)?char(?:acter)?)(?:2| varying)?|(?:tiny|medium|long)?text|citext|n?clob|enum|set)\b/i.test(types[i]);
             if (typeof v === 'string' && textType) {
                 // A linguistic/PAD SPACE collation must not hide a changed original cell.
@@ -468,8 +505,8 @@ export function changeStatements(engine, schema, table, columns, pk, rows, edits
     };
     const out = [];
     for (const r of [...deleted].sort((a, b) => a - b)) {
-        const w = where(rows[r], r);
-        out.push({ sql: `DELETE FROM ${t} WHERE ${w.sql}`, params: w.params });
+        const w = where(rows[r], r, columns.map((_, i) => i));
+        out.push({ sql: `DELETE FROM ${t} WHERE ${w.sql}`, params: w.params, expect_rowcount: 1 });
     }
     for (const [r, cols] of [...edits.entries()].sort((a, b) => a[0] - b[0])) {
         if (deleted.has(r) || !cols.size)
@@ -510,7 +547,7 @@ export function sqlLiteral(v, engine = 'mysql') {
             return `0x${hex}`;
         return `X'${hex}'`;
     }
-    if (typeof v === 'number' || typeof v === 'boolean')
+    if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint')
         return String(v);
     const t = String(v).replace(/'/g, "''");
     return "'" + (engine === 'mysql' ? t.replace(/\\/g, '\\\\') : t) + "'";
@@ -535,10 +572,41 @@ export function toCsv(columns, rows) {
     const esc = (v) => {
         if (v === null || v === undefined)
             return '';
-        const s = typeof v === 'string' ? v : String(v);
-        return /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+        const s = cellText(v);
+        return !s || /[",\n\r;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
     return [columns.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n') + '\n';
+}
+/** Clipboard TSV uses an unquoted empty field for NULL and a quoted one for the empty string. */
+export function rowTsv(row, columns, indices, result, r) {
+    return indices.map(i => {
+        if (cellIsTruncated(result, r, columns[i].name))
+            throw new Error('This row contains incomplete values. Fetch the full values before copying.');
+        const v = row[i];
+        if (v === null || v === undefined)
+            return '';
+        const s = cellText(v);
+        return !s || /["\t\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }).join('\t');
+}
+/** Project one loaded page by ordinal. SQL aliases need not be unique, so a
+ * record per row is lossless only when every column has a different name. */
+export function pageExport(result, hidden) {
+    const { offset, more } = result;
+    const indices = result.columns.flatMap(({ name }, i) => hidden.has(name) ? [] : [i]);
+    const columns = indices.map((i) => result.columns[i].name);
+    if (!columns.length || result.rows.some((r) => r.length !== result.columns.length))
+        throw new Error('Invalid export column count');
+    if (result.truncated_cells?.some(([r, c]) => r >= offset && r < offset + result.rows.length && columns.includes(c))) {
+        throw new Error('The selected page contains incomplete values. Select complete columns or fetch the full values first.');
+    }
+    const rows = result.rows.map((r) => indices.map((i) => r[i]));
+    const positional = new Set(columns).size !== columns.length;
+    const range = rows.length ? ` (${offset + 1}–${offset + rows.length})` : '';
+    const scope = `Loaded page · ${rows.length} row${rows.length === 1 ? '' : 's'}${range}${more ? ' · more rows' : ''} · ${columns.length} ${columns.length < result.columns.length ? 'visible' : 'total'} column${columns.length === 1 ? '' : 's'}`;
+    return { columns, indices, rows, scope, positional,
+        csv: () => toCsv(columns, rows),
+        json: () => JSON.stringify(positional ? { columns, rows } : rows.map((r) => Object.fromEntries(columns.map((k, i) => [k, r[i]]))), null, 2) };
 }
 export function toInserts(engine, schema, table, columns, rows, types = []) {
     const t = tableRef(schema, table, engine);
@@ -761,15 +829,15 @@ export function acceptCompletion(text, caret, value, identifier, engine) {
     return { text: text.slice(0, start) + insert + text.slice(end), caret: start + insert.length };
 }
 /** The full constraint identifies the parent; a missing/NULL part cannot identify a row. */
-export function foreignKeyFilter(fk, keys, columns, row, engine) {
+export function foreignKeyFilter(fk, keys, columns, row, engine, types = []) {
     const parts = keys.filter((key) => key.name === fk.name && key.ref_schema === fk.ref_schema && key.ref_table === fk.ref_table);
     const where = [];
     for (const part of parts) {
         const index = columns.indexOf(part.column);
         const value = row[index];
-        if (index < 0 || value === null || value === undefined || sqlKeyword(value) !== null)
+        if (index < 0 || value === null || value === undefined || unsafeInteger(value, types[index]) || sqlKeyword(value) !== null)
             return null;
-        where.push(`${quoteIdent(part.ref_column, engine)} = ${sqlLiteral(value, engine)}`);
+        where.push(`${quoteIdent(part.ref_column, engine)} = ${sqlLiteral(typedValue(value, types[index]), engine)}`);
     }
     return where.length ? where.join(' AND ') : null;
 }
@@ -970,6 +1038,7 @@ export function createDbView(deps) {
     const objects = new Map(); // conn|schema -> objects
     const schemas = new Map();
     const schemaOf = new Map(); // conn -> the schema shown in the tree
+    const describeRequests = new Map();
     const described = new Map(); // conn|schema|table
     const metadataRefreshing = new Set();
     const metadataVersion = new Map();
@@ -1000,7 +1069,7 @@ export function createDbView(deps) {
     let seq = 0;
     let rightHistory = false;
     let lastDown = null; // a double click survives the repaint between its clicks
-    let editSeed = null; // the key that started an edit by typing (it replaces the value, like a spreadsheet)
+    let navigation = 0;
     const pendingSaves = new Map();
     const pendingEnds = new Map();
     const operationId = () => crypto.randomUUID();
@@ -1025,7 +1094,13 @@ export function createDbView(deps) {
     const tab = () => tabs.find((t) => t.id === activeTab && t.conn === conn) ?? null;
     const connTabs = () => tabs.filter((t) => t.conn === conn);
     /** a connection with an open transaction or unsaved grid edits - visible even when another one is open */
-    const busy = (name) => tabs.some((t) => t.conn === name && (t.kind === 'console' ? t.running || !!t.tx?.open : pendingCount(t) > 0));
+    const dirty = (t) => t.kind === 'console' ? !!t.text : !!t.editing || pendingCount(t) > 0;
+    const unsaved = (t) => dirty(t) || (t.kind === 'console' && (t.running || !!t.tx?.open));
+    const busy = (name) => tabs.some((t) => t.conn === name && unsaved(t));
+    function draftVersion(t) {
+        return t.kind === 'console' ? t.text : JSON.stringify([t.generation, t.editing,
+            [...t.edits].map(([r, m]) => [r, [...m]]), [...t.deleted], t.inserted.map((m) => [...m])]);
+    }
     const busyMark = (name) => (busy(name) ? h('span', { class: 'db-dirty', title: 'open transaction or unsaved changes' }, '●') : null);
     const readTx = () => { try {
         return JSON.parse(machineStorage(sessionStorage).getItem(TX_KEY) ?? '[]');
@@ -1188,10 +1263,12 @@ export function createDbView(deps) {
         const key = `${name}|${schema}|${table}`;
         if (described.has(key) && !refresh)
             return described.get(key);
+        const request = Symbol();
+        describeRequests.set(key, request);
         try {
             const version = metadataVersion.get(name) ?? 0;
             const { data } = await dbApi.meta(pj(name), name, 'describe', schema, table, session, refresh);
-            if (data && version === (metadataVersion.get(name) ?? 0))
+            if (data && describeRequests.get(key) === request && version === (metadataVersion.get(name) ?? 0))
                 described.set(key, data);
             return data;
         }
@@ -1199,30 +1276,43 @@ export function createDbView(deps) {
             return null;
         }
     }
+    let historyRequest = 0;
     let historyLoading = false;
+    let historyError = false;
     /** quiet: the poll below - nothing redrawn when nothing changed, the list's scroll kept when it did */
     async function loadHistory(quiet = false) {
-        if (historyLoading)
+        if (quiet && historyLoading)
             return;
-        historyLoading = true;
+        const request = ++historyRequest;
+        if (!quiet) {
+            historyLoading = true;
+            historyError = false;
+            drawRight();
+        }
         let rows;
         try {
             const { data } = await dbApi.history('', '', 300); // everything: yours and every session's
-            rows = data?.queries ?? [];
+            if (request !== historyRequest)
+                return;
+            if (!data)
+                throw new Error('Missing history');
+            rows = data.queries;
         }
         catch {
-            if (quiet)
+            if (request !== historyRequest || quiet && historyError)
                 return;
-            rows = [];
-        }
-        finally {
             historyLoading = false;
+            historyError = true;
+            drawRight();
+            return;
         }
+        historyLoading = false;
         const key = rows.map((r) => r.id).join(' ');
-        if (quiet && key === histKey)
+        if (quiet && !historyError && key === histKey)
             return;
         if (quiet && rightEl.contains(document.activeElement))
             return; // never under the keyboard: the next tick redraws
+        historyError = false;
         histKey = key;
         history = rows;
         const sc = rightEl.querySelector('.db-rscroll')?.scrollTop ?? 0;
@@ -1236,7 +1326,8 @@ export function createDbView(deps) {
         void loadHistory(true); }, HIST_MS);
     // ---------------------------------------------------------------- tabs
     function openTable(name, schema, table, where = '') {
-        leaveEdit();
+        if (!leaveEdit())
+            return;
         treeOn = false;
         conn = name;
         const existing = tabs.find((t) => t.kind === 'table' && t.conn === name && t.schema === schema && t.table === table);
@@ -1245,7 +1336,7 @@ export function createDbView(deps) {
             draw();
             return;
         }
-        const t = { kind: 'table', id: 't' + ++seq, conn: name, schema, table, where, order: '', desc: false, offset: 0, res: null, rows: [],
+        const t = { kind: 'table', id: 't' + ++seq, conn: name, schema, table, where, order: '', desc: false, offset: 0, generation: 0, res: null, rows: [],
             cols: [], info: null, loading: true, error: '', edits: new Map(), deleted: new Set(), inserted: [], sel: null, editing: null,
             showDdl: false, find: '', scroll: 0, scrollX: 0, hidden: new Set(), sqlOpen: false };
         tabs.push(t);
@@ -1254,7 +1345,7 @@ export function createDbView(deps) {
         void loadTable(t);
     }
     function openConsole(name = conn, text = '') {
-        if (!name)
+        if (!name || !leaveEdit())
             return;
         conn = name;
         treeOn = false;
@@ -1263,7 +1354,8 @@ export function createDbView(deps) {
         tabs.push(t);
         activeTab = t.id;
         draw();
-        setTimeout(() => bodyEl.querySelector('.db-editor textarea')?.focus(), 0);
+        setTimeout(() => { if (tab() === t && document.activeElement === document.body)
+            bodyEl.querySelector('.db-editor textarea')?.focus(); }, 0);
     }
     /** every database of every project (S4) - the only place that lists them all */
     function leaving() {
@@ -1271,7 +1363,8 @@ export function createDbView(deps) {
             deps.toast(`${short(curConn())} keeps an open transaction or unsaved changes - ● in Switch`);
     }
     function openOverview() {
-        leaveEdit();
+        if (!leaveEdit())
+            return;
         leaving();
         if (conn && activeTab)
             lastTab.set(conn, activeTab);
@@ -1280,7 +1373,8 @@ export function createDbView(deps) {
     }
     /** open one connection (S1): its tree on the left, its tabs in the middle */
     function openConn(name) {
-        leaveEdit();
+        if (!leaveEdit())
+            return;
         if (conn !== name)
             leaving();
         if (conn && activeTab)
@@ -1305,12 +1399,13 @@ export function createDbView(deps) {
     }
     /** the cell being typed goes into the pending changes before the view moves elsewhere */
     function leaveEdit() {
+        navigation++;
         const cur = tab();
-        if (cur?.kind === 'table' && cur.editing)
-            commitEdit(cur);
+        return cur?.kind !== 'table' || !cur.editing || commitEdit(cur);
     }
     function activate(id) {
-        leaveEdit();
+        if (!leaveEdit())
+            return;
         treeOn = false;
         activeTab = id;
         const t = tabs.find((x) => x.id === id);
@@ -1325,16 +1420,40 @@ export function createDbView(deps) {
     }
     function closeTab(id) {
         const t = tabs.find((x) => x.id === id);
+        if (t?.kind === 'table' && saving.has(id))
+            return;
         if (t?.kind === 'console' && t.running) {
             deps.toast('Wait for the running statement to finish before closing the console');
             return;
         }
-        if (t && t.kind === 'table' && pendingCount(t)) {
-            deps.modal('Discard changes?', h('p', {}, `${t.table} has ${pendingCount(t)} unsaved change(s).`), h('div', { class: 'row' }, h('button', { onclick: deps.closeModal }, 'Keep'), h('button', { class: 'danger', onclick: () => { deps.closeModal(); t.edits.clear(); t.deleted.clear(); t.inserted = []; closeTab(id); } }, 'Discard')));
-            return;
-        }
         if (t && t.kind === 'console' && t.tx?.open) {
             deps.toast('Commit or roll back the open transaction first');
+            return;
+        }
+        if (!t)
+            return;
+        if (dirty(t)) {
+            const expected = draftVersion(t);
+            const message = t.kind === 'table' ? `${t.table} has unsaved changes.` : 'This console contains SQL. Closing it will discard the text.';
+            deps.modal('Discard changes?', h('p', {}, message), h('div', { class: 'row' }, h('button', { onclick: deps.closeModal }, 'Keep'), h('button', { class: 'danger', onclick: () => {
+                    deps.closeModal();
+                    if (!tabs.includes(t) || draftVersion(t) !== expected || saving.has(id) || (t.kind === 'console' && (t.running || t.tx?.open))) {
+                        deps.toast('The tab changed. Check its contents before closing.');
+                        return;
+                    }
+                    if (t.kind === 'console')
+                        t.text = '';
+                    else {
+                        pendingSaves.delete(t.id);
+                        t.edits.clear();
+                        t.deleted.clear();
+                        t.inserted = [];
+                        t.editing = null;
+                        if (liveEdit?.tab === id)
+                            liveEdit = null;
+                    }
+                    closeTab(id);
+                } }, 'Discard')));
             return;
         }
         const mine = connTabs();
@@ -1351,25 +1470,82 @@ export function createDbView(deps) {
     }
     /** reload for a filter / sort / ↻: pending grid changes are not dropped silently */
     function reloadTable(t, then, keepPage = false) {
+        if (saving.has(t.id) || !commitEdit(t))
+            return;
         const n = pendingCount(t);
-        const go = () => { if (!keepPage)
-            t.offset = 0; then?.(); void loadTable(t, true); };
+        const expected = draftVersion(t);
+        const go = () => {
+            if (expected !== draftVersion(t) || saving.has(t.id) || tab() !== t) {
+                deps.toast('The tab changed. Check the edits before reloading.');
+                return;
+            }
+            if (n) {
+                pendingSaves.delete(t.id);
+                t.edits.clear();
+                t.deleted.clear();
+                t.inserted = [];
+            }
+            if (!keepPage)
+                t.offset = 0;
+            then?.();
+            void loadTable(t, true);
+        };
         if (!n) {
             go();
             return;
         }
         deps.modal('Discard changes?', h('p', {}, `${t.table} has ${n} unsaved change${n === 1 ? '' : 's'}. Reloading drops them.`), h('div', { class: 'row' }, h('button', { onclick: deps.closeModal }, 'Keep'), h('button', { class: 'danger', onclick: () => { deps.closeModal(); go(); } }, 'Discard and reload')));
     }
+    /** A grid coordinate is meaningful only within one result. Never guess a
+     * replacement row when the key is incomplete, ambiguous or no longer visible. */
+    function selectedCell(t) {
+        const cell = t.sel;
+        const row = cell && t.rows[cell.r];
+        const pk = t.info?.primary_key;
+        if (!cell || !row || !pk?.length || !t.cols[cell.c])
+            return null;
+        const indices = pk.map((name) => t.cols.findIndex((x) => x.name === name));
+        if (indices.some((j) => row[j] == null || cellIsTruncated(t.res, cell.r, t.cols[j].name)))
+            return null;
+        return { column: t.cols[cell.c].name, pk, values: indices.map((j) => row[j]) };
+    }
+    function restoreCell(t, saved) {
+        if (!saved || t.hidden.has(saved.column) || JSON.stringify(t.info?.primary_key) !== JSON.stringify(saved.pk))
+            return null;
+        const c = t.cols.findIndex((col) => col.name === saved.column);
+        const keys = saved.pk.map((name) => t.cols.findIndex((col) => col.name === name));
+        if (c < 0 || keys.includes(-1))
+            return null;
+        let match = null;
+        for (const [r, row] of t.rows.entries()) {
+            if (!keys.every((j, i) => row[j] === saved.values[i] && !cellIsTruncated(t.res, r, saved.pk[i])))
+                continue;
+            if (match)
+                return null;
+            match = { r, c };
+        }
+        return match;
+    }
     async function loadTable(t, refresh = false) {
         const c = curConn(t.conn);
-        if (!c)
+        if (!c || pendingCount(t) || t.editing)
             return;
+        const saved = selectedCell(t);
+        const generation = ++t.generation;
+        delete t.ddl;
+        const current = () => generation === t.generation && tabs.includes(t);
         t.loading = true;
         t.error = '';
+        t.res = null;
+        t.rows = [];
+        t.sel = null;
+        lastDown = null;
         draw();
-        if (!t.info || refresh)
-            t.info = await describe(t.conn, t.schema, t.table, refresh);
         try {
+            const info = t.info && !refresh ? t.info : await describe(t.conn, t.schema, t.table, refresh);
+            if (!current())
+                return;
+            t.info = info;
             // one page (as IDEA): MySQL / PostgreSQL by LIMIT / OFFSET (one row more tells whether there is a next page),
             // the others run the statement and piperd skips the rows before the page
             const page = pageSize();
@@ -1377,8 +1553,10 @@ export function createDbView(deps) {
             const lim = c.engine === 'mysql' || c.engine === 'postgres';
             const { data } = await dbApi.query({ project: pj(t.conn), connection: t.conn, sql: lim ? `${tableSql(t, c.engine)}\nLIMIT ${page + 1} OFFSET ${off}` : tableSql(t, c.engine), // LIMIT on its own line: a WHERE ending in `-- comment` must not swallow it
                 schema: t.schema, max_rows: lim ? page + 1 : page, offset: lim ? 0 : off, session });
+            if (!current())
+                return;
             if (data && lim)
-                t.res = { ...data, rows: data.rows.slice(0, page), offset: off, more: data.rows.length > page,
+                t.res = { ...data, rows: data.rows.slice(0, page), offset: off, more: data.more || data.rows.length > page,
                     ...(data.truncated_cells ? { truncated_cells: data.truncated_cells.map(([r, c]) => [off + r, c]) } : {}) };
             else if (data && data.offset !== off) {
                 t.res = null;
@@ -1390,12 +1568,11 @@ export function createDbView(deps) {
                 t.res = data;
             t.rows = t.res?.rows ?? [];
             t.cols = data?.columns ?? [];
-            t.edits.clear();
-            t.deleted.clear();
-            t.inserted = [];
-            t.sel = t.rows.length ? { r: 0, c: 0 } : null;
+            t.sel = generation === 1 && t.rows.length ? { r: 0, c: 0 } : restoreCell(t, saved);
         }
         catch (e) {
+            if (!current())
+                return;
             t.error = errText(e);
         }
         t.loading = false;
@@ -1406,7 +1583,16 @@ export function createDbView(deps) {
     function gotoPage(t, offset) {
         if (t.loading)
             return;
-        reloadTable(t, () => { t.offset = Math.max(0, offset); }, true);
+        reloadTable(t, () => {
+            rememberPage(t, offset);
+            t.offset = Math.max(0, offset);
+        }, true);
+    }
+    function txPage(x, offset) {
+        if (!x?.columns)
+            return null;
+        return { result_id: '', columns: x.columns, rows: (x.rows ?? []).slice(offset), offset, row_count: x.rows?.length ?? 0,
+            more: !!x.truncated, truncated_cells: x.truncated_cells ?? [] };
     }
     /** ‹ › : a page of a console result - from piperd's cache when it holds it, else the statement runs again */
     async function consolePage(t, r, offset) {
@@ -1439,7 +1625,7 @@ export function createDbView(deps) {
                     if (d?.new_session)
                         deps.toast('New database connection - earlier SET SESSION settings and variables no longer apply to this page.');
                     const x = d?.results[0];
-                    data = x?.columns ? { result_id: '', columns: x.columns, rows: (x.rows ?? []).slice(offset), offset, row_count: 0, more: !!x.truncated } : null;
+                    data = txPage(x, offset);
                 }
                 else if (r.tx) { // the open transaction: the SELECT once more, the rows before the page skipped here
                     if (offset + page > 50000)
@@ -1454,7 +1640,7 @@ export function createDbView(deps) {
                     const { data: d } = await dbApi.tx({ project: pj(t.conn), connection: t.conn, op: 'exec', statements: [{ sql: r.sql }], schema: t.schema, session,
                         tx: txId(t), max_rows: offset + page, request_tag: viewTx + t.id });
                     const x = d?.results[0];
-                    data = x?.columns ? { result_id: '', columns: x.columns, rows: (x.rows ?? []).slice(offset), offset, row_count: 0, more: !!x.truncated } : null;
+                    data = txPage(x, offset);
                 }
                 else {
                     data = (await dbApi.query({ project: pj(t.conn), connection: t.conn, sql: r.sql, schema: t.schema, session, explain: !!r.explain, max_rows: page, offset, request_tag: viewTx + t.id })).data;
@@ -1467,8 +1653,9 @@ export function createDbView(deps) {
             if (data) {
                 if (!data.rows.length && offset)
                     data = { ...data, more: false }; // past piperd's row limits: the end, not a live › forever
+                rememberPage(r, offset);
                 r.rows = data.rows;
-                r.res = { ...r.res, ...data, result_id: data.result_id || r.res.result_id };
+                r.res = { ...r.res, ...data, truncated_cells: data.truncated_cells ?? [], result_id: data.result_id || r.res.result_id };
             }
             else if (r.sql === undefined)
                 deps.toast('This result cannot be paged - run the statement again.');
@@ -1501,8 +1688,24 @@ export function createDbView(deps) {
         return `${fmtRows(offset + 1)}–${fmtRows(offset + n)}${more ? '+' : ''} rows`;
     }
     /** the IDEA-like page control next to a result: ‹ rows per page ▾ › */
-    function pageCtl(offset, more, busy, go, changed) {
+    // The byte budget may end a page early. A neighbouring tab may also change the page size.
+    const pageStarts = new WeakMap();
+    function rememberPage(owner, offset) {
+        const from = owner.res?.offset ?? 0;
+        const starts = from ? pageStarts.get(owner) ?? [] : [];
+        while (starts.length && starts[starts.length - 1] >= offset)
+            starts.pop();
+        if (offset > from)
+            starts.push(from);
+        pageStarts.set(owner, starts);
+    }
+    function pageCtl(owner, busy, go, changed) {
         const cur = pageSize();
+        const offset = owner?.res?.offset ?? 0;
+        const count = owner?.res?.rows.length ?? 0;
+        const more = !!owner?.res?.more && count > 0;
+        const starts = owner && offset ? pageStarts.get(owner) ?? [] : [];
+        const previous = starts[starts.length - 1] ?? Math.max(0, offset - cur);
         const size = h('button', { title: 'rows per page (remembered in this browser)' }, fmtRows(cur), fi('chev-d', 'db-caret'));
         size.addEventListener('click', () => popMenu(size, [
             ...PAGE_SIZES.map((n) => [`${fmtRows(n)} rows`, () => { writeStore(PAGE_KEY, String(n)); changed(); }, n === cur ? 'on' : 'off']),
@@ -1527,7 +1730,7 @@ export function createDbView(deps) {
                     setTimeout(() => inp.select(), 0);
                 }]
         ]));
-        return h('span', { class: 'db-page' }, h('button', { class: 'icon', title: offset ? `the previous ${fmtRows(cur)} rows` : 'the first page', 'aria-label': 'previous page', disabled: !offset || busy, onclick: () => go(offset - cur) }, fi('chev-l')), size, h('button', { class: 'icon', title: more ? `the next ${fmtRows(cur)} rows` : 'no more rows', 'aria-label': 'next page', disabled: !more || busy, onclick: () => go(offset + cur) }, fi('chev-r')));
+        return h('span', { class: 'db-page' }, h('button', { class: 'icon', title: offset ? `the previous ${fmtRows(cur)} rows` : 'the first page', 'aria-label': 'previous page', disabled: !offset || busy, onclick: () => go(previous) }, fi('chev-l')), size, h('button', { class: 'icon', title: more ? `the next ${fmtRows(cur)} rows` : 'no more rows', 'aria-label': 'next page', disabled: !more || busy, onclick: () => go(offset + count) }, fi('chev-r')));
     }
     function pendingCount(t) {
         let n = t.deleted.size + t.inserted.length;
@@ -1545,8 +1748,9 @@ export function createDbView(deps) {
     }
     async function submit(t) {
         const c = curConn(t.conn);
-        if (!c || !pendingCount(t))
+        if (!c || saving.has(t.id) || t.loading || !t.res || !commitEdit(t) || !pendingCount(t))
             return;
+        const generation = t.generation;
         let stmts;
         try {
             stmts = pendingStatements(t);
@@ -1564,40 +1768,49 @@ export function createDbView(deps) {
         const operation = previous ?? { id: operationId(), signature, retry: false };
         const keys = bodyEl.contains(document.activeElement); // ⌘S from the grid: the keyboard stays there after the redraw
         const run = async (confirm) => {
-            if (saving.has(t.id))
-                return; // one Submit at a time
+            if (saving.has(t.id) || generation !== t.generation || tab() !== t || t.editing ||
+                JSON.stringify([t.schema, pendingStatements(t)]) !== signature)
+                return;
             saving.add(t.id);
+            drawBody();
             try {
                 pendingSaves.set(t.id, operation);
                 const retry = operation.retry;
                 operation.retry = true; // a transport error cannot tell whether the server received / committed it
                 const { data } = await dbApi.execute({ project: pj(t.conn), connection: t.conn, statements: stmts, schema: t.schema, session, confirm, operation_id: operation.id, retry });
+                if (!data || (!data.committed && data.outcome !== 'rejected'))
+                    throw new Error('Missing acknowledgement');
                 pendingSaves.delete(t.id);
-                if (data?.outcome === 'rejected') {
+                if (data.outcome === 'rejected') {
                     deps.toast('Not saved: ' + data.error);
                     return;
                 }
                 deps.toast(`Saved: ${rowsText((data?.rowcount ?? []).reduce((a, b) => a + (b > 0 ? b : 0), 0))} changed`);
-                // only edits: the rows keep their place (ordered by the key) - the cursor stays on the cell it edited,
-                // so the next ⌘⌥N / ⌘⌫ never lands on row 1; deleted / new rows shift the rows: start over
-                const keep = !t.deleted.size && !t.inserted.length && t.sel && t.sel.r >= 0 ? t.sel : null;
-                t.edits.clear(); // committed: a failing reload must not leave them for a second Submit
+                // Enter may have advanced to a different row. Never arm that row for a
+                // subsequent shortcut just because the edited row disappeared.
+                if (t.sel) {
+                    const changes = t.edits.get(t.sel.r);
+                    // Another row can acquire the original key in the same batch.
+                    if (!changes || t.deleted.has(t.sel.r) ||
+                        t.info?.primary_key.some(key => changes.has(t.cols.findIndex(col => col.name === key))))
+                        t.sel = null;
+                }
+                t.edits.clear();
                 t.deleted.clear();
                 t.inserted = [];
-                t.sel = null;
                 await loadTable(t);
-                if (keep && keep.r < t.rows.length && keep.c < t.cols.length) {
-                    t.sel = keep;
-                    draw();
-                }
             }
             catch (e) {
                 deps.toast('Save outcome unknown. Submit again to retrieve the same acknowledgement; verify target data before any new write. ' + errText(e));
             }
             finally {
                 saving.delete(t.id);
-                if (keys)
-                    setTimeout(focusGrid, 0);
+                if (tab() === t) {
+                    drawBody();
+                    if (keys)
+                        setTimeout(() => { if (tab() === t)
+                            focusGrid(); }, 0);
+                }
             }
         };
         if (c.class === 'prod') {
@@ -1607,6 +1820,8 @@ export function createDbView(deps) {
         await run('');
     }
     function revert(t) {
+        if (saving.has(t.id))
+            return;
         pendingSaves.delete(t.id);
         if (t.sel && t.sel.r < 0)
             t.sel = null; // the new rows are gone
@@ -1637,7 +1852,14 @@ export function createDbView(deps) {
         if (!statements.length)
             return;
         let pane = { title: (explain ? 'Explain: ' : '') + sql.replace(/\s+/g, ' ').slice(0, 40), res: null, rows: [], error: '', note: '', ms: 0 };
+        const snapshot = () => JSON.stringify([t.text, t.schema, t.mode, txId(t), c.name, c.project, c.class, c.database]);
+        const expected = snapshot();
         const doRun = async (confirm) => {
+            if (tab() !== t || t.running || snapshot() !== expected || pendingEnds.has(txId(t)) ||
+                (shared(t.conn) && joined(t).some((other) => other.running))) {
+                deps.toast('The console changed. Review the SQL and run it again.');
+                return;
+            }
             t.running = true;
             draw();
             const t0 = Date.now();
@@ -1668,7 +1890,7 @@ export function createDbView(deps) {
                             pane = { title: statement.replace(/\s+/g, ' ').slice(0, 40), res: null, rows: [], error: '', note: '', ms: 0 };
                         }
                         if (r?.columns) {
-                            pane.res = { result_id: '', columns: r.columns, rows: r.rows ?? [], offset: 0, row_count: (r.rows ?? []).length, more: !!r.truncated };
+                            pane.res = txPage(r, 0);
                             pane.rows = r.rows ?? [];
                             if (r.kind === 'select') {
                                 pane.sql = statement;
@@ -1681,7 +1903,7 @@ export function createDbView(deps) {
                             pane.affected = Math.max(0, r?.rowcount ?? 0);
                             const smp = data?.sample;
                             if (smp && smp.before.rows.length) { // old -> new under the banner (S2)
-                                pane.res = { result_id: '', columns: smp.before.columns, rows: smp.before.rows, offset: 0, row_count: smp.before.rows.length, more: !!smp.before.more };
+                                pane.res = { ...smp.before, result_id: '', offset: 0, row_count: smp.before.rows.length, more: !!smp.before.more };
                                 pane.rows = smp.before.rows;
                                 pane.deleted = !smp.after;
                                 pane.changed = new Map();
@@ -1768,7 +1990,7 @@ export function createDbView(deps) {
             t.running = false;
             draw();
             if (typing)
-                refocusEditor();
+                refocusEditor(t);
             void loadHistory();
         };
         const writes = statements.some(({ sql }) => !/^\s*\(*\s*(select|with|show|describe|desc|explain|table|values|help)\b/i.test(sql));
@@ -1825,7 +2047,7 @@ export function createDbView(deps) {
             }
             draw();
             if (typing)
-                refocusEditor();
+                refocusEditor(t);
             void loadHistory();
         };
         if (op === 'commit' && c?.class === 'prod') {
@@ -1835,8 +2057,9 @@ export function createDbView(deps) {
         await go('');
     }
     /** the console's editor gets the keyboard back after a redraw (its caret is restored by drawBody) */
-    function refocusEditor() {
-        setTimeout(() => bodyEl.querySelector('.db-editor textarea')?.focus(), 0);
+    function refocusEditor(t) {
+        setTimeout(() => { if (tab() === t && document.activeElement === document.body)
+            bodyEl.querySelector('.db-editor textarea')?.focus(); }, 0);
     }
     // ---------------------------------------------------------------- drawing
     function draw() {
@@ -1873,11 +2096,64 @@ export function createDbView(deps) {
         return h('div', { class: 'db-state db-state-' + icon }, h('div', { class: 'db-state-h' }, ic(icon), h('strong', {}, title)), h('div', { class: 'db-state-t' }, text), acts.length ? h('div', { class: 'db-state-a' }, ...acts) : null);
     }
     /** a dropdown (W11: the one menu component): an item without an action is a group label, cls 'danger' / 'on' / 'off' */
+    async function copyText(text, what) {
+        try {
+            await navigator.clipboard.writeText(text);
+            deps.toast(`Copied ${what}`);
+        }
+        catch {
+            deps.toast('Copy failed. Check clipboard access and try again.');
+        }
+    }
+    function exportItems(t, result) {
+        if (!result)
+            return [];
+        const items = [];
+        const table = t.kind === 'table' ? t : null;
+        const prefix = table ? 'Copy rows as ' : 'Copy as ';
+        const hidden = new Set(table?.hidden);
+        const current = () => tab() === t && (t.kind === 'table'
+            ? t.res === result && t.hidden.size === hidden.size && [...hidden].every((c) => t.hidden.has(c))
+            : t.results[t.active]?.res === result);
+        const offer = (omit) => {
+            try {
+                const page = pageExport(result, omit);
+                const label = page.scope + (table && (pendingCount(table) || table.editing) ? ' · excludes unsaved edits' : '');
+                items.push([label, null]);
+                const add = (name, render) => {
+                    items.push([prefix + name + (hidden.size ? (omit.size ? ' · visible columns' : ' · all columns') : ''), () => {
+                            if (!current()) {
+                                deps.toast('The result changed. Reopen Export to check the page.');
+                                return;
+                            }
+                            void copyText(render(), name + ' · ' + label);
+                        }]);
+                };
+                add('CSV', page.csv);
+                const c = table && curConn(table.conn);
+                if (table && c) {
+                    const types = columnTypes(table);
+                    add('SQL INSERT', () => toInserts(c.engine, table.schema || null, table.table, page.columns, page.rows, page.indices.map((i) => types[i])));
+                }
+                add('JSON' + (page.positional ? ' · columns + rows' : ''), page.json);
+            }
+            catch (e) {
+                // Empty group headings are deliberately elided by the shared menu.
+                items.push([errText(e), null, 'disabled']);
+            }
+        };
+        offer(hidden);
+        if (hidden.size)
+            offer(new Set());
+        return items;
+    }
     function popMenu(anchor, items) {
         openMenu(anchor, items.map((it) => {
             if (!it)
                 return null;
             const [label, act, cls = '', search] = it;
+            if (!act && cls === 'disabled')
+                return { label, disabled: labelText(label), run: () => { } };
             if (!act)
                 return { group: labelText(label) };
             return { label, run: act, danger: cls === 'danger', on: cls === 'on' ? true : cls === 'off' ? false : undefined, search };
@@ -2186,13 +2462,16 @@ export function createDbView(deps) {
                 n++;
             const c = curConn(t.conn);
             const label = t.kind === 'table' ? showBidi(t.table) : `Console ${n}`;
-            const dirty = t.kind === 'table' && pendingCount(t) > 0;
+            const changed = dirty(t);
             tabsEl.append(h('div', { class: 'db-tab' + (t.id === activeTab ? ' on' : '') + (c ? ' db-tab-' + c.class : ''), role: 'tab', 'aria-selected': String(t.id === activeTab),
-                title: c ? `${CLS_LABEL[c.class]} · ${c.name}` : '' }, h('button', { class: 'db-tab-b', onclick: () => activate(t.id) }, label, t.kind === 'console' && t.mode === 'rw' && shared(t.conn) ? fi('link') : null, dirty ? h('span', { class: 'db-dirty', title: 'unsaved changes' }, '●') : null, t.kind === 'console' && t.tx?.open ? h('span', { class: 'db-dirty', title: 'open transaction' }, '●') : null), h('button', { class: 'db-tab-x', title: 'close', 'aria-label': 'close tab', onclick: () => closeTab(t.id) }, fi('x'))));
+                title: c ? `${CLS_LABEL[c.class]} · ${c.name}` : '' }, h('button', { class: 'db-tab-b', onclick: () => activate(t.id) }, label, t.kind === 'console' && t.mode === 'rw' && shared(t.conn) ? fi('link') : null, changed ? h('span', { class: 'db-dirty', title: 'unsaved changes' }, '●') : null, t.kind === 'console' && t.tx?.open ? h('span', { class: 'db-dirty', title: 'open transaction' }, '●') : null), h('button', { class: 'db-tab-x', title: 'close', 'aria-label': 'close tab', onclick: () => closeTab(t.id) }, fi('x'))));
         }
         tabsEl.append(h('button', { class: 'db-tab-new', title: kbd('new SQL console (⌘⇧L)', 'Ctrl'), 'aria-label': 'new console', onclick: () => openConsole() }, fi('plus')));
     }
     function drawBody() {
+        const focused = document.activeElement;
+        const selection = focused instanceof HTMLTextAreaElement && bodyEl.contains(focused)
+            ? { id: focused.dataset.console, start: focused.selectionStart, end: focused.selectionEnd, direction: focused.selectionDirection } : null;
         clear(bodyEl);
         if (!conn) {
             drawConnections();
@@ -2206,8 +2485,14 @@ export function createDbView(deps) {
         }
         if (t.kind === 'table')
             drawTable(t);
-        else
+        else {
             drawConsole(t);
+            if (selection && selection.id === t.id) {
+                const ta = bodyEl.querySelector('.db-editor textarea');
+                ta?.setSelectionRange(selection.start, selection.end, selection.direction);
+                ta?.focus({ preventScroll: true });
+            }
+        }
     }
     // ---------------------------------------------------------------- the grid
     /** column widths from the header and the first rows (monospace 12px) */
@@ -2223,10 +2508,12 @@ export function createDbView(deps) {
     function editorInput(t, r, j, v, name) {
         if (liveEdit && liveEdit.tab === t.id && liveEdit.r === r && liveEdit.c === j)
             return liveEdit.inp;
-        const seed = editSeed;
-        editSeed = null;
+        const seed = t.editing.value;
         const blank = v === null || sqlKeyword(v) !== null;
         const inp = h('input', { class: 'db-cedit', value: seed ?? (blank ? '' : cellText(v)), placeholder: sqlKeyword(v) ?? 'NULL', 'aria-label': name, spellcheck: false });
+        const ed = t.editing;
+        inp.addEventListener('input', () => { if (ed === t.editing)
+            ed.value = inp.value; });
         inp.dataset.orig = blank ? '\u0000' : cellText(v);
         inp.addEventListener('keydown', (e) => {
             e.stopPropagation();
@@ -2261,6 +2548,8 @@ export function createDbView(deps) {
                 commitEdit(t);
         }, 0));
         setTimeout(() => {
+            if (!inp.isConnected || liveEdit?.inp !== inp || tab() !== t)
+                return;
             inp.focus({ preventScroll: true });
             if (seed === null)
                 inp.select();
@@ -2277,10 +2566,8 @@ export function createDbView(deps) {
             return true;
         const inp = liveEdit && liveEdit.tab === t.id ? liveEdit.inp : null;
         if (!inp) {
-            t.editing = null;
-            liveEdit = null;
-            drawBody();
-            return true;
+            deps.toast('Finish the open cell edit first.');
+            return false;
         }
         const wasNull = inp.dataset.orig === '\u0000';
         let value;
@@ -2308,8 +2595,9 @@ export function createDbView(deps) {
             deps.toast('The original cell is incomplete - use a console to edit it.');
             return;
         }
-        t.editing = { ...t.sel };
-        editSeed = seed;
+        if (t.editing && !commitEdit(t))
+            return;
+        t.editing = { ...t.sel, value: seed };
         liveEdit = null;
         drawBody();
     }
@@ -2325,7 +2613,7 @@ export function createDbView(deps) {
     }
     /** right click on a cell - IntelliJ's data editor menu: edit, Set NULL / DEFAULT / now, revert, clone / delete the
      *  row, copy (value, row, INSERT, column name), filter by the value, sort, follow the FK, hide the column */
-    function cellMenu(at, cols, rows, r, j, info, t, editable) {
+    function cellMenu(at, cols, rows, r, j, info, t, editable, result) {
         const col = cols[j];
         if (!col)
             return;
@@ -2335,7 +2623,8 @@ export function createDbView(deps) {
         const row = cols.map((_, k) => cellNow(t, rows, r, k));
         const c = t ? curConn(t.conn) : null;
         const eng = c?.engine ?? 'mysql';
-        const copy = async (text, what) => { await navigator.clipboard?.writeText(text); deps.toast(`Copied ${what}`); };
+        const visible = cols.map((_, k) => k).filter((k) => !t?.hidden.has(cols[k].name));
+        const copy = copyText;
         const items = [];
         if (t && editable) {
             const edited = r >= 0 && !!t.edits.get(r)?.has(j);
@@ -2355,7 +2644,10 @@ export function createDbView(deps) {
             items.push([mi('Clone row'), () => {
                     // a new row with the same values - except the primary key and auto-generated columns
                     const auto = new Set((info?.columns ?? []).filter((x) => /auto_increment|identity|nextval/i.test(`${x.extra} ${x.default ?? ''}`)).map((x) => x.name));
-                    t.inserted.push(new Map(cols.map((_, k) => [k, row[k]]).filter(([k, val]) => !pk.has(cols[k].name) && !auto.has(cols[k].name) && val !== null)));
+                    const values = cols.map((_, k) => [k, row[k]]).filter(([k, val]) => !pk.has(cols[k].name) && !auto.has(cols[k].name) && val !== null);
+                    if (values.some(([k]) => cellIsTruncated(result, r, cols[k].name)))
+                        return deps.toast('This row contains incomplete values. Fetch the full values before cloning.');
+                    t.inserted.push(new Map(values));
                     t.sel = { r: -t.inserted.length, c: j };
                     draw();
                 }]);
@@ -2368,27 +2660,51 @@ export function createDbView(deps) {
                         t.deleted.add(r); draw(); }, t.deleted.has(r) ? '' : 'danger']);
             items.push(null);
         }
-        items.push([mi('Copy value', '⌘C'), () => void copy(v === null || v === undefined ? '' : cellText(v), 'the value')]);
-        items.push([mi('Copy row'), () => void copy(row.map((x) => (x === null || x === undefined ? '' : cellText(x))).join('\t'), 'the row (TSV)')]);
+        items.push([mi('Copy value', '⌘C'), () => {
+                if (cellIsTruncated(result, r, col.name))
+                    return deps.toast('The value is incomplete. Fetch the full value before copying.');
+                void copy(v === null || v === undefined ? '' : cellText(v), 'the value');
+            }]);
+        const copyRow = (insert) => {
+            try {
+                const tsv = rowTsv(row, cols, visible, result, r);
+                if (insert && t)
+                    void copy(toInserts(eng, t.schema || null, t.table, visible.map((k) => cols[k].name), [visible.map((k) => row[k])], visible.map((k) => columnTypes(t)[k])), 'as INSERT');
+                else
+                    void copy(tsv, 'the row (TSV)');
+            }
+            catch (e) {
+                deps.toast(errText(e));
+            }
+        };
+        items.push([mi('Copy row'), () => copyRow(false)]);
         if (t)
-            items.push([mi('Copy row as SQL INSERT'), () => void copy(toInserts(eng, t.schema || null, t.table, cols.map((x) => x.name), [row], columnTypes(t)), 'as INSERT')]);
+            items.push([mi('Copy row as SQL INSERT'), () => copyRow(true)]);
         items.push([mi('Copy column name'), () => void copy(col.name, col.name)]);
-        if (t && r >= 0) {
+        if (t && r >= 0 && !unsafeInteger(v, ci?.type ?? col.type)) {
             const q = quoteIdent(col.name, eng);
             const and = (cond) => reloadTable(t, () => { t.where = t.where.trim() ? `(${t.where.trim()}) AND ${cond}` : cond; });
             items.push(null);
-            items.push([mi(v === null ? `Filter: ${col.name} IS NULL` : `Filter: ${col.name} = ${sqlLiteral(v, eng).slice(0, 30)}`), () => and(v === null ? `${q} IS NULL` : `${q} = ${sqlLiteral(v, eng)}`)]);
-            items.push([mi(v === null ? `Filter: ${col.name} IS NOT NULL` : `Filter: ${col.name} <> ${sqlLiteral(v, eng).slice(0, 30)}`), () => and(v === null ? `${q} IS NOT NULL` : `${q} <> ${sqlLiteral(v, eng)}`)]);
+            items.push([mi(v === null ? `Filter: ${col.name} IS NULL` : `Filter: ${col.name} = ${sqlLiteral(typedValue(v, ci?.type ?? col.type), eng).slice(0, 30)}`), () => and(v === null ? `${q} IS NULL` : `${q} = ${sqlLiteral(typedValue(v, ci?.type ?? col.type), eng)}`)]);
+            items.push([mi(v === null ? `Filter: ${col.name} IS NOT NULL` : `Filter: ${col.name} <> ${sqlLiteral(typedValue(v, ci?.type ?? col.type), eng).slice(0, 30)}`), () => and(v === null ? `${q} IS NOT NULL` : `${q} <> ${sqlLiteral(typedValue(v, ci?.type ?? col.type), eng)}`)]);
             if (t.where)
                 items.push([mi('Clear the filter'), () => reloadTable(t, () => { t.where = ''; })]);
             items.push([mi(`Sort by ${col.name} ↑`), () => reloadTable(t, () => { t.order = col.name; t.desc = false; })]);
             items.push([mi(`Sort by ${col.name} ↓`), () => reloadTable(t, () => { t.order = col.name; t.desc = true; })]);
             const fk = info?.foreign_keys.find((x) => x.column === col.name);
-            const fkWhere = fk ? foreignKeyFilter(fk, info.foreign_keys, cols.map((x) => x.name), row, eng) : null;
+            const fkWhere = fk ? foreignKeyFilter(fk, info.foreign_keys, cols.map((x) => x.name), row, eng, columnTypes(t)) : null;
             if (fk && fkWhere)
                 items.push([mi(`Open ${fk.ref_table} row`, '›'), () => openTable(t.conn, fk.ref_schema || t.schema, fk.ref_table, fkWhere)]);
             if (t.hidden.size < t.cols.length - 1)
                 items.push([mi(`Hide ${col.name}`), () => { t.hidden.add(col.name); drawBody(); }]);
+        }
+        for (const item of items) {
+            const run = item?.[1];
+            if (item && run && t)
+                item[1] = () => {
+                    if (tab() === t && t.rows === rows && !saving.has(t.id))
+                        run();
+                };
         }
         popMenu(at, items);
     }
@@ -2460,7 +2776,7 @@ export function createDbView(deps) {
                     }
                     else {
                         const fk = fkOf.get(col.name);
-                        const fkWhere = fk ? foreignKeyFilter(fk, opts.info.foreign_keys, cols.map((x) => x.name), row.map((value, index) => edits?.has(index) ? edits.get(index) : value), curConn(t?.conn)?.engine ?? 'mysql') : null;
+                        const fkWhere = fk ? foreignKeyFilter(fk, opts.info.foreign_keys, cols.map((x) => x.name), row.map((value, index) => edits?.has(index) ? edits.get(index) : value), curConn(t?.conn)?.engine ?? 'mysql', t ? columnTypes(t) : []) : null;
                         const custom = opts.mark?.(r, j, v);
                         if (custom)
                             cell.append(custom);
@@ -2494,7 +2810,7 @@ export function createDbView(deps) {
         if (t)
             layer.addEventListener('mousedown', (e) => {
                 const cell = e.target.closest('.db-gc[data-r]');
-                if (!cell || e.button !== 0)
+                if (!cell || e.button !== 0 || saving.has(t.id) || rows !== t.rows)
                     return;
                 const r = Number(cell.dataset.r);
                 const j = Number(cell.dataset.c);
@@ -2524,15 +2840,17 @@ export function createDbView(deps) {
             });
         layer.addEventListener('contextmenu', (e) => {
             const cell = e.target.closest('.db-gc[data-r]');
-            if (!cell)
+            if (!cell || (t && (saving.has(t.id) || rows !== t.rows)))
                 return;
             e.preventDefault();
             const r = Number(cell.dataset.r);
             const j = Number(cell.dataset.c);
             if (t) {
                 t.sel = { r, c: j };
-                if (t.editing)
-                    commitEdit(t);
+                if (t.editing) {
+                    if (!commitEdit(t))
+                        return;
+                }
                 else {
                     layer.querySelectorAll('.sel, .selrow').forEach((x) => x.classList.remove('sel', 'selrow'));
                     cell.classList.add('sel');
@@ -2540,7 +2858,7 @@ export function createDbView(deps) {
                     drawRight();
                 }
             }
-            cellMenu({ x: e.clientX, y: e.clientY }, cols, rows, r, j, opts.info ?? null, t, !!opts.editable);
+            cellMenu({ x: e.clientX, y: e.clientY }, cols, rows, r, j, opts.info ?? null, t, !!opts.editable, t?.res ?? opts.result ?? null);
         });
         paint();
         let restored = false;
@@ -2596,8 +2914,10 @@ export function createDbView(deps) {
         drawTabs();
     }
     function moveSel(t, dr, dc) {
+        if (!t.rows.length && !t.inserted.length)
+            return;
         if (!t.sel)
-            t.sel = { r: 0, c: 0 };
+            t.sel = { r: t.rows.length ? 0 : -1, c: 0 };
         const visCols = t.cols.map((_, j) => j).filter((j) => !t.hidden.has(t.cols[j].name));
         const ci = Math.max(0, visCols.indexOf(t.sel.c));
         const nc = visCols[Math.max(0, Math.min(visCols.length - 1, ci + dc))] ?? 0;
@@ -2618,7 +2938,7 @@ export function createDbView(deps) {
         bodyEl.querySelector('.db-grid')?.focus();
     }
     function gridKey(t, e, editable) {
-        if (t.editing)
+        if (t.editing || saving.has(t.id) || t.loading || !t.res)
             return;
         const mod = e.metaKey || e.ctrlKey;
         if (e.key === 'ArrowDown') {
@@ -2656,8 +2976,10 @@ export function createDbView(deps) {
         else if (mod && e.key.toLowerCase() === 'c' && t.sel) {
             e.preventDefault();
             const v = t.sel.r < 0 ? t.inserted[-1 - t.sel.r].get(t.sel.c) : t.edits.get(t.sel.r)?.has(t.sel.c) ? t.edits.get(t.sel.r).get(t.sel.c) : t.rows[t.sel.r][t.sel.c];
-            void navigator.clipboard?.writeText(v === null || v === undefined ? '' : cellText(v));
-            deps.toast('Copied');
+            if (cellIsTruncated(t.res, t.sel.r, t.cols[t.sel.c].name))
+                deps.toast('The value is incomplete. Fetch the full value before copying.');
+            else
+                void copyText(v === null || v === undefined ? '' : cellText(v), 'the value');
         }
         else if (editable && mod && e.key === 'Backspace' && t.sel && t.sel.r >= 0) {
             e.preventDefault();
@@ -2690,8 +3012,16 @@ export function createDbView(deps) {
     }
     async function toggleDdl(t) {
         t.showDdl = !t.showDdl;
-        if (t.showDdl)
-            t.info = await describe(t.conn, t.schema, t.table, true);
+        if (t.showDdl) {
+            // Refresh the displayed DDL without replacing the key/type metadata
+            // belonging to the currently loaded rows and any unsaved edits.
+            const generation = t.generation;
+            const request = t.ddlRequest = Symbol();
+            const info = await describe(t.conn, t.schema, t.table, true);
+            if (!t.showDdl || generation !== t.generation || request !== t.ddlRequest)
+                return;
+            t.ddl = info?.ddl ?? '-- no DDL';
+        }
         drawBody();
         drawRight();
     }
@@ -2706,7 +3036,7 @@ export function createDbView(deps) {
             const o = objects.get(t.conn + '|' + t.schema);
             return !!o && !('error' in o) && o.objects.some((x) => x.name === t.table && x.kind === 'view');
         })();
-        const editable = !!pk.length && !isView && t.cols.length > 0 && pk.every((k) => t.cols.some((x) => x.name === k));
+        const editable = !saving.has(t.id) && !t.loading && !!t.res && !!pk.length && !isView && t.cols.length > 0 && pk.every((k) => t.cols.some((x) => x.name === k));
         const where = h('input', { class: 'db-where-in', placeholder: 'condition, e.g. stock < 10 AND cat_id = 2', value: t.where, spellcheck: false, 'aria-label': 'WHERE condition' });
         const apply = () => reloadTable(t, () => { t.where = where.value; });
         where.addEventListener('keydown', (e) => { if (e.key === 'Enter')
@@ -2731,16 +3061,9 @@ export function createDbView(deps) {
                     drawBody();
                 }, t.hidden.has(x.name) ? 'off' : 'on'])
         ]));
-        const copy = async (what) => {
-            const cols = t.cols.map((x) => x.name);
-            const text = what === 'csv' ? toCsv(cols, t.rows) : what === 'insert' ? toInserts(c.engine, t.schema || null, t.table, cols, t.rows, columnTypes(t))
-                : JSON.stringify(t.rows.map((r) => Object.fromEntries(cols.map((k, i) => [k, r[i]]))), null, 2);
-            await navigator.clipboard?.writeText(text);
-            deps.toast(`Copied ${rowsText(t.rows.length)} as ${what === 'insert' ? 'SQL INSERT' : what.toUpperCase()}`);
-        };
         const more = h('button', { class: 'icon', title: 'more: copy rows, delete the row, open in a console', 'aria-label': 'more' }, fi('more'));
         more.addEventListener('click', () => popMenu(more, [
-            ['Copy rows as CSV', () => void copy('csv')], ['Copy rows as SQL INSERT', () => void copy('insert')], ['Copy rows as JSON', () => void copy('json')], null,
+            ...exportItems(t, t.res), null,
             editable && t.sel && t.sel.r >= 0 ? [t.deleted.has(t.sel.r) ? 'Undelete the row' : kbd('Delete the row  ⌘⌫', 'Ctrl'), () => {
                     if (t.sel && t.sel.r >= 0) {
                         if (t.deleted.has(t.sel.r))
@@ -2755,19 +3078,19 @@ export function createDbView(deps) {
             ['Show DDL', () => void toggleDdl(t)]
         ]));
         const nrows = t.rows.length;
-        bodyEl.append(h('div', { class: 'db-bar' }, h('label', { class: 'db-where' }, h('span', { class: 'db-where-k' }, 'WHERE'), where, h('button', { class: 'db-where-go', title: 'apply (Enter)', 'aria-label': 'apply', onclick: apply }, '↵')), sortBtn, colBtn, editable ? h('button', { title: 'add a row (filled in the grid, saved with Submit)', onclick: () => { t.inserted.push(new Map()); t.sel = { r: -t.inserted.length, c: 0 }; draw(); } }, '+ Row') : null, h('button', { class: 'icon', title: 'reload', 'aria-label': 'reload', onclick: apply }, fi('refresh')), more, h('span', { class: 'db-count' }, t.loading ? 'loading…' : `${rangeText(t.res?.offset ?? 0, nrows, !!t.res?.more)} · ${t.res?.elapsed_ms ?? 0} ms`), pageCtl(t.res?.offset ?? 0, !!t.res?.more, t.loading, (off) => gotoPage(t, off), () => reloadTable(t))));
+        bodyEl.append(h('div', { class: 'db-bar' }, h('label', { class: 'db-where' }, h('span', { class: 'db-where-k' }, 'WHERE'), where, h('button', { class: 'db-where-go', title: 'apply (Enter)', 'aria-label': 'apply', onclick: apply }, '↵')), sortBtn, colBtn, editable ? h('button', { title: 'add a row (filled in the grid, saved with Submit)', onclick: () => { t.inserted.push(new Map()); t.sel = { r: -t.inserted.length, c: 0 }; draw(); } }, '+ Row') : null, h('button', { class: 'icon', title: 'reload', 'aria-label': 'reload', onclick: apply }, fi('refresh')), more, h('span', { class: 'db-count' }, t.loading ? 'loading…' : `${rangeText(t.res?.offset ?? 0, nrows, !!t.res?.more)} · ${t.res?.elapsed_ms ?? 0} ms`), pageCtl(t, t.loading, (off) => gotoPage(t, off), () => reloadTable(t))));
         if (t.error)
             bodyEl.append(h('div', { class: 'db-err' }, t.error));
         if (t.showDdl) {
             const pre = h('pre', { class: 'db-ddl' });
-            const lines = (t.info?.ddl ?? '-- no DDL').split('\n');
+            const lines = (t.ddl ?? t.info?.ddl ?? '-- no DDL').split('\n');
             highlightLines(lines, 'sql').forEach((row, i) => {
                 for (const tk of row)
                     pre.append(tk.c ? h('span', { class: 'hl-' + tk.c }, showBidi(tk.t)) : showBidi(tk.t));
                 if (i < lines.length - 1)
                     pre.append('\n');
             });
-            bodyEl.append(h('div', { class: 'db-ddlbar' }, h('strong', {}, showBidi(`DDL · ${t.table}`)), h('span', { class: 'grow' }), h('button', { onclick: async () => { await navigator.clipboard?.writeText(t.info?.ddl ?? ''); deps.toast('Copied'); } }, 'Copy'), h('button', { onclick: () => { t.showDdl = false; drawBody(); } }, 'Data')), pre);
+            bodyEl.append(h('div', { class: 'db-ddlbar' }, h('strong', {}, showBidi(`DDL · ${t.table}`)), h('span', { class: 'grow' }), h('button', { onclick: async () => { await navigator.clipboard?.writeText(t.ddl ?? t.info?.ddl ?? ''); deps.toast('Copied'); } }, 'Copy'), h('button', { onclick: () => { t.showDdl = false; drawBody(); } }, 'Data')), pre);
         }
         else if (t.loading && !t.rows.length)
             bodyEl.append(h('div', { class: 'db-pad mut grow' }, h('span', { class: 'spinner' }), ' loading…'));
@@ -2798,7 +3121,7 @@ export function createDbView(deps) {
             }
             const rowsTouched = new Set([...t.edits.keys(), ...t.deleted]).size + t.inserted.length;
             const text = err || stmts.map((x) => showStatement(x, c.engine)).join(';\n') + ';';
-            bodyEl.append(h('div', { class: 'db-pending' + (c.class === 'prod' ? ' prod' : '') }, h('div', { class: 'db-pend-h' }, ic('pencil', 'db-pend-ic'), h('strong', {}, `${n} change${n === 1 ? '' : 's'} in ${rowsTouched} row${rowsTouched === 1 ? '' : 's'}`), c.class === 'prod' ? h('span', { class: 'bad' }, 'PRODUCTION') : null, t.sqlOpen ? h('span', { class: 'grow' }) : h('code', { class: 'db-pend-sql' }, text.replace(/\s+/g, ' ')), h('button', { class: t.sqlOpen ? 'on' : undefined, title: 'the statements Submit runs, in one transaction', onclick: () => { t.sqlOpen = !t.sqlOpen; drawBody(); } }, 'SQL'), h('button', { onclick: () => revert(t) }, 'Revert ', h('span', { class: 'db-k' }, 'Esc')), h('button', { class: c.class === 'prod' ? 'danger' : 'primary', disabled: !!err, onclick: () => void submit(t) }, c.class === 'prod' ? 'Submit to PROD ' : 'Submit ', h('span', { class: 'db-k' }, kbd('⌘S', 'Ctrl')))), t.sqlOpen ? h('pre', { class: 'db-sqlbox' }, text) : null));
+            bodyEl.append(h('div', { class: 'db-pending' + (c.class === 'prod' ? ' prod' : '') }, h('div', { class: 'db-pend-h' }, ic('pencil', 'db-pend-ic'), h('strong', {}, `${n} change${n === 1 ? '' : 's'} in ${rowsTouched} row${rowsTouched === 1 ? '' : 's'}`), c.class === 'prod' ? h('span', { class: 'bad' }, 'PRODUCTION') : null, t.sqlOpen ? h('span', { class: 'grow' }) : h('code', { class: 'db-pend-sql' }, text.replace(/\s+/g, ' ')), h('button', { class: t.sqlOpen ? 'on' : undefined, title: 'the statements Submit runs, in one transaction', onclick: () => { t.sqlOpen = !t.sqlOpen; drawBody(); } }, 'SQL'), h('button', { disabled: saving.has(t.id), onclick: () => revert(t) }, 'Revert ', h('span', { class: 'db-k' }, 'Esc')), h('button', { class: c.class === 'prod' ? 'danger' : 'primary', disabled: !!err || saving.has(t.id), onclick: () => void submit(t) }, c.class === 'prod' ? 'Submit to PROD ' : 'Submit ', h('span', { class: 'db-k' }, kbd('⌘S', 'Ctrl')))), t.sqlOpen ? h('pre', { class: 'db-sqlbox' }, text) : null));
         }
         bodyEl.append(statusBar(c, editable ? 'read-write · autocommit off' : isView ? 'a view · read-only' : pk.length ? 'read-only'
             : !t.info && t.loading ? 'loading…' : 'no primary key · read-only', '', t.schema)); // no info yet: the key is unknown, not missing
@@ -2898,7 +3221,10 @@ export function createDbView(deps) {
                     throw new Error('The import commit was not confirmed. Verify target data before importing again.');
                 deps.closeModal();
                 deps.toast(`Imported ${rowsText(rows.length)} into ${t.table}`);
-                void loadTable(t);
+                if (pendingCount(t) || t.editing)
+                    deps.toast('Reload after saving your pending changes to see the imported rows.');
+                else
+                    void loadTable(t);
             }
             catch (e) {
                 let rolledBack = false;
@@ -2972,18 +3298,17 @@ export function createDbView(deps) {
         bodyEl.append(editor(t));
         // results
         const rtabs = h('div', { class: 'db-rtabs' });
-        t.results.forEach((r, i) => rtabs.append(h('button', { class: 'db-rtab' + (i === t.active ? ' on' : '') + (r.error ? ' bad' : ''), title: r.title, onclick: () => { t.active = i; drawBody(); } }, r.title.startsWith('Explain') ? 'Explain' : `Result ${i + 1}`, ' · ', r.error ? 'error' : r.affected !== undefined ? `${r.affected} affected`
+        t.results.forEach((r, i) => rtabs.append(h('button', { class: 'db-rtab' + (i === t.active ? ' on' : '') + (r.error ? ' bad' : ''), title: r.title, onclick: () => { t.active = i; drawBody(); } }, r.title.startsWith('Explain') ? 'Explain' : `Result ${i + 1}`, ' · ', r.error ? 'error' : r.affected !== undefined
+            ? `${r.affected} affected` + (r.changed ? ` · sample: ${rowsText(r.rows.length)} before changes` : '')
             : r.res ? rangeText(r.res.offset, r.rows.length, r.res.more) : r.note.startsWith('Transaction') ? r.title.toLowerCase() : '')));
         const r = t.results[t.active];
         const exp = h('button', { disabled: !r?.res }, 'Export', fi('chev-d', 'db-caret'));
         exp.addEventListener('click', () => {
             if (!r?.res)
                 return;
-            const cols = r.res.columns.map((x) => x.name);
-            popMenu(exp, [['Copy as CSV', async () => { await navigator.clipboard?.writeText(toCsv(cols, r.rows)); deps.toast('Copied as CSV'); }],
-                ['Copy as JSON', async () => { await navigator.clipboard?.writeText(JSON.stringify(r.rows.map((x) => Object.fromEntries(cols.map((k, i) => [k, x[i]]))), null, 2)); deps.toast('Copied as JSON'); }]]);
+            popMenu(exp, exportItems(t, r.res));
         });
-        bodyEl.append(h('div', { class: 'db-rhead' }, rtabs, h('span', { class: 'grow' }), pageCtl(r?.res?.offset ?? 0, !!r?.res?.more, t.running, (off) => { if (r)
+        bodyEl.append(h('div', { class: 'db-rhead' }, rtabs, h('span', { class: 'grow' }), pageCtl(r, t.running, (off) => { if (r)
             void consolePage(t, r, off); }, () => { if (r?.res && (r.sql !== undefined || r.res.result_id) && !(r.tx && !t.tx?.open))
             void consolePage(t, r, 0);
         else
@@ -3005,10 +3330,10 @@ export function createDbView(deps) {
             const ch = r.changed;
             const extra = ch ? [...ch.entries()].map(([ri, m]) => r.rows[ri].map((v, j) => (m.has(j) ? `${cellText(v)} → ${cellText(m.get(j))}` : ''))) : [];
             bodyEl.append(grid(r.res.columns, r.rows, ch || r.deleted ? {
-                extra,
+                result: r.res, extra,
                 mark: (ri, j, v) => (ch?.get(ri)?.has(j) ? h('span', { class: 'db-chg' }, `${cellText(v)} → ${cellText(ch.get(ri).get(j))}`)
                     : r.deleted ? h('span', { class: 'db-gone' }, v === null ? '—' : cellText(v)) : null),
-            } : {}));
+            } : { result: r.res }));
         }
         else if (!t.tx?.open || r.affected === undefined)
             bodyEl.append(h('div', { class: 'db-note' }, r.note));
@@ -3029,6 +3354,7 @@ export function createDbView(deps) {
         // with no sign of it (the Files editor marks them) - say so under the code
         const bidiWarn = h('div', { class: 'db-bidi hidden', role: 'status' }, '⚠ The SQL holds invisible direction characters (e.g. U+202E): the line may read in another order than it runs.');
         const ta = h('textarea', { spellcheck: false, wrap: 'off', 'aria-label': 'SQL', placeholder: kbd('SELECT …   ⌘↩ runs the statement at the caret', 'Ctrl') });
+        ta.dataset.console = t.id;
         ta.value = t.text;
         const pop = h('div', { class: 'db-ac hidden', role: 'listbox' });
         let items = [];
@@ -3106,7 +3432,17 @@ export function createDbView(deps) {
             closePop();
             paint();
         };
-        ta.addEventListener('input', () => { t.text = ta.value; t.caret = ta.selectionStart; paint(); void showPop(); });
+        ta.addEventListener('input', () => {
+            if (!ta.isConnected)
+                return;
+            const changed = dirty(t);
+            t.text = ta.value;
+            t.caret = ta.selectionStart;
+            if (changed !== dirty(t))
+                drawTabs();
+            paint();
+            void showPop();
+        });
         ta.addEventListener('scroll', paint);
         ta.addEventListener('keyup', () => { t.caret = ta.selectionStart; paint(); });
         ta.addEventListener('click', () => { t.caret = ta.selectionStart; closePop(); paint(); });
@@ -3163,7 +3499,9 @@ export function createDbView(deps) {
             }
         });
         paint();
-        setTimeout(() => { ta.selectionStart = ta.selectionEnd = Math.min(t.caret, ta.value.length); paint(); }, 0);
+        ta.selectionStart = ta.selectionEnd = Math.min(t.caret, ta.value.length);
+        setTimeout(() => { if (ta.isConnected)
+            paint(); }, 0);
         return h('div', { class: 'db-editor' }, gutter, h('div', { class: 'db-code' }, curLine, back, ta, bidiWarn), pop);
     }
     // ---------------------------------------------------------------- connections page
@@ -3771,24 +4109,28 @@ export function createDbView(deps) {
                     for (const r of i.referenced_by) {
                         const ci = t.cols.findIndex((x) => x.name === (r.ref_column || pkCol));
                         const v = row && ci >= 0 ? row[ci] : null;
+                        if (unsafeInteger(v, columnTypes(t)[ci]))
+                            continue;
                         const ck = `${t.conn}|${r.schema || t.schema}|${r.table}.${r.column}=${cellText(v)}`;
                         const eng = curConn(t.conn)?.engine ?? 'mysql';
                         if (v !== null && v !== undefined && !refCounts.has(ck)) { // "3 rows ›" for the selected row
                             refCounts.set(ck, 'loading');
                             void dbApi.query({ project: pj(t.conn), connection: t.conn, schema: r.schema || t.schema, session, max_rows: 1,
-                                sql: `SELECT COUNT(*) FROM ${quoteIdent(r.table, eng)} WHERE ${quoteIdent(r.column, eng)} = ${sqlLiteral(v, eng)} ${LOOKUP}` })
+                                sql: `SELECT COUNT(*) FROM ${quoteIdent(r.table, eng)} WHERE ${quoteIdent(r.column, eng)} = ${sqlLiteral(typedValue(v, columnTypes(t)[ci]), eng)} ${LOOKUP}` })
                                 .then(({ data }) => { refCounts.set(ck, Number(data?.rows[0]?.[0] ?? 0)); drawRight(); })
                                 .catch(() => { refCounts.set(ck, 'error'); });
                         }
                         const n = refCounts.get(ck);
                         scroll.append(h('button', { class: 'db-rlink', title: v === null || v === undefined ? `open ${r.table}` : `the rows of ${r.table} referencing the selected row`, onclick: () => {
-                                openTable(t.conn, r.schema || t.schema, r.table, v === null || v === undefined ? '' : `${quoteIdent(r.column, eng)} = ${sqlLiteral(v, eng)}`);
+                                openTable(t.conn, r.schema || t.schema, r.table, v === null || v === undefined ? '' : `${quoteIdent(r.column, eng)} = ${sqlLiteral(typedValue(v, columnTypes(t)[ci]), eng)}`);
                             } }, h('span', { class: 'db-mono' }, showBidi(`${r.table}.${r.column}`)), h('span', { class: 'grow' }), h('span', { class: 'mut' }, typeof n === 'number' ? `${n} row${n === 1 ? '' : 's'} ›` : '›')));
                     }
                 }
             }
-            else
+            else if (t.loading)
                 scroll.append(h('p', { class: 'mut db-pad' }, 'loading…'));
+            else
+                scroll.append(h('p', { class: 'warn db-pad' }, 'Table description failed. Refresh to retry.'));
             const cq = claudeLast(t.conn).filter((r) => !session || r.session === session);
             const waiting = deps.pending().filter((p) => p.kind.startsWith('db_') && p.summary.includes(t.conn) && (!session || p.session === session));
             scroll.append(h('div', { class: 'db-rsec' }, `Claude queries · ${cq.length + waiting.length}`));
@@ -3808,6 +4150,10 @@ export function createDbView(deps) {
             const pill = (k, label) => h('button', { class: 'db-pill' + (histFilter === k ? ' on' : ''), onclick: () => { histFilter = k; drawRight(); } }, label);
             const today = rows.length && new Date(rows[0].ts * 1000).toDateString() === new Date().toDateString();
             scroll.append(h('div', { class: 'db-rsec' }, 'History · ', h('span', { class: 'db-rsec-v' }, today || !rows.length ? 'today' : 'recent')), h('div', { class: 'db-pills' }, pill('all', 'All'), pill('gui', 'Mine'), pill('mcp', 'Claude')));
+            if (historyLoading)
+                scroll.append(h('p', { class: 'mut db-pad' }, 'Loading…'));
+            if (historyError)
+                scroll.append(h('p', { class: 'warn db-pad' }, 'History refresh failed. ', h('button', { onclick: () => void loadHistory() }, 'Retry')));
             for (const r of rows.slice(0, 80)) {
                 const sql = historySql(r, curConn(r.connection)?.engine);
                 scroll.append(h('button', { class: 'db-hi' + (r.error ? ' bad' : ''), title: (sql || r.tool) + (r.error ? '\n\n' + r.error : '') + '\n\nclick: into the console', onclick: () => {
@@ -3826,7 +4172,7 @@ export function createDbView(deps) {
                 r.connection && r.connection !== conn ? h('span', { class: 'mut db-mono', title: r.connection }, r.connection.split('/').slice(-1)[0] ?? '') : null, // db_connections / db_history: no connection
                 h('span', { class: 'grow' }), h('span', { class: 'db-ins', title: 'into the console' }, '↵')), h('div', { class: 'db-hs' }, (sql || TOOL_LABEL[r.tool] || r.tool).replace(/\s+/g, ' ').slice(0, 220)), h('div', { class: 'db-hmeta' + (r.error ? ' bad' : r.tool.startsWith('gui_tx_exec') && /^\s*(update|insert|delete|replace|merge)\b/i.test(r.sql ?? '') ? ' warn' : '') }, r.error ? r.error.slice(0, 120) : histMeta(r))));
             }
-            if (!rows.length)
+            if (!historyError && !historyLoading && !rows.length)
                 scroll.append(h('p', { class: 'mut db-pad' }, 'No queries yet.'));
         }
         if (t && t.kind === 'table') {
@@ -3896,11 +4242,12 @@ export function createDbView(deps) {
     }
     /** open the view; `connection` opens that one (the context panel's "Open view"), else the last state */
     function show(connection = '') {
+        const request = ++navigation;
         if (connection && curConn(connection))
             openConn(connection);
         else
             draw();
-        void load(!!connection || !all).then(() => { if (connection && conn !== connection && curConn(connection))
+        void load(!!connection || !all).then(() => { if (request === navigation && connection && conn !== connection && curConn(connection))
             openConn(connection); });
     }
     /** a poll arrived (tunnel states, a session's queries): refresh what is cheap */
@@ -3913,13 +4260,16 @@ export function createDbView(deps) {
         return c ? { name: c.name, label: short(c), cls: c.class, project: all?.projects.find((g) => g.project === c.project)?.title ?? c.project, key: c.project, engine: c.engine } : null;
     }
     async function openReference(project, connection, schema, table) {
+        const request = ++navigation;
         await load(true);
+        if (navigation !== request)
+            return;
         const c = curConn(connection);
         if (!c || c.project !== project)
             throw new Error('The table connection does not belong to this project');
         openTable(connection, schema, table);
     }
-    return { el, show, refresh, settingsChanged: () => { projInfo.clear(); }, onKey, current, openReference, hasUnsaved: () => tabs.some((t) => (t.kind === 'table' && pendingCount(t) > 0) || (t.kind === 'console' && (t.running || !!t.tx?.open))) };
+    return { el, show, refresh, settingsChanged: () => { projInfo.clear(); }, onKey, current, openReference, hasUnsaved: () => tabs.some(unsaved) };
 }
 /** "2 min" / "now" (short: for the Claude queries list) or "2 min ago" */
 function agoWords(ts, shortForm = false) {

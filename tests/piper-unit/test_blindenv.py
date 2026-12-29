@@ -51,6 +51,39 @@ class BlindEnvTest(unittest.TestCase):
             self.assertNotIn(secret, str(audit.call_args_list))
         self.assertNotIn('password', str(audit.call_args_list))
 
+    def test_hidden_read_only_approved_write_restores_mode(self):
+        self.file.chmod(0o444)
+        self.assertTrue(self.call()["ok"])
+        self.assertNotEqual(self.file.read_bytes(), self.original)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o444)
+
+    def test_requester_exits_during_final_read(self):
+        self.s.state = "ready"
+        self.m._db_req.request_run = (self.s, self.s.request_run)
+        self.addCleanup(setattr, self.m._db_req, "request_run", None)
+        original = common.safe_read
+
+        def read(*a, **k):
+            result = original(*a, **k)
+            if self.m.ask.called and len(a) > 1 and a[1] == self.rel:
+                self.s.state = "exited"
+            return result
+        with mock.patch.object(common, "safe_read", read), self.assertRaises(ValueError):
+            self.call()
+        self.assertEqual(self.s.state, "exited")
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_same_content_replaced_during_approval_is_a_new_target(self):
+        def replace(*args, **kwargs):
+            other = self.file.with_suffix(".pending")
+            other.write_bytes(self.original)
+            os.replace(other, self.file)
+            return True
+        self.m.ask.side_effect = replace
+        with self.assertRaises(ValueError):
+            self.call()
+        self.assertEqual(self.file.read_bytes(), self.original)
+
     def test_deny_or_timeout_keeps_original_bytes(self):
         self.m.ask.return_value = False
         with self.assertRaisesRegex(hc.HttpError, 'not approved'):
@@ -158,6 +191,7 @@ class BlindEnvTest(unittest.TestCase):
                     self.assertEqual(self.m._http_env_write(ctx, self.rel, '{}', hashlib.sha256(self.file.read_bytes()).hexdigest()), {'ok': True})
 
     def test_each_real_write_requires_a_new_card_even_with_stored_grant_and_security_off(self):
+        self.s.state = 'ready'  # a real request must belong to a live CLI
         self.m.ask = sessions.Manager.ask.__get__(self.m)
         self.m.policy['ask'] = []
         self.m.policy['auto_approve'] = ['http_env_set']

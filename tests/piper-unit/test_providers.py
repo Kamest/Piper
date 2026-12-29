@@ -27,7 +27,16 @@ class ProvidersTest(unittest.TestCase):
         self.manager=mock.Mock(sessions={}, pending_list=lambda **kwargs: [], pending_gone_list=lambda **kwargs: [])
         self.manager.lock=__import__('threading').RLock()
         self.manager.tool.return_value={'ran':True}
-        self.body=dict(id='b'*32,session='12345678',tool='http_run',args={'file':'file.http','env':'test'})
+        self.origin_run = 'a' * 32
+        self.manager._db_req = __import__('threading').local()
+        def origin(eid, method, path):
+            self.assertEqual((eid, method), ('dev', 'GET'))
+            self.assertTrue(path.startswith('/api/sessions/12345678/provider-request/'))
+            return dict(status=200, body=__import__('base64').b64encode(json.dumps({'run': self.origin_run}).encode()).decode())
+        lookup = mock.patch.object(providers.remotes, 'proxy', side_effect=origin)
+        self.lookup = lookup.start()
+        self.addCleanup(lookup.stop)
+        self.body=dict(id='b'*32,session='12345678',run=self.origin_run,tool='http_run',args={'file':'file.http','env':'test'})
         self.addCleanup(lambda: [__import__('shutil').rmtree(s.dir,ignore_errors=True) for s in self.manager.sessions.values()])
 
     def invoke(self,body=None,token='capability-placeholder'):
@@ -87,6 +96,84 @@ class ProvidersTest(unittest.TestCase):
             with self.assertRaises(remotes.Unavailable):
                 providers.configure(dict(environment='dev',remote_project='server/repo',local_project=self.project,enabled=False))
         with self.assertRaises(PermissionError):self.invoke()
+
+    def test_stopped_remote_run_cannot_use_its_pending_card_or_survive_restart(self):
+        import threading
+        import time
+        manager = _env.manager(self, background=False)
+        effects, replies = [], []
+        def execute(proxy, tool, args):
+            if manager.ask('http_host', proxy, 'Fixture request', {'_force_approval': True}, timeout=5):
+                manager._check_request()
+                effects.append(tool)
+        with mock.patch.object(manager, 'tool', side_effect=execute):
+            worker = threading.Thread(target=lambda: replies.append(providers.invoke(
+                manager, self.grant['id'], self.grant['token'], self.body)))
+            worker.start()
+            limit = time.monotonic() + 3
+            while not manager.pending and worker.is_alive() and time.monotonic() < limit:
+                time.sleep(.01)
+            self.assertTrue(manager.pending_list(include_providers=True))
+            self.origin_run = 'c' * 32   # the same remote session id has been restarted
+            manager.decide(next(iter(manager.pending)), True)
+            worker.join(4)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(effects)
+            self.assertFalse(manager.pending)
+            self.assertFalse(replies[0]['ok'])
+
+    def test_provider_rechecks_the_exact_origin_immediately_before_execution(self):
+        manager = _env.manager(self, background=False)
+        effects = []
+        def execute(proxy, tool, args):
+            self.origin_run = ''
+            manager._check_request()
+            effects.append(tool)
+        with mock.patch.object(manager, 'tool', side_effect=execute):
+            self.assertFalse(providers.invoke(manager, self.grant['id'], self.grant['token'], self.body)['ok'])
+        self.assertFalse(effects)
+        self.assertIsNone(getattr(manager._db_req, 'request_run', None))
+        self.assertIsNone(getattr(manager._db_req, 'provider_origin', None))
+        self.assertEqual(self.lookup.call_args.args[2].rsplit('/', 1)[1], self.body['id'])
+
+    def test_restarted_remote_run_inherits_no_local_approval_or_old_worker(self):
+        self.assertTrue(self.invoke()['ok'])
+        previous = next(iter(self.manager.sessions.values()))
+        previous.approvals.append({'scope': 'previous'})
+        self.origin_run = 'd' * 32
+        self.assertTrue(self.invoke(dict(self.body, id='e' * 32, run=self.origin_run))['ok'])
+        current = next(iter(self.manager.sessions.values()))
+        self.assertIsNot(current, previous)
+        self.assertFalse(previous._provider_active)
+        self.assertFalse(current.approvals)
+        self.assertEqual(providers.remote_session('dev', current.id), self.body['session'])
+
+    def test_provider_requires_a_live_origin_and_never_uses_an_unbound_legacy_call(self):
+        with self.assertRaises(ValueError):
+            self.invoke(dict(self.body, run=''))
+        self.origin_run = ''
+        self.assertFalse(self.invoke()['ok'])
+        self.manager.tool.assert_not_called()
+
+    def test_registered_provider_can_ask_only_while_grant_is_live(self):
+        import threading
+        import time
+        self.invoke()
+        proxy = next(iter(self.manager.sessions.values()))
+        manager = _env.manager(self, background=False)
+        manager.sessions[proxy.id] = proxy
+        result = []
+        worker = threading.Thread(target=lambda: result.append(manager.ask(
+            'http_host', proxy, 'Fixture request', {'_force_approval': True}, timeout=3)))
+        worker.start()
+        deadline = time.monotonic() + 2
+        while not manager.pending and worker.is_alive() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertTrue(manager.pending_list(include_providers=True))
+        providers.cancel_grant(manager, self.grant)
+        worker.join(1)
+        self.assertEqual(result, [False])
+        self.assertFalse(manager.ask('http_host', proxy, 'Fixture request', {}, timeout=0))
 
     def test_rotation_cancels_pending_old_grant_without_reusing_its_session_identity(self):
         self.invoke()
@@ -268,8 +355,9 @@ class ProvidersTest(unittest.TestCase):
         class Drop(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def do_GET(self):
-                self.send_response(200);self.send_header('Content-Length','12');self.end_headers()
-                self.wfile.write(b'{"ok": true}')
+                data = b'{"ok":true,"origin_check":true}'
+                self.send_response(200);self.send_header('Content-Length', str(len(data)));self.end_headers()
+                self.wfile.write(data)
             def do_POST(self):
                 seen.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
                 self.connection.shutdown(socket.SHUT_RDWR)
@@ -287,6 +375,8 @@ class ProvidersTest(unittest.TestCase):
             providers.forward(s,dict(tool='http_run',args={'file':'file.http'}))
         self.assertEqual(len(seen),1)
         self.assertEqual(seen[0]['session'],s.id)
+        self.assertEqual(seen[0]['run'],s.request_run)
+        self.assertNotIn(seen[0]['id'],s.provider_requests)
         self.assertEqual(seen[0]['tool'],'http_run')
         self.assertNotIn('token',seen[0])
 

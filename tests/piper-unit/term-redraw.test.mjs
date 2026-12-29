@@ -9,7 +9,8 @@ import { readFileSync } from 'node:fs';
 const renderer = `
       export class Terminal {
         cols = 80; rows = 24; options = {}; modes = { mouseTrackingMode: "any" }; buffer = { active: { type: "normal" } };
-        unicode = {}; parser = { registerOscHandler() {} }; textarea = null;
+        unicode = {}; queries = new Map(); textarea = null;
+        parser = { registerOscHandler() {}, registerCsiHandler: ({prefix, final}, handler) => this.queries.set((prefix || '') + final, handler) };
         loadAddon(a) { a.term = this; } registerLinkProvider() {} onScroll() {} onRender() {} attachCustomKeyEventHandler() {}
         onData(cb) { this.data = cb; } onBinary(cb) { this.binary = cb; } dispose() {} focus() { this.focused = true; } reset() {}
         refresh(a, b) { this.refreshed = [a, b]; }
@@ -60,8 +61,8 @@ const source = readFileSync(moduleUrl, 'utf8').replace(/from '([^']+)'/g, (_matc
   `from '${specifier.startsWith('@xterm/') ? 'data:text/javascript;base64,' + Buffer.from(renderer).toString('base64') : new URL(specifier, moduleUrl).href}'`);
 const { TermView, termDiagText } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n//# sourceURL=' + moduleUrl.href).toString('base64'));
 
-function connected(id) {
-  const view = new TermView(id, '/project', { onRefused() {}, onExit() {}, onConnection() {}, onFile: async () => '' });
+function connected(id, options = {}) {
+  const view = new TermView(id, '/project', { onRefused() {}, onExit() {}, onConnection() {}, onFile: async () => '', ...options });
   view.connect();
   const ws = FakeSocket.last;
   ws.onopen();
@@ -291,4 +292,102 @@ test('SSH-only exited input refusal uses the persistent channel recovery', async
     assert.equal(view.channelClosed,true);
     assert.match(view.channelDetail.textContent,/Remote session may still be running/);
   } finally { view.dispose(); hosts.delete('ssh-fixture'); }
+});
+
+test('startup focus reports do not consume a paste with identical bytes', async () => {
+  let locked = true;
+  const {view, ws} = connected('focus-reports', { startupLocked: () => locked });
+  try {
+    ws.server({t:'hello', info:{cols:124, rows:47, tty:0, input_epoch:'start'}});
+    flush();
+    // xterm 6 setModePrivate reports current focus once per DECSET 1004.
+    const set = view.term.queries.get('?h');
+    assert.equal(set([1004, 1000, 1004]), false);
+    view.term.data('\x1b[I');
+    view.term.data('\x1b[O');
+    assert.equal(view.diag().dataAt, 0);
+    view.term.data('\x1b[I');
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[I', seq:1, epoch:'start'});
+    ws.server({t:'input-ack', seq:1});
+    // A renderer that emitted no reply cannot suppress a later input.
+    assert.equal(set([1004]), false);
+    await Promise.resolve();
+    view.term.data('\x1b[O');
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[O', seq:2, epoch:'start'});
+    ws.server({t:'refused', error:'locked'});
+    locked = false;
+    assert.equal(set([1004]), false);
+    view.term.data('\r');
+    assert.equal(ws.sent.filter(m => m.t === 'in').length, 2);
+    assert.ok(ws.sent.some(m => m.t === 'input-hold'));
+    assert.equal(ws.sent.some(m => m.t === 'input-resume'), false);
+  } finally { view.dispose(); }
+});
+
+test('a startup lock suppresses only device queries, never user input or its recovery', () => {
+  let locked = true;
+  const {view, ws} = connected('device-queries', { startupLocked: () => locked });
+  try {
+    ws.server({t:'hello', info:{cols:124, rows:47, tty:0, input_epoch:'start'}});
+    flush();
+    // See the DA and deviceStatus handlers in vendor/xterm/xterm.mjs.
+    for (const id of ['c', '>c', 'n', '?n']) assert.equal(view.term.queries.get(id)?.([id.endsWith('c') ? 0 : 6]), true, id);
+    assert.equal(ws.sent.some(m => m.t === 'in'), false);
+    // A user paste resembling a reply must still take the acknowledged input path.
+    view.term.data('\x1b[?1;2c');
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[?1;2c', seq:1, epoch:'start'});
+    ws.server({t:'refused', error:'locked'});
+    locked = false;
+    for (const id of ['c', '>c', 'n', '?n']) assert.equal(view.term.queries.get(id)?.([0]), false, id);
+    view.term.data('\r');
+    assert.equal(ws.sent.filter(m => m.t === 'in').length, 1);
+    assert.ok(ws.sent.some(m => m.t === 'input-hold'));
+    assert.equal(ws.sent.some(m => m.t === 'input-resume'), false);
+  } finally { view.dispose(); }
+});
+
+test('a missing digit or unacknowledged paste blocks Enter across reconnect until the user checks this PTY', () => {
+  for (const lost of ['offline', 'in flight']) {
+    const {view,ws}=connected('input-'+lost);
+    const hello = {t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1'}};
+    ws.server(hello);
+    view.term.data('mark 4');
+    assert.deepEqual(ws.sent.at(-1),{t:'in',d:'mark 4',seq:1,epoch:'run-1'});
+    ws.server({t:'input-ack',seq:1});
+    if (lost==='in flight') view.term.data('2\r');
+    ws.close(); ws.onclose({code:1006});
+    if (lost==='offline') view.term.data('2');
+    flush();
+    const next=FakeSocket.last;next.onopen();next.server(hello);
+    view.term.data('\r');
+    assert.equal(next.sent.some(m=>m.t==='in'),false);
+    assert.match(view.channelText.textContent,/input/i);
+    assert.equal(next.sent.at(-1).t,'input-hold');
+    next.server({t:'input-held',hold:'confirm-1',epoch:'run-1'});
+    view.channelButton.dispatchEvent(new Event('click'));
+    assert.equal(next.sent.at(-1).t,'input-resume');
+    view.term.data('\r');
+    assert.equal(next.sent.some(m=>m.t==='in'),false);
+    next.server({t:'input-resumed',hold:'confirm-1',epoch:'run-1'});
+    view.term.data('2');
+    assert.deepEqual(next.sent.filter(m=>m.t==='in').map(m=>m.d),['2']);
+    view.dispose();
+  }
+});
+
+test('legacy PTY cannot acknowledge input and must reconcile on reconnect', () => {
+  const {view,ws}=connected('input-legacy');
+  const hello={t:'hello',info:{cols:124,rows:47,tty:0}};
+  ws.server(hello);
+  view.term.data('mark 4');
+  assert.equal(ws.sent.at(-1).d,'mark 4');
+  ws.close(); ws.onclose({code:1006}); flush();
+  const next=FakeSocket.last;next.onopen();next.server(hello);
+  view.term.data('\r');
+  assert.equal(next.sent.some(m=>m.t==='in'),false);
+  assert.match(view.channelText.textContent,/input/i);
+  view.channelButton.dispatchEvent(new Event('click'));
+  view.term.data('2');
+  assert.deepEqual(next.sent.filter(m=>m.t==='in').map(m=>m.d),['2']);
+  view.dispose();
 });

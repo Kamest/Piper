@@ -47,16 +47,20 @@ export interface TalkDeps {
   /** the same words again; check: by a session without a sandbox, about: it verifies this answer of the lead */
   again?(text: string, op: 'ask' | 'check', about?: string): void;
   /** the prepared words go to the line's session as your message; null: you leave its question be */
-  send(id: string, text: string | null, empty?: boolean): Promise<Sent>;
+  send(id: string, text: string | null, empty?: string): Promise<Sent>;
   /** drawn again: something was unfolded or opened for a change */
   redraw(): void;
 }
 
 const time = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
-/** what became of a text for a session; 'typed' = refused, its prompt may hold your own text */
-export type Sent = boolean | 'typed';
-export const isTyped = (e: unknown): boolean => e instanceof ApiError && (e.json as { typed?: unknown } | null)?.typed === true;
+/** A refusal can carry a confirmation for this message and this version of the prompt. */
+export type Sent = boolean | string;
+export function inputConfirmation(e: unknown): string {
+  if (!(e instanceof ApiError) || e.status !== 409) return '';
+  const body = e.json as { typed?: unknown; confirmation?: unknown } | null;
+  return body?.typed === true && typeof body.confirmation === 'string' ? body.confirmation : '';
+}
 export const TYPED = 'You pressed keys in that session since its last prompt, so text may be left there. Nothing was sent. If its prompt is empty, send it now.';
 export const EMPTY = 'It is empty, send';
 
@@ -64,7 +68,7 @@ export const EMPTY = 'It is empty, send';
 export function createTalk(deps: TalkDeps) {
   const opened = new Set<string>();
   const edits = new Map<string, string>();
-  const typed = new Set<string>();
+  const typed = new Map<string, string>();
   let busy = '';
 
   function bubble(who: 'you' | 'lead' | 'checked', ts: number, text: string, extra: { id?: string; head?: (Node | null)[]; more?: (Node | null)[] } = {}): HTMLElement {
@@ -78,12 +82,12 @@ export function createTalk(deps: TalkDeps) {
       ...(extra.more ?? []));
   }
 
-  async function send(id: string, text: string | null, empty = false): Promise<void> {
+  async function send(id: string, text: string | null, empty = ''): Promise<void> {
     if (busy) return;
     busy = id;
     deps.redraw();
     const sent = await deps.send(id, text, empty);
-    if (sent === 'typed') typed.add(id); else typed.delete(id);
+    if (typeof sent === 'string') typed.set(id, sent); else typed.delete(id);
     if (sent === true) edits.delete(id);
     busy = '';
     deps.redraw();
@@ -94,12 +98,13 @@ export function createTalk(deps: TalkDeps) {
     if (!c.send) return null;
     if (c.sent) return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `you sent it to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)), c.to ? h('div', { class: 'mut small' }, sentWord(c, deps.phase(c.to)), ' ',
       deps.hasSession(c.to) ? h('button', { class: 'link small', onclick: () => deps.open(c.to!) }, 'Open the session') : null) : null);
+    const empty = typed.get(c.id);
     const edit = edits.get(c.id);
     const area = edit === undefined ? null : h('textarea', { class: 'feed-input', rows: '4', 'aria-label': 'the text for the session' });
     if (area) { area.value = edit!; area.dataset.edit = c.id; area.addEventListener('input', () => edits.set(c.id, area.value)); }
     return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)),
-      typed.has(c.id) ? h('p', { class: 'pwarn' }, TYPED) : null,
-      h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send!, typed.has(c.id)) }, typed.has(c.id) ? EMPTY : 'Send to the session'),
+      empty ? h('p', { class: 'pwarn' }, TYPED) : null,
+      h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send!, empty) }, empty ? EMPTY : 'Send to the session'),
         area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send!); deps.redraw(); } }, 'Edit')));
   }
 
@@ -144,12 +149,13 @@ export function toEnd(el: HTMLElement): void {
 }
 
 /** POST /api/lead/send, for both views */
-export async function sendPrepared(project: string, id: string, text: string | null, toast: (t: string) => void, empty = false): Promise<Sent> {
+export async function sendPrepared(project: string, id: string, text: string | null, toast: (t: string) => void, empty = ''): Promise<Sent> {
   try {
     await call('POST', '/api/lead/send', text === null ? { project, id, leave: true } : { project, id, text, ...(empty ? { empty } : {}) });
     return true;
   } catch (e) {
-    if (isTyped(e)) return 'typed';
+    const confirmation = inputConfirmation(e);
+    if (confirmation) return confirmation;
     toast(`Lead: ${String(e instanceof Error ? e.message : e)}`);
     return false;
   }

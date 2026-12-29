@@ -25,6 +25,7 @@ Settings → Security for the options to narrow it.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import hashlib
 import itertools
 import json
@@ -65,6 +66,12 @@ def _closed() -> list[str]:
 def _closed_env(env: dict) -> dict:
     """piperd's own environment must not re-open what _closed() shuts: GIT_ALLOW_PROTOCOL overrides every
     protocol.*.allow, GIT_CONFIG_PARAMETERS / GIT_CONFIG_COUNT add config after the -c options."""
+    # Git and its helpers run with cwd set to the checkout. Relative or empty
+    # search entries would let the checkout supply an executable.
+    search = [p for p in os.get_exec_path(env) if os.path.isabs(p)]
+    if not search:
+        raise GitError("Git needs an absolute directory in PATH.")
+    env["PATH"] = os.pathsep.join(search)
     if FAIL_CLOSED:
         for k in ("GIT_ALLOW_PROTOCOL", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
             env.pop(k, None)
@@ -109,14 +116,18 @@ def _pins(cwd: str, env: dict | None = None) -> dict:
 
 
 def _git(cwd: str, *args: str, timeout: int = TIMEOUT, ok=(0,), session: bool = False,
-         env: dict | None = None, input: bytes | None = None, discover: bool = False) -> str:
+         env: dict | None = None, input: bytes | None = None, discover: bool = False, prepared=None, guard=None) -> str:
     """discover: git finds the repository from cwd itself, even in a pinned linked worktree (the identity
     check that compares what git answers with the record)."""
     env = _closed_env({**os.environ, **(SESSION_ENV if session else ENV), **({} if discover else _pins(cwd, env)),
                        **(env or {})})
+    if prepared is not None:
+        return _ref_transaction(cwd, args, env, input, prepared, timeout)
     try:
-        r = subprocess.run(["git", *SAFE, *_closed(), "-C", cwd, *args], capture_output=True, timeout=timeout, env=env,
-                           stdin=subprocess.DEVNULL if input is None else None, input=input)
+        cmd = ["git", *SAFE, *_closed(), *args]
+        r = (_session_process(cmd, env, input, guard, cwd=cwd, timeout=timeout) if guard else
+             subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env,
+                            stdin=subprocess.DEVNULL if input is None else None, input=input))
     except subprocess.TimeoutExpired:
         raise GitError("git %s timed out" % args[0]) from None
     except OSError as e:
@@ -134,7 +145,7 @@ def _git_head(cwd: str, *args: str, limit: int, timeout: int = TIMEOUT, session:
     env = _closed_env({**os.environ, **(SESSION_ENV if session else ENV), **_pins(cwd, env), **(env or {})})
     with tempfile.TemporaryFile() as err:
         try:
-            proc = subprocess.Popen(["git", *SAFE, *_closed(), "-C", cwd, *args], stdout=subprocess.PIPE, stderr=err,
+            proc = subprocess.Popen(["git", *SAFE, *_closed(), *args], cwd=cwd, stdout=subprocess.PIPE, stderr=err,
                                     stdin=subprocess.DEVNULL, env=env)
         except OSError as e:
             raise GitError("git not available: %s" % e) from None
@@ -166,7 +177,7 @@ def read_blob(top: str, oid: str, env: dict | None = None, limit: int = 2 << 20)
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid):
         raise GitError("invalid blob id")
     child_env = _closed_env({**os.environ, **ENV, **_pins(top, env), **(env or {})})
-    with subprocess.Popen(["git", *SAFE, *_closed(), "-C", top, "cat-file", "blob", oid],
+    with subprocess.Popen(["git", *SAFE, *_closed(), "cat-file", "blob", oid], cwd=top,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           stdin=subprocess.DEVNULL, env=child_env) as proc:
         try:
@@ -215,7 +226,7 @@ def file_status(root: str, hidden=None, session: bool = False) -> dict:
         if rec.startswith("## "):
             head = rec[3:]
             branch, _, rest = head.partition("...")
-            info["branch"] = branch.replace("No commits yet on ", "")
+            info["branch"] = "" if branch == "HEAD (no branch)" else branch.removeprefix("No commits yet on ")
             up, _, track = rest.partition(" [")
             info["upstream"] = up.strip()
             for item in track.rstrip("]").split(", "):
@@ -485,12 +496,12 @@ def tree_blob(top: str, tree: str, path: str, env: dict | None = None, limit: in
     return dict(out, state="text", text=raw.decode("utf-8", "replace"), final_newline=raw.endswith(b"\n"))
 
 
-def stage_reviewed(top: str, path: str, version: dict, objects: str) -> None:
+def stage_reviewed(top: str, path: str, version: dict, objects: str, staging: dict, target: dict) -> None:
     """Stage a pinned blob rather than running filters on a possibly changed working file."""
-    stage_versions(top, {path: version}, objects)
+    stage_versions(top, {path: version}, objects, staging, target)
 
 
-def stage_versions(top: str, versions: dict, objects: str | None = None) -> None:
+def stage_versions(top: str, versions: dict, objects: str | None, staging: dict, target: dict) -> None:
     """Update selected index entries atomically, including deletions and both sides of a rename."""
     refuse_exec_config(top)
     env = snap_env(top, objects)
@@ -510,12 +521,199 @@ def stage_versions(top: str, versions: dict, objects: str | None = None) -> None
         if copied != oid:
             raise GitError("reviewed blob did not retain its object id")
         records.append("%s %s\t%s\0" % (mode, oid, path))
-    _git(top, "update-index", "-z", "--index-info", input="".join(records).encode("utf-8", "surrogateescape"))
+    if not staging or not all(path in staging for path in versions) or not target:
+        raise GitError("Review has no index or checkout identity; refresh.")
+    expected = {p: staging[p] for p in versions}
+    raw = "".join(records).encode("utf-8", "surrogateescape")
+    actual = pinned_env(top)
+
+    @contextmanager
+    def publish():
+        # Prepare locks HEAD and its referent. Replace the selected index entries
+        # while those locks and Git's index.lock still protect the approved state.
+        with _locked_index(top, actual, expected, raw):
+            if commit_target(top) != target:
+                raise GitError("Checkout, branch or HEAD changed since review; refresh.")
+        yield
+
+    _verify_head_transaction(top, actual, target, publish)
+
+
+def _verify_head_transaction(top, actual, target, publish):
+    """Keep HEAD and its referent locked until the index replacement has finished."""
+    old = target["head"] or "0" * len(_git(top, "hash-object", "--stdin", input=b"").strip())
+    _git(top, "update-ref", "--stdin", input=("verify HEAD %s\n" % old).encode(), env=actual, prepared=publish)
+
+
+def commit_target(top: str) -> dict:
+    """Identity of the checkout, its private and shared Git dirs, and HEAD (including unborn/detached)."""
+    def identity(path):
+        st = os.stat(path)
+        return os.path.realpath(path), st.st_dev, st.st_ino
+
+    checkout = toplevel(top, session=True)
+    if not os.path.isabs(checkout) or os.path.realpath(top) != os.path.realpath(checkout):
+        raise GitError("Expected the checkout root. Refresh and review again.")
+    dirs = (identity(checkout), identity(pinned_env(top)["GIT_DIR"]), identity(_common_dir(top)))
+    ref = _git(top, "symbolic-ref", "-q", "--no-recurse", "HEAD", ok=(0, 1)).rstrip("\n")
+    head = _git(top, "rev-parse", "--verify", "--quiet", "HEAD", ok=(0, 1)).strip()
+    if ref and _git(top, "symbolic-ref", "-q", "HEAD").rstrip("\n") != ref:
+        raise GitError("Indirect branch reference in HEAD; select a direct branch and review again.")
+    if not ref and not head or ref and not ref.startswith("refs/heads/"):
+        raise GitError("Cannot identify HEAD; refresh the checkout.")
+    return {"checkout": hashlib.sha256(os.fsencode(repr(dirs))).hexdigest(), "ref": ref, "head": head}
+
+
+def prepare_paths(top: str, target: dict, files: list[str], objects: str, force=()) -> dict:
+    """Build the exact selected tree off HEAD in a private object store. No change to the user's index."""
+    refuse_exec_config(top)
+    paths = list(dict.fromkeys([*files, *force]))
+    for path in paths:
+        _check_rel(top, path)
+    if not paths or commit_target(top) != target:
+        raise GitError("Checkout, branch or HEAD changed; review again.")
+    staging = index_entries(top, paths)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(objects)) as tmp:
+        env = dict(snap_env(top, objects), GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        head = target["head"]
+        _git(top, "read-tree", *([head] if head else ["--empty"]), session=True, env=env)
+        for group, flags in ((files, []), (force, ["-f"])):
+            if group:
+                _git(top, "-c", "core.hooksPath=/dev/null", "add", "-A", *flags, "--",
+                     *map(literal, group), session=True, env=env)
+        tree = _git(top, "write-tree", session=True, env=env).strip()
+        names = _git(top, "diff", "--cached", "--no-renames", "--name-only", "-z",
+                     *([head] if head else []), "--", session=True, env=env).split("\0")
+        if set(filter(None, names)) != set(paths):
+            raise GitError("Selected paths changed or include an unreviewed directory; refresh git_status.")
+        versions = tree_versions(top, tree, paths, objects, env=env)
+        patch, more = _git_head(top, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv",
+                                "--no-renames", "--binary", *([head] if head else []), "--",
+                                limit=128 << 10, session=True, env=env)
+        if more or "\ufffd" in patch or not patch.strip():
+            raise GitError("Exact diff unavailable or too large for the approval card; review smaller changes.")
+        if commit_target(top) != target or staging != index_entries(top, paths):
+            raise GitError("Checkout, HEAD or index changed while preparing the commit; review again.")
+        return {"target": target, "versions": versions, "staging": staging, "patch": patch}
+
+
+def index_stamp(top: str) -> tuple | None:
+    """Detect an index replacement while computing a read-only review. Git publishes
+    through index.lock. A later write also verifies the selected entries under lock."""
+    try:
+        return common.file_version(common.safe_stat(pinned_env(top)["GIT_DIR"], "index"))
+    except FileNotFoundError:
+        return None
+
+
+def index_entries(top: str, paths: list[str]) -> dict:
+    """Compare selected entries, not stat cache timestamps or another user's unrelated staging."""
+    entries = dict.fromkeys(paths)
+    if paths:
+        raw = _git(top, "ls-files", "--stage", "-z", "--", *map(literal, paths), session=True)
+        for record in raw.split("\0"):
+            if record:
+                meta, name = record.split("\t", 1)
+                if name in entries:
+                    entries[name] = meta if meta.endswith(" 0") else "unmerged"
+    return entries
+
+
+def selection_versions(top, rows, staging=None):
+    """Attach per-path index and working-copy identities to the panel and its comparison."""
+    if staging is None:
+        staging = index_entries(top, [p for f in rows for p in (f["path"], f.get("orig")) if p])
+
+    def digest(value):
+        return hashlib.sha256(repr(value).encode("utf-8", "surrogateescape")).hexdigest()
+
+    for f in rows:
+        if f.get("withheld"):
+            continue
+        for path, prefix in ((f["path"], ""), (f.get("orig"), "orig_")):
+            if not path:
+                continue
+            try:
+                file = common.file_version(os.lstat(os.path.join(top, path)))
+            except FileNotFoundError:
+                file = None
+            stage = staging.get(path)
+            f[prefix + "index_version"] = digest(stage)
+            f[prefix + "work_version"] = digest((stage, file))
+
+
+def _ref_transaction(top, args, env, request, prepared, timeout):
+    """Check symbolic identity *after* Git locks HEAD and its referent. EOF aborts a prepared transaction."""
+    with tempfile.TemporaryFile() as err, subprocess.Popen(
+            ["git", *SAFE, *_closed(), *args], cwd=top, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as process:
+        timer = threading.Timer(timeout, process.kill)
+        timer.start()
+        try:
+            def command(data, expected):
+                process.stdin.write(data)
+                process.stdin.flush()
+                if process.stdout.readline() != expected:
+                    err.seek(0)
+                    raise GitError(err.read(2000).decode("utf-8", "replace").strip() or
+                                   "Git ref transaction failed; refresh HEAD before retrying.")
+            command(b"start\n", b"start: ok\n")
+            command(request + b"prepare\n", b"prepare: ok\n")
+            with prepared():
+                command(b"commit\n", b"commit: ok\n")
+            return ""
+        finally:
+            process.stdin.close()
+            process.wait()
+            timer.cancel()
+
+
+@contextmanager
+def _locked_index(top, env, expected, raw, replacement=None):
+    """Use Git's exclusive index lock, preparing the replacement before advancing any ref."""
+    path = os.path.join(env["GIT_DIR"], "index")
+    lock = path + ".lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+    except FileExistsError:
+        raise GitError("Git index locked by another operation; refresh before retrying.") from None
+    try:
+        with os.fdopen(fd, "wb") as out:
+            if "unmerged" in expected.values():
+                raise GitError("Resolve index conflicts before committing.")
+            # With an index-only review the new commit consumes pinned blobs and
+            # never writes the user's index, including staging after validation.
+            if expected and expected != index_entries(top, list(expected)):
+                raise GitError("Selected index entries changed since review; refresh.")
+            if raw or replacement:
+                if os.path.islink(path):
+                    raise GitError("Cannot replace a linked index.")
+                if replacement or os.path.exists(path):
+                    with open(replacement or path, "rb") as src:
+                        shutil.copyfileobj(src, out)
+                        # Git treats files at least as new as the index as potentially dirty.
+                        # Copying must not move that boundary past a concurrent same-size edit.
+                        out.flush()
+                        st = os.fstat(src.fileno())
+                        os.utime(out.fileno(), ns=(st.st_atime_ns, st.st_mtime_ns))
+                else:
+                    # An empty file is not a valid Git index.
+                    _git(top, "read-tree", "--empty", env=dict(env, GIT_INDEX_FILE=lock))
+        if raw:
+            _git(top, "update-index", "-z", "--index-info", env=dict(env, GIT_INDEX_FILE=lock), input=raw)
+        yield
+        if raw or replacement:
+            os.replace(lock, path)
+            lock = None
+    finally:
+        if lock:
+            os.unlink(lock)
 
 
 def commit_reviewed(top: str, message: str, head: str, versions: dict, objects: str, index: str,
-                    amend: bool = False, keep_index: bool = False) -> dict:
-    """Commit pinned blobs, never reread working files. CAS on HEAD closes the ref race.
+                    amend: bool = False, keep_index: bool = False, *, target: dict | None = None,
+                    staging: dict | None = None, guard=nullcontext) -> dict:
+    """Commit pinned blobs under Git's ref and index locks.
 
     A private index leaves unrelated staging intact. commit-tree bypasses hooks which could
     rewrite reviewed content. An agent writing after validation keeps its edit uncommitted.
@@ -527,6 +725,11 @@ def commit_reviewed(top: str, message: str, head: str, versions: dict, objects: 
     operation = repo_state(top)
     if operation:
         raise GitError("A %s is in progress - finish it in Git before committing reviewed files." % operation)
+    target = target if target is not None else commit_target(top)
+    if target["head"] != head or commit_target(top) != target:
+        raise GitError("Checkout, branch or HEAD changed since review; refresh.")
+    if staging is None:
+        staging = index_entries(top, list(versions))
     env = dict(pinned_env(top), GIT_INDEX_FILE=index)
     records = []
     try:
@@ -549,6 +752,17 @@ def commit_reviewed(top: str, message: str, head: str, versions: dict, objects: 
                 raise GitError("reviewed blob did not retain its object id")
             records.append("%s %s\t%s\0" % (mode, oid, path))
         raw = "".join(records).encode("utf-8", "surrogateescape")
+        # A checked-file commit takes the working version, not a third version
+        # that only exists in the index. Advance clean entries, preserve partial
+        # staging (including a staged deletion) and never rewrite an index review.
+        update = b""
+        if not keep_index:
+            base = tree_versions(top, head, list(versions)) if head else {}
+            for path, record in zip(versions, records):
+                prior = base.get(path)
+                clean = "%s %s 0" % (prior["mode"], prior["oid"]) if prior and prior["oid"] else None
+                if staging.get(path) == clean:
+                    update += record.encode("utf-8", "surrogateescape")
         _git(top, "update-index", "-z", "--index-info", env=env, input=raw)
         tree = _git(top, "write-tree", env=env).strip()
         if amend:   # HEAD's own parents (check_amend: HEAD is on no remote branch)
@@ -563,14 +777,27 @@ def commit_reviewed(top: str, message: str, head: str, versions: dict, objects: 
             parents, author = [head] if head else [], {}
         commit_id = _git(top, "commit-tree", tree, *[x for p in parents for x in ("-p", p)], "-m", message,
                          env=author).strip()
-        _git(top, "update-ref", "-m", "commit: " + message.splitlines()[0], "HEAD", commit_id,
-             head or "0" * len(commit_id))
+
+        @contextmanager
+        def prepared():
+            if commit_target(top) != target or repo_state(top):
+                raise GitError("Checkout, branch or HEAD changed since review; refresh.")
+            if amend:
+                check_amend(top)
+            with guard():
+                yield
+
         warning = ""
+        advanced = False
         try:
-            if not keep_index:   # an index review already staged these bytes; retain concurrent staging
-                _git(top, "update-index", "-z", "--index-info", input=raw)
-        except GitError:
-            # HEAD already advanced atomically; report success with the index repair needed.
+            with _locked_index(top, env, {} if keep_index else staging, update):
+                request = "update HEAD %s %s\n" % (commit_id, head or "0" * len(commit_id))
+                _git(top, "update-ref", "-m", "commit: " + message.splitlines()[0], "--stdin",
+                     input=request.encode("ascii"), env=env, prepared=prepared)
+                advanced = True
+        except OSError:
+            if not advanced:
+                raise
             warning = "Committed, but the selected index entries could not be updated; refresh the index."
         result = {"commit": _git(top, "show", "-s", "--format=%h %s", commit_id).strip(), "hooks_disabled": True}
         if warning:
@@ -584,7 +811,7 @@ def commit_reviewed(top: str, message: str, head: str, versions: dict, objects: 
                 pass
 
 
-def unpushed_deletions(path: str) -> list[str]:
+def unpushed_deletions(path: str, source: str = "HEAD") -> list[str]:
     """Repo-relative paths that commits on HEAD no remote branch has yet delete, that HEAD
     does not have, and that still exist in the host's working tree - a deletion the host
     did itself (rm, a rename) is gone from the disk too; one committed in a sandbox, where
@@ -595,12 +822,12 @@ def unpushed_deletions(path: str) -> list[str]:
     root = toplevel(path)
     if not _git(root, "remote").strip():
         return []   # nowhere to push to: nothing to check (and no walk through the whole history)
-    out = _git(root, "log", "-z", "--format=", "--name-only", "--no-renames", "--diff-filter=D", "-c", "HEAD",
+    out = _git(root, "log", "-z", "--format=", "--name-only", "--no-renames", "--diff-filter=D", "-c", source,
                "--not", "--remotes")
     gone = {p.strip("\n") for p in out.split("\0")} - {""}
     if not gone:
         return []
-    have = set(_git(root, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD").split("\0"))
+    have = set(_git(root, "ls-tree", "-r", "-z", "--name-only", "--full-tree", source).split("\0"))
     return sorted(p for p in gone if p not in have and os.path.lexists(os.path.join(root, p)))
 
 
@@ -732,12 +959,216 @@ def push_preview(path: str, hidden=None, withheld=None) -> dict:
             "truncated": len(files) > COMMIT_FILES_MAX, "checks": checks}
 
 
-def push_snapshot(root: str, plan: dict) -> tuple[str, str, list[str]]:
+def _transport_version(top, env=None):
+    """Include push/fetch defaults, URL rewrites, upstream and transport settings. Never log their values."""
+    config = _git(top, "config", "--includes", "--null", "--get-regexp",
+                  r"^(remote|branch|push|fetch|url|lfs|http|protocol|merge|pull|rebase)\.", ok=(0, 1), env=env)
+    return hashlib.sha256(config.encode()).hexdigest()
+
+
+def _push_refs(top, env=None):
+    rows = _git(top, "for-each-ref", "--sort=refname", "--format=%(refname) %(objectname) %(symref)", env=env)
+    if "\ufffd" in rows:
+        raise GitError("Cannot identify a push ref; review locally in Git.")
+    return {name: (oid, sym) for name, oid, sym in (row.split(" ", 2) for row in rows.splitlines())}
+
+
+def _push_specs(top, args):
+    """Share destination and source selection between review and LFS."""
+    _, rest = _sub(args)
+    pos, repo, skip, dry, delete = [], "", False, False, False
+    for i, a in enumerate(rest):
+        if skip:
+            skip = False
+        elif a in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+            if a == "--repo" and i + 1 < len(rest):
+                repo = rest[i + 1]
+            skip = True
+        elif a.startswith("--repo="):
+            repo = a.partition("=")[2]
+        elif a.startswith("--dr") and "--dry-run".startswith(a):
+            dry = True
+        elif a == "--no-dry-run":
+            dry = False
+        elif a.startswith("--de") and "--delete".startswith(a):
+            delete = True
+        elif re.fullmatch(r"-[qvfund46]+", a):
+            dry |= "n" in a
+            delete |= "d" in a
+        elif not a.startswith("-"):
+            pos.append(a)
+    remote = repo or (pos.pop(0) if pos else "")
+    remotes = _git(top, "remote").splitlines()
+    if not remote:
+        branch = current_branch(top)
+        remote = (_cfg(top, "branch.%s.pushRemote" % branch) or _cfg(top, "remote.pushDefault")
+                  or _cfg(top, "branch.%s.remote" % branch) or (remotes[0] if len(remotes) == 1 else "origin"))
+    if not pos and remote in remotes and not any(a in rest for a in ("--mirror", "--all", "--branches", "--tags")):
+        pos = _git(top, "config", "--get-all", "--end-of-options", "remote.%s.push" % remote, ok=(0, 1)).splitlines()
+    if delete:
+        return remote, [], True
+    if "--mirror" in rest:
+        pos.append("refs/*")
+    if any(a in rest for a in ("--all", "--branches")):
+        pos.append("refs/heads/*")
+    elif not pos and "--tags" not in rest and _cfg(top, "push.default").lower() == "matching":
+        pos.append(":")
+    if "--tags" in rest:
+        pos.append("refs/tags/*")
+    if not pos:
+        branch = current_branch(top)
+        default = _cfg(top, "push.default").lower() or "simple"
+        merge = _cfg(top, "branch.%s.merge" % branch)
+        if default == "current" or default == "simple" and (not merge or merge == "refs/heads/" + branch):
+            merge = "refs/heads/" + branch
+        elif default not in ("upstream", "tracking") or remote != _cfg(top, "branch.%s.remote" % branch):
+            merge = ""
+        if branch != "HEAD" and merge.startswith("refs/heads/"):
+            pos = ["HEAD:" + merge]
+    return remote, pos, dry
+
+
+def _push_selection(top, pos, refs):
+    """The sources to check for hidden deletions, including a non-current refspec."""
+    sources = {}
+    for arg in pos:
+        ref = arg.lstrip("+").split(":", 1)[0]
+        if arg.lstrip("+") == ":":
+            ref = "refs/heads/*"
+        if "*" in ref:
+            pat = re.compile(re.escape(ref).replace(r"\*", ".*"))
+            sources.update({name: oid for name, (oid, _) in refs.items() if pat.fullmatch(name)})
+        elif ref and ref not in ("HEAD", "@", "tag"):
+            oid = _git(top, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}", ok=(0, 1, 128)).strip()
+            if oid:
+                sources[ref] = oid
+    return sources
+
+
+def raw_push_inputs(top, args):
+    """A refspec may select a non-current branch, a tag or many refs. Bind all of them,
+    including the tracking refs that supply implicit --force-with-lease expectations."""
+    refs = _push_refs(top)
+    specs = _push_specs(top, args)
+    return dict(target=commit_target(top), refs=refs, config=_transport_version(top),
+                specs=specs, sources=_push_selection(top, specs[1], refs))
+
+
+def raw_push_summary(approved):
+    lines = ["Checkout HEAD @ " + (approved["target"]["head"] or "(unborn)")]
+    for name, oid in approved["sources"].items():
+        lines.append(name + " @ " + oid)
+    lines.append("Destination configuration version: " + approved["config"])
+    return "\n".join(lines)
+
+
+def _publish_metadata(root, name, data, expected):
+    """Use Git's lock convention and refuse to replace a different file version."""
+    lock = os.path.join(root, name + ".lock")
+    with open(lock, "xb") as pending:
+        try:
+            common.safe_write(root, name, data, expected=expected, create=expected is None,
+                              mode=stat.S_IMODE(expected.st_mode) if expected is not None else 0o644,
+                              exact_mode=expected is not None)
+        finally:
+            try:
+                if os.path.samestat(os.fstat(pending.fileno()), os.lstat(lock)):
+                    os.unlink(lock)
+            except FileNotFoundError:
+                pass
+
+
+def _sync_push_tracking(top, private, env, approved, config):
+    """Publish only Git's tracking updates. A concurrent fetch or config edit wins."""
+    if _transport_version(top) != approved["config"] or commit_target(top) != approved["target"]:
+        return False
+    before, after = approved["refs"], _push_refs(top, env)
+    edits = []
+    for name in before.keys() | after.keys():
+        if not name.startswith("refs/remotes/") or before.get(name) == after.get(name):
+            continue
+        old, new = before.get(name), after.get(name)
+        if old and old[1] or new and new[1]:
+            return False
+        if new:
+            edits.append("update %s %s %s" % (name, new[0], old[0] if old else "0" * len(new[0])))
+        else:
+            edits.append("delete %s %s" % (name, old[0]))
+    if edits:
+        _git(top, "update-ref", "--no-deref", "--stdin", input=("\n".join(edits) + "\n").encode())
+    updated = common.safe_read(private, "config", 8 << 20)
+    if updated != config:  # -u / push.autoSetupRemote
+        root = _common_dir(top)
+        current = common.safe_stat(root, "config")
+        if common.safe_read(root, "config", 8 << 20) != config:
+            return False
+        _publish_metadata(root, "config", updated, current)
+    return True
+
+
+def session_push(top, args, hidden, approved, guard):
+    """Run Git's own refspec, lease, multi-URL and upstream logic against a private
+    snapshot. No mutable source name or local remote URL is re-read by the transport."""
+    def verify():
+        if raw_push_inputs(top, args) != approved:
+            raise GitError("Push source or destination changed. Review the current refs and remote again.")
+
+    verify()
+    with tempfile.TemporaryDirectory() as private:
+        shared = _common_dir(top)
+        original = pinned_env(top)["GIT_DIR"]
+        env = dict(GIT_DIR=private, GIT_COMMON_DIR=private, GIT_WORK_TREE=top,
+                   GIT_OBJECT_DIRECTORY=os.path.join(shared, "objects"))
+        os.mkdir(os.path.join(private, "refs"))
+        target = approved["target"]
+        head = "ref: " + target["ref"] if target["ref"] else target["head"]
+        common.safe_write(private, "HEAD", (head + "\n").encode())
+        packed = []
+        for name, (oid, sym) in approved["refs"].items():
+            if sym:
+                os.makedirs(os.path.join(private, *common._parts(name)[:-1]), exist_ok=True)
+                common.safe_write(private, name, ("ref: " + sym + "\n").encode())
+            else:
+                packed.append(oid + " " + name + "\n")
+        common.safe_write(private, "packed-refs", "".join(packed).encode())
+        config = common.safe_read(shared, "config", 8 << 20)
+        common.safe_write(private, "config", config, mode=0o600)
+        for root, name in ((original, "config.worktree"), (shared, "shallow")):
+            if os.path.exists(os.path.join(root, name)):
+                common.safe_write(private, name, common.safe_read(root, name, 8 << 20), mode=0o600)
+        if _transport_version(top, env) != approved["config"] or _push_refs(top, env) != approved["refs"]:
+            raise GitError("Cannot reproduce the reviewed Git refs or destination; review locally in Git.")
+
+        @contextmanager
+        def dispatch():
+            verify()
+            with guard():
+                yield
+
+        with dispatch():
+            pass
+        result = session_run(top, args, hidden, env=env, guard=dispatch, push=approved)
+        if result["rc"] == 0:
+            try:
+                tracked = _sync_push_tracking(top, private, env, approved, config)
+            except (OSError, ValueError, GitError):
+                tracked = False
+            if not tracked:
+                result["output"] += "\nPushed, but tracking changed concurrently; refresh Git."
+        return result
+
+
+def push_snapshot(root: str, plan: dict, *, tracking=None) -> tuple[str, str, list[str]]:
     """Bind the confirmation to the exact source commit and configured destination."""
     head = _git(root, "rev-parse", "--verify", "HEAD").strip() if has_head(root) else ""
     urls = _git(root, "remote", "get-url", "--push", "--all", plan["remote"]).splitlines() if plan["remote"] else []
-    tip = _git(root, "rev-parse", plan["ref"]).strip() if plan["ref"] else ""
-    value = json.dumps([head, plan, urls, tip], sort_keys=True).encode()
+    if tracking is not None:
+        prefix = "refs/remotes/%s/" % plan["remote"]
+        tracking.update({ref: oid for ref, (oid, _) in _push_refs(root).items() if ref.startswith(prefix)})
+        tip = tracking.get(plan["ref"], "")
+    else:
+        tip = _git(root, "rev-parse", plan["ref"]).strip() if plan["ref"] else ""
+    value = json.dumps([commit_target(root), head, plan, urls, tip], sort_keys=True).encode()
     return head, hashlib.sha256(value).hexdigest(), urls
 
 
@@ -757,7 +1188,7 @@ def _push_url_config(root: str, remote: str, destination: str) -> list[str]:
     return args
 
 
-def push(path: str, expected: str | None = None) -> dict:
+def push(path: str, expected: str | None = None, *, check=None, guard=None) -> dict:
     root = toplevel(path)
     refuse_exec_config(root)
     plan = push_plan(root)
@@ -791,9 +1222,14 @@ def push(path: str, expected: str | None = None) -> dict:
                 _git(root, "config", "--get-all", "remote." + plan["remote"] + ".fetch", ok=(0, 1)).splitlines() == fetch and \
                 [_cfg(root, "branch." + plan["branch"] + "." + key) for key in ("remote", "merge")] == branch_config
         lfs, out = "", ""
+        options = {"guard": guard} if guard else {}
         for url, config in zip(urls, configs):
-            lfs += lfs_prepush(root, url, [source], config=config)
-            out += _git(root, *config, "push", url, source + ":refs/heads/" + plan["target"], timeout=180)
+            if check:
+                check()
+            lfs += lfs_prepush(root, url, [source], config=config, **options)
+            if check:
+                check()
+            out += _git(root, *config, "push", url, source + ":refs/heads/" + plan["target"], timeout=180, **options)
         # Git 2.56 can update matching named remotes even for a URL push; older Git does not.
         # Accept the exact pushed tip, otherwise advance a still-matching mapping with CAS.
         try:
@@ -836,7 +1272,7 @@ def _lfs_repo(root: str) -> bool:
     return False
 
 
-def lfs_prepush(root: str, remote: str, refs: list[str], *, config: list[str] | None = None) -> str:
+def lfs_prepush(root: str, remote: str, refs: list[str], *, config: list[str] | None = None, env=None, guard=None) -> str:
     """git_fail_closed runs no hooks, so not git-lfs's pre-push either: upload the LFS objects of `refs`
     with the host's own git-lfs first (what that hook does), or the push leaves pointers without their
     objects on the server. A failed upload stops the push."""
@@ -845,7 +1281,7 @@ def lfs_prepush(root: str, remote: str, refs: list[str], *, config: list[str] | 
     if not shutil.which("git-lfs"):
         raise GitError("this repository uses Git LFS but git-lfs is not installed on the host - the push would "
                        "leave the LFS objects behind (brew install git-lfs)")
-    return _git(root, *(config or []), "lfs", "push", remote, *refs, timeout=900)
+    return _git(root, *(config or []), "lfs", "push", remote, *refs, timeout=900, env=env, guard=guard)
 
 
 def head_branch(gitdir: str) -> str:
@@ -1384,9 +1820,10 @@ def _cached_blob(objects: str, path: str, ident: tuple, stored: str = "") -> str
     return hit[1]
 
 
-def _snapshot_blob(top: str, path: str, objects: str, fmt: str, dfd: int | None = None,
-                   stored: str = "") -> tuple[str, str]:
-    """Stream exact regular-file bytes into a private loose object without following links.
+def _snapshot_blob(top: str, path: str, objects: str | None, fmt: str, dfd: int | None = None,
+                   stored: str = "", *, capture=None) -> tuple[str, str]:
+    """Stream exact regular-file bytes without following links. With no object store, only hash them.
+    capture: in hash-only mode, retain exactly the bytes hashed in a private file for Git conversion.
     dfd: the already safely opened parent directory (the caller keeps and closes it). An
     unchanged file (the same inode, size and times as when it was read) is only lstat-ed.
     stored: the oid `git add` just recorded for it - that object exists (loose, packed or in the
@@ -1400,7 +1837,7 @@ def _snapshot_blob(top: str, path: str, objects: str, fmt: str, dfd: int | None 
             st = os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False)
         except OSError:
             st = None
-        if st is not None and stat.S_ISREG(st.st_mode):
+        if objects and st is not None and stat.S_ISREG(st.st_mode):
             oid = _cached_blob(objects, path, _blob_ident(st, fmt), stored)
             if oid:
                 return oid, "100755" if st.st_mode & 0o111 else "100644"
@@ -1415,7 +1852,7 @@ def _snapshot_blob(top: str, path: str, objects: str, fmt: str, dfd: int | None 
             raise GitError("snapshot path is not a regular file")
         ident = _blob_ident(st, fmt)
         mode = "100755" if st.st_mode & 0o111 else "100644"
-        oid = _cached_blob(objects, path, ident, stored)
+        oid = _cached_blob(objects, path, ident, stored) if objects else None
         if oid:
             return oid, mode
         header = b"blob " + str(st.st_size).encode() + b"\0"
@@ -1432,6 +1869,8 @@ def _snapshot_blob(top: str, path: str, objects: str, fmt: str, dfd: int | None 
                     break
                 total += len(chunk)
                 digest.update(chunk)
+                if capture is not None:
+                    capture.write(chunk)
                 if out:
                     out.write(compressor.compress(chunk))
             if total != st.st_size or os.fstat(fd).st_mtime_ns != st.st_mtime_ns:
@@ -1443,6 +1882,8 @@ def _snapshot_blob(top: str, path: str, objects: str, fmt: str, dfd: int | None 
         # hash first: an object already stored (a daemon restart empties the cache, not the store) is
         # not compressed again; a new one is read twice and must hash the same both times
         oid = stream()
+        if not objects:
+            return oid, mode
         dest = os.path.join(objects, oid[:2], oid[2:])
         if oid != stored and not os.path.exists(dest):
             with tempfile.NamedTemporaryFile(dir=objects, prefix="snapshot-", delete=False) as out:
@@ -2919,6 +3360,32 @@ _COMMIT_VALUE_OPT = ("-m", "--message", "-F", "--file", "-C", "--reuse-message",
 _STASH_KEEP = ("list", "show", "drop", "pop", "apply", "branch", "clear", "store")
 
 
+def _stash_untracked(rest):
+    """Match Git's option groups and long abbreviations. Stop before pathspecs."""
+    untracked = ignored = skip = False
+    for arg in rest:
+        if skip:
+            skip = False
+        elif arg == "--":
+            break
+        elif arg.startswith("--"):
+            opt = arg.split("=", 1)[0]
+            if "--all".startswith(opt):
+                ignored = True
+            elif "--include-untracked".startswith(opt):
+                untracked = True
+            elif "=" not in arg and ("--message".startswith(opt) or "--pathspec-from-file".startswith(opt)):
+                skip = True
+        elif arg.startswith("-"):
+            for i, flag in enumerate(arg[1:], 1):
+                if flag == "m":
+                    skip = i == len(arg) - 1
+                    break
+                untracked |= flag == "u"
+                ignored |= flag == "a"
+    return untracked or ignored, ignored
+
+
 def _dirty(top: str, untracked: bool = False, ignored: bool = False) -> list[str]:
     """Paths whose work-tree content differs from the index (and untracked / ignored files when asked)."""
     out = _git(top, "status", "--porcelain=v1", "-z", "--no-renames",
@@ -3010,6 +3477,51 @@ def _stashes_work_tree(top: str, sub: str, rest: list[str]) -> bool:
     return True
 
 
+def staging_inputs(top: str, args: list[str], hidden) -> dict | None:
+    """Bind all add/stash inputs, even when only their visibility changes while asking."""
+    sub, rest = _sub(args)
+    if sub not in ("add", "stash") or sub == "stash" and rest and rest[0] in _STASH_KEEP:
+        return None
+    names = stages_hidden(top, args, lambda _: True)
+    stage = _index_identity(top)
+    if not names or names == ["?"]:
+        return {"paths": names, "versions": {}, "staged": {}, "stage": stage}
+    hidden = getattr(hidden, "refresh", lambda: hidden)()
+    protected = sorted({n for n in names if hidden(n) or '"' in n or "\\" in n})
+    staged = index_entries(top, sorted(set(names)))
+    fmt = _git(top, "rev-parse", "--show-object-format", session=True).strip()
+    versions = {}
+    for path in sorted(set(names)):
+        if "\ufffd" in path:
+            raise GitError("Cannot identify a hidden path; review locally in Git.")
+        try:
+            parts = common._parts(path)
+            parent = common._open_dir(top, parts[:-1])
+            try:
+                st = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                if stat.S_ISLNK(st.st_mode):
+                    link = os.readlink(parts[-1], dir_fd=parent)
+                    versions[path] = (blob_oid(top, os.fsencode(link), object_format=fmt), "120000")
+                else:
+                    versions[path] = _snapshot_blob(top, path, None, fmt, parent)
+            finally:
+                os.close(parent)
+        except FileNotFoundError:
+            versions[path] = ("deleted", "")
+        except (OSError, common.UnsafePath):
+            raise GitError("Cannot identify a staging input; review locally in Git.") from None
+    if stage != _index_identity(top):
+        raise GitError("Index changed while identifying staging inputs; review again.")
+    result = {"paths": protected, "versions": versions, "staged": staged, "stage": stage}
+    if sub == "add":
+        attrs = _git(top, "check-attr", "-z", "--all", "--stdin", session=True,
+                     input=b"".join(os.fsencode(name) + b"\0" for name in versions))
+        config = _git(top, "config", "-z", "--get-regexp", r"^(core\.(autocrlf|eol|safecrlf)|filter\.)",
+                      ok=(0, 1))
+        result["conversion"] = hashlib.sha256((attrs + "\0" + config).encode()).hexdigest()
+    return result
+
+
 def stages_hidden(top: str, args: list[str], hidden) -> list[str]:
     """N5: hidden files whose REAL work-tree content `add` / `commit -a|-i|-o|<path>` / a creating `stash` would
     write into .git's objects (the sandbox reads .git; a push ships them). In plain hole the sandbox's own git
@@ -3054,12 +3566,14 @@ def stages_hidden(top: str, args: list[str], hidden) -> list[str]:
             matched = _git(top, "ls-files", "-z", "--", *paths, session=True).split("\0")
             return [p for p in matched if p in dirty and hidden(p)]
         if sub == "stash":
-            first = next((a for a in rest if not a.startswith("-")), "")
-            if first in _STASH_KEEP:
+            if rest and rest[0] in _STASH_KEEP:
                 return []
-            every = any(a in ("-a", "--all") for a in rest)
-            unt = every or any(a in ("-u", "--include-untracked") for a in rest)
-            return [p for p in _dirty(top, unt, every) if hidden(p)]
+            unt, every = _stash_untracked(rest)
+            # A stash also saves the index. M-space has no worktree delta,
+            # and MM needs two different object ids on the card.
+            staged = _git(top, "diff", "--cached", "--name-only", "-z", "--no-renames", session=True)
+            names = set(staged.split("\0")) | set(_dirty(top, unt, every))
+            return sorted(p for p in names if p and hidden(p))
         if _stashes_work_tree(top, sub, rest):   # N6: merge's save_state / --autostash run `stash create`
             return [p for p in _dirty(top) if hidden(p)]
     except GitError:
@@ -3617,6 +4131,7 @@ def pull_plan(top: str, args: list[str]) -> dict | None:
     except GitError:
         return None
     return {"verb": verb, "fetch": ["fetch", *verb, *fetch, *pos], "pos": pos, "merge": merge, "stat": stat,
+            "transport": _transport_version(top),
             "strat": strat, "rebase": rebase, "unspecified": unspecified, "ff": ff, "autostash": autostash, "log": log,
             "branch": branch, "remotes": remotes, "upstream_remote": upstream_remote,
             "reflog": " ".join(["pull", *rest])}
@@ -3669,14 +4184,43 @@ def _pull_no_candidates(plan: dict) -> str:
             "for this branch you can do so with:\n\n    git branch --set-upstream-to=%s/<branch> %s\n\n" % (what, remote, branch))
 
 
-def pull_step(top: str, plan: dict) -> dict:
+def pull_fetch(top, plan, target, hidden, guard):
+    """Keep this fetch's exact FETCH_HEAD private. A parallel fetch or another
+    linked worktree must not choose the revision the approval will merge."""
+    with tempfile.TemporaryDirectory() as private:
+        head = "ref: " + target["ref"] if target["ref"] else target["head"]
+        common.safe_write(private, "HEAD", (head + "\n").encode())
+        # Git's ref backend also consults commondir. The environment alone
+        # can resolve objects but treat every remote-tracking ref as new.
+        shared = _common_dir(top)
+        common.safe_write(private, "commondir", os.fsencode(shared) + b"\n")
+        env = dict(GIT_REFLOG_ACTION=plan["reflog"], GIT_DIR=private, GIT_WORK_TREE=top, GIT_COMMON_DIR=shared)
+        actual = pinned_env(top)["GIT_DIR"]
+        try:
+            previous = common.safe_stat(actual, "FETCH_HEAD")
+        except FileNotFoundError:
+            previous = None
+        result = session_run(top, plan["fetch"], hidden, env=env, guard=guard)
+        if result["rc"]:
+            return result, ""
+        try:
+            data = common.safe_read(private, "FETCH_HEAD", 1 << 20)
+            fetched = data.decode("utf-8")
+        except (OSError, ValueError) as e:
+            raise GitError("Cannot verify the fetched revisions - nothing merged.") from e
+        # Preserve normal pull behaviour for later Git commands. Never use the
+        # public copy to select the integration commit, even if publication fails.
+        with guard():
+            try:
+                _publish_metadata(actual, "FETCH_HEAD", data, previous)
+            except (OSError, common.NotPinned):
+                result["output"] += "FETCH_HEAD was busy or changed and was left untouched.\n"
+        return result, fetched
+
+
+def pull_step(top: str, plan: dict, raw: str) -> dict:
     """After the fetch: {argv} - the merge / rebase pull runs, on the fetched commits' oids - or {rc, output} when
     pull stops here (nothing fetched to merge, divergent without a mode, --ff-only that cannot)."""
-    try:
-        path = _git(top, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD", session=True).strip()
-        raw = common.safe_read(os.path.dirname(path), os.path.basename(path), 1 << 20).decode("utf-8")
-    except (GitError, OSError, ValueError) as e:
-        return {"rc": 128, "output": "fatal: could not read FETCH_HEAD: %s\n" % str(e)[:200]}
     lines = [ln for ln in raw.split("\n") if ln]
     heads = []
     for ln in lines:
@@ -4014,7 +4558,359 @@ def repo_state(top: str) -> str:
     return ""
 
 
-def session_run(top: str, args: list[str], hidden, input: bytes | None = None, env: dict | None = None) -> dict:
+def _commit_diff(top, *revisions, paths=(), env=None):
+    # Full object ids bind the actual bytes even for a binary file or a text diff with filters.
+    patch, more = _git_head(top, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+                            "--binary", "--full-index", "--no-relative", "--submodule=short",
+                            "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/", *revisions,
+                            "--", *paths, session=True, env=env, limit=128 << 10)
+    if more or "\ufffd" in patch:
+        raise GitError("Exact commit preview unavailable; review smaller changes.")
+    return patch
+
+
+def _patch_set(text):
+    """Match complete patches including object ids and paths, independent of diff order."""
+    return frozenset(filter(None, re.split(r"(?m)(?=^diff --git )", text)))
+
+
+def _index_identity(top, env=None):
+    # ls-files -s omits skip-worktree, assume-unchanged and intent-to-add.
+    # A private index replaces the whole file, so bind every byte we copy.
+    root = (env or pinned_env(top))["GIT_DIR"]
+    try:
+        return _snapshot_blob(root, "index", None, "sha256")[0]
+    except FileNotFoundError:
+        return "(absent)"
+
+
+def _check_commit_tree(top, old, new, approved, env):
+    """Compare Git's immutable output to the preview, not just the working copy after it ran."""
+    base = old or _git(top, "hash-object", "-t", "tree", "--stdin", input=b"").strip()
+    committed = _commit_diff(top, base, new, env=env)
+    if _patch_set(committed) != approved["selected"]:
+        raise GitError("Commit output changed during execution; review the new content.")
+
+
+def _commit_path(header):
+    paths = header_paths(header) if header.startswith("diff --git ") else None
+    if not paths or len(set(paths)) != 1 or "\ufffd" in paths[0]:
+        raise GitError("Cannot identify a selected commit path; review locally in Git.")
+    return paths[0]
+
+
+def commit_preview(top: str, approved: dict, hidden) -> tuple[str, list[str]]:
+    """Render only the selected patches. Never send a hidden hunk, even one the text masker would miss."""
+    target = approved["target"]
+    lines = ["Commit target: %s @ %s" % (target["ref"] or "(detached)", target["head"] or "(unborn)"),
+             "Selected changes"]
+    protected = []
+    for patch in sorted(approved["selected"]):
+        header, _, body = patch.partition("\n")
+        name = _commit_path(header)
+        if name not in approved["protected"]:
+            lines.append(patch)
+            continue
+        protected.append(json.dumps(name, ensure_ascii=False))
+        # A Git-generated header is safe to show. Allow only version and mode
+        # metadata after it, never even the beginning of a text or binary hunk.
+        lines.append(header)
+        for line in body.split("\n"):
+            if re.fullmatch(r"(?:old|new|new file|deleted file) mode [0-7]{6}", line):
+                lines.append(line)
+            elif re.fullmatch(r"index (?:[0-9a-f]{40}\.\.[0-9a-f]{40}|[0-9a-f]{64}\.\.[0-9a-f]{64})(?: [0-7]{6})?", line):
+                lines.append(line)
+                break
+            elif not line and re.fullmatch(r"old mode [0-7]{6}\nnew mode [0-7]{6}\n", body):
+                # Git omits the index line for an executable-bit change.
+                oid = _git(top, "rev-parse", "--verify", target["head"] + ":" + name).strip()
+                lines.append("index %s..%s" % (oid, oid))
+                break
+            else:
+                raise GitError("Cannot identify a hidden file version; review locally in Git.")
+        lines.append("Hidden content: verify locally before allowing.")
+    if not approved["selected"]:
+        lines.append("(none)")
+    for ref, oid in approved["refs"].values():
+        lines.append("Commit metadata from %s @ %s" % (ref, oid))
+    for name, (_, text) in approved["sources"].items():
+        lines.append("\nCommit input " + name + "\n" + text)
+    return "\n".join(lines), protected
+
+
+def commit_inputs(top: str, target: dict, args: list[str], hidden) -> dict:
+    """The staged and tracked working trees a native commit can consume, including external message inputs."""
+    if commit_target(top) != target:
+        raise GitError("Checkout, branch or HEAD changed; review again.")
+    base = target["head"] or _git(top, "hash-object", "-t", "tree", "--stdin", input=b"").strip()
+    hidden = getattr(hidden, "refresh", lambda: hidden)()
+    sources, file_args, refs = {}, {}, {}
+    ref_opts = ("--reuse-message", "--reedit-message", "--fixup", "--squash")
+    external = ("--file", "--template", "--pathspec-from-file") + ref_opts
+    _, options = _sub(args)
+    paths = []
+    all_files = include = only = skip = False
+    for i, opt in enumerate(options):
+        if skip:
+            skip = False
+            continue
+        if opt == "--":
+            paths.extend(options[i + 1:])
+            break
+        if not opt.startswith("-"):
+            paths.append(opt)
+            continue
+        flags = re.match(r"^-([ainoqsv]+)", opt)
+        if flags:
+            group = flags.group(1)
+            all_files |= "a" in group
+            include |= "i" in group
+            only |= "o" in group
+            opt = "-" + opt[1 + len(group):]
+        if opt.startswith("--"):
+            flag, eq, value = opt.partition("=")
+            matches = [key for key in external if key.startswith(flag)]
+            if len(matches) == 1:  # Git accepts e.g. --fil=path
+                opt = matches[0] + eq + value
+        if opt.startswith(("-C", "-c")) or opt.partition("=")[0] in ref_opts:
+            ref = opt[2:] if not opt.startswith("--") else opt.partition("=")[2]
+            if not ref and i + 1 < len(options) and "=" not in opt:
+                ref = options[i + 1]
+                skip = True
+            if opt.startswith("--fixup"):
+                ref = re.sub(r"^(amend|reword):", "", ref)
+            if not ref:
+                raise GitError("A commit metadata source is required.")
+            oid = _git(top, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}", session=True).strip()
+            refs[len(args) - len(options) + i + int(skip)] = (ref, oid)
+            continue
+        if opt in ("-m", "--message", "--author", "--date", "--trailer", "--cleanup"):
+            skip = True
+            continue
+        if opt in ("--all", "--no-all"):
+            all_files = opt == "--all"
+        include |= opt == "--include"
+        only |= opt == "--only"
+        if opt in ("-F", "--file", "-t", "--template", "--pathspec-from-file") and i + 1 < len(options):
+            name = options[i + 1]
+            skip = True
+        elif opt.startswith(("--file=", "--template=", "--pathspec-from-file=")):
+            name = opt.split("=", 1)[1]
+        elif opt.startswith(("-F", "-t")):
+            name = opt[2:]
+        else:
+            continue
+        if name and name != "-":
+            try:
+                rel = os.path.relpath(os.path.join(top, name), top)
+                if hidden(rel):
+                    raise GitError("Cannot use a hidden file as a commit message, template or pathspec.")
+                version = common.file_version(common.safe_stat(top, rel))
+                data = common.safe_read(top, rel, (128 << 10) + 1)
+                if len(data) > 128 << 10 or b"\0" in data or version != common.file_version(common.safe_stat(top, rel)):
+                    raise GitError("Exact commit file preview unavailable; check the input file.")
+                sources[name] = (version, data.decode("utf-8"))
+                file_args[len(args) - len(options) + i + int(skip)] = name
+                if opt.startswith("--pathspec-from-file"):
+                    paths.extend(sources[name][1].splitlines())
+            except (OSError, UnicodeError, common.UnsafePath):
+                raise GitError("Exact commit file preview unavailable; use a readable file in the project.") from None
+    state = {}
+    gd = pinned_env(top)["GIT_DIR"]
+    for name in ("MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "SQUASH_MSG"):
+        try:
+            state[name] = common.safe_read(gd, name, 1 << 20)
+        except FileNotFoundError:
+            pass
+    # Bound the preview to the actual selection. A staged-only commit must
+    # never read an unrelated hidden working file into its patch or size cap.
+    if paths:
+        selected = _patch_set(_commit_diff(top, base, paths=paths))
+        if include:
+            staged = _patch_set(_commit_diff(top, "--cached", base))
+            selected |= staged - _patch_set(_commit_diff(top, "--cached", base, paths=paths))
+    elif only:
+        selected = frozenset()  # message-only amend
+    elif all_files:
+        selected = _patch_set(_commit_diff(top, base))
+    else:
+        selected = _patch_set(_commit_diff(top, "--cached", base))
+    names = {_commit_path(p.partition("\n")[0]) for p in selected}
+    return {"target": target, "sources": sources, "file_args": file_args, "refs": refs,
+            "protected": frozenset(n for n in names if hidden(n)), "state": state, "selected": selected,
+            "stage": _index_identity(top)}
+
+
+def _private_git_env(top, gitdir, old, stage, private):
+    """Isolate both the index and new objects. No transient blob belongs in the shared checkout."""
+    # HEAD and refs/worktree are per-worktree, even in an unborn repository.
+    common.safe_write(private, "HEAD", ((old or "ref: refs/worktree/piper-initial") + "\n").encode())
+    source, index = os.path.join(gitdir, "index"), os.path.join(private, "index")
+    if os.path.islink(source):
+        raise GitError("Cannot replace a linked index.")
+    if os.path.exists(source):
+        # Git uses the index mtime to detect same-size writes in its timestamp granularity.
+        shutil.copy2(source, index)
+    git_common = _common_dir(top)
+    objects = os.path.join(private, "objects")
+    os.mkdir(objects)
+    env = dict(GIT_DIR=private, GIT_WORK_TREE=top, GIT_COMMON_DIR=git_common, GIT_INDEX_FILE=index,
+               GIT_OBJECT_DIRECTORY=objects, GIT_ALTERNATE_OBJECT_DIRECTORIES=_alternates([os.path.join(git_common, "objects")]))
+    if _index_identity(top, env) != stage:
+        raise GitError("Index changed before execution; review the new staged content.")
+    return env
+
+
+def _publish_objects(top, env, objects, *, revisions=False):
+    """Only import the verified result, never any other objects Git created along the way."""
+    if objects:
+        pack = os.path.join(env["GIT_COMMON_DIR"], "objects", "pack", "pack")
+        _git(top, "pack-objects", "--local", *(["--revs"] if revisions else []), "--non-empty", pack,
+             env=env, session=True, input="".join(oid + "\n" for oid in objects).encode("ascii"))
+
+
+def session_add(top, args, hidden, target, approved, guard):
+    """Stage privately, then check what Git actually read before replacing the real index."""
+    actual = pinned_env(top)
+    with tempfile.TemporaryDirectory() as private:
+        env = _private_git_env(top, actual["GIT_DIR"], target["head"], approved["stage"], private)
+        def rows():
+            return set(_git(top, "ls-files", "-s", "-z", session=True, env=env).split("\0")) - {""}
+        before = rows()
+        with guard():
+            pass
+        result = session_run(top, args, hidden, env=env)
+        index = env["GIT_INDEX_FILE"]
+        if result["rc"] or not os.path.isfile(index):
+            return result
+        after = rows()
+        if before == after and _index_identity(top, env) == approved["stage"]:
+            return result
+        # An intent-to-add entry records the empty blob, never the worktree
+        # contents. Check the actual index bit instead of guessing from argv.
+        def cached(flag):
+            return set(_git(top, "diff", "--cached", "--name-only", "-z", "--no-renames", flag,
+                            session=True, env=env).split("\0"))
+        intent = cached("--ita-visible-in-index") - cached("--ita-invisible-in-index")
+        empty = _git(top, "hash-object", "--stdin", input=b"").strip() if intent else None
+        entries, objects = {}, set()
+        for row in before | after:
+            meta, _, path = row.partition("\t")
+            mode, oid, stage = meta.split()
+            if "\ufffd" in path:
+                raise GitError("Cannot identify a staged path; review locally in Git.")
+            if row in after and stage == "0":
+                entries[path] = (oid, mode)
+                if row not in before and mode != "160000":
+                    objects.add(oid)
+        for path in {row.partition("\t")[2] for row in before ^ after}:
+            version = approved["versions"].get(path)
+            if version is not None and version[0] != "deleted":
+                if path in intent:
+                    version = (empty, version[1])
+                elif path in entries and version[1] in ("100644", "100755") and version[0] != entries[path][0]:
+                    # The reviewed bytes remain authoritative. Git can store a
+                    # different blob after clean filters or EOL normalization.
+                    # Feed only the exact reviewed bytes, never reopen via Git.
+                    fmt = "sha256" if len(version[0]) == 64 else "sha1"
+                    with tempfile.NamedTemporaryFile(dir=private) as raw:
+                        if _snapshot_blob(top, path, None, fmt, capture=raw) != version:
+                            raise GitError("Staging content changed during execution; review again.")
+                        raw.flush()
+                        oid = _git(top, "hash-object", "--path=" + path, "--", raw.name, env=env).strip()
+                    version = (oid, version[1])
+                if "--chmod=+x" in args:
+                    version = (version[0], "100755")
+                elif "--chmod=-x" in args:
+                    version = (version[0], "100644")
+            if version != entries.get(path, ("deleted", "")):
+                raise GitError("Staging content changed during execution; review again.")
+        if staging_inputs(top, args, hidden) != approved:
+            raise GitError("Staging inputs changed during execution; review again.")
+        @contextmanager
+        def publish():
+            with guard(), _locked_index(top, actual, {}, b"", replacement=index):
+                if commit_target(top) != target or _index_identity(top) != approved["stage"]:
+                    raise GitError("Checkout or index changed before staging; review again.")
+                _publish_objects(top, env, objects)
+            yield
+
+        _verify_head_transaction(top, actual, target, publish)
+        return result
+
+
+def session_commit(top: str, args: list[str], hidden, approved: dict, guard) -> dict:
+    """Run native commit options on a detached, private HEAD and index. Only Git's
+    prepared transaction may move the user's branch, even for -a or an amend."""
+    target = approved["target"]
+    def verify():
+        if commit_inputs(top, target, args, hidden) != approved:
+            raise GitError("Commit inputs changed; review the new checkout, index and content.")
+    verify()
+    actual = pinned_env(top)
+    gitdir, old = actual["GIT_DIR"], target["head"]
+    with tempfile.TemporaryDirectory() as private:
+        env = _private_git_env(top, gitdir, old, approved["stage"], private)
+        index = env["GIT_INDEX_FILE"]
+        for name, data in approved["state"].items():
+            common.safe_write(private, name, data)
+        # Git must read the reviewed bytes, even if an editor replaces and
+        # restores the original file during execution.
+        command = list(args)
+        for pos, (ref, oid) in approved["refs"].items():
+            command[pos] = command[pos][:-len(ref)] + oid
+        for pos, name in approved["file_args"].items():
+            path = "input-%d" % pos
+            common.safe_write(private, path, approved["sources"][name][1].encode())
+            command[pos] = command[pos][:-len(name)] + os.path.join(private, path)
+        with guard():
+            pass
+        result = session_run(top, command, hidden, env=env)
+        result.pop("streams", None)
+        if result["rc"] or "--dry-run" in args:
+            return result
+        new = _git(top, "rev-parse", "--verify", "HEAD", env=env).strip()
+        if new == old:
+            return result
+        _check_commit_tree(top, old, new, approved, env)
+
+        @contextmanager
+        def prepared():
+            verify()
+            with guard():
+                yield
+        request = "update HEAD %s %s\n" % (new, old or "0" * len(new))
+        with _locked_index(top, actual, {}, b"", replacement=index if os.path.isfile(index) else None):
+            verify()
+            with guard():
+                _publish_objects(top, env, [new] + (["^" + old] if old else []), revisions=True)
+            _git(top, "update-ref", "-m", "commit: " + _git(top, "show", "-s", "--format=%s", new).strip(),
+                 "--stdin", input=request.encode("ascii"), env=actual, prepared=prepared)
+        for name, data in approved["state"].items():
+            if not os.path.exists(os.path.join(private, name)) and common.safe_read(gitdir, name, 1 << 20) == data:
+                common.safe_unlink(gitdir, name)
+        result["state"] = repo_state(top)
+        return result
+
+
+def _session_process(cmd, env, data, guard, *, cwd, timeout=RUN_TIMEOUT):
+    # Stop and the actual process launch are ordered, without holding the
+    # session lock across a slow fetch, LFS upload or merge.
+    with guard():
+        p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    with p:
+        try:
+            out, err = p.communicate(input=data, timeout=timeout)
+        except BaseException:
+            p.kill()
+            p.communicate()
+            raise
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def session_run(top: str, args: list[str], hidden, input: bytes | None = None, env: dict | None = None, *,
+                guard=None, push=None) -> dict:
     """Run a confirmed git_run in the trusted root: {rc, output}. A non-zero rc (a merge
     conflict) is an answer, not an error. env: GIT_REFLOG_ACTION of a checked pull's steps (N8)."""
     if args[:1] == ["grep"]:
@@ -4022,14 +4918,15 @@ def session_run(top: str, args: list[str], hidden, input: bytes | None = None, e
     elif _sub(args)[0] == "grep":   # N4: -C / -c / --no-pager before it skipped the hidden-file scope
         raise GitError(_GREP_GLOBAL)
     # no colour whatever the repository's config says (sandbox-writable): strict_filter parses plain headers
-    cmd = ["git", *SAFE, "-c", "core.hooksPath=/dev/null", *NO_COLOR, *_closed(), "-C", top, *args]
-    lfs = _run_lfs_prepush(top, args)
+    cmd = ["git", *SAFE, "-c", "core.hooksPath=/dev/null", *NO_COLOR, *_closed(), *args]
+    lfs = _run_lfs_prepush(top, args, env=env if guard else None, guard=guard, push=push)
     if lfs is not None and lfs["rc"]:
         return dict(lfs, state=repo_state(top))
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=RUN_TIMEOUT,
-                           env=_closed_env({**os.environ, **RUN_ENV, **pinned_env(top), **(env or {})}),
-                           stdin=subprocess.DEVNULL if input is None else None, input=input)
+        process_env = _closed_env({**os.environ, **RUN_ENV, **pinned_env(top), **(env or {})})
+        r = (_session_process(cmd, process_env, input, guard, cwd=top) if guard else
+             subprocess.run(cmd, cwd=top, capture_output=True, timeout=RUN_TIMEOUT, env=process_env,
+                            stdin=subprocess.DEVNULL if input is None else None, input=input))
     except subprocess.TimeoutExpired:
         raise GitError("git %s timed out after %d s" % (_sub(args)[0] or args[0], RUN_TIMEOUT)) from None
     except OSError as e:
@@ -4059,35 +4956,43 @@ def session_run(top: str, args: list[str], hidden, input: bytes | None = None, e
     return res
 
 
-def _run_lfs_prepush(top: str, args: list[str]) -> dict | None:
+def _run_lfs_prepush(top: str, args: list[str], *, env=None, guard=None, push=None) -> dict | None:
     """git_run push under git_fail_closed (no pre-push hook): the LFS objects of what it pushes first.
     None = nothing to upload; {rc, output} otherwise (rc != 0 stops the push)."""
     sub, rest = _sub(args)
     if sub != "push" or not FAIL_CLOSED or not _lfs_repo(top):
         return None
-    pos, skip, every = [], False, False
-    for a in rest:
-        if skip:
-            skip = False
-        elif a in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
-            skip = True
-        elif a in ("--all", "--mirror", "--branches", "--tags"):
-            every = True
-        elif a in ("-d", "--delete"):
-            return None   # deletions upload nothing
-        elif not a.startswith("-"):
-            pos.append(a)
     try:
-        st = status(top)
+        remote, specs, skip_upload = push["specs"] if push else _push_specs(top, args)
     except GitError as e:
         return {"rc": 1, "output": "git lfs: %s\n" % e}
-    # git push [<remote> [<refspec>...]]: the remote (a name or a URL), else the upstream's, else origin
-    remote = pos[0] if pos else (st["upstream"].split("/", 1)[0] if "/" in st["upstream"] else "origin")
-    srcs = [x.lstrip("+").split(":", 1)[0] for x in pos[1:]]
-    refs = ["--all"] if every else [x for x in srcs if x] or (["HEAD"] if not pos[1:] else [])
+    if skip_upload:
+        return None
+    # Matching needs the live remote advertisement. The conservative set used to
+    # review hidden deletions includes unpublished branches and cannot be uploaded.
+    if any(x.lstrip("+") == ":" for x in specs):
+        return {"rc": 1, "output": "git lfs: cannot verify matching branches before upload. "
+                "Name the branches to push explicitly. Nothing uploaded or pushed.\n"}
+    refs = []
+    wildcards = []
+    for spec in specs or ["HEAD"]:
+        src = spec.lstrip("+").split(":", 1)[0]
+        if "*" in src:
+            wildcards.append(spec)
+        elif src:
+            refs.append("HEAD" if src == "@" else src)
+    if wildcards:
+        # HEAD and @ are pinned separately from the review's named sources.
+        refs.extend(_push_selection(top, wildcards, push["refs"] if push else _push_refs(top)))
+        refs = list(dict.fromkeys(refs))
     if not refs:
         return None
     try:
-        return {"rc": 0, "output": lfs_prepush(top, remote, refs)}
+        options = {"guard": guard} if guard else {}
+        if env:
+            options["env"] = env
+            if not _config(top, "lfs.storage"):
+                options["config"] = ["-c", "lfs.storage=" + os.path.join(_common_dir(top), "lfs")]
+        return {"rc": 0, "output": lfs_prepush(top, remote, refs, **options)}
     except GitError as e:
         return {"rc": 1, "output": "the LFS upload before the push failed, nothing pushed: %s\n" % e}

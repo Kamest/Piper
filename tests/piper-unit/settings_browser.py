@@ -107,7 +107,44 @@ def run():
         cli("set", "viewport", "1280", "900")
         ready('!!document.querySelector(\'#actbar [aria-label="Settings"]\')')
         cli("eval", 'window.settingsErrors=[];window.addEventListener("error",e=>settingsErrors.push(e.message));window.addEventListener("unhandledrejection",e=>settingsErrors.push(String(e.reason)));true')
-        section("interface")
+        # A saved service host exercises the environment-files switch without contacting SSH.
+        cli("eval", """window.originalFetch=fetch;window.fetch=(url,...args)=>
+          String(url).endsWith('/api/environments') ? Promise.resolve(Response.json({
+            environments:[{id:'dev',label:'Build box',host:'build.example.com',project_path:'/projects',mode:'service'}],
+            providers:[]})) : originalFetch(url,...args);true""")
+        section("servers")
+        ready('!!document.querySelector(".server-row")')
+        cli("click", ".server-row")
+        ready('!!document.querySelector("#server-env-files")')
+        for width in (1024, 390):
+            cli("set", "viewport", str(width), "550")
+            cli("scrollintoview", "#server-env-files")
+            check(f"Servers controls scroll inside the panel at {width}", cli("eval", """(()=>{
+                const box=document.querySelector('#server-env-files').getBoundingClientRect();
+                return box.top>=0 && box.bottom<=innerHeight && scrollY===0 &&
+                  document.documentElement.scrollHeight===innerHeight &&
+                  document.querySelector('.workspace-add').getBoundingClientRect().top>=0
+            })()"""))
+        cli("eval", "window.fetch=originalFetch;true")
+        cli("set", "viewport", "1280", "900")
+        cli("click", '.settings [data-nav="interface"]')
+        # A switch below the fold must scroll with the section, not extend the whole page.
+        cli("set", "viewport", "1024", "480")
+        ready('!!document.querySelector(".st-sec label.switch input")')
+        check("switch is anchored to its own label", cli("eval", """(()=>{
+            const input=[...document.querySelectorAll('.st-sec label.switch input')].at(-1);
+            input.scrollIntoView({block:'center'});
+            const box=input.closest('label').getBoundingClientRect(), pos=input.getBoundingClientRect();
+            return pos.top>=box.top && pos.bottom<=box.bottom && scrollY===0 &&
+                document.documentElement.scrollHeight===innerHeight && document.querySelector('.workspace-add').getBoundingClientRect().top>=0
+        })()"""))
+        cli("fill", ".st-search", "nonexistent-setting-7849")
+        ready("document.querySelector('.st-found')?.textContent.includes('Nothing matches')")
+        check("no stale controls for an empty search", cli("eval",
+            "![...document.querySelectorAll('.st-sec input,.st-sec select')].some(e=>e.getClientRects().length)"))
+        cli("fill", ".st-search", "")
+        ready('!!document.querySelector("#st-interface-theme")')
+        cli("set", "viewport", "1280", "900")
         cli("select", "#st-interface-theme", "light")
         settings.update("interface", {"theme": "indigo", "restore_view": False})
         cli("click", 'section[data-sid="interface"] .st-save')
@@ -193,6 +230,7 @@ def run():
         # The real agent spawn path uses remembered options; no external model or privileges exercised.
         projects.remember_session_defaults(key, "claude", {"docker":True,"unrestricted":True,"idea":True})
         advisor = sessions.Session(kind="advisor", project="advisor", path=common.ADVISOR_DIR, state="ready")
+        manager.sessions[advisor.id] = advisor  # only a registered live run can authorize a spawn
         with mock.patch.object(manager, "_start"):
             child = manager.tool(advisor, "spawn_session", {"project":key, "task":"Synthetic startup options"})
         created = manager.get(child["id"])

@@ -24,6 +24,8 @@ export interface Block {
 }
 
 export interface Session {
+  input_run?: string;
+  input_hold?: string;
   transfer?: Transfer | null;
   moved?: { environment: string; session: string; at: number } | null;
   transferred_from?: { id: string; source: string; branch?: string; commit?: string; title?: string; manual_stop?: boolean; computer?: string } | null;
@@ -258,7 +260,8 @@ export interface SessionIssue {
   web_url: string;
 }
 
-export interface GitFile {
+interface FileVersions { index_version?: string; work_version?: string; orig_index_version?: string; orig_work_version?: string }
+export interface GitFile extends FileVersions {
   path: string;
   x: string;
   y: string;
@@ -269,7 +272,9 @@ export interface GitFile {
   del?: number | null;
 }
 
+interface CommitTarget { checkout: string; ref: string; head: string }
 export interface GitStatus {
+  target?: CommitTarget;
   root: string;
   branch: string;
   upstream: string;
@@ -508,6 +513,7 @@ export interface SecurityNotice {
 
 /** /api/state `features` (features.summary) */
 export interface FeaturesSummary {
+  local_mvp?: boolean;
   modules: Partial<Record<Module, boolean>>;
   onboarded: boolean;
   /** basic | dev | all | custom */
@@ -805,6 +811,7 @@ export interface DirListing {
 }
 
 export interface FileText {
+  read_only?: boolean;
   path: string;
   total_lines: number;
   offset: number;
@@ -1075,7 +1082,7 @@ export interface TurnFiles {
 }
 
 export interface BlobVersion { oid: string | null; mode: string | null }
-export interface ReviewFile extends TurnFile {
+export interface ReviewFile extends TurnFile, FileVersions {
   live_status?: string;
   before?: BlobVersion;
   after?: BlobVersion;
@@ -1090,6 +1097,7 @@ export interface ReviewFile extends TurnFile {
   withheld?: boolean;
 }
 export interface ReviewFiles extends TurnFiles {
+  target?: CommitTarget;
   root?: string;
   id: string;
   scope: 'session' | 'head' | 'turn' | 'branch' | 'index' | 'unstaged';

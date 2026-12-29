@@ -188,7 +188,7 @@ Routes:
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
   GET  /api/mattermost            status (configured, quiet hours, GUI visible, last error)
   POST /api/mattermost/test {}    one test message   POST /api/presence {visible}   GUI heartbeat
-  POST /api/sessions/<id>/input-clear   "Send now": piperd may type its waiting text now
+  POST /api/sessions/<id>/input-clear   {run,hold} "Send now" for this prompt and waiting task
   9.12 A Timesheet (timesheet.py; overview only, never written to GitLab or elsewhere):
   GET  /api/timesheet ?week=2026-W40   GET /api/timesheet/settings
   (options: PIPER_HOME/timesheet/config.json, the Settings page)   POST /api/timesheet/focus {session}
@@ -290,7 +290,7 @@ import ttyattach  # noqa: E402
 
 VERSION = 1
 PORT = int(os.environ.get("PIPER_PORT", "17895"))
-BIND = os.environ.get("PIPER_BIND", "127.0.0.1")
+BIND = "127.0.0.1" if extensions.LOCAL_MVP else os.environ.get("PIPER_BIND", "127.0.0.1")
 WEB = os.path.join(common.PIPER_DIR, "web")
 THEMES = os.path.join(WEB, "themes.json")
 PUBLIC = ("index.html", "app.css", "restart.css", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "dist/", "vendor/",
@@ -335,6 +335,8 @@ def _settings_changed(stores: set) -> None:
     """A saved Settings section: piperd re-reads policy.json (new sessions, the L5 watcher)."""
     if "policy" in stores and hasattr(MANAGER, "reload_policy"):
         MANAGER.reload_policy()
+    if notes.STORE in stores:
+        notes.folder_changed(MANAGER)
     if "json:db/config" in stores and hasattr(MANAGER, "_db_invalidate_agent_results"):
         MANAGER._db_invalidate_agent_results()
     if lines.STORE in stores and hasattr(MANAGER, "lines_settings_changed"):
@@ -554,19 +556,43 @@ def static_path(rel: str) -> str | None:
 _gui_build_cache = (None, "")
 
 
+def _gui_stamp():
+    """Track the shell, styles and executable modules, including imports that leave main.js unchanged."""
+    assets = {"app.css", "dist/main.js", "dist/quiet.js"}
+    for folder, dirs, names in os.walk(WEB):
+        if folder == WEB:
+            dirs[:] = [name for name in dirs if name in ("dist", "vendor")]
+            assets.update({"index.html", "themes.json", "restart.css"}.intersection(names))
+        else:
+            prefix = os.path.relpath(folder, WEB)
+            assets.update(os.path.join(prefix, name) for name in names if name.endswith((".js", ".mjs", ".css")))
+    stamp = []
+    for rel in sorted(assets):
+        st = os.lstat(os.path.join(WEB, rel))
+        stamp.append((rel, st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size))
+    return tuple(stamp)
+
+
 def gui_build():
     """Identify served GUI revisions without rehashing unchanged files on every poll."""
     global _gui_build_cache
-    files = [os.path.join(WEB, p) for p in ("dist/main.js", "dist/quiet.js", "app.css")]
     try:
-        fingerprint = tuple((os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in files)
-        if fingerprint != _gui_build_cache[0]:
-            digest = hashlib.sha256()
-            for path in files:
-                with open(path, "rb") as stream:
-                    digest.update(stream.read())
-            _gui_build_cache = (fingerprint, digest.hexdigest()[:20])
-        return _gui_build_cache[1]
+        stamp = _gui_stamp()
+        cached, revision = _gui_build_cache
+        if stamp == cached:
+            return revision
+        digest = hashlib.sha256()
+        for rel, *_, size in stamp:
+            data = common.safe_read(WEB, rel, size + 1)
+            if len(data) != size:
+                return ""
+            digest.update(os.fsencode(rel) + b"\0" + size.to_bytes(8, "big"))
+            digest.update(data)
+        if stamp != _gui_stamp():  # a build was being replaced while it was read
+            return ""
+        revision = digest.hexdigest()[:20]
+        _gui_build_cache = (stamp, revision)
+        return revision
     except OSError:
         return ""
 
@@ -624,6 +650,24 @@ def terminal_post(parts: list[str]) -> bool:
     tty, and a scoped one): start a session (start options still need the GUI token) and
     retry one - what a terminal client needs. Every other POST, a new one too, is the GUI's."""
     return parts == ["api", "sessions"] or (len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "retry")
+
+
+def pending_decision(raw: bytes) -> dict:
+    """Validate the decision before it reaches a waiter or an older remote service."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate decision field")
+        return obj
+
+    body = json.loads(raw, object_pairs_hook=unique)
+    if not isinstance(body, dict) or not isinstance(body.get("approve"), bool):
+        raise ValueError("approve must be true or false")
+    if not body["approve"]:
+        # Older managers interpret the Always button itself as an approval.
+        for key in ("always", "session_always", "similar_hour"):
+            body.pop(key, None)
+    return body
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -684,7 +728,7 @@ class Handler(BaseHTTPRequestHandler):
         self._finish(code, "application/json", json.dumps(data, ensure_ascii=False).encode())
 
     def _err(self, code: int, msg: str, kind: str = "") -> None:
-        """kind: a machine-readable error code (Files' save: conflict, missing, too_large, binary, unsupported)."""
+        """kind: a machine-readable error code (Files distinguishes a refusal from write_interference)."""
         self._json(code, {"error": msg, **({"code": kind} if kind else {})})
 
     # ------------------------------------------------------------ gates
@@ -697,7 +741,56 @@ class Handler(BaseHTTPRequestHandler):
         return (h.get("Host", "").lower() in rh or h.get("X-Forwarded-Host", "").lower() in rh
                 or h.get("Tailscale-User-Login") is not None or h.get("Tailscale-Headers-Info") is not None)
 
+    def _local_mvp_request(self) -> bool:
+        """Check the same decoded segments as the dispatcher before proxy, upgrade or body handling."""
+        if (self._remote() or self.headers.get("X-Piper-Environment") or
+                self.client_address[0] not in ("127.0.0.1", "::1")):
+            return False
+        url = urlsplit(self.path)
+        parts = [unquote(p) for p in url.path.strip("/").split("/")]
+        query = parse_qs(url.query, keep_blank_values=True)
+        if parts[0] == "ws":
+            return len(parts) == 2 and not hostterm.is_host_id(parts[1]) and "environment" not in query
+        if parts[0] != "api":
+            return self.command == "GET"
+        if len(parts) < 2:
+            return False
+        token = self._token()
+        if token and token.get("label") not in ("gui", "tty"):
+            return False
+        area, route = parts[1], parts[2:]
+        if area == "sessions":
+            if not route:
+                return True
+            return (len(route) == 2 and route[1] in (
+                    "git", "review", "draft", "conversation", "turns", "turn", "diagnostics", "sandbox-file",
+                    "stop", "retry", "approve", "forget", "revoke-approval", "later", "title", "send",
+                    "input-clear", "switch-agent", "drop") and "push" not in query or
+                    len(route) == 3 and (route[1:] in (["git", "commit"], ["turns", "file"]) or
+                    route[1] == "review" and route[2] in ("blob", "check", "stage", "unstage", "write", "dispatch")))
+        if area == "fs":
+            return (len(route) == 1 and route[0] in (
+                    "list", "read", "files", "find", "grep", "marks", "raw", "symbols", "blob", "download",
+                    "stat", "write", "upload", "create", "rename", "restore", "delete", "scratch") and
+                    not any(projectfs.is_external_key(pj) for pj in query.get("project", [])))
+        if area == "git":
+            return len(route) == 1 and route[0] in (
+                "diff", "log", "blame", "graph", "rows", "branches", "commit", "blob", "show", "status",
+                "branch", "worktree")
+        if area == "pending":
+            return len(route) == 1
+        if area == "projects":
+            return route in (["add"], ["directories"])
+        if area == "conversations":
+            return not route or route == ["search"]
+        return not route and (area in ("ping", "state", "audit", "board", "presence", "interrupted") or
+                              area == "settings" or area == "doctor" and self.command == "GET")
+
     def _host_ok(self) -> bool:
+        if extensions.LOCAL_MVP and not self._local_mvp_request():
+            self.close_connection = True
+            self._err(403, "operation unavailable in local MVP")
+            return False
         host = self.headers.get("Host", "")
         rh = remote_hosts()
         if host not in allowed_hosts() and host.lower() not in rh:
@@ -743,7 +836,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         path = url.path
-        if path in ("/", "/index.html"):
+        # Path-form session links use the same public shell as /?session=… .
+        # No session lookup or data is served until the authenticated API call.
+        if path in ("/", "/index.html") or re.fullmatch(r"/(?:s|sessions?)/[^/]+(?:/[^/]+)?/?", path):
             body, nonce = shell(self._remote())
             self._finish(200, MIME[".html"], body, {"Content-Security-Policy": csp(nonce)})
             return
@@ -752,17 +847,18 @@ class Handler(BaseHTTPRequestHandler):
             if f is None:
                 self._err(404, "not found")
                 return
-            st = os.stat(f)
-            etag = '"%x-%x"' % (int(st.st_mtime), st.st_size)
+            with open(f, "rb") as fh:
+                body = fh.read()
+            # A release can preserve timestamps and sizes. The same bytes may be sent compressed.
+            etag = 'W/"%s"' % hashlib.sha256(body).hexdigest()
             if self.headers.get("If-None-Match") == etag:
                 self.send_response(304)
                 self.send_header("ETag", etag)
+                self.send_header("Vary", "Accept-Encoding")
                 self.end_headers()
                 return
-            with open(f, "rb") as fh:
-                body = fh.read()
             self._finish(200, MIME[os.path.splitext(f)[1]], body,
-                         {"ETag": etag, "Cache-Control": "no-cache"})
+                         {"ETag": etag, "Cache-Control": "no-cache", "Vary": "Accept-Encoding"})
             return
         if path.startswith("/ws/"):
             self._websocket(unquote(path[len("/ws/"):]))
@@ -771,7 +867,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[:2] == ["api", "local-provider"]:
             try:
                 providers.active_grant(parts[2], self.headers.get("Authorization", "").removeprefix("Bearer "))
-                self._json(200, {"ok": True})
+                self._json(200, {"ok": True, "origin_check": True})
             except PermissionError:
                 self._err(403, "local provider is revoked or unavailable")
             return
@@ -787,6 +883,10 @@ class Handler(BaseHTTPRequestHandler):
             self._notes_api(parts, parse_qs(url.query))
             return
         if self._environment_proxy():
+            return
+        if len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] == "provider-request":
+            if self._gui_scope():
+                self._json(200, {"run": providers.origin_run(MANAGER, parts[2], parts[4])})
             return
         if parts[:2] == ["api", "lead"]:
             self._lead_api(parts)
@@ -940,37 +1040,38 @@ class Handler(BaseHTTPRequestHandler):
             restore = None if tty else MANAGER.interrupted_notice()
             restore_due = bool(restore and not restore.get("seen") and restore.get("sessions"))
             available_projects = projects.load(os.environ.get("PROJECT_PATH", ""))
+            repository_links = not tty and not extensions.LOCAL_MVP
             st = {"sessions": rows, "pending": pend,
                   "pending_gone": [] if tty else MANAGER.pending_gone_list(),   # F17: "cancelled - nothing was sent"
                   # `piper attach` reads sessions / projects / pending only: no GitLab text, no Feed (L1 raw)
                   "inbox": {} if tty else MANAGER.inbox_summary(), "prod": {} if tty else MANAGER.prod_summary(),
                   "feed": {} if tty else MANAGER.feed_summary(), "queue": {} if tty else MANAGER.queue_summary(),
                   "start_opts_default": MANAGER.start_opts_default(),
-                  "default_runtime": os.environ.get("PIPER_DEFAULT_RUNTIME", "hole"),
+                  "default_runtime": "hole" if extensions.LOCAL_MVP else os.environ.get("PIPER_DEFAULT_RUNTIME", "hole"),
                   "gui_build": gui_build(),
                   **codebuild.state_fields(),   # 9.171: the Python it runs vs its checkout (CLI restart, GUI notice)
                   # the update prompt: a newer release this checkout can pull (cached, never a git call here)
-                  "core_update": None if tty else coreupdate.state(codebuild.on_disk() != codebuild.LOADED,
+                  "core_update": None if tty or extensions.LOCAL_MVP else coreupdate.state(codebuild.on_disk() != codebuild.LOADED,
                                                                    self._local_gui()),
                   "agent_availability": features.session_agents(),
-                  "workspace_session": True,   # the New session picker's All projects row (sessions.WORKSPACE)
+                  "workspace_session": not extensions.LOCAL_MVP,   # the New session picker's All projects row (sessions.WORKSPACE)
                   "environment": {"id": "local", "label": "This computer", "host": "", "mode": "local"},
                   "image_rebuild": {} if tty else MANAGER.image_rebuild(),   # 9.54
                   "interrupted_notice": restore,   # 9.141
                   "whats_new": None if tty else _whats_new_notice(blocked=restore_due),
-                  "extension_requests": 0 if tty else extapi.pending_count(),   # 9.167: approve in Settings > Extensions
+                  "extension_requests": 0 if tty or extensions.LOCAL_MVP else extapi.pending_count(),   # 9.167: approve in Settings > Extensions
                   "project_session_defaults": projects.session_defaults(available=available_projects),
                   "start_opts_enforced": [k for k, policy_key in
                                          (("unrestricted", "unrestricted_network"), ("idea", "idea_in_sessions"))
                                          if (getattr(MANAGER, "policy", None) or {}).get(policy_key)],
                   # W2: the host shells - the GUI's only (`piper attach` and a scoped token never see them)
-                  "host_terms": MANAGER.hosts.summary() if self._full_scope() and hasattr(MANAGER, "hosts") else {},
+                  "host_terms": MANAGER.hosts.summary() if not extensions.LOCAL_MVP and self._full_scope() and hasattr(MANAGER, "hosts") else {},
                   "quiet": MANAGER.quiet_summary() if not tty and hasattr(MANAGER, "quiet_summary") else None,
-                  "features": features.summary(), "security_notice": None if tty else _security_notice(), "stack_up": features.on("stack") and MANAGER._stack_up(), "limits": limits.summary() if limits.active() else None,
+                  "features": features.summary(), "security_notice": None if tty or extensions.LOCAL_MVP else _security_notice(), "stack_up": features.on("stack") and MANAGER._stack_up(), "limits": limits.summary() if limits.active() else None,
                   "codex_limits": codexlimits.summary() if codexlimits.active() else None,
                   "gitlab_host": "" if tty else MANAGER.gitlab_host(),
-                  "github_hosts": [] if tty else getattr(MANAGER, "github_hosts", list)(),
-                  "terminal_app": "" if tty else ttyattach.terminal_name(),   # D4: "Attach in <app>"
+                  "github_hosts": getattr(MANAGER, "github_hosts", list)() if repository_links else [],
+                  "terminal_app": "" if tty or extensions.LOCAL_MVP else ttyattach.terminal_name(),   # D4: "Attach in <app>"
                   "gui_flags": {**{k: bool((getattr(MANAGER, "policy", None) or {}).get(k)) for k in
                                    ("open_links_on_host", "clipboard_arm_enter", "restore_view",
                                     "term_click_opens_files", "nav_history", "commit_requires_review")},
@@ -985,12 +1086,13 @@ class Handler(BaseHTTPRequestHandler):
                                              "files_copy_on_select", "files_copy_on_select_editor")},
                                 "l5_watch": (getattr(MANAGER, "policy", None) or {}).get("l5_action") != "off"},
                   "projects": [{**{k: p[k] for k in ("key", "title", "path", "gitlab", "exists", "source")},
-                                "issues": list(p.get("issues") or []), "github": list(p.get("github") or []),
-                                "repo": getattr(MANAGER, "recorded_repo", lambda path: None)(p["path"]),
+                                "issues": list(p.get("issues") or []),
+                                "github": list(p.get("github") or []) if repository_links else [],
+                                "repo": getattr(MANAGER, "recorded_repo", lambda path: None)(p["path"]) if repository_links else None,
                                 "issue_tracker": getattr(MANAGER, "issue_tracker", lambda p: None)(p)}
                                for p in available_projects.values()]}
             # Lines: the field exists only with the module on and a project enrolled (off = nothing at all)
-            line_state = None if tty else getattr(MANAGER, "lines_summary", lambda: None)()
+            line_state = None if tty or extensions.LOCAL_MVP else getattr(MANAGER, "lines_summary", lambda: None)()
             if line_state is not None:
                 st["lines"] = line_state
             lead_state = None if tty else getattr(MANAGER, "lead_summary", lambda: None)()   # the same rule
@@ -1173,15 +1275,15 @@ class Handler(BaseHTTPRequestHandler):
             elif body is not None and parts[2:] == ["check"]:
                 self._json(200, MANAGER.lead_check(text("project"), text("line"), text("text"), text("about")))
             elif body is not None and parts[2:] == ["send"]:
-                self._json(200, MANAGER.lead_send(text("project"), text("id"), text("text"), body.get("leave") is True, body.get("empty") is True))
+                self._json(200, MANAGER.lead_send(text("project"), text("id"), text("text"), body.get("leave") is True, text("empty")))
             elif body is not None and parts[2:] == ["advice"]:
-                self._json(200, MANAGER.lead_judge(text("project"), text("id"), text("decision"), body.get("send") is True, body.get("empty") is True))
+                self._json(200, MANAGER.lead_judge(text("project"), text("id"), text("decision"), body.get("send") is True, text("empty")))
             else:
                 self._err(404, "not found")
         except KeyError:
             self._err(404, "not found")
         except lead.LeadTyped as e:
-            self._json(409, {"error": str(e), "typed": True})
+            self._json(409, {"error": str(e), "typed": True, "confirmation": e.confirmation})
         except ValueError as e:
             self._err(409, str(e))
 
@@ -1492,7 +1594,8 @@ class Handler(BaseHTTPRequestHandler):
         if not terminal_post(parts) and not self._gui_scope("this action needs the GUI token"):
             return   # `piper attach`'s token and a scoped one: terminals only (token-scope audit 2026-10-07)
         try:
-            body = json.loads(raw or b"{}")
+            body = (pending_decision(raw) if len(parts) == 3 and parts[:2] == ["api", "pending"]
+                    else json.loads(raw or b"{}"))
             if not isinstance(body, dict):
                 raise ValueError("body must be an object")
         except ValueError as e:
@@ -1628,6 +1731,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(500, "write failed: %s" % e)
             return
         try:
+            if (extensions.LOCAL_MVP and parts[:2] == ["api", "fs"] and
+                    projectfs.is_external_key(str(body.get("project", "")))):
+                raise ValueError("external folders unavailable in local MVP")
             if parts == ["api", "fs", "write"]:
                 if not self._gui_scope(CONTENT_SCOPE):
                     return
@@ -1901,7 +2007,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, ttyattach.open_terminal(s.id, s.path))
                     return
                 if parts[3] == "send":
-                    MANAGER.send(parts[2], str(body.get("text", "")))
+                    options = {"expected_run": str(body["run"])} if "run" in body else {}
+                    if MANAGER.send(parts[2], str(body.get("text", "")), **options) is False:
+                        raise ValueError("Submission unconfirmed. Check the terminal before sending again.")
                     self._json(200, {"ok": True})
                     return
                 if parts[3] == "later":   # 9.157: set aside for later / back into Running
@@ -1913,7 +2021,10 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, {"ok": True, "title": renamed.title, "title_source": renamed.title_source})
                     return
                 if parts[3] == "input-clear":
-                    MANAGER.input_clear(parts[2])
+                    run, hold = body.get("run"), body.get("hold")
+                    if not (isinstance(run, str) and run and isinstance(hold, str) and hold):
+                        raise ValueError("Waiting input changed or cannot be verified. Refresh the terminal and confirm again.")
+                    MANAGER.input_clear(parts[2], run, hold)
                     self._json(200, {"ok": True})
                     return
                 if parts[3] == "allow":
@@ -1999,7 +2110,7 @@ class Handler(BaseHTTPRequestHandler):
                 pending = MANAGER.pending.get(parts[2], {})
                 if ('secret' in body or pending.get('kind') == 'http_cert_passphrase') and not self._gui_scope('certificate passphrases require the full GUI token'):
                     return
-                MANAGER.decide(parts[2], bool(body.get("approve")), body.get("always") is True,
+                MANAGER.decide(parts[2], body["approve"], body.get("always") is True,
                                **({"session_always": True} if body.get("session_always") is True else {}),
                                **({'secret':body['secret']} if 'secret' in body else {}),
                                **({"similar_hour": True} if body.get("similar_hour") is True else {}))
@@ -2027,6 +2138,8 @@ class Handler(BaseHTTPRequestHandler):
             self._err(e.status if 400 <= e.status < 600 else 502, str(e))
         except projectfs.WriteConflict as e:   # the sha lock: still 409, with a code the GUI tells apart
             self._err(409, str(e), e.code)
+        except common.WriteInterference as e:
+            self._err(409, str(e), "write_interference")
         except projectfs.Unsupported as e:
             self._err(422, str(e), e.code)
         except ValueError as e:
@@ -2543,7 +2656,12 @@ class Handler(BaseHTTPRequestHandler):
             return True
         try:
             parts = urlsplit(self.path).path.strip("/").split("/")
-            provider_decision = len(parts) == 3 and parts[:2] == ["api", "pending"] and parts[2].startswith("local-")
+            decision = self.command == "POST" and len(parts) == 3 and [unquote(p) for p in parts[:2]] == ["api", "pending"]
+            if decision:
+                body = pending_decision(raw)
+                if not body["approve"]:
+                    raw = json.dumps(body).encode()
+            provider_decision = decision and parts[2].startswith("local-")
             provider_auth = (len(parts) == 5 and parts[:3] == ["api", "http", "auth"]
                              and parts[3].startswith("local-") and parts[4] in ("open", "closed"))
             if self.command == "POST" and (provider_decision or provider_auth):
@@ -2560,8 +2678,11 @@ class Handler(BaseHTTPRequestHandler):
                         return True
                     self._json(200, result)
                 else:
-                    body = json.loads(raw)
-                    MANAGER.decide(pid, body.get("approve") is True, False, False, **({"secret": body["secret"]} if "secret" in body else {}))
+                    try:
+                        MANAGER.decide(pid, body["approve"], False, False, **({"secret": body["secret"]} if "secret" in body else {}))
+                    except KeyError:
+                        self._err(404, "unknown local provider approval")
+                        return True
                     self._json(200, {"ok": True})
                 return True
             handed = self._host_env_for(eid, raw)
@@ -2643,6 +2764,9 @@ class Handler(BaseHTTPRequestHandler):
         if info is None:
             ws.close(4401, "auth required")
             return
+        if extensions.LOCAL_MVP and info.get("label") not in ("gui", "tty"):
+            ws.close(1008, "local clients only")
+            return
         if (host or eid) and (info.get("scope") != "*" or info.get("label") == "tty"):   # `piper attach`, a scoped token
             common.audit({"event": "host-terminal-refused", "terminal": sid, "token": info.get("label")})
             ws.close(4403, "the host terminal needs the GUI token")
@@ -2712,7 +2836,9 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     ws.send_text(json.dumps({"t": "exit", "rc": ev.get("rc")}))
             elif ev.get("ev") == "respawn":   # retry/resume: a new child under this id
-                ws.send_text(json.dumps({"t": "respawn"}))
+                ws.send_text(json.dumps({"t": "respawn", **({"input_epoch": ev["input_epoch"]} if ev.get("input_epoch") else {})}))
+            elif ev.get("ev") in ("input-held", "input-resumed"):
+                ws.send_text(json.dumps({"t": ev["ev"], "epoch": ev["epoch"], "hold": ev["hold"]}))
             elif ev.get("ev") == "size":   # #13: the PTY's new size (a native terminal sets it)
                 msg = {"t": "size", "c": ev.get("cols"), "r": ev.get("rows")}
                 if ev.get("replay"):
@@ -2809,6 +2935,7 @@ class Handler(BaseHTTPRequestHandler):
                 for event in gate["held"]:
                     forward(event)
                 gate["held"], gate["open"] = [], True
+            next_seq = 1
             while True:
                 op, payload = ws.recv()
                 require_auth()
@@ -2818,12 +2945,38 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     msg = json.loads(payload)
                     data = str(msg.get("d", "")).encode() if msg.get("t") == "in" else b""
-                if msg.get("t") == "in" and data:
-                    if _TYPED.match(data):
-                        typed_at = time.time()
-                    rr = pc.call("input", id=sid, data=b64(data))
+                if (extensions.LOCAL_MVP and msg.get("t") in ("in", "input-resume")
+                        and not MANAGER.verified_hole(MANAGER.get(sid))):
+                    ws.send_text(json.dumps({"t": "refused", "error": "local MVP requires verified Hole"}))
+                    continue
+                if msg.get("t") in ("input-hold", "input-resume"):
+                    rr = pc.call(msg["t"], id=sid, input_epoch=msg.get("epoch"), hold=msg.get("hold"))
                     if not rr.get("ok"):
                         ws.send_text(json.dumps({"t": "refused", "error": rr.get("error")}))
+                    elif msg["t"] == "input-hold":
+                        ws.send_text(json.dumps({"t": "input-held", "epoch": msg["epoch"], "hold": rr["hold"]}))
+                    elif type(msg.get("seq")) is int:
+                        next_seq = max(next_seq, msg["seq"] + 1)
+                elif msg.get("t") == "in" and (data or "seq" in msg):
+                    seq, epoch = msg.get("seq"), msg.get("epoch")
+                    if "seq" in msg:
+                        if msg.get("binary") is True:
+                            data = base64.b64decode(data, validate=True)
+                        if type(seq) is not int or seq != next_seq or not data or not epoch:
+                            ws.send_text(json.dumps({"t": "refused", "error": "terminal input sequence interrupted"}))
+                            pc.call("input-hold", id=sid, input_epoch=epoch)
+                            continue
+                        next_seq += 1
+                    rr = pc.call("input", id=sid, data=b64(data), **({"input_epoch": epoch} if seq else {}))
+                    if not rr.get("ok") or seq and not rr.get("written"):
+                        ws.send_text(json.dumps({"t": "refused", "error": rr.get("error") or "input unconfirmed"}))
+                        if seq:
+                            pc.call("input-hold", id=sid, input_epoch=epoch)
+                    else:
+                        if _TYPED.match(data):
+                            typed_at = time.time()
+                        if seq:
+                            ws.send_text(json.dumps({"t": "input-ack", "seq": seq}))
                 elif msg.get("t") == "take":   # "Use here": the attached terminal detaches, this view sizes again
                     # take = this connection becomes the TTY (the old one gets tty-taken), the plain
                     # subscribe right after drops the flag again; `from` past the end: no replay
@@ -2943,15 +3096,16 @@ def main() -> int:
     MANAGER = sessions.Manager()
     notes.bind(MANAGER)   # Settings > Notes checks the folder with the Files protection
     server_setup.CURRENT.manager = MANAGER
-    server_setup.CURRENT.resume()
     MANAGER.warm_reviews()   # Review of recent sessions opens at once after a restart
-    providers.start()
-    limits.start_thread()   # plan limits are polled independently: neither provider stalls the other
-    codexlimits.start_thread()
-    coreupdate.start_thread(common._testing(), {   # never a network check from a test's piperd
-        "enabled": lambda: MANAGER.policy.get("core_auto_update", True) is not False,
-        "busy": lambda: MANAGER.update_busy(coreupdate.AUTO_QUIET) or codebuild.restart_error() or "",
-        "restart": schedule_restart})
+    if not extensions.LOCAL_MVP:
+        server_setup.CURRENT.resume()
+        providers.start()
+        limits.start_thread()   # plan limits are polled independently: neither provider stalls the other
+        codexlimits.start_thread()
+        coreupdate.start_thread(common._testing(), {   # never a network check from a test's piperd
+            "enabled": lambda: MANAGER.policy.get("core_auto_update", True) is not False,
+            "busy": lambda: MANAGER.update_busy(coreupdate.AUTO_QUIET) or codebuild.restart_error() or "",
+            "restart": schedule_restart})
     global SERVER
     srv = SERVER = Server((BIND, PORT), Handler)
     print("piperd: listening on http://%s:%d (home %s)" % (BIND, PORT, common.PIPER_HOME), flush=True)

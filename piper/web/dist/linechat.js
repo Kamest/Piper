@@ -30,14 +30,19 @@ export function sentWord(c, phase) {
 /** a report longer than this is folded under its first lines */
 const LONG = 1200;
 const time = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-export const isTyped = (e) => e instanceof ApiError && e.json?.typed === true;
+export function inputConfirmation(e) {
+    if (!(e instanceof ApiError) || e.status !== 409)
+        return '';
+    const body = e.json;
+    return body?.typed === true && typeof body.confirmation === 'string' ? body.confirmation : '';
+}
 export const TYPED = 'You pressed keys in that session since its last prompt, so text may be left there. Nothing was sent. If its prompt is empty, send it now.';
 export const EMPTY = 'It is empty, send';
 /** The conversation with a lead, drawn the same beside a line and in the lead's own view. */
 export function createTalk(deps) {
     const opened = new Set();
     const edits = new Map();
-    const typed = new Set();
+    const typed = new Map();
     let busy = '';
     function bubble(who, ts, text, extra = {}) {
         const long = who !== 'you' && text.length > LONG && !!extra.id;
@@ -50,14 +55,14 @@ export function createTalk(deps) {
             else
                 opened.delete(extra.id); deps.redraw(); } }, folded ? 'Show all' : 'Show less') : null, ...(extra.more ?? []));
     }
-    async function send(id, text, empty = false) {
+    async function send(id, text, empty = '') {
         if (busy)
             return;
         busy = id;
         deps.redraw();
         const sent = await deps.send(id, text, empty);
-        if (sent === 'typed')
-            typed.add(id);
+        if (typeof sent === 'string')
+            typed.set(id, sent);
         else
             typed.delete(id);
         if (sent === true)
@@ -71,6 +76,7 @@ export function createTalk(deps) {
             return null;
         if (c.sent)
             return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `you sent it to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)), c.to ? h('div', { class: 'mut small' }, sentWord(c, deps.phase(c.to)), ' ', deps.hasSession(c.to) ? h('button', { class: 'link small', onclick: () => deps.open(c.to) }, 'Open the session') : null) : null);
+        const empty = typed.get(c.id);
         const edit = edits.get(c.id);
         const area = edit === undefined ? null : h('textarea', { class: 'feed-input', rows: '4', 'aria-label': 'the text for the session' });
         if (area) {
@@ -78,7 +84,7 @@ export function createTalk(deps) {
             area.dataset.edit = c.id;
             area.addEventListener('input', () => edits.set(c.id, area.value));
         }
-        return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)), typed.has(c.id) ? h('p', { class: 'pwarn' }, TYPED) : null, h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send, typed.has(c.id)) }, typed.has(c.id) ? EMPTY : 'Send to the session'), area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send); deps.redraw(); } }, 'Edit')));
+        return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session'), area ?? h('div', { class: 'feed-msg-text' }, showBidi(c.send)), empty ? h('p', { class: 'pwarn' }, TYPED) : null, h('div', { class: 'row' }, h('button', { class: 'small primary', disabled: !!busy, title: 'it goes to the line’s session as your message', onclick: () => void send(c.id, edits.get(c.id) ?? c.send, empty) }, empty ? EMPTY : 'Send to the session'), area ? h('button', { class: 'small ghost', onclick: () => { edits.delete(c.id); deps.redraw(); } }, 'Cancel') : h('button', { class: 'small ghost', onclick: () => { edits.set(c.id, c.send); deps.redraw(); } }, 'Edit')));
     }
     function entry(c, lead, about = () => null) {
         const end = [prepared(c), c.needs ? h('button', { class: 'link small', disabled: !!busy, title: 'it stops waiting for you; nothing is sent', onclick: () => void send(c.id, null) }, 'Leave it be') : null];
@@ -121,14 +127,15 @@ export function toEnd(el) {
     requestAnimationFrame(go);
 }
 /** POST /api/lead/send, for both views */
-export async function sendPrepared(project, id, text, toast, empty = false) {
+export async function sendPrepared(project, id, text, toast, empty = '') {
     try {
         await call('POST', '/api/lead/send', text === null ? { project, id, leave: true } : { project, id, text, ...(empty ? { empty } : {}) });
         return true;
     }
     catch (e) {
-        if (isTyped(e))
-            return 'typed';
+        const confirmation = inputConfirmation(e);
+        if (confirmation)
+            return confirmation;
         toast(`Lead: ${String(e instanceof Error ? e.message : e)}`);
         return false;
     }
