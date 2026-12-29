@@ -5,6 +5,7 @@ import json
 import os
 import time
 import unittest
+from unittest import mock
 
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import ptyhost
@@ -110,6 +111,68 @@ class FakePty:
             (self.tracker(kw["id"]).auto if kw.get("auto") else self.tracker(kw["id"]).feed)(data)
             return {"ok": True, "written": True}
         return {"ok": True}
+
+
+class OldPty(FakePty):
+    """A ptyhost from before v10: it outlives piperd's updates, so today's piperd meets it for weeks."""
+
+    def call(self, op, **kw):
+        if op == "input" and ("input_epoch" in kw or "input_version" in kw):
+            raise AssertionError("an old host is asked for what it does not know")
+        r = super().call(op, **kw)
+        return {k: v for k, v in r.items() if k in ("ok", "error", "key_at", "enter_at")}
+
+
+class OldHostTest(unittest.TestCase):
+    """2026-12-29: the daemon was updated, ptyhost was not, and no session got its task or a message any more."""
+
+    def setUp(self):
+        import sessions
+        self.m = sessions.Manager(background=False)
+        self.addCleanup(self.m.close)
+        self.s = sessions.Session(pid=4242, state="waiting")
+        self.m.sessions[self.s.id] = self.s
+        self.m.pty = self.pty = OldPty()
+        self.addCleanup(setattr, self.m, "pty", None)
+        self.calls = []
+        original = self.pty.call
+
+        def call(op, **kw):
+            if op == "input":
+                self.calls.append(base64.b64decode(kw["data"]))
+            return original(op, **kw)
+        self.pty.call = call
+
+    def test_a_message_is_pasted_and_submitted(self):
+        self.assertTrue(self.m.type_text(self.s, "review the change"))
+        self.assertEqual(self.calls, [b"\x1b[200~review the change\x1b[201~", b"\r"])
+        self.assertEqual(self.s.pending_input, {})
+
+    def test_the_humans_draft_still_stops_it_and_send_now_lets_it_go(self):
+        self.pty.keys(self.s.id, b"my draft")
+        self.assertFalse(self.m.type_text(self.s, "review the change"))
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.m.auto_type_ok(self.s))
+        hold = self.m.input_hold(self.s)
+        self.assertTrue(hold)                                         # "Send now" has something to confirm
+        self.m.input_clear(self.s.id, self.s.request_run, hold)
+        self.assertTrue(self.m.type_text(self.s, "review the change"))
+
+    def test_keys_during_the_paste_leave_it_unsent(self):
+        with mock.patch("sessions.time.sleep", side_effect=lambda _s: self.pty.keys(self.s.id, b"x")):
+            self.assertFalse(self.m.type_text(self.s, "review the change"))
+        self.assertEqual(len(self.calls), 1)                          # pasted, not submitted
+
+    def test_the_humans_submitted_prompt_does_not_hold_the_next_message(self):
+        self.pty.keys(self.s.id, b"do it\r")
+        self.m._note_submit(self.s, {"ts": time.time()})
+        self.assertTrue(self.m.type_text(self.s, "review the change"))
+
+    def test_a_host_that_does_not_answer_is_still_refused(self):
+        self.m.pty = mock.Mock()
+        self.m.pty.call.return_value = {"ok": False, "error": "unknown op"}
+        with self.assertRaisesRegex(ValueError, "Cannot verify terminal input"):
+            self.m.type_text(self.s, "x")
 
 
 class SubmitRetryTest(unittest.TestCase):
@@ -220,11 +283,11 @@ class SubmitRetryTest(unittest.TestCase):
     def test_without_input_boundaries_neither_paste_nor_enter_is_safe(self):
         from unittest import mock
         self.failure = None
-        for keys in (None, {"key_at": 0.0, "enter_at": 0.0}):
-            with self.subTest(keys=keys), mock.patch.object(self.m, '_last_key', return_value=keys):
-                with self.assertRaisesRegex(ValueError, "terminal"):
-                    self.m.type_text(self.s, 'Synthetic message')
-                self.assertEqual(self.calls, [])
+        # no answer at all; a host that answers without versions is an older one (OldHostTest)
+        with mock.patch.object(self.m, '_last_key', return_value=None):
+            with self.assertRaisesRegex(ValueError, "terminal"):
+                self.m.type_text(self.s, 'Synthetic message')
+            self.assertEqual(self.calls, [])
 
     def test_unconfirmed_initial_task_is_preserved_and_cannot_repeat(self):
         from unittest import mock

@@ -375,13 +375,27 @@ test('a missing digit or unacknowledged paste blocks Enter across reconnect unti
   }
 });
 
-test('legacy PTY cannot acknowledge input and must reconcile on reconnect', () => {
+test('a PTY host without acknowledgements asks only about input that did not leave', () => {
+  {   // typed and sent, then piperd restarts: nothing is known to be missing, so nothing covers the terminal
+    const {view,ws}=connected('input-legacy-sent');
+    const hello={t:'hello',info:{cols:124,rows:47,tty:0}};
+    ws.server(hello);
+    view.term.data('mark 4');
+    ws.close(); ws.onclose({code:1006}); flush();
+    const next=FakeSocket.last;next.onopen();next.server(hello);
+    assert.equal(view.inputUncertain,false);
+    view.term.data('\r');
+    assert.deepEqual(next.sent.filter(m=>m.t==='in').map(m=>m.d),['\r']);
+    view.dispose();
+  }
   const {view,ws}=connected('input-legacy');
   const hello={t:'hello',info:{cols:124,rows:47,tty:0}};
   ws.server(hello);
   view.term.data('mark 4');
   assert.equal(ws.sent.at(-1).d,'mark 4');
-  ws.close(); ws.onclose({code:1006}); flush();
+  ws.close(); ws.onclose({code:1006});
+  view.term.data('2');   // typed while disconnected: this one is lost
+  flush();
   const next=FakeSocket.last;next.onopen();next.server(hello);
   view.term.data('\r');
   assert.equal(next.sent.some(m=>m.t==='in'),false);

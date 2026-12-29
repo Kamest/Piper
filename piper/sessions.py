@@ -7019,8 +7019,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         before = self._last_key(s)
         if s.request_run != run or s.cancel or s.state == "stopping":
             raise ValueError("The target session changed before sending.")
-        if not before or "input_epoch" not in before or "input_version" not in before:
+        if not before:
             raise ValueError("Cannot verify terminal input. Check the terminal and its host version before sending.")
+        # ptyhost outlives piperd's updates, for weeks: one from before v10 has no receipts and no input version. There the
+        # human's last key is what is known, as before - refusing would leave every session without its task and its messages.
+        versioned = "input_epoch" in before and "input_version" in before
         # A Lead confirmation covers only this paste. Compare the same snapshot
         # the PTY will check at write time, without clearing other pending work.
         if expected_hold and (s.pending_input or s.task_held or self.input_hold(s, keys=before) != expected_hold):
@@ -7028,11 +7031,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
         def deliver(data, keys):
             self._check_request()
-            bound = {k: keys[k] for k in ("input_epoch", "input_version")}
+            bound = {k: keys[k] for k in ("input_epoch", "input_version")} if versioned else {}
             if s.request_run != run or s.cancel or s.state == "stopping":
                 raise ValueError("the session ended while sending terminal input")
             answer = self.pty.call("input", id=s.id, data=b64(data), auto=True, **bound)
-            if answer.get("uncertain") or answer.get("ok") and not answer.get("written"):
+            if answer.get("uncertain") or versioned and answer.get("ok") and not answer.get("written"):
                 raise PtyHostError("terminal input delivery uncertain")
             return answer
 
@@ -7069,8 +7072,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if idle_only and self._turn_running(s):
             return False
         k = self._last_key(s)
-        if (not k or k.get("input_epoch") != before["input_epoch"] or
-                k.get("input_version") != before["input_version"] + (0 if pending else 1)):
+        if not k or versioned and (k.get("input_epoch") != before["input_epoch"] or
+                                   k.get("input_version") != before["input_version"] + (0 if pending else 1)):
             return False
         if k is not None and k["key_at"] > t0:   # the human started typing in these 0.3 s: their keys are in it
             audit({"event": "auto-type-unsent", "session": s.id})   # left in the prompt, not submitted: they decide
@@ -7158,6 +7161,9 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         # that clock. On old hosts without the previous boundary, wait for Send now.
         matches = (k and k["enter_at"] > 0 and 0 <= ts - k["enter_at"] <= self.SUBMIT_HOOK_MATCH_S
                    and 0 <= k.get("previous_enter_at", -1) <= max(s.submit_at, s.clear_at))
+        if k and "input_epoch" not in k:   # a ptyhost from before v10 tells only the last Enter: it is the submit, as it was then
+            live = abs(now - float(ts)) <= workbench.EVENT_MAX_AGE
+            matches = k["enter_at"] > 0 and (live or 0 <= ts - k["enter_at"] <= self.SUBMIT_HOOK_MATCH_S)
         if abs(now - float(ts)) > workbench.EVENT_MAX_AGE:
             if matches and ts <= now:
                 s.submit_at = max(s.submit_at, k["enter_at"])
@@ -7179,7 +7185,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return ""
         if keys is None:
             keys = self._last_key(s)
-        if not keys or "input_epoch" not in keys or "input_version" not in keys:
+        if not keys:   # an older ptyhost names no process and no version: its times of the last key and Enter identify the state
             return ""
         state = (s.id, s.request_run, s.hold, keys, s.submit_at, s.clear_at, s.pending_input,
                  s.task, s.task_held, s.task_sent, s.handoff_notify, s.revert_note, move.get("id"), move.get("phase"))

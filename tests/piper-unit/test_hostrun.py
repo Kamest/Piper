@@ -316,6 +316,19 @@ class FlowTest(unittest.TestCase):
 
 
 @NEEDS_PTY
+class OldHostTest(unittest.TestCase):
+    def test_a_ptyhost_from_before_input_versions_still_runs_commands(self):
+        m = _env.manager(self)
+        m.pty = mock.Mock()
+        self.addCleanup(setattr, m, "pty", None)
+        m.pty.call.return_value = {"ok": True, "key_at": 0.0, "enter_at": 0.0}
+        self.assertEqual(m._host_input_identity("host-1"), {})      # nothing to bind to; _host_busy still checks the keys
+        for bad in ({"ok": False}, {"ok": True, "key_at": 0.0, "enter_at": 0.0, "input_epoch": "e"}):
+            m.pty.call.return_value = bad
+            with self.assertRaisesRegex(ValueError, "Cannot verify the host shell"):
+                m._host_input_identity("host-1")
+
+
 class RealShellTest(unittest.TestCase):
     """The typed line and its marker in real shells, through the in-thread ptyhost."""
 

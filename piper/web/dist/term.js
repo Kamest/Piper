@@ -1474,8 +1474,9 @@ export class TermView {
                 this.inputEpoch = info?.input_epoch ?? '';
                 this.inputHold = info?.input_hold ?? '';
                 let pendingInput = false;
+                // a host without acknowledgements proves nothing about earlier input: an interruption alone is no reason to ask
                 try {
-                    pendingInput = sessionStorage.getItem(this.inputKey()) === (this.inputEpoch || 'legacy');
+                    pendingInput = !!this.inputEpoch && sessionStorage.getItem(this.inputKey()) === this.inputEpoch;
                 }
                 catch { /* private browsing */ }
                 if (this.inputHold || this.inputUncertain || pendingInput)
@@ -1730,11 +1731,11 @@ export class TermView {
             if (input) {
                 if (!msg.d)
                     return;
-                if (this.inputSeq === this.inputAck)
-                    this.rememberInput(true);
-                ++this.inputSeq; // legacy hosts have no ACK: reconcile at every interruption after input
-                if (this.inputEpoch)
-                    msg = { ...msg, epoch: this.inputEpoch, seq: this.inputSeq };
+                if (this.inputEpoch) { // a host before v10 has no ACK: only input that really did not leave (drop) is asked about
+                    if (this.inputSeq === this.inputAck)
+                        this.rememberInput(true);
+                    msg = { ...msg, epoch: this.inputEpoch, seq: ++this.inputSeq };
+                }
             }
             try {
                 this.ws.send(JSON.stringify(msg));
@@ -1782,9 +1783,6 @@ export class TermView {
         const buf = new Uint8Array(d.length);
         for (let i = 0; i < d.length; i++)
             buf[i] = d.charCodeAt(i) & 0xff;
-        if (this.inputSeq === this.inputAck)
-            this.rememberInput(true);
-        ++this.inputSeq;
         try {
             this.ws.send(buf);
             this.input.sentAt = Date.now();

@@ -6,6 +6,12 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Sessions get their task again while an older ptyhost runs.** ptyhost outlives Piper's updates, and one from before
+  v10 knows no input versions. Piper refused to type into every session there: a new Codex session sat at an empty
+  prompt, the lead did not hear you, `host_run` and "Send now" failed, and after each restart every terminal was covered
+  by "Terminal input may be missing". With such a host Piper again goes by your last key, as before the update; a draft
+  in the prompt still stops it, and only input that really did not leave is asked about. Verified by `test_input.py`,
+  `test_hostrun.py`, `term-redraw.test.mjs` and with the ptyhost v9 source.
 - **Lines: step 3 builds what the branch changed, and a small fix no longer runs the suite over and over.** The step
   reads the changed files: a change that lies wholly in Node projects below the root (the topmost directory with a
   `package.json`) gets the host's isolated build of them, everything else the project's command, and a change in both the

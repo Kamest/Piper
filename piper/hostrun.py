@@ -457,6 +457,8 @@ class HostRun:
 
     def _host_input_identity(self, tid: str) -> dict:
         k = self.pty.call("pending", id=tid, versioned=True)
+        if k.get("ok") and "input_epoch" not in k and isinstance(k.get("key_at"), (int, float)):
+            return {}   # a ptyhost from before v10 (it outlives piperd's updates): the checks of _host_busy are what it can tell
         if not k.get("ok") or not k.get("input_epoch") or type(k.get("input_version")) is not int:
             raise ValueError("Cannot verify the host shell. Check the terminal and its host version.")
         return {"input_epoch": k["input_epoch"], "input_version": k["input_version"]}
@@ -517,7 +519,7 @@ class HostRun:
         if item is None:
             item = self.hosts.open(p, session=s.id)
             keys = self._host_input_identity(item["id"])
-            if keys["input_version"]:
+            if keys.get("input_version"):
                 raise ValueError("Input in the new shell changed. Request a new approval.")
             self._host_first_prompt(item["id"])
         tid = item["id"]
@@ -587,7 +589,7 @@ class HostRun:
             line = typed_line(cmd, self.hosts.shell_of(tid), setup)
             with self._request_guard():
                 r = self.pty.call("input", id=tid, data=base64.b64encode(line.encode()).decode(), auto=True, **keys)
-            if r.get("uncertain") or r.get("ok") and not r.get("written"):
+            if r.get("uncertain") or keys and r.get("ok") and not r.get("written"):
                 raise ValueError("Host command delivery uncertain. Check the shell before retrying.")
             if not r.get("ok"):
                 raise ValueError("Allowed, but the shell did not take the command (%s); nothing ran." % r.get("error"))
