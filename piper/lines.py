@@ -808,7 +808,7 @@ class Lines:
                 "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled") or r.get("status") == "active" and (r.get("step") or {}).get("blocked")
                                or any(not p.get("decided") for p in r.get("proposals") or []))
                 + len(lineconductor.open_proposals()),
-                "shadow": cfg["shadow"], "asks": self.lines_asks(), "items": [self._line_task(r) for r in runs if r.get("status") in OPEN]}
+                "shadow": cfg["shadow"], "asks": self.line_asks(), "items": [self._line_task(r) for r in runs if r.get("status") in OPEN]}
 
     def _line_task(self, r: dict) -> dict:
         """An open line as one row of the session queue and of its lead, with the sessions that stand under it."""

@@ -358,6 +358,10 @@ test('a gate is announced once, and after a decision the longest waiting line is
   const a = [{ key: 'line:l1:g1' }, { key: 'line:l2:g1' }];
   assert.deepEqual(L.lineNews(null, a), [], 'a load announces nothing');
   assert.deepEqual(L.lineNews(new Set(['line:l1:g1']), a), [a[1]]);
+  const rec = { key: 'lead:a1', line: '' };
+  const seen = L.seenAsks(L.seenAsks(new Set(), [a[0], rec]), []);
+  assert.deepEqual([...seen], ['lead:a1'], 'a gate that closed is forgotten, a recommendation is said once');
+  assert.deepEqual(L.lineNews(seen, [rec]), []);
   const r = (id, opened, status = 'gate') => ({ ...base, id, status, gate: { ...gate, opened } });
   assert.equal(L.nextWaiting([r('a', 1), r('b', 9), r('c', 5), r('d', 2, 'active')], 'a').id, 'c');
   assert.equal(L.nextWaiting([r('a', 1)], 'a'), null);
@@ -378,4 +382,25 @@ test('on a phone a tapped line comes into view: it stands under the list in the 
   v.show('nope');
   await new Promise(r => setTimeout(r, 20));
   assert.equal(went, 1, 'beside the list nothing scrolls');
+});
+
+test('closing a finished line asks about the sessions that still run', async () => {
+  const done = { ...base, id: 'l1', status: 'done', sessions: { writer: 'w', all: ['w', 'x'] }, lead_chat: [{ helper: 'h' }, { helper: 'h' }, {}] };
+  assert.deepEqual(L.runningSessions(done, id => id === 'h').map(t => t.id), ['h']);
+  assert.deepEqual(L.runningSessions(done, () => false), []);
+  const src = readFileSync(new URL('../../piper/web/src/lines.ts', import.meta.url), 'utf8');
+  assert.match(src, /onclick: \(\) => closeDialog\(run\) \}, 'Close'/);
+  const calls = [];
+  const v = L.createLines({ on: () => true, toast() {}, select() {}, hasSession: () => true, running: id => id === 'w', endSession: async () => {}, phase: () => 'waiting', modal: t => calls.push(t), closeModal() {}, openSettings() {}, changed() {} });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => { if (opts?.method === 'POST') calls.push(String(url)); return new Response(JSON.stringify({ projects: [{ key: 'acme/shop', disabled_gates: [] }], conductor: [],
+    lines: [{ ...done, rail: [{ node: 'implement', kind: 'agent', session: 'w', label: 'Implementation', state: 'done' }], lead_chat: [] }] }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  v.sync({ projects: ['acme/shop'], open: 0, waiting: 0, shadow: false });
+  v.show();
+  await new Promise(r => setTimeout(r, 20));
+  const x = walk(cls(v.el, 'ln-list')[0]).find(e => e.tagName === 'button' && cls(e, 'fi-x').length);
+  x.listeners.click({ stopPropagation() {} });
+  globalThis.fetch = real;
+  assert.deepEqual(calls, ['Close the line'], 'the cross in the list asks as the button does');
+  assert.match(readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8'), /\.ln-list \.ln-pills \{ flex-wrap: wrap; \}/);
 });

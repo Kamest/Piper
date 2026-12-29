@@ -356,7 +356,7 @@ class Notifier:
         out = [w for w in out if not (w["kind"] == "waiting" and w["s"].id in at_gate)]
         for a in asks:   # that it asks, never what: the words come from what agents wrote
             out.append({"key": a["key"], "kind": a["kind"], "since": a["since"], "what": a["what"],
-                        "s": SimpleNamespace(id="%s-%s" % (a["kind"], a["line"]), project=a["project"], title=a["title"], kind=a["kind"])})
+                        "s": SimpleNamespace(id="%s-%s" % (a["kind"], a["line"] or a["session"]), project=a["project"], title=a["title"], kind=a["kind"])})
         for p in self.m.pending_list():
             s = self.m.sessions.get(p.get("session", ""))
             if s is not None:
@@ -373,7 +373,7 @@ class Notifier:
         if w["kind"] == "line":
             return "%s: %s · waiting %d min" % (head, w["what"], mins)
         if w["kind"] == "lead":
-            return "%s: the lead asks you something · waiting %d min" % (head, mins)
+            return "%s: %s · waiting %d min" % (head, w["what"], mins)
         tool, answer = "", ""
         if cfg["detail"] != "none" and w["kind"] not in ("confirm", "question"):
             try:

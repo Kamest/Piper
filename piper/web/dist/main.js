@@ -52,7 +52,7 @@ import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
 import { adviceFor, isLed, leadOf } from './lead.js';
 import { createLead } from './leadview.js';
-import { createLines, lineBar, lineNews, lineStrip } from './lines.js';
+import { createLines, lineBar, lineNews, lineStrip, seenAsks } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -802,13 +802,13 @@ function notifyTransitions() {
         }
     }
     prevPending = ids;
-    const asks = state.lines?.asks ?? [];
+    const asks = [...state.lines?.asks ?? [], ...state.lead?.asks ?? []];
     for (const a of lineNews(prevAsks, asks)) {
-        if (document.hasFocus() && view === 'lines' && linesView.line() === a.line)
+        if (document.hasFocus() && (a.line ? view === 'lines' && linesView.line() === a.line : view === 'lead' && leadView.project() === a.project))
             continue;
-        notify(`${a.title}: ${a.what}`, rawProjectKey(a.project), a.session || a.key, () => openLine(a.line), a.session || undefined);
+        notify(`${a.title}: ${a.what}`, rawProjectKey(a.project), a.session || a.key, () => (a.line ? openLine(a.line) : openLead(a.project)), a.session || undefined);
     }
-    prevAsks = new Set(asks.map((a) => a.key));
+    prevAsks = seenAsks(prevAsks, asks);
 }
 /** G3: one "needs you" number - the queue's Needs you (queue.needs()) - in the title, the app badge, the Overview
  *  badge and the strip; New (GitLab, production, CI) is a separate "new" count in the title only */
@@ -4051,6 +4051,10 @@ const linesView = createLines({ projects: () => state.projects, forge: () => ({ 
     startOpt: (k) => ({ label: k === 'docker' ? 'Docker' : START_OPT_TEXT[k].label, hint: START_OPT_TEXT[k].hint, enforced: !!localState.start_opts_enforced?.includes(k) }),
     on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
     openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); },
+    running: (sid) => { const s = session(sid); return !!s && canStop(s); }, stopSession: (sid) => { const s = session(sid); if (s)
+        confirmStop(s); },
+    endSession: async (sid) => { const s = session(sid); if (s && canStop(s))
+        await act(s, 'stop'); },
     sessionPane: lendSession, focusSession: (sid) => terms.get(sid)?.focus(),
     freeze: (on) => { for (const t of terms.values())
         t.freeze(on); }, foldIcon: () => icon('panel-close'), pref: { get: (k) => readStore(k), set: writeStore },

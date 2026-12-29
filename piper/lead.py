@@ -1444,13 +1444,36 @@ class Lead:
                        wakes=rec["wakes"] if rec["day"] == time.strftime("%Y-%m-%d") else 0, wakes_max=config()["wakes_max"])
         return out
 
+    def lead_asks(self) -> list[dict]:
+        """What a lead proposes and nobody took up yet, for a notification once per `key` (linerun.lines_asks): a recommendation for a
+        session, the words it prepared for one. A gate and a question about a line are announced by the line. No text of an agent."""
+        if not active():
+            return []
+        out, st, now, runs = [], load(), time.time(), {}
+        for key in config()["projects"]:
+            rec = st.get(key) or _blank()
+            open_ = [a for a in rec["advice"] if not a.get("outcome") and a["what"] != "gate"]
+            live = {x["key"] for x in self._lead_subjects(rec, now)} if open_ else set()
+            out += [{"key": "lead:" + a["id"], "line": "", "project": key, "title": a["title"], "since": a["at"], "kind": "lead", "session": a["ref"],
+                     "what": "the lead leaves a decision to you" if a["verdict"] == "ask_user" else "the lead recommends the next step"}
+                    for a in open_ if a["key"] in live]
+            last = {c["ref"]: c for c in talk(rec) if c["state"] == "done"}   # said later about the same line: the older words are passed
+            for ref, c in last.items():
+                if not c.get("send") or c.get("sent") or c.get("left") or c.get("needs"):
+                    continue
+                runs = runs or {r["id"]: r for r in lines.load_runs()}
+                if ref in runs:
+                    out.append({"key": "lead:" + c["id"], "line": ref, "project": key, "title": runs[ref]["title"], "since": c["answered"], "kind": "lead",
+                                "session": (runs[ref].get("sessions") or {}).get("writer") or "", "what": "the lead prepared the next step"})
+        return out
+
     def lead_summary(self) -> dict | None:
         """/api/state `lead`: None while nothing of it exists."""
         if not active():
             return None
         self._lead_wake()
         st = load()
-        return {"projects": [self._lead_public(k, st.get(k) or _blank(), full=False) for k in config()["projects"]]}
+        return {"projects": [self._lead_public(k, st.get(k) or _blank(), full=False) for k in config()["projects"]], "asks": self.lead_asks()}
 
     def lead_list(self) -> dict:
         st = load()
