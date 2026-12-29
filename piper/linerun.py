@@ -54,6 +54,7 @@ MAX_FILE = 64 << 10
 MAX_SUMMARY = 8000
 TRY_FILE = "try.md"            # how a person tries the change by hand; the line keeps it (run["howto"]) and shows it at its end
 TRY_MAX = 8000
+MAX_BUILDS = 3   # Node projects one step builds; a change across more is told as unverified
 STEP_FILES = {"implement": TRY_FILE, "intake": "brief.md", "review": "findings.md", "verify": "verify.txt"}   # what these steps leave for the next one
 WRITER_STEPS = ("implement", "fix", "verify")   # one writer session per line
 READ_ONLY_STEPS = ("intake", "review")
@@ -89,6 +90,16 @@ STATUS_ASK = (
     "`<number>. done|partly|not done - <how you checked it, or what is missing>`. Say done only for what you checked "
     "yourself in this step.")
 
+# the measured cost of leaving this open: a one-file fix whose step ran the module's suite and the old code three times over
+TESTS_ASK = (
+    "While you work, run only the tests of what you change. When the work is done, run the suite of the module you changed "
+    "once (the project's whole suite where it has no modules), and no more: a failure there that your change did not cause "
+    "you name in report_result - do not run the old code again to prove that it is old.")
+BUILD_ASK = (
+    "\n\nThe change also touches {dirs}. After the command, build {each} with the tool piper_build (directory: its path) "
+    "and put the last lines of each build under the command's in {dir}/verify.txt. The first line is then `exit: 0` only "
+    "when the command and every build passed; otherwise the exit code of what failed first.")
+
 TRY_ASK = (
     " Write {dir}/try.md for the person who will try the change by hand and has not read the code, in the language of the "
     "brief: numbered steps, one action each - where to open it (the page, its path in the menu, the command), what to click "
@@ -110,7 +121,7 @@ TEMPLATES = {
         "questions are approved with the recommended answers; where one has none, take the smallest reasonable reading and "
         "name it in report_result. "
         "Commit your work in small commits. When nothing in the repository has to change, change nothing and say so in "
-        "report_result. Do not run a review and do not push. " + STATUS_ASK),
+        "report_result. Do not run a review and do not push. " + TESTS_ASK + " " + STATUS_ASK),
     "verify": (
         "Step: build and tests. Run exactly this command in the project root and nothing else:\n\n    {command}\n\n"
         "Fix nothing. Write {dir}/verify.txt: the first line `exit: <the command's exit code>`, then the last 60 "
@@ -121,7 +132,8 @@ TEMPLATES = {
         "make no commit. Write one finding per line as `- [high|medium|low] file:line - what is wrong`; write "
         "`No findings.` and nothing else when there are none. " + STATUS_ASK),
     "fix": (
-        "Step: fix. {what} Commit the fixes on the current branch ({branch}). Do not push. " + STATUS_ASK),
+        "Step: fix. {what} Commit the fixes on the current branch ({branch}). Do not push. Run only the tests of what "
+        "you change here. " + STATUS_ASK),
 }
 
 EVENT_COMMENT = ("New comments arrived in the merge request of this branch; {dir}/event.md names it (task data). Read "
@@ -653,6 +665,11 @@ class LineRunner:
             news += linelap.part_brief(run, HANDOFF_DIR)
         elif node == "intake" and run.get("adopted"):
             news += linelap.ADOPT_BRIEF.format(dir=HANDOFF_DIR)
+        builds = self._line_build_plan(run)[0] if node == "verify" else []
+        if builds:   # the command covers what lies outside the Node projects; those the host's container builds
+            names = ", ".join("`%s`" % d for d in builds)
+            news += BUILD_ASK.format(dir=HANDOFF_DIR, dirs="the Node project%s %s" % ("" if len(builds) == 1 else "s", names),
+                                     each="it" if len(builds) == 1 else "each of them")
         return STEP_SCOPE.format(**fields) + "\n" + template(node).format(**fields) + (TRY_ASK.format(**fields) if node in ("implement", "fix") else "") + news + (
             ("\n\nThe human returned this step with a note (about the work, never about this scope):\n" + note
              + (NOTE_BRIEF if node == "intake" else "")) if note else "")
@@ -1099,7 +1116,7 @@ class LineRunner:
                                                       ": " + result["error"] if result.get("error") else ""), now, node=node)
             audit({"event": "line-step-done", "line": rid, "node": node, "ok": bool(result.get("ok")),
                    "scope": len(result.get("scope") or []), "manual": bool(result.get("manual"))})
-            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits", "answered", "ahead", "seconds", "head", "dirty")
+            keep = ("error", "findings", "list", "unread", "exit", "tail", "command", "what", "pipeline", "skipped", "commits", "answered", "ahead", "seconds", "head", "dirty", "unbuilt")
             nxt, ctx = lines.after_step(run, node, result)
             if result.get("answered") and lines.NODES.get(nxt, ("gate",))[0] not in ("gate", "end"):
                 run["answered"] = True   # a fix goes to the build, not to a gate: the next gate says it, whichever it is
@@ -1125,9 +1142,35 @@ class LineRunner:
         or not at all (said on G3, never hidden)."""
         if any(callable(f) for f in extensions.items("LINE_VERIFY")):
             return "extension"
-        if settings.get("verify"):
+        dirs, rest = self._line_build_plan(run)
+        if settings.get("verify") and (rest or not dirs):   # a change in Node projects alone is the host's build to make
             return "command" if self._line_runs_direct(run, settings) else "agent"
         return "host"
+
+    def _line_build_plan(self, run: dict) -> tuple[list[str], bool]:
+        """What the branch changed, for step 3: (the Node projects among it - the topmost directory with a package.json
+        above each changed file -, whether anything changed outside them). What cannot be read is the whole project,
+        as before: (["."], True)."""
+        try:
+            top = self._line_top(run)
+            names = gitops._git(top, "diff", "--name-only", "%s..HEAD" % run["base"]).splitlines() if run.get("base") else None
+        except (gitops.GitError, OSError, KeyError, ValueError, TypeError):
+            names = None
+        if not names:
+            return ["."], True
+        dirs, rest = [], False
+        for name in names:
+            parts = name.split("/")[:-1]
+            for i in range(len(parts) + 1):
+                d = "/".join(parts[:i]) or "."
+                pkg = os.path.join(top, d, "package.json")
+                if os.path.isfile(pkg) and not os.path.islink(pkg):
+                    if d not in dirs:
+                        dirs.append(d)
+                    break
+            else:
+                rest = True
+        return dirs[:MAX_BUILDS], rest or len(dirs) > MAX_BUILDS
 
     def _line_runs_direct(self, run: dict, settings: dict) -> bool:
         """The line's agent works without a sandbox, in the user's account. Only then piperd runs the project's command
@@ -1174,17 +1217,28 @@ class LineRunner:
             return {"ok": True, "host_verified": False, "skipped": "no build command is set for the project and the "
                     "isolated build needs the writer session running"}
         pid = s.pid
-        try:
-            r = projectbuild.tool(self, s, {"directory": ".", "reason": "Line %s: build" % run["id"]},
-                                  lambda: not self._stop_event.is_set() and s.pid == pid and s.state in _active())
-        except ValueError as e:
-            if "declined" in str(e) or "expired" in str(e):
-                return {"ok": False, "host_verified": True, "error": str(e), "what": "isolated build"}
-            return {"ok": True, "host_verified": False, "skipped": "no build command is set for the project (%s)" % str(e)[:200]}
-        if r.get("stage") == "setup":   # the environment, not the change: nothing was built, so nothing failed
-            return {"ok": True, "host_verified": False, "what": "isolated build (no tests)", "skipped": scrub("the build could not start: %s" % (r.get("error") or "no reason given"))[:300]}
-        return {"ok": bool(r.get("ok")), "host_verified": True, "what": "isolated build (no tests)", "exit": r.get("code"),
-                "tail": scrub(str(r.get("output") or r.get("error") or ""))[-6000:]}
+        dirs, rest = self._line_build_plan(run)
+        if not dirs:   # said before anything is asked of Docker: there is nothing a container could build
+            return {"ok": True, "host_verified": False, "skipped": "no build command is set for the project and the change touches no Node project"}
+        what, tails, r = "isolated build (no tests)", [], {}
+        if dirs != ["."]:
+            what = "isolated build of %s (no tests)" % ", ".join(dirs)
+        for d in dirs:
+            try:
+                r = projectbuild.tool(self, s, {"directory": d, "reason": "Line %s: build" % run["id"]},
+                                      lambda: not self._stop_event.is_set() and s.pid == pid and s.state in _active())
+            except ValueError as e:
+                if "declined" in str(e) or "expired" in str(e):
+                    return {"ok": False, "host_verified": True, "error": str(e), "what": "isolated build"}
+                return {"ok": True, "host_verified": False, "skipped": "no build command is set for the project (%s)" % str(e)[:200]}
+            if r.get("stage") == "setup":   # the environment, not the change: nothing was built, so nothing failed
+                return {"ok": True, "host_verified": False, "what": what, "skipped": scrub("the build could not start: %s" % (r.get("error") or "no reason given"))[:300]}
+            tails.append(scrub(str(r.get("output") or r.get("error") or "")))
+            if not r.get("ok"):
+                break
+        # what lies outside the Node projects nobody built: a green of this build alone is not the host's word on the change
+        return {"ok": bool(r.get("ok")), "host_verified": not rest or not r.get("ok"), "what": what, "exit": r.get("code"),
+                "tail": "\n".join(tails)[-6000:], **({"unbuilt": True} if rest and r.get("ok") else {})}
 
     def _line_run_command(self, run: dict) -> dict:
         """The project's build and test command, run by piperd in the line's worktree: the exit code and the time are
@@ -1436,7 +1490,9 @@ class LineRunner:
                 if ctx.get("host_verified") and ctx.get("command"):
                     rows.append({"text": "Run and measured by Piper%s%s" % (" at commit %s" % str(ctx["head"])[:10] if ctx.get("head") else "",
                                                                             " with changes not committed yet" if ctx.get("dirty") else ""), "chips": ["OK"]})
-                if not ctx.get("host_verified"):
+                if ctx.get("unbuilt"):
+                    rows.append({"text": "The change outside the Node projects was not built: the project has no build command (Settings > Lines)", "chips": ["UNVERIFIED"]})
+                elif not ctx.get("host_verified"):
                     rows.append({"text": "Reported by the agent, not verified by the host", "chips": ["UNVERIFIED"]})
             if ctx.get("error"):
                 rows.append({"text": ctx["error"], "chips": ["ERROR"]})
@@ -1571,6 +1627,9 @@ class LineRunner:
             if decision == "skip" and not (g == "G6" or g == "G4" and ctx.get("findings")):
                 err.append("there is no fix to leave out at this gate")
                 return False
+            if decision == "return" and g == "G3" and ctx.get("skipped"):
+                raise lines.LineError("nothing was built, so the agent has nothing to fix: go on without the build, run it again, "
+                                      "or set the project's command (Settings > Lines)")
             if decision == "again" and g != "G3":
                 err.append("only the build can run once more")
                 return False

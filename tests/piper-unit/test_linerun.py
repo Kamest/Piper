@@ -1123,6 +1123,7 @@ class LineReviewedTest(RunBase):
 
     def test_a_build_that_could_not_start_is_not_a_failed_one_and_runs_again_on_your_word(self):
         import projectbuild
+        self.node_project()
         self.enroll({"verify": ""})
         rid = self.start()
         with mock.patch.object(projectbuild, "tool", return_value={"ok": False, "stage": "setup", "error": "Docker image x is missing."}) as build:
@@ -1135,6 +1136,94 @@ class LineReviewedTest(RunBase):
             build.return_value = {"ok": False, "stage": "build", "code": 1, "output": "boom"}
             self.decide(rid, "again")
             self.assertEqual(self.settle(rid)["gate"]["ctx"]["ok"], False)                             # this one did run
+
+    def node_project(self, where=""):
+        """A package.json in the project before the line starts: `where` is its directory."""
+        os.makedirs(os.path.join(self.root, where), exist_ok=True)
+        with open(os.path.join(self.root, where, "package.json"), "w") as f:
+            f.write('{"scripts": {"build": "true"}}\n')
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "a Node project")
+        git(self.root, "push", "-q", "origin", "main")
+
+    def implement(self, rid, files):
+        """The line up to an implementation that changed these files, then on to step 3."""
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "implement")
+        for name in files:
+            os.makedirs(os.path.dirname(os.path.join(self.top(rid), name)), exist_ok=True)
+        self.agent(rid, files=dict.fromkeys(files, "x\n"), commit="The change")
+        self.assertEqual(self.settle(rid)["gate"]["gate"], "G2")
+        self.decide(rid)
+        return self.settle(rid)
+
+    def test_a_project_with_nothing_to_build_says_so_once_and_sends_nobody_to_fix_it(self):
+        # a Java project without a command (the real line: two reasons for one state, then a fix round with nothing to fix)
+        import projectbuild
+        self.enroll({"verify": ""})
+        rid = self.start()
+        with mock.patch.object(projectbuild, "tool") as build:
+            r = self.to_gate(rid, "G3")
+        self.assertEqual(build.call_count, 0)                                     # Docker is not even asked
+        self.assertIn("the change touches no Node project", r["gate"]["ctx"]["skipped"])
+        self.assertIn("nothing to fix", self.decide(rid, "return", "install it", code=409)["error"])
+        self.assertEqual(self.line(rid)["gate"]["gate"], "G3")
+        self.decide(rid)                                                           # on without it stays possible
+        self.assertEqual(self.settle(rid)["at"], "review")
+
+    def test_step_three_builds_what_the_branch_changed(self):
+        import projectbuild
+        self.node_project("web")
+        green = {"ok": True, "stage": "build", "code": 0, "output": "built"}
+        # the Node project alone, with a command for the rest: the host's own build, and its green is the host's word
+        self.enroll({"verify": "make test"})
+        rid = self.start()
+        with mock.patch.object(projectbuild, "tool", return_value=green) as build:
+            r = self.implement(rid, ["web/src/a.ts"])
+        self.assertEqual(([c.args[2]["directory"] for c in build.call_args_list], r["gate"]["gate"]), (["web"], "G3"))
+        self.assertEqual((r["gate"]["ctx"]["host_verified"], r["gate"]["ctx"]["what"]), (True, "isolated build of web (no tests)"))
+        self.assertFalse(any("make test" in t for _s, t in self.typed))
+        self.m.line_stop(rid)
+        # outside it only: the project's command, and no container
+        rid = self.start()
+        with mock.patch.object(projectbuild, "tool", return_value=green) as build:
+            r = self.implement(rid, ["src/Main.java"])
+        self.assertEqual((build.call_count, r["at"], r["status"]), (0, "verify", "active"))
+        self.assertIn("make test", self.typed[-1][1])
+        self.assertNotIn("piper_build", self.typed[-1][1])
+        self.m.line_stop(rid)
+        # both: the command, then the build of the Node project, one result
+        rid = self.start("Another task")
+        with mock.patch.object(projectbuild, "tool", return_value=green) as build:
+            r = self.implement(rid, ["src/Main.java", "web/src/a.ts"])
+        self.assertEqual((build.call_count, r["at"]), (0, "verify"))
+        self.assertIn("make test", self.typed[-1][1])
+        self.assertIn("build it with the tool piper_build", self.typed[-1][1])
+        self.assertIn("the Node project `web`", self.typed[-1][1])
+
+    def test_without_a_command_the_node_project_is_built_and_the_rest_is_said_to_be_unbuilt(self):
+        import projectbuild
+        self.node_project("web")
+        self.enroll({"verify": ""})
+        rid = self.start()
+        with mock.patch.object(projectbuild, "tool", return_value={"ok": True, "stage": "build", "code": 0, "output": "built"}) as build:
+            r = self.implement(rid, ["src/Main.java", "web/src/a.ts"])
+        self.assertEqual([c.args[2]["directory"] for c in build.call_args_list], ["web"])
+        ctx = r["gate"]["ctx"]
+        self.assertEqual((ctx["ok"], ctx["host_verified"], ctx["trouble"], ctx.get("unbuilt")), (True, False, True, True))   # it asks: a part was not built
+        self.assertIn("was not built", json.dumps(r["gate"]["evidence"]))
+
+    def test_the_writer_is_told_how_far_to_test(self):
+        self.enroll()
+        rid = self.start()
+        self.to_gate(rid, "G1")
+        self.decide(rid)
+        self.settle(rid)
+        task = (self.started[-1].task or "") + "".join(t for _s, t in self.typed)
+        self.assertIn("run only the tests of what you change", task)
+        self.assertIn("once", task)
+        self.assertIn("do not run the old code again", task)
 
     def test_an_open_gate_is_announced_once_by_its_key_and_a_pause_is_not(self):
         self.enroll()

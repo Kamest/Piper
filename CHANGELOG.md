@@ -6,6 +6,14 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lines: step 3 builds what the branch changed, and a small fix no longer runs the suite over and over.** The step
+  reads the changed files: a change inside a Node project (the topmost directory with a `package.json`) gets the host's
+  isolated build of that project, a change outside it the project's command, a change in both the command and then the
+  build; up to three Node projects. A project with nothing to build says so in one sentence without asking Docker, and
+  Return at a gate where nothing was built is refused instead of sending the agent to fix nothing. The implementation
+  step is told to run the tests of what it changes while it works and the module's suite once at the end, and not to
+  run the old code again to prove that a failure is old; a fix runs the tests of what it changes. Measured on a line
+  whose one-file fix took 58 minutes, 45 of them in repeated suite runs. Verified by `test_linerun.py`.
 - **Lead: powers per project.** A project's lead can be let to act without your click, one switch per kind of act, all
   off by default: send the next step inside the assignment, return unfinished work, let the agent fix a failed build,
   findings or a red pipeline, tell a session to hand over, start a work session (Lines › the project's settings › Lead,
