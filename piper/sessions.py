@@ -225,7 +225,8 @@ CLAUDE_MAIN = ("\u2500\u276f", "forshortcuts", "shift+tabtocycle")
 PERMISSION_TAIL = 16384   # terminal bytes kept for that check: a dialog's footer is the last thing it draws
 # Codex's TUI the same way: its folder trust / model migration / login screens wait for Enter
 CODEX_DIALOG = ("Pressentertocontinue", "Doyoutrustthecontents", "Trustthisfolder?", "SigninwithChatGPT",
-                "Hooksneedreview", "hooksneedreviewbeforetheycanrun", "hookneedsreviewbeforeitcanrun")
+                "Hooksneedreview", "hooksneedreviewbeforetheycanrun", "hookneedsreviewbeforeitcanrun",
+                "Skipuntilnextversion")   # "Update available": Enter picks "Update now" and upgrades the CLI
 CODEX_READY = ("forshortcuts", "contextleft", "%used·", "AskCodextodoanything")   # 0.162+ footer / 0.164 empty prompt
 CODEX_AUTH_ERROR = re.compile(
     r"(?:^|[\r\n])[ \t]*(?:■[ \t]*|(?:API )?Error:[ \t]*)?"
@@ -362,10 +363,6 @@ def transcript_paths(cfg: str, rel: str, agent: str) -> tuple[set[str], set[str]
 def policy_unreadable(rule) -> str:
     """The reason a project rule could not be built, "" for a working rule."""
     return str(getattr(rule, "unreadable", "") or "")
-
-
-class InputUnknown(ValueError):
-    """The terminal's host did not say what the human typed: nothing was written."""
 
 
 def claude_screen(text: str, agent: str = "claude") -> str:
@@ -3371,10 +3368,6 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         if not self.type_text(s, self._shared_tree_note(s) + s.task):
                             return
                         s.task_held, s.task_sent = False, True
-                    except InputUnknown:   # refused before the first byte: nothing to protect, the next output tries again
-                        s.task_held = False
-                        s.save()
-                        raise
                     finally:
                         if s.task_held:
                             s.hold = self.HOLD_SUBMIT_TEXT
@@ -7028,7 +7021,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.request_run != run or s.cancel or s.state == "stopping":
             raise ValueError("The target session changed before sending.")
         if not before:
-            raise InputUnknown("Cannot verify terminal input. Check the terminal and its host version before sending.")
+            raise ValueError("Cannot verify terminal input. Check the terminal and its host version before sending.")
         # ptyhost outlives piperd's updates, for weeks: one from before v10 has no receipts and no input version. There the
         # human's last key is what is known, as before - refusing would leave every session without its task and its messages.
         versioned = "input_epoch" in before and "input_version" in before

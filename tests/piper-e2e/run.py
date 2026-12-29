@@ -3620,7 +3620,7 @@ def lines_lead_e2e():
     pj, root = "e2e/line", PROJECTS["e2e/line"]
     gl_token(True)
     try:
-        lines_setup(shadow="", level="L2", review_agent="codex")
+        lines_setup(shadow="", level="L2", review_agent="codex", deploy="")
         post("/api/features", {"modules": {"lead": True, "codex": True}})
         c, j, b = post("/api/settings", {"section": "lead", "values": {"projects": [pj]}})
         check("the project has a lead", c == 200 and not (j or {}).get("errors"), b[:300])
@@ -3710,6 +3710,14 @@ def lines_lead_body(pj, root):
     second = r["current"]["session"]
     check("a new Codex session got the task", second != first and delivered(second), (first, second))
     check("the first one ended", wait_state(first, ("exited", "error"), 30).get("state") == "exited", sess(first).get("state"))
+    stop(second)   # its session dies: the line stands still, and the lead is told
+    r = line_wait(rid, lambda x: x.get("status") == "stalled", 60)
+    check("a review whose session ended stalls the line", r.get("status") == "stalled", (r.get("status"), r.get("at")))
+    r = lead_does(pj, rid, "Let it go on", "resume")
+    check("the lead resumes a stalled line", r.get("ok"), r)
+    r = at_step(rid, "review", second)
+    second = r["current"]["session"]
+    check("the resumed step got its task", delivered(second), "")
     r = lead_does(pj, rid, "Skip the review", "skip")
     check("the lead skips the running review", r.get("ok"), r)
     r = line_wait(rid, lambda x: x.get("at") == "G5" and x.get("status") == "gate", 60)
@@ -3719,13 +3727,14 @@ def lines_lead_body(pj, root):
 
     r = lead_does(pj, rid, "Push it", "continue")
     check("the push stays the user's click", not r.get("ok") and "confirmed by the user" in json.dumps(r) and line(rid).get("at") == "G5", r)
+    sends = len(audit_events(writer, "line-send"))
     r = lead_does(pj, rid, "Send it back, the test is missing", "return", text="Add a test of the empty basket.")
     check("the lead returns the work with its note", r.get("ok"), r)
     r = at_step(rid, "fix")
     with open(os.path.join(PH, "lines", "runs", rid + ".json")) as f:   # the fake CLI's line buffer is full by now: the record and the audit tell
         note = json.load(f).get("pending_note")
     check("the writer got a new prompt with the note", note == "Add a test of the empty basket." and r["current"]["session"] == writer
-          and wait(lambda: len(audit_events(writer, "line-send")) == 2, 20), (note, r["current"], audit_events(writer, "line-send")))
+          and wait(lambda: len(audit_events(writer, "line-send")) == sends + 1, 20), (note, r["current"], audit_events(writer, "line-send")))
     line_agent(rid, files={"basket-test.txt": "ok\n"}, commit="A test of the empty basket")
     at_step(rid, "verify")
     c, j, b = post("/api/lines/%s/skip" % rid, {"at": "verify"})

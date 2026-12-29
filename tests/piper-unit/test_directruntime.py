@@ -556,6 +556,25 @@ class DirectRuntimeTest(unittest.TestCase):
         self.assertEqual(s.state, 'ready')
         self.assertFalse(m._dialog_up(s))
 
+    def test_codex_update_offer_never_gets_a_typed_message(self):
+        # the frame of codex-cli 0.179.0, live 2026-12-29: a message and its Enter started `brew upgrade`
+        prompt = '>_ OpenAI Codex (v0.179.0) loading › Ask Codex to do anything  ? for shortcuts ~/repo'
+        offer = ('Update available · 0.179.0 → 0.180.0 Release notes: https://example.com/latest '
+                 '› 1. Update now (runs `brew upgrade --cask codex`)  2. Skip  3. Skip until next version  enter continue · esc skip')
+        self.assertEqual(sessions.claude_screen(prompt + offer, 'codex'), 'dialog')
+        self.assertEqual(sessions.claude_screen(prompt + offer + prompt, 'codex'), 'ready')
+        import base64
+        m = _env.manager(self, background=False)
+        s = self.session('codex'); s.state = 'starting'; s.phase = 'agent'
+        m.sessions[s.id] = s; self.addCleanup(m.sessions.clear)
+        for text in (prompt, offer):
+            m._on_pty_event(dict(ev='data', id=s.id, data=base64.b64encode(text.encode()).decode()))
+        self.assertEqual(s.state, 'attention')
+        m.pty = mock.Mock()
+        with self.assertRaisesRegex(ValueError, 'dialog'):
+            m.send(s.id, 'Do not submit this into the update offer')
+        m.pty.call.assert_not_called()
+
     def test_codex_0164_ready_prompt_after_hook_review(self):
         review='Hooks need review\n11 hooks are new or changed.\nenter confirm · esc skip'
         prompt='› Ask Codex to do anything\nGPT-6-Luna default · ~/repo'

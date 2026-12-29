@@ -17,6 +17,9 @@ running sessions survive it.
 - **A task that never reached the agent does not hold a line.** After 30 seconds the step starts once more in a new
   session; if that fails too, or somebody typed there, the line says it and waits for you. Verified by
   `test_linerun.py` and `test_lead.py`.
+- **Nothing is typed into Codex's "Update available".** Piper took that screen for the empty prompt: the task or message
+  was lost and its Enter picked "Update now". It now waits as at the trust dialog and says that the terminal asks.
+  Verified by `test_directruntime.py` with the frame of codex-cli 0.179.0.
 - **Your message wakes a lead whose session ended.** After a failed or ended session the lead waits up to 30 minutes
   before it starts another; what you write to it now starts one at once. Verified by `test_lead.py`, by the new section
   `LINES-LEAD` of `tests/piper-e2e/run.py` (a line led from the chat, also over an older ptyhost with
