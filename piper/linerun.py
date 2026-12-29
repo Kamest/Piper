@@ -1540,8 +1540,8 @@ class LineRunner:
 
     @staticmethod
     def _line_mr_values(run: dict, values: dict) -> None:
-        """The merge request as the human wrote it."""
-        d = dict(run.get("mr_draft") or {})
+        """The merge request as the human wrote it: the lead words it anew only when they ask (lead._lead_mr)."""
+        d = dict(run.get("mr_draft") or {}, yours=True)
         for k, cap in (("title", 255), ("target", 200), ("description", 20000)):
             if isinstance(values.get(k), str) and (values[k].strip() or k == "description"):
                 d[k] = scrub(common.no_bidi(values[k])).strip()[:cap]

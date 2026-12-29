@@ -654,9 +654,12 @@ class JudgeTest(LeadBase):
             self.assertIn("dialog", self.tool(self.ld, "lead_recommend", question=q, **args)["left_to_the_user"])
         self.assertIn("carried_out", self.tool(self.ld, "lead_recommend", question=q, **args))
         self.assertEqual((self.got(), self.api()["advice"]), ([(self.s.id, "Make the consent required.")], []))
+        other = self.led(title="Export")
+        key = next(x["key"] for x in self.tool(self.ld, "lead_overview")["to_judge"] if x["id"] == other.id)
+        self.tool(self.ld, "lead_recommend", question=q, key=key, verdict="continue", text="The same here.", reason="As you said.")
         self.tool(self.ld, "lead_answer", question=q, text="Sent.")
-        c = self.api()["talk"][-1]
-        self.assertEqual((c["send"], c["act"], c["to"], bool(c["sent"])), ("Make the consent required.", "order", self.s.id, True))   # you see the exact words
+        self.assertEqual([(c["send"], c["act"], c["to"], bool(c["sent"])) for c in self.api()["talk"] if c.get("send")],   # you see the exact words of each
+                         [("Make the consent required.", "order", self.s.id, True), ("The same here.", "order", other.id, True)])
         self.assertEqual(self.api()["acts"], [])      # your order is no act of the lead's own
         self.s.state, self.s.idle, self.s.stop_ts = "waiting", True, self.s.stop_ts + 1   # another turn: the answered message covers nothing more
         with self.assertRaisesRegex(ValueError, "needs the open message"):
@@ -1791,6 +1794,39 @@ class OrderTest(LeadBase):
         self.tool(ld, "lead_recommend", mr={"title": "Empty basket"}, **args)      # worded anew on the same key
         self.assertEqual([a["mr"] for a in self.api()["advice"]], [{"title": "Empty basket"}])
         self.assertEqual((self.line(self.rid)["at"], self.line(self.rid).get("agreed")), ("G5", None))   # it sent nothing
+
+    def test_what_the_user_wrote_for_the_merge_request_is_worded_anew_only_when_they_ask(self):
+        self.to_gate(self.rid, "G7")
+        with mock.patch.object(self.m, "create_mr", side_effect=ValueError("the server refused it")):
+            self.decide(self.rid, values={"title": "Mine", "target": "main", "description": "My words."})
+            r = self.settle(self.rid)
+        self.assertEqual((r["at"], r["mr_draft"]["title"]), ("G7", "Mine"))
+        self.m.lead_tick(now=time.time() + 60)
+        ld = self.lead_session()
+        self.assertTrue(self.tool(ld, "lead_read", id=self.rid)["gate"]["merge_request"]["written_by_the_user"])
+        args = dict(key=next(x for x in self.tool(ld, "lead_overview")["to_judge"] if x["what"] == "gate")["key"], verdict="ask_user", reason="It was refused.", summary="Again.")
+        with self.assertRaisesRegex(ValueError, "the user wrote this merge request"):
+            self.tool(ld, "lead_recommend", mr={"title": "Better"}, **args)
+        self.say("Word the title better.")
+        self.tool(ld, "lead_recommend", mr={"title": "Better"}, **args)
+        self.assertEqual(self.api()["advice"][0]["mr"], {"title": "Better"})
+
+    def test_words_that_were_replaced_meanwhile_are_not_sent(self):
+        self.to_gate(self.rid, "G2")
+        self.decide(self.rid, "takeover")
+        q, q2 = self.say("Send it."), self.say("No, two tests.")
+        ld, w = self.lead_session(), self.m.sessions[lines.load_run(self.rid)["sessions"]["writer"]]
+        w.state, w.idle, w.pid, w.runtime = "waiting", True, os.getpid(), "hole"
+        real = self.m._lead_act_send
+
+        def late(*a, **kw):   # the second answer is stored between the first one and its send
+            with mock.patch.object(self.m, "_lead_act_send", return_value={}):
+                self.tool(ld, "lead_answer", question=q2, text="Two.", send="Add two tests.")
+            return real(*a, **kw)
+        n = len(self.typed)
+        with mock.patch.object(self.m, "_lead_act_send", side_effect=late):
+            self.assertEqual(self.tool(ld, "lead_answer", question=q, text="One.", send="Add a test.", send_now=True), {"stored": True})
+        self.assertEqual(self.typed[n:], [])
 
     def test_the_merge_request_is_worded_only_where_one_is_written(self):
         self.to_gate(self.rid, "G1")

@@ -164,7 +164,7 @@ How to judge:
   them for the people who review it, from the brief and what was really done - what changes for whom, how it was checked, what is
   left. `merge_request` of the gate in lead_read has what stands there now; keep the reference to the issue. `target` only when the user names
   another branch. They stand on the card, the user changes them there and sends them; when the user tells you to word them otherwise,
-  recommend again with the same key.
+  recommend again with the same key. What is `written_by_the_user` you leave alone until they ask for other words.
 - `summary` goes with every recommendation for a line. The user reads it first, often without having seen the line for
   hours: one paragraph of three to five short sentences in the user's language - what happened since the start, what is
   happening now and what has to be decided, what is left to the end. Plain words: no list, no file names, no ids, no
@@ -371,7 +371,7 @@ def acts(rec: dict, since: float) -> list[dict]:
     out = []
     for c in rec["chat"]:
         line = "" if c["ref"] == PROJECT else c["ref"]
-        if c["kind"] == "note" and c.get("act") and (c.get("answered") or 0) >= since:
+        if c["kind"] == "note" and c.get("act") and c["act"] != "order" and (c.get("answered") or 0) >= since:
             did, _sep, wrote = (c.get("answer") or "").partition("\n\n")   # a record of an older version has only the message
             out.append({"at": c["answered"], "line": line, "title": "", "did": c.get("did") or did.removeprefix(ACTED).rstrip("."),
                         "wrote": c.get("wrote") or "\n".join(x.removeprefix("> ") for x in wrote.splitlines()), "left": ""})
@@ -1069,7 +1069,7 @@ class Lead:
                                         for b in ev.get("boxes") or []],
                            "text": _clip(ev.get("text"), 12000), "summary": _clip(ev.get("summary"), 4000)}
             if mr := self._lead_mr_shown(run):
-                out["gate"]["merge_request"] = {k: mr.get(k) or "" for k in ("title", "target", "description")}
+                out["gate"]["merge_request"] = dict({k: mr.get(k) or "" for k in ("title", "target", "description")}, **({"written_by_the_user": True} if mr.get("yours") else {}))
         if run["status"] in lines.OPEN:
             out["now"] = self._lead_now(run, turns)
         s = self._lead_writer(run)
@@ -1227,7 +1227,7 @@ class Lead:
         """Why the lead's words do not go to this session on the user's word alone ("" = they may): the lead read what others wrote."""
         return "" if getattr(s, "runtime", "") == "hole" else "this session works without a sandbox: your words wait on their card, the user sends them with a click"
 
-    def _lead_mr(self, x: dict, given) -> dict:
+    def _lead_mr(self, rec: dict, x: dict, given) -> dict:
         """The merge request as the lead words it for the card of the push or of the merge request; the user changes and sends it."""
         if not given:
             return {}
@@ -1237,6 +1237,8 @@ class Lead:
         shown = self._lead_mr_shown(run)
         if not shown:
             raise ValueError("no merge request is written at this moment: leave mr out")
+        if shown.get("yours") and not any(c["kind"] == "ask" and c["state"] in ("new", "told") and c["ref"] in (PROJECT, x["id"]) for c in rec["chat"]):
+            raise ValueError("the user wrote this merge request: leave mr out unless their open message asks for other words")
         out = {"title": " ".join(_clip(given.get("title"), 255).split()), "description": _clip(given.get("description"), 20000), "target": _clip(given.get("target"), 200)}
         to = out["target"]
         if to and to != shown.get("target"):
@@ -1374,7 +1376,7 @@ class Lead:
                 if x["what"] != "turn" or not text:
                     raise ValueError("question is for the words to a session whose turn is over: leave it out here" if x["what"] != "turn" else "there are no words to send: give them as text")
                 self._lead_order(rec, qid, x["id"], "sending on the user's word")
-            mr = self._lead_mr(x, args.get("mr"))
+            mr = self._lead_mr(rec, x, args.get("mr"))
             if verdict == "handover" and not text:
                 raise ValueError("handover needs text: the words that ask the session to hand its work over")
             if verdict == "ask_user" and x["what"] == "turn" and not text:   # an agreement without words reaches nobody: the session would wait for good
@@ -1420,9 +1422,8 @@ class Lead:
                     if not any(r["id"] == rid and base(r["project"]) == key for r in lines.load_runs()):
                         raise ValueError("there is no line %r in your project" % rid[:40])
                     c["ref"] = rid
-                if not c.get("sent"):   # words that went on this message's order stay on it as they went
-                    c["send"] = self._lead_send_text(c, args)
-                    self._lead_replace(st[key], c)
+                c["send"] = self._lead_send_text(c, args)
+                self._lead_replace(st[key], c)
                 c["how"] = self._lead_how(args) if c["ref"] != PROJECT else ""
             c.pop("helper", None)
             if c["kind"] == "sum":
@@ -1691,6 +1692,8 @@ class Lead:
         sandbox is. They stay on that message, and the recommendation counts as taken by the user."""
         s = self.sessions.get(a["ref"])
         why = self._lead_unsandboxed(s)
+        if not why and not any(b["id"] == a["id"] and not b.get("outcome") for b in (load().get(key) or _blank())["advice"]):
+            why = "newer words took the place of these, or the user decided meanwhile"
         if not why:
             try:
                 self._lead_type(s, a["text"], "act:" + a["id"], "")
@@ -1710,7 +1713,10 @@ class Lead:
                     m.pop("acts", None)   # the user decided: the lead's count of acts in a row starts anew
             for c in rec["chat"]:
                 if c["id"] == qid:
-                    c.update(send=a["text"], sent=now, to=s.id, act="order", orders=(c.get("orders") or []) + ["send"])
+                    c["orders"] = (c.get("orders") or []) + ["send"]
+            # one entry for each send: a message may order several, and each stands there with its exact words
+            rec["chat"] = (rec["chat"] + [{"id": "x" + secrets.token_hex(4), "ref": PROJECT, "kind": "note", "text": "", "why": [], "at": now, "state": "done", "answered": now,
+                                           "answer": "Sent as you told me: %s." % _clip(a["title"], 200), "send": a["text"], "sent": now, "to": s.id, "act": "order"}])[-MAX_CHAT:]
             save(st)
         audit({"event": "lead-order-send", "project": key, "id": a["ref"], "question": qid})
         return {"carried_out": "the words were sent to the session"}
@@ -1719,7 +1725,7 @@ class Lead:
         """The words the lead prepared for a line's session, sent by piperd under the power `continue`, or (`order`) because the user's
         message they answer says so - then only into a sandbox (lead_send is the human's click for the same)."""
         rec = load().get(key) or _blank()
-        c = next((c for c in rec["chat"] if c["id"] == cid and c["state"] == "done" and c.get("send") and not c.get("sent")), None)
+        c = next((c for c in rec["chat"] if c["id"] == cid and c["state"] == "done" and c.get("send") and not c.get("sent") and not c.get("old")), None)
         if c is None or not order and "continue" not in powers(key):
             return {}
         why = "" if order else self._lead_may(key, c["ref"], "continue")

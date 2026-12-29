@@ -111,7 +111,7 @@ export function createTalk(deps: TalkDeps) {
 
   function entry(c: LeadChat, lead: LeadProject, about: () => Node | null = () => null): HTMLElement[] {
     const end = [prepared(c), c.needs ? h('button', { class: 'link small', disabled: !!busy, title: 'it stops waiting for you; nothing is sent', onclick: () => void send(c.id, null) }, 'Leave it be') : null];
-    const chip = c.needs ? h('span', { class: 'pe-chip warn' }, 'NEEDS YOU') : c.act && c.kind === 'note' ? h('span', { class: 'pe-chip' }, 'DONE WITHOUT YOU') : null;
+    const chip = c.needs ? h('span', { class: 'pe-chip warn' }, 'NEEDS YOU') : c.act && c.act !== 'order' && c.kind === 'note' ? h('span', { class: 'pe-chip' }, 'DONE WITHOUT YOU') : null;
     if (c.kind === 'note') return [bubble('lead', c.answered ?? 0, c.answer ?? '', { id: c.id, head: [about(), chip], more: end })];
     const out = [bubble('you', c.at, c.text, { head: [about(), c.about ? h('span', { class: 'pe-chip' }, 'VERIFY THE ANSWER') : null] })];
     if (c.said) out.push(bubble('lead', c.told ?? 0, c.said));

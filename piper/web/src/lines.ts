@@ -357,7 +357,7 @@ export interface LinesDeps {
 }
 
 /** note: what you wrote for the agent (the lead's text comes into it only by Edit); mr, test: what is ticked at the push */
-interface Draft { note: string; edit?: boolean; title?: string; target?: string; description?: string; mr?: boolean; test?: boolean; then?: string[]; was?: Partial<Record<'title' | 'target' | 'description', string>> }
+interface Draft { note: string; edit?: boolean; title?: string; target?: string; description?: string; mr?: boolean; test?: boolean; then?: string[]; own?: Partial<Record<'title' | 'target' | 'description', boolean>> }
 
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
@@ -986,15 +986,14 @@ export function createLines(deps: LinesDeps) {
 
   /** what a field starts with; newer words of the lead come in only where you changed nothing */
   function prefill(d: Draft, key: 'title' | 'target' | 'description', first: string): void {
-    if (d[key] === undefined || d[key] === d.was?.[key]) d[key] = first;
-    d.was = { ...d.was, [key]: first };
+    if (d[key] === undefined || !d.own?.[key]) d[key] = first;
   }
 
   function mrField(d: Draft, key: 'title' | 'target' | 'description', text: string, first: string, area = false): HTMLElement {
     prefill(d, key, first);
     const input = area ? h('textarea', { rows: '6', 'data-f': key, 'aria-label': text }) : h('input', { type: 'text', 'data-f': key, 'aria-label': text });
     input.value = d[key] ?? '';
-    input.addEventListener('input', () => { d[key] = input.value; });
+    input.addEventListener('input', () => { d[key] = input.value; d.own = { ...d.own, [key]: true }; });
     return h('label', {}, text, input);
   }
 

@@ -917,15 +917,14 @@ export function createLines(deps) {
     }
     /** what a field starts with; newer words of the lead come in only where you changed nothing */
     function prefill(d, key, first) {
-        if (d[key] === undefined || d[key] === d.was?.[key])
+        if (d[key] === undefined || !d.own?.[key])
             d[key] = first;
-        d.was = { ...d.was, [key]: first };
     }
     function mrField(d, key, text, first, area = false) {
         prefill(d, key, first);
         const input = area ? h('textarea', { rows: '6', 'data-f': key, 'aria-label': text }) : h('input', { type: 'text', 'data-f': key, 'aria-label': text });
         input.value = d[key] ?? '';
-        input.addEventListener('input', () => { d[key] = input.value; });
+        input.addEventListener('input', () => { d[key] = input.value; d.own = { ...d.own, [key]: true }; });
         return h('label', {}, text, input);
     }
     /** the push, the merge request and the test branch in one decision: what is ticked, and what stops it on the way */

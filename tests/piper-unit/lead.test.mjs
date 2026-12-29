@@ -231,6 +231,7 @@ test('words sent on your order say so; words that newer ones replaced cannot be 
   const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, send: async () => true, redraw() {} });
   const draw = (c) => { const el = new Element('div'); el.append(...talk.entry({ id: 'n1', kind: 'note', text: '', at: 1, state: 'done', answer: 'Two.', answered: 2, send: 'Add a test.', ...c }, proj())); return el; };
   assert.match(draw({ act: 'order', sent: 3 }).textContent, /sent on your word to the session.*Add a test\./);
+  assert.doesNotMatch(draw({ act: 'order', sent: 3 }).textContent, /WITHOUT YOU/);
   const old = draw({ old: true });
   assert.match(old.textContent, /replaced by newer wordsAdd a test\./);
   assert.equal(buttons(old).length, 0);

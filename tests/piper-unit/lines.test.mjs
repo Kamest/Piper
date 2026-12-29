@@ -518,6 +518,8 @@ test('the merge request starts with the lead\'s words, also folded and also when
   now = { ...lead, mr: { title: 'Totals', target: 'other' } };
   c.redraw();
   assert.deepEqual([field('Title').value, field('Into').value], ['Totals', 'develop']);
+  for (const target of ['develop', 'third']) { now = { ...lead, mr: { target } }; c.redraw(); }   // also after it once proposed the same
+  assert.equal(field('Into').value, 'develop');
   c.done();
 });
 
