@@ -338,6 +338,27 @@ def score(advice: list[dict]) -> dict:
             "stale": sum(1 for a in advice if a.get("outcome") == "stale")}
 
 
+def prove(advice: list[dict], runs: dict) -> dict:
+    """{recommendation id: "held" | "back"}: how a "go on" that was followed turned out, from what the line went through
+    after it. "back": the work was returned later or its pipeline failed; the last such recommendation before that answers
+    for it. "held": the line came to its end without it. A fix of review findings is the usual way, not work that came back."""
+    out = {}
+    for rid in {a["ref"] for a in advice if a.get("what") == "gate"} & set(runs):
+        run, last = runs[rid], ""
+        said = {a["key"].rsplit(":", 1)[1]: a["id"] for a in advice if a.get("what") == "gate" and a["ref"] == rid and a.get("outcome") in ("same", "acted")}
+        for g in run.get("gates") or []:
+            does = lines.meant(g["gate"], g.get("ctx") or {}, g.get("decision") or "")
+            if last and (g["gate"] == "G6" or g.get("decision") == "return" and not (g.get("ctx") or {}).get("findings")):
+                out[last], last = "back", ""
+            if g["id"] in said and does == "continue" and g["gate"] != "G6":
+                if last and run.get("status") == "done":
+                    out[last] = "held"
+                last = said[g["id"]]
+        if last and run.get("status") == "done":
+            out[last] = "held"
+    return out
+
+
 def line_notes() -> dict:
     """{line id: the lead's last summary of it}: what the head of a line shows. It outlives the membership, so a finished
     line keeps its last one."""
@@ -2085,11 +2106,13 @@ class Lead:
                "hold": rec["hold"], "needs": sum(1 for c in talk(rec) if c.get("needs")), "tasks": self._lead_tasks(rec), "advice": now_,
                "powers": list(powers(key))}
         if full:
-            titles = {r["id"]: r["title"] for r in lines.load_runs()}
+            runs = {r["id"]: r for r in lines.load_runs()}
+            titles, proved = {i: r["title"] for i, r in runs.items()}, prove(rec["advice"], runs)
             out["talk"] = [dict({k: c.get(k) for k in CHAT_FIELDS}, line="" if c["ref"] == PROJECT else c["ref"], title=titles.get(c["ref"], "")) for c in talk(rec)[-60:]]
             day = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
             out["acts"] = [dict(x, title=x["title"] or titles.get(x["line"], "")) for x in acts(rec, day)]
-            out.update(history=[{k: a.get(k) for k in fields} for a in rec["advice"][:-61:-1]], score=score(rec["advice"]),
+            out.update(history=[dict({k: a.get(k) for k in fields}, proved=proved.get(a["id"])) for a in rec["advice"][:-61:-1]],
+                       score=dict(score(rec["advice"]), held=sum(1 for x in proved.values() if x == "held"), back=sum(1 for x in proved.values() if x == "back")),
                        wakes=rec["wakes"] if rec["day"] == time.strftime("%Y-%m-%d") else 0, wakes_max=config()["wakes_max"])
         return out
 

@@ -29,14 +29,23 @@ export const powersWord = (p: Pick<LeadProject, 'powers'> | undefined): string =
 /** what came of a recommendation, for the history */
 export function outcomeWord(a: LeadAdvice): string {
   if (a.outcome === 'stale') return 'outdated before you decided';
-  if (a.outcome === 'acted') return 'carried out by Piper, without your click';
+  if (a.outcome === 'acted') return `carried out by Piper, without your click${a.proved ? (a.proved === 'held' ? '; it held up' : '; the work came back') : ''}`;
   if (!a.outcome) return 'waits for you';
   const did = DECIDED[a.decision ?? ''] ?? '';
+  if (a.proved) return `${did || 'decided'}, ${a.proved === 'held' ? 'and it held up' : 'but the work came back'}`;
   return a.outcome === 'different' && a.decision !== 'different' ? `${did || 'you decided'}, not as recommended` : did || 'decided';
 }
 
 /** "9 of 10 as recommended"; '' until something was judged */
-export const scoreWord = (s: LeadScore | undefined): string => (s?.judged ? `${s.same} of ${s.judged} as recommended` : '');
+const agreed = (s: LeadScore | undefined): string => (s?.judged ? `${s.same} of ${s.judged} as recommended` : '');
+/** what came of the advice ("4 of 5 held up"); your agreement only until some line shows it */
+export const scoreWord = (s: LeadScore | undefined): string => {
+  const known = (s?.held ?? 0) + (s?.back ?? 0);
+  return known ? `${s!.held ?? 0} of ${known} held up` : agreed(s);
+};
+export const scoreTitle = (s: LeadScore | undefined): string => ((s?.held ?? 0) + (s?.back ?? 0)
+  ? `advice to go on that was followed: how often the line came to its end without the work coming back (returned, or a red pipeline). You decided ${agreed(s) || 'none yourself'}`
+  : 'recommendations you followed, of those you decided about; outdated ones do not count');
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** null = not known (Codex, or a session from before the counter) */

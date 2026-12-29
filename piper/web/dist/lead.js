@@ -25,14 +25,24 @@ export function outcomeWord(a) {
     if (a.outcome === 'stale')
         return 'outdated before you decided';
     if (a.outcome === 'acted')
-        return 'carried out by Piper, without your click';
+        return `carried out by Piper, without your click${a.proved ? (a.proved === 'held' ? '; it held up' : '; the work came back') : ''}`;
     if (!a.outcome)
         return 'waits for you';
     const did = DECIDED[a.decision ?? ''] ?? '';
+    if (a.proved)
+        return `${did || 'decided'}, ${a.proved === 'held' ? 'and it held up' : 'but the work came back'}`;
     return a.outcome === 'different' && a.decision !== 'different' ? `${did || 'you decided'}, not as recommended` : did || 'decided';
 }
 /** "9 of 10 as recommended"; '' until something was judged */
-export const scoreWord = (s) => (s?.judged ? `${s.same} of ${s.judged} as recommended` : '');
+const agreed = (s) => (s?.judged ? `${s.same} of ${s.judged} as recommended` : '');
+/** what came of the advice ("4 of 5 held up"); your agreement only until some line shows it */
+export const scoreWord = (s) => {
+    const known = (s?.held ?? 0) + (s?.back ?? 0);
+    return known ? `${s.held ?? 0} of ${known} held up` : agreed(s);
+};
+export const scoreTitle = (s) => ((s?.held ?? 0) + (s?.back ?? 0)
+    ? `advice to go on that was followed: how often the line came to its end without the work coming back (returned, or a red pipeline). You decided ${agreed(s) || 'none yourself'}`
+    : 'recommendations you followed, of those you decided about; outdated ones do not count');
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** null = not known (Codex, or a session from before the counter) */
 export const compactionWord = (n) => (typeof n === 'number' ? plural(n, 'compaction') : 'compactions not known');

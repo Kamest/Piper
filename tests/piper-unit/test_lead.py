@@ -808,6 +808,23 @@ class LineTest(LeadBase):
         self.m.lead_tick()
         self.assertEqual((self.api()["score"]["same"], self.api()["score"]["different"]), (1, 1))
 
+    def test_a_followed_go_on_is_measured_by_what_came_of_it(self):
+        # the gates of two real lines: one reached its end over a fix of findings, one was returned at the build after the plan
+        def run(rid, status, *gates):
+            return {"id": rid, "status": status, "gates": [{"id": "g%d" % (i + 1), "gate": g, "decision": d, "ctx": c} for i, (g, d, c) in enumerate(gates)]}
+
+        def adv(rid, gid, outcome="same"):
+            return {"id": rid + gid, "what": "gate", "ref": rid, "key": "gate:%s:%s" % (rid, gid), "verdict": "continue", "outcome": outcome}
+        good = [("G1", "continue", {}), ("G2", "continue", {}), ("G3", "continue", {}), ("G4", "continue", {"findings": 2}),
+                ("G3", "continue", {}), ("G4", "continue", {"findings": 0}), ("G5", "continue", {})]
+        back = [("G1", "continue", {}), ("G2", "continue", {}), ("G3", "return", {}), ("G3", "continue", {}), ("G4", "return", {"findings": 1})]
+        advice = [adv("a", "g2"), adv("a", "g4"), adv("a", "g6", "acted"), adv("b", "g1"), adv("b", "g2"), adv("b", "g4"), adv("a", "g3", "different"), adv("gone", "g1")]
+        self.assertEqual(lead.prove(advice, {"a": run("a", "done", *good), "b": run("b", "stopped", *back)}),
+                         {"ag2": "held", "ag6": "held", "bg2": "back"})   # g4 asked for the fix; what a stopped line did not show is not known
+        red = good + [("G6", "continue", {})]
+        self.assertEqual(lead.prove(advice, {"a": run("a", "done", *red)}), {"ag2": "held", "ag6": "back"})
+        self.assertEqual(lead.prove(advice, {"a": run("a", "gate", *good)}), {})
+
     def test_the_lead_does_not_return_a_build_that_never_ran(self):
         # the line refuses that Return: a fix step would have nothing to fix
         cfg = common.read_json(lines.CONFIG_FILE, {})

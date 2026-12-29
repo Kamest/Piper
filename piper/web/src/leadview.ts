@@ -4,7 +4,7 @@
 
 import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
-import { compactionWord, leadGlyph, outcomeWord, powersWord, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
+import { compactionWord, leadGlyph, outcomeWord, powersWord, scoreTitle, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
 import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
@@ -163,7 +163,7 @@ export function createLead(deps: LeadDeps) {
       h('div', { class: 'dh-chips' },
         powersWord(p) ? h('span', { class: 'chip warn', title: 'Piper carries these out for the lead without your click. Switched on by you for this project (Lines › the project’s settings › Lead); what it did stands in the conversation below' }, powersWord(p))
           : h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'),
-        score ? h('span', { class: 'chip', title: 'recommendations you followed, of those you decided about; outdated ones do not count' }, score) : null,
+        score ? h('span', { class: 'chip', title: scoreTitle(p.score) }, score) : null,
         h('span', { class: 'chip', title: 'wake-ups today and their daily limit (Settings › Lead)' }, `${p.wakes ?? 0} of ${p.wakes_max ?? 0} wake-ups today`),
         p.paused ? h('span', { class: 'chip warn' }, 'paused') : null),
       h('span', { class: 'grow' }),
@@ -201,7 +201,7 @@ export function createLead(deps: LeadDeps) {
       p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
         : h('p', { class: 'mut' }, 'Nothing yet. The project’s lines come under the lead by themselves; a session does by right click › Put under the lead.'),
       past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null,
-      past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' ? ' risk-push' : '') },
+      past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' || a.proved === 'back' ? ' risk-push' : '') },
         h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })),
         h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)),
         h('span', { class: 'aproj' }, ''))))) : null);

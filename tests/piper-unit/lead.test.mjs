@@ -133,6 +133,11 @@ test('the words: compactions, outcomes, agreement, the lead row', () => {
   assert.equal(M.outcomeWord(advice({ outcome: 'same', decision: 'sent' })), 'you sent it');
   assert.equal(M.scoreWord({ same: 0, different: 0, judged: 0, asked: 1, stale: 2 }), '');
   assert.equal(M.scoreWord({ same: 9, different: 1, judged: 10, asked: 0, stale: 0 }), '9 of 10 as recommended');
+  assert.equal(M.scoreWord({ same: 9, different: 1, judged: 10, asked: 0, stale: 0, held: 0, back: 0 }), '9 of 10 as recommended');
+  assert.equal(M.scoreWord({ same: 9, different: 1, judged: 10, asked: 0, stale: 0, held: 4, back: 1 }), '4 of 5 held up');
+  assert.match(M.scoreTitle({ same: 9, different: 1, judged: 10, asked: 0, stale: 0, held: 4, back: 1 }), /9 of 10 as recommended/);
+  assert.match(M.outcomeWord(advice({ outcome: 'same', decision: 'continue', proved: 'back' })), /but the work came back$/);
+  assert.match(M.outcomeWord(advice({ outcome: 'acted', proved: 'held' })), /it held up$/);
   assert.deepEqual([1, 2].map((needs) => proj({ needs })).map(p => [M.leadGlyph(p), M.leadSub(p).split(' · ')[0]]), [['wait', 'asks you something'], ['wait', 'asks you 2 things']]);
   assert.deepEqual([proj(), proj({ paused: true }), proj({ hold: 'the plan limit' }), proj({ state: 'error' })].map(p => [M.leadGlyph(p), M.leadSub(p)]),
     [['idle', 'leads nothing yet'], ['off', 'paused by you'], ['idle', 'rests: the plan limit'], ['stuck', 'leads nothing yet']]);
