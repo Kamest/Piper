@@ -433,7 +433,7 @@ async function cardOf(g, more = {}, advice) {
   const buttons = () => walk(card()).filter(e => e.tagName === 'button').map(b => b.textContent.replace(/ \S*⏎$| Ctrl.*$/, ''));
   const press = async (text) => { const b = walk(card()).find(e => e.tagName === 'button' && e.textContent.startsWith(text)); assert.ok(b && !b.disabled, `button ${text}`); b.listeners.click?.({ stopPropagation() {} }); await new Promise(r => setTimeout(r, 15)); };
   const tick = (name, on) => { const i = cls(card(), 'ln-check').find(x => x.textContent.startsWith(name)).children[0]; i.checked = on; i.listeners.change(); };
-  return { card, buttons, press, tick, sent, redraw: () => v.show(run.id), done: () => { globalThis.fetch = real; v.hide(); } };
+  return { el: v.el, card, buttons, press, tick, sent, redraw: () => v.show(run.id), done: () => { globalThis.fetch = real; v.hide(); } };
 }
 const returns = (more = {}) => ({ id: 'a1', key: 'gate:l0123456789:g9', what: 'gate', kind: 'line', ref: base.id, verdict: 'return', text: 'Add the header row.', reason: 'Point 2 is missing.', at: 1, ...more });
 
@@ -625,7 +625,19 @@ test('a step whose agent works can be skipped or started anew, after a question'
 });
 
 test('the words you read carry no inner numbers of the gates; the record of an older version neither', () => {
-  assert.equal(L.noCodes('Gate G2 Implementation done opened'), 'Gate Implementation done opened');
+  assert.equal(L.noCodes('Gate G2 opened: Implementation done'), 'Gate opened: Implementation done');   // as linerun.py wrote it
   assert.equal(L.noCodes('You continued at G5 Push the branch, and agreed to the merge request'), 'You continued at Push the branch, and agreed to the merge request');
+  // lines.py NODES: verify and G3 are both "Build and tests"
+  assert.deepEqual([L.stepName({ kind: 'fixed', label: 'Build and tests' }), L.stepName({ kind: 'gate', label: 'Build and tests' })], ['Build and tests', 'Decision: Build and tests']);
   assert.equal(L.noCodes('Sheet G2 has a total'), 'Sheet G2 has a total');
+});
+
+test('the events of a line stand inside its steps, not as a second list beside them', async () => {
+  const g = await cardOf({ gate: 'G5' }, { rail: [{ node: 'G3', kind: 'gate', label: 'Build and tests', state: 'done' }], timeline: [{ ts: 1, kind: 'gate', text: 'Gate G5 opened: Push the branch' }] });
+  const folds = cls(g.el, 'ln-fold'), steps = folds.find(f => f.textContent.startsWith('Steps'));
+  assert.deepEqual(folds.filter(f => !walk(steps).includes(f) || f === steps), [steps], 'one list');
+  assert.match(steps.textContent, /Decision: Build and tests/);
+  assert.match(cls(steps, 'ln-tl')[0].textContent, /Gate opened/);
+  assert.doesNotMatch(steps.textContent, /G[1-8]/);
+  g.done();
 });

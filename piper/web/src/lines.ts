@@ -282,7 +282,10 @@ export function lineStrip(strip: LineStripStep[]): HTMLElement {
   }));
 }
 
-/** a record's words without the inner numbers of the gates ("Gate G2 Implementation done opened") */
+/** a row of the steps: a gate often has the name of the step it decides about */
+export const stepName = (r: Pick<LineRailRow, 'kind' | 'label'>): string => (r.kind === 'gate' ? `Decision: ${r.label}` : r.label);
+
+/** a record's words without the inner numbers of the gates ("Gate G2 opened: Implementation done"); older records have them */
 export const noCodes = (text: string): string => text.replace(/\b(Gate|at) G[1-8MX] (?=\S)/g, '$1 ');
 
 /** the same steps as one bar for the context panel, where an ordinary session shows its workflow (board.ts flowBar) */
@@ -874,7 +877,7 @@ export function createLines(deps: LinesDeps) {
 
   function step(r: LineRailRow, meta = railMeta(r, mandatory())): HTMLElement {
     const cls = `ln-step ${r.state === 'now' ? 'next' : r.state}${r.kind === 'gate' ? ' gate' : ''}`;
-    const name = r.label;
+    const name = stepName(r);
     return h('li', { class: cls },
       h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, railMark(r)),
       r.session && deps.hasSession(r.session)

@@ -277,7 +277,9 @@ export function lineStrip(strip) {
         return h('li', { class: `fstep ${STRIP_CLASS[st.state] ?? ''}`, title: `${st.kind === 'gate' ? st.node + ' ' : ''}${st.label}: ${st.state}` }, mark + label);
     }));
 }
-/** a record's words without the inner numbers of the gates ("Gate G2 Implementation done opened") */
+/** a row of the steps: a gate often has the name of the step it decides about */
+export const stepName = (r) => (r.kind === 'gate' ? `Decision: ${r.label}` : r.label);
+/** a record's words without the inner numbers of the gates ("Gate G2 opened: Implementation done"); older records have them */
 export const noCodes = (text) => text.replace(/\b(Gate|at) G[1-8MX] (?=\S)/g, '$1 ');
 /** the same steps as one bar for the context panel, where an ordinary session shows its workflow (board.ts flowBar) */
 export function lineBar(strip) {
@@ -810,7 +812,7 @@ export function createLines(deps) {
     }
     function step(r, meta = railMeta(r, mandatory())) {
         const cls = `ln-step ${r.state === 'now' ? 'next' : r.state}${r.kind === 'gate' ? ' gate' : ''}`;
-        const name = r.label;
+        const name = stepName(r);
         return h('li', { class: cls }, h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, railMark(r)), r.session && deps.hasSession(r.session)
             ? h('button', { class: 'link ln-name', title: 'open the session of this step', ...(r.session === pane ? { 'aria-current': 'true' } : {}), onclick: () => openPane(String(r.session)) }, name)
             : h('span', { class: 'ln-name' }, name), h('span', { class: 'ln-meta' }, showBidi(meta)));

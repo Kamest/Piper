@@ -504,14 +504,14 @@ class LineRunner:
                 if why:
                     run["gates"].append({"id": "g%d" % (len(run["gates"]) + 1), "gate": node, "ctx": ctx, "opened": now,
                                          "decided": now, "decision": "continue", "skipped": why})
-                    lines.note(run, "gate-skipped", "Gate %s %s passed without asking: %s" % (node, label, why), now, gate=node)
+                    lines.note(run, "gate-skipped", "Gate passed without asking: %s (%s)" % (label, why), now, gate=node)
                     audit({"event": "line-gate", "line": run["id"], "gate": node, "decision": "continue", "skipped": why})
                     node, ctx = lines.after_gate(run, node, "continue", ctx), {}
                     continue
                 run["gates"].append({"id": "g%d" % (len(run["gates"]) + 1), "gate": node, "ctx": ctx, "opened": now,
                                      "evidence": None})
                 run["status"], run["at"], run["step"] = "gate", node, None
-                lines.note(run, "gate", "Gate %s opened: %s" % (node, label), now, gate=node)
+                lines.note(run, "gate", "Gate opened: %s" % label, now, gate=node)
                 audit({"event": "line-gate-open", "line": run["id"], "gate": node})
                 return
             if kind == "end":
@@ -1826,7 +1826,7 @@ class LineRunner:
             if decision == "continue":
                 more = ", ".join(x for x in ("the merge request" if agreed and agreed["mr"] is not None else "",
                                              "the merge into %s" % agreed["deploy"] if agreed and agreed["deploy"] else "") if x)
-                lines.note(run, "decision", "%s continued at %s %s%s" % (who, g, label, ", and agreed to %s" % more if more else ""), now, gate=g)
+                lines.note(run, "decision", "%s continued at %s%s" % (who, label, ", and agreed to %s" % more if more else ""), now, gate=g)
                 then = (ctx.get("then") or {}) if g in lines.EXTRA_GATES else {}
                 nctx = dict(then.get("ctx") or {})
                 if changed:   # by hand, after a step that changed nothing
@@ -1835,7 +1835,7 @@ class LineRunner:
                     nctx["stale"] = True
                 self._line_enter(run, lines.after_gate(run, g, "continue", ctx), nctx, now)
             elif decision == "skip":
-                lines.note(run, "decision", "%s went on without the fix at %s %s" % (who, g, label), now, gate=g)
+                lines.note(run, "decision", "%s went on without the fix at %s" % (who, label), now, gate=g)
                 self._line_enter(run, lines.after_skip(run, g, ctx), {}, now)
             elif decision == "again":
                 lines.note(run, "decision", "%s let the build run once more" % who, now, gate=g)
@@ -1847,13 +1847,13 @@ class LineRunner:
                     run["rounds"]["ci" if run.get("loop") == "ci" else "fix"] += 1
                 run["returns"] = run.get("returns", 0) + 1
                 run["pending_note"] = note
-                lines.note(run, "decision", "%s returned the work at %s %s to %s" % (who, g, label, lines.NODES[target][1]), now, gate=g)
+                lines.note(run, "decision", "%s returned the work at %s to %s" % (who, label, lines.NODES[target][1]), now, gate=g)
                 self._line_enter(run, target, {}, now)
             elif decision == "takeover":
                 run["status"], run["paused_from"], run["taken_from"] = "paused", "takeover", ctx.get("from") or _step_before(run)
                 # after the hand-made change the line comes back to what this gate asked, with what it showed
                 run["taken_then"] = ctx.get("then") if g in lines.EXTRA_GATES else {"node": g, "ctx": {k: v for k, v in ctx.items() if k != "then"}}
-                lines.note(run, "decision", "%s took the line over at %s %s: it waits, its session stays" % (who, g, label), now, gate=g)
+                lines.note(run, "decision", "%s took the line over at %s: it waits, its session stays" % (who, label), now, gate=g)
             elif decision == "finish":
                 linelap.finish(run, g, now)
             else:
@@ -1862,7 +1862,7 @@ class LineRunner:
                     audit({"event": "line-gate", "line": rid, "gate": g, "decision": decision, "note_chars": 0})
                     return
                 run["status"], run["ended"] = "stopped", now
-                lines.note(run, "decision", "%s stopped the line at %s %s. The worktree, the branch and the sessions stay." % (who, g, label), now, gate=g)
+                lines.note(run, "decision", "%s stopped the line at %s. The worktree, the branch and the sessions stay." % (who, label), now, gate=g)
             audit(dict({"event": "line-gate", "line": rid, "gate": g, "decision": decision, "note_chars": len(note)}, **({"by": by} if by else {})))
         run = self._line_update(rid, fn)
         if run is None:

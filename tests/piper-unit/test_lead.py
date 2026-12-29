@@ -1715,7 +1715,7 @@ class PowerLineTest(LeadBase):
         run = lines.load_run(self.rid)
         g2 = next(g for g in run["gates"] if g["gate"] == "G2")
         self.assertEqual((g2["decision"], g2["by"], run["at"]), ("continue", "lead", "verify"))
-        self.assertIn("The lead continued at G2 Implementation done", [t["text"] for t in run["timeline"]])
+        self.assertIn("The lead continued at Implementation done", [t["text"] for t in run["timeline"]])
         self.assertEqual(next(r for r in self.line(self.rid)["rail"] if r["node"] == "G2")["by"], "lead")
         self.assertIn(("line-gate", "lead"), [(e.get("event"), e.get("by")) for e in common.audit_tail(50)])
         self.m.lead_tick()
