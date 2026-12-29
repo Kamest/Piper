@@ -1596,6 +1596,8 @@ export interface LineGate {
     push?: { head: string } | null; then?: LineThen | null } | null;
   /** it was agreed to at the push and the host still looks whether that holds: nothing is asked yet */
   passing?: boolean;
+  /** when the host last saw that the agreed commit's pipeline runs once more */
+  polled?: number;
   /** the line may be done here without the rest of its path (nothing changed, or not into the test branch) */
   can_finish?: boolean;
 }

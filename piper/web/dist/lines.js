@@ -227,7 +227,7 @@ export const GATE_HELP = {
     G2: 'L2 and L3 pass it. Switched off it is passed at L1 too.',
     G3: 'L2 and L3 pass a green build that Piper or the host ran itself. Switched off the same holds at L1. A red build and one only reported by the agent always ask.',
     G4: 'L2 and L3 pass a review without findings. Switched off the same holds at L1. Findings always ask.',
-    G6: 'L3 lets the agent fix the first red pipeline. Switched off the same holds at L1 and L2. A second red pipeline always asks.',
+    G6: 'L3 lets the agent fix the first red pipeline. Switched off the same holds at L1 and L2. A second red pipeline always asks, and so does the first when you agreed to finish the line at the push.',
 };
 /** why the gate asks: said on its card */
 export function gateWhy(run, mandatory) {
@@ -821,8 +821,6 @@ export function createLines(deps) {
         const label = data?.gates[g.gate] ?? run.step?.label ?? g.gate;
         const words = gateWords(run, label);
         const ev = g.evidence ?? null;
-        if (g.passing)
-            return h('div', { class: 'pending ln-gate', 'aria-label': label }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, label)), h('div', { class: 'pctx' }, 'You agreed to this at the push. The host looks whether everything is as you saw it…'));
         const loop = run.loop === 'ci' ? `pipeline fix ${run.rounds.ci} of 2` : run.rounds.fix ? `fix round ${run.rounds.fix} of 2` : '';
         const stopped = !!g.ctx.held || ['G6', 'G7', 'G8'].includes(g.gate) && (g.ctx.ok === false || !!run.agreed);
         const unbuilt = g.gate === 'G3' && !!g.ctx.skipped; // the agent would have nothing to fix
@@ -854,6 +852,11 @@ export function createLines(deps) {
             closesPart(run) ? { label: 'Close this part', disabled: busy, title: 'Nothing has to change in the repository: the line is finished as before', run: () => stopDialog(run) }
                 : { label: 'Stop the line…', danger: true, disabled: busy, title: 'Its branch, worktree and session stay', run: () => stopDialog(run) }
         ], { label: 'more answers' }));
+        if (g.passing)
+            gateGo = () => undefined; // nothing to answer; ⋯ still stops it or takes it over
+        if (g.passing)
+            return h('div', { class: 'pending ln-gate', 'aria-label': label }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, label), h('span', { class: 'grow' }), more), h('div', { class: 'pctx' }, g.polled ? 'You agreed to this at the push. The pipeline of this commit runs once more: green, the line goes on; otherwise it asks you.'
+                : 'You agreed to this at the push. The host looks whether everything is as you saw it…'));
         // the three lines
         const diff = gateDiff(run);
         const verdict = !lead ? '' : lead.verdict === 'continue' ? (words.go === 'skip' && !g.ctx.exhausted ? words.ret : closing ? 'Go on' : words.cont) : lead.verdict === 'return' ? words.ret : lead.verdict === 'ask_user' ? 'Decide yourself' : cap(verdictWord(lead.verdict));

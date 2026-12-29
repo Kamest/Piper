@@ -530,7 +530,10 @@ test('a stop on the way says where and why, and a gate that is only being looked
   assert.match(c.sent[0].note, /Do not merge or rebase test into this branch/);
   c.done();
   c = await cardOf({ gate: 'G7', evidence: null, passing: true });
-  assert.deepEqual([c.buttons(), /You agreed to this at the push/.test(c.card().textContent)], [[], true]);
+  assert.deepEqual([c.buttons(), /You agreed to this at the push/.test(c.card().textContent)], [['⋯'], true]);
+  c.done();
+  c = await cardOf({ gate: 'G8', evidence: null, passing: true, polled: 1 });
+  assert.match(c.card().textContent, /The pipeline of this commit runs once more/);
   c.done();
   assert.equal(L.railMeta({ node: 'G7', kind: 'gate', label: 'x', state: 'done', decision: 'continue', by: 'agreed', secs: 1 }, []), 'agreed to by you at the push · waited 1 s');
 });

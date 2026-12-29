@@ -160,7 +160,9 @@ the line's own worktree `<project>@line-<id>`; what the step produced is read fr
 same host code a human's click does: the push is bound to what G5 showed, the merge request is created after G7.
 G7 and G8 stay on the path also when the human agreed to them at G5 (`values.then`, stored as `run["agreed"]` with the commit
 and the targets the card showed): a gate that stands exactly on that passes as `by: "agreed"`, anything else asks and drops the
-whole agreement (`lines.agreed_why`). Only the human's answer at G5 writes it; levels, settings and the lead cannot.
+whole agreement (`lines.agreed_why`). The commit's pipeline is read anew there (`_line_ci_now`; one that runs again is waited
+for, up to `CI_MAX_S`), and a line that leaves the agreed way (G5, G6, by hand) opens that gate as `held`: never passed by a level,
+never answered by the lead. Only the human's answer at G5 writes it; levels, settings and the lead cannot.
 A line started from an inbox item takes the issue as the host read it and binds its sessions to it. Extensions
 reach a line only through `LINE_TEMPLATES`, `LINE_VERIFY`, `LINE_MR_TARGET` and `LINE_EVIDENCE`.
 The build step runs, in this order: an extension's `LINE_VERIFY`; the project's own command run by piperd itself

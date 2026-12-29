@@ -3454,6 +3454,7 @@ def lines_e2e_body(pj, root):
     c, j, b = post("/api/lines", {"project": pj, "issue": {"key": "grp/app#issue#999", "iid": 999}})
     check("an issue that is not in the inbox -> 409", c == 409 and b"not in the inbox" in b, (c, b[:200]))
     lines_deploy_e2e(rid2, pj, root)
+    lines_finish_e2e(pj)
     lines_no_change_e2e(pj)
     lines_conductor_e2e(pj)
 
@@ -3497,6 +3498,45 @@ def lines_deploy_e2e(rid, pj, root) -> None:
           and (r.get("deployed") or {}).get("to") == "test" and len(merged()) == n + 1, (r.get("status"), r.get("at"), (r.get("gate") or {}).get("ctx")))
     check("the line's branch stays and the forge was told so", bool(sh("git", "-C", bare, "branch", "--list", r["branch"], env=GIT_ENV).strip())
           and merged()[-1]["body"] == {"sha": head, "should_remove_source_branch": False}, merged()[-1:])
+    post("/api/lines/project", {"project": pj, "values": {"verify": "make test", "deploy": ""}})
+
+
+def lines_finish_e2e(pj) -> None:
+    """One decision at the push for the merge request and the test branch as well, over the real forge client: a red pipeline
+    ends it before anything is made, a green one lets the line finish without another question."""
+    bare = os.path.join(WORK, "remotes", pj.replace("/", "_") + ".git")
+    post("/api/lines/project", {"project": pj, "values": {"verify": "make test", "deploy": "test"}})
+    made = lambda: gl_calls(lambda c_: c_["m"] == "POST" and c_["path"].endswith("/merge_requests"))   # noqa: E731
+    merged = lambda: gl_calls(lambda c_: c_["m"] == "PUT" and c_["path"].endswith("/merge"))   # noqa: E731
+
+    def pipeline(r, status) -> str:
+        head = git(line_top(r["id"]), "rev-parse", "HEAD").strip()
+        gl_state(pipelines=[{"id": 90, "status": status, "ref": r["branch"], "sha": head, "web_url": "https://%s/grp/app/-/pipelines/90" % GL_HOST}])
+        return head
+    c, j, b = post("/api/lines", {"project": pj, "text": "Finish the export in one go"})
+    rid = j["id"]
+    r = line_play(rid, "G5")
+    then = ((r.get("gate") or {}).get("evidence") or {}).get("then") or {}
+    check("finish: the push offers the merge request and the test branch", (then.get("mr") or {}).get("refused") == "" and (then.get("deploy") or {}).get("to") == "test"
+          and then["deploy"]["refused"] == "", then)
+    values = {"then": ["mr", "deploy"], "title": "Export in one go", "target": then["mr"]["draft"]["target"], "description": ""}
+    n, m = len(made()), len(merged())
+    pipeline(r, "failed")
+    c, j, b = line_decide(rid, values=values)
+    r = line_wait(rid, lambda x: x.get("status") in ("done", "stalled") or x.get("at") == "G6", 60)
+    check("finish: a red pipeline stops it before the merge request and says why", c == 200 and r.get("at") == "G6" and (r.get("gate") or {}).get("ctx", {}).get("held")
+          and not r.get("agreed") and len(made()) == n, (c, b[:200], r.get("status"), r.get("at"), r.get("stalled"), r.get("gate")))
+    line_decide(rid, "return", "Fix the pipeline")
+    r = line_play(rid, "G5")
+    head = pipeline(r, "success")
+    c, j, b = line_decide(rid, values=values)
+    r = line_wait(rid, lambda x: x.get("status") in ("done", "stalled") or x.get("status") == "gate" and not (x.get("gate") or {}).get("passing"), 90)
+    on_test = sh("git", "-C", bare, "log", "--format=%H", "refs/heads/test", env=GIT_ENV).split()
+    check("finish: green, one decision makes the merge request, merges into the test branch and the line is done", r.get("status") == "done" and head in on_test
+          and [(g["gate"], g.get("by")) for g in r["gates"][-3:]] == [("G5", None), ("G7", "agreed"), ("G8", "agreed")], (c, b[:200], r.get("status"), r.get("at"), r.get("stalled"), r.get("gate")))
+    mine = [x for x in made()[n:] if (x.get("body") or {}).get("target_branch") == values["target"]]
+    check("finish: one merge request as it was written, one merge of exactly that commit", len(mine) == 1 and "Export in one go" in mine[0]["body"].get("title", "")
+          and not mine[0]["body"].get("description") and len(merged()) == m + 1 and merged()[-1]["body"].get("sha") == head, (made()[n:], merged()[m:]))
     post("/api/lines/project", {"project": pj, "values": {"verify": "make test", "deploy": ""}})
 
 
