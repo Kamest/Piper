@@ -75,13 +75,18 @@ export function createLead(deps) {
         const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send, ...(send && typed === a.id ? { empty: true } : {}) });
         const what = a.what === 'gate' ? `gate ${a.gate}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
         const send = a.what === 'turn' && !!a.text;
+        const over = a.verdict === 'handover';
+        const asks = a.what === 'question'; // a dialog in the session's terminal: nothing can be sent into it from here
         const buttons = a.what === 'gate'
             ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
-            : [h('button', { class: 'small', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
-                h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
-                h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, send ? 'Agree, send nothing' : 'Agree'),
-                send ? h('button', { class: 'primary', disabled: busy, title: 'the text goes to the session as your message', onclick: () => judge('same', true) }, typed === a.id ? EMPTY : 'Agree and send') : null];
-        return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)), typed === a.id ? h('div', { class: 'pwarn' }, TYPED) : null)), h('div', { class: 'row pbtns' }, ...buttons));
+            : asks ? [h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
+                h('button', { class: 'primary', disabled: !deps.hasSession(a.ref), title: 'the session waits for your choice in its terminal', onclick: () => openRef(a) }, 'Answer in the session')]
+                : [h('button', { class: 'small', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
+                    h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
+                    h('button', { class: send ? '' : 'primary', disabled: busy, title: 'counts for the lead; nothing is sent', onclick: () => judge('same') }, send ? 'Agree, send nothing' : 'Agree'),
+                    send ? h('button', { class: 'primary', disabled: busy, title: over ? 'the text goes to the session as your message; it then starts a new session that takes the work over, also led' : 'the text goes to the session as your message',
+                        onclick: () => judge('same', true) }, typed === a.id ? EMPTY : over ? 'Agree and hand over' : 'Agree and send') : null];
+        return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)), asks ? h('div', { class: 'pctx mut' }, 'The session asks you in its terminal and waits there. This is what the lead would answer; nothing is sent from here.') : null, send && over ? h('div', { class: 'pctx mut' }, 'Sending this asks the session to start a new session for the rest of the work. The lead watches the new one too.') : null, typed === a.id ? h('div', { class: 'pwarn' }, TYPED) : null)), h('div', { class: 'row pbtns' }, ...buttons));
     }
     function task(p, t) {
         const over = taskOver(t), waits = taskWaits(t);

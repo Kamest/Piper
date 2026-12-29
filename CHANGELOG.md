@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lead: a session that took the work over is led too.** When a led session hands its work to a new session, the new one
+  goes under the project's lead by itself; taken out by you it stays out. A recommended handover says on its card that
+  sending it starts a new session ("Agree and hand over"), and a session that handed its work over is not recommended
+  for a handover again. A recommendation for a question the agent asks in its terminal opens that session ("Answer in
+  the session") instead of an Agree that sent nothing.
 - **Lines: the overview of a line answers what one looks for.** The summary, six phases (a step that failed stays red also
   when you went on), the open gate in plain words, then issue, branch, merge request, pipeline, build and test environment as
   the line recorded them, with "not checked" where nothing was. Steps, brief and timeline are folded, rare actions are under
