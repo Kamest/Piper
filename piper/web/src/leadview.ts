@@ -42,7 +42,8 @@ export function createLead(deps: LeadDeps) {
   let talked = '';
   const wrote = new Set<string>();   // the acts whose text is unfolded
   let typed: { id: string; confirmation: string } | undefined;
-  const edits = new Map<string, string>();   // the words for a session as you changed them, by recommendation
+  /** the words for a session as you changed them, by the moment they answer: the lead may write newer ones meanwhile, under a new id */
+  const edits = new Map<string, { text: string; id: string }>();
 
   const current = (): LeadProject | undefined => data?.projects.find((p) => p.project === project);
 
@@ -92,25 +93,27 @@ export function createLead(deps: LeadDeps) {
     const over = a.verdict === 'handover';
     const asks = a.what === 'question';   // a dialog in the session's terminal: nothing can be sent into it from here
     const here = a.kind === 'line' || deps.hasSession(a.ref);
-    const words = send ? h('textarea', { class: 'feed-input ld-words', rows: String(rowsOf(edits.get(a.id) ?? a.text)), 'aria-label': 'the text for the session' }) : null;
+    const theirs = showBidi(a.text), mine = edits.get(a.key);   // what cannot be seen is marked in the field too
+    const newer = !!mine && mine.id !== a.id;
+    const words = send ? h('textarea', { class: 'feed-input ld-words', rows: String(rowsOf(mine?.text ?? theirs)), 'aria-label': 'the text for the session' }) : null;
     const go = send ? h('button', { class: 'primary', disabled: busy, title: over ? 'the text goes to the session as your message; it then starts a new session that takes the work over, also led' : 'the text goes to the session as your message',
       onclick: () => {
-        const text = (edits.get(a.id) ?? a.text).trim();
+        const text = (edits.get(a.key)?.text ?? theirs).trim(), same = text === theirs.trim();
         // your own words under their own name: a piperd that does not know it refuses, it never sends the lead's instead
-        void judge(text === a.text.trim() ? 'same' : 'edited', { send: true, ...(text === a.text.trim() ? {} : { text }), ...(empty ? { empty } : {}) }).then((ok) => { if (ok) edits.delete(a.id); });
+        void judge(same ? 'same' : 'edited', { send: true, ...(same ? {} : { text }), ...(empty ? { empty } : {}) }).then((ok) => { if (ok) edits.delete(a.key); });
       } }, empty ? EMPTY : over ? 'Send and hand over' : 'Send') : null;
     if (words && go) {
-      words.value = edits.get(a.id) ?? a.text;
-      words.dataset.edit = a.id;
+      words.value = mine?.text ?? theirs;
+      words.dataset.edit = a.key;
       go.disabled = busy || !words.value.trim();
       words.addEventListener('input', () => {
-        edits.set(a.id, words.value);
+        edits.set(a.key, { text: words.value, id: edits.get(a.key)?.id ?? a.id });
         go.disabled = busy || !words.value.trim();
         if (empty) { typed = undefined; draw(true); }   // the confirmation was for the older words
       });
     }
     const close = h('button', { class: a.verdict === 'done' ? 'primary' : '', disabled: busy, title: 'the card goes away; nothing is sent, the session stays as it is',
-      onclick: () => void judge(a.verdict === 'done' ? 'same' : 'different').then((ok) => { if (ok) edits.delete(a.id); }) }, 'Dismiss');
+      onclick: () => void judge(a.verdict === 'done' ? 'same' : 'different').then((ok) => { if (ok) edits.delete(a.key); }) }, 'Dismiss');
     const buttons = a.what === 'gate' ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
       : asks ? [close, h('button', { class: 'primary', disabled: !here, title: 'the session waits for your choice in its terminal', onclick: () => openRef(a) }, 'Answer in the session')]
       // without words for the session the way on is the session itself; finished work needs neither
@@ -118,7 +121,9 @@ export function createLead(deps: LeadDeps) {
     return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` },
       h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · `,
         here ? h('button', { class: 'link ln-name', title: a.kind === 'line' ? 'open the line' : 'open the session', onclick: () => openRef(a) }, showBidi(a.title)) : showBidi(a.title)), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)),
-      h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, words ?? (a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null), h('div', { class: 'pctx' }, showBidi(a.reason)),
+      h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, words ?? (a.text ? h('div', { class: 'pfact' }, theirs) : null),
+        newer ? h('div', { class: 'pwarn' }, 'The lead wrote newer words meanwhile; the field keeps yours. ', h('button', { class: 'link', onclick: () => { edits.delete(a.key); draw(true); } }, 'Use the lead’s')) : null,
+        h('div', { class: 'pctx' }, showBidi(a.reason)),
         asks ? h('div', { class: 'pctx mut' }, 'The session asks you in its terminal and waits there. This is what the lead would answer; nothing is sent from here.') : null,
         a.left ? h('div', { class: 'pctx mut' }, `Piper did not carry this out by itself: ${showBidi(a.left)}.`) : null,
         !send && !asks && a.what === 'turn' ? h('div', { class: 'pctx mut' }, a.verdict === 'done' ? 'The lead holds this work for finished.'

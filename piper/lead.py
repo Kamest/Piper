@@ -479,6 +479,14 @@ def _clip(text, n: int) -> str:
     return scrub(common.no_bidi(str(text or ""))).strip()[:n]
 
 
+def _yours(text) -> str:
+    """Words the user sends as their own: whole or not at all, a cut end could be the condition they added."""
+    out = _clip(text, MAX_TEXT + 1)
+    if len(out) > MAX_TEXT:
+        raise LeadError("the text is longer than %d characters: shorten it, nothing was sent" % MAX_TEXT)
+    return out
+
+
 HELPER = """[piper] The user of Piper asks something about a finished or running piece of work, and you find it out. The user's words:
 
 %(ask)s
@@ -1387,7 +1395,8 @@ class Lead:
 
     def _lead_recommend(self, key: str, args: dict) -> dict:
         akey, verdict = str(args.get("key") or ""), str(args.get("verdict") or "")
-        text, reason = _clip(args.get("text"), MAX_TEXT), _clip(args.get("reason"), 600)
+        # the user sends these words from a field: nothing in them may be there unseen
+        text, reason = _clip(str(args.get("text") or "").translate(dict.fromkeys(common.INVISIBLE)), MAX_TEXT), _clip(args.get("reason"), 600)
         summary, qid = " ".join(_clip(args.get("summary"), MAX_SUMMARY).split()), str(args.get("question") or "")
         if not reason:
             raise ValueError("reason must not be empty: one or two sentences for the user")
@@ -2012,7 +2021,7 @@ class Lead:
         c = next((c for c in talk(load().get(project) or _blank()) if c["id"] == cid and c["state"] == "done"), None)
         if c is None:
             raise KeyError(cid)
-        text, to = _clip(text, MAX_TEXT), ""
+        text, to = "" if leave else _yours(text), ""
         if not leave:
             if c.get("old"):
                 raise LeadError("the lead prepared newer words meanwhile: send those")
@@ -2090,7 +2099,7 @@ class Lead:
         their own words. `different` = they closed it unsent. A question is answered in its session: closing its card judges nothing."""
         if decision not in ("same", "different", "edited"):
             raise LeadError("decision must be same, different or edited")
-        text = _clip(text, MAX_TEXT)
+        text = _yours(text)
         if (decision == "edited") != bool(send and text):   # never the lead's words where the human wrote others
             raise LeadError("edited goes with send and the text")
         self._lead_need(project)

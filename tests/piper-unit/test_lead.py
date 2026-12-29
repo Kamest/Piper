@@ -762,6 +762,18 @@ class JudgeTest(LeadBase):
         mine = self.tool(self.ld, "lead_overview")["your_recent_recommendations"][-1]
         self.assertEqual(mine["the_user_sent_instead"], "Go on, but skip the test.")   # the lead learns how you put it
 
+    def test_words_of_yours_too_long_are_refused_whole_and_the_leads_hide_nothing(self):
+        a = self.advise(text="Change re\u200bport.md\U000e0041.")
+        self.assertEqual(a["text"], "Change report.md.")
+        long = "x" * lead.MAX_TEXT + " but do not deploy"
+        self.assertIn("nothing was sent", self.api("advice", code=409, id=a["id"], decision="edited", send=True, text=long)["error"])
+        self.api("say", text="What now?", session=self.work(title="Export").id)
+        self.m.lead_tick(now=time.time() + 60)
+        q = lead.load()[KEY]["chat"][-1]["id"]
+        self.tool(self.ld, "lead_answer", question=q, text="This.", send="Go.")
+        self.assertIn("nothing was sent", self.api("send", code=409, id=q, text=long)["error"])
+        self.assertEqual((self.got(), len(self.api()["advice"])), ([], 1))
+
     def test_closing_the_card_of_a_question_judges_nothing(self):
         self.s.state, self.s.idle, self.s.questions = "attention", False, [{"id": "q1", "text": "A or B?", "ts": time.time() - 60}]
         x = self.tool(self.ld, "lead_overview")["to_judge"][0]

@@ -358,10 +358,10 @@ test('a recommendation without words for the session is closed or leads to the s
 test('the words on the card are yours to change: what you wrote goes, under its own name, and Dismiss sends nothing', async () => {
   const opened = [];
   const v = createLead({ on: () => true, toast: t => assert.fail(t), select: sid => opened.push(sid), hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
-  answer = { projects: [proj({ advice: [advice()] })] };
+  answer = { projects: [proj({ advice: [advice({ key: 'turn:s1:1' })] })] };
   v.show('acme/shop');
   await settle();
-  const field = () => walk(v.el).find(e => e.dataset?.edit === 'a1');
+  const field = () => walk(v.el).find(e => e.dataset?.edit === 'turn:s1:1');
   assert.equal(field().value, advice().text);
   assert.deepEqual(cardButtons(v.el), ['Dismiss', 'Send']);
   press(v.el, 's1');   // the name opens the session
@@ -387,6 +387,29 @@ test('the words on the card are yours to change: what you wrote goes, under its 
     await settle();
     assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision });
   }
+});
+
+test('newer words of the lead never take the place of yours, and what cannot be seen is marked in the field', async () => {
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select() {}, hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  const field = () => walk(v.el).find(e => e.dataset?.edit === 'turn:s1:2');
+  const show = async extra => { answer = { projects: [proj({ advice: [advice({ key: 'turn:s1:2', ...extra })] })] }; v.show('acme/shop'); await settle(); };
+  await show();
+  field().value = 'Mine.';
+  field().listeners.input();
+  await show({ id: 'a9', text: 'Newer.' });
+  assert.equal(field().value, 'Mine.');
+  assert.match(v.el.textContent, /The lead wrote newer words meanwhile/);
+  asked.length = 0;
+  press(v.el, 'Send');
+  await settle();
+  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a9', decision: 'edited', send: true, text: 'Mine.' });
+  field().value = 'Mine.';
+  field().listeners.input();
+  await show({ id: 'b1', text: 'Newest.' });
+  press(v.el, 'Use the lead’s');
+  assert.equal(field().value, 'Newest.');
+  await show({ id: 'b2', text: 're\u200bport.md' });
+  assert.equal(field().value, 're[U+200B]port.md');
 });
 
 test('a recommended handover says that sending it starts a new session', async () => {
