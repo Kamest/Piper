@@ -162,6 +162,21 @@ class MemberTest(LeadBase):
         tree = self.work(project=KEY + "@wt")
         self.api("member", kind="session", id=tree.id, on=True)
 
+    def test_a_session_that_a_led_one_handed_its_work_to_is_led_too(self):
+        self.enable()
+        s = self.led()
+        child = self.work(origin="handoff", parent=s.id, title="Import, part 2")
+        grand = self.work(origin="handoff", parent=child.id)
+        self.work(origin="handoff", parent="nobody")                      # of a session that is not led
+        self.work(origin="handoff", parent=s.id, project="team-x/other")   # work for another project
+        self.work(parent=s.id)                                            # not a handover
+        self.work(origin="handoff", parent=s.id, created=time.time() - 86400)   # handed over before the lead watched it
+        self.m.lead_tick()
+        self.assertEqual([m["id"] for m in lead.load()[KEY]["members"]], [s.id, child.id, grand.id])
+        self.api("member", kind="session", id=child.id, on=False)   # taken out by the user it stays out
+        self.m.lead_tick()
+        self.assertEqual([m["id"] for m in lead.load()[KEY]["members"]], [s.id, grand.id])
+
     def test_a_removed_session_leaves_the_lead(self):
         self.enable()
         s = self.led()
@@ -563,6 +578,18 @@ class JudgeTest(LeadBase):
     def advise(self, verdict="continue", text="Go on with the test."):
         self.tool(self.ld, "lead_recommend", key=self.key(self.ld), verdict=verdict, text=text, reason="Inside the assignment.")
         return self.api()["advice"][0]
+
+    def test_a_session_that_handed_its_work_over_is_not_handed_over_again(self):
+        self.assertIn("handover", self.tool(self.ld, "lead_overview")["to_judge"][0]["verdicts"])
+        self.work(origin="handoff", parent=self.s.id, created=time.time() - 86400)   # from before the lead: does not count
+        self.assertIn("handover", self.tool(self.ld, "lead_overview")["to_judge"][0]["verdicts"])
+        child = self.work(origin="handoff", parent=self.s.id, title="The rest")
+        row = self.tool(self.ld, "lead_overview")["to_judge"][0]
+        self.assertEqual((row["id"], row["handed_over_to"]), (self.s.id, child.id))
+        self.assertNotIn("handover", row["verdicts"])
+        with self.assertRaisesRegex(ValueError, "already handed its work over to %s" % child.id):
+            self.tool(self.ld, "lead_recommend", key=row["key"], verdict="handover", reason="Compacted twice.")
+        self.tool(self.ld, "lead_recommend", key=row["key"], verdict="done", reason="Nothing is left here.")
 
     def test_agree_and_send_types_the_text_as_the_human(self):
         a = self.advise()

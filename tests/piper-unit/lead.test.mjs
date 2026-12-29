@@ -237,6 +237,31 @@ test('a prepared message echoes only the confirmation on its own button and drop
   } finally { globalThis.fetch = real; }
 });
 
+test('a question of the agent is answered in its session: the card opens it and offers no Agree', async () => {
+  const opened = [];
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select: sid => opened.push(sid), hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  answer = { projects: [proj({ advice: [advice({ what: 'question', verdict: 'answer', text: 'Choose B.' })] })] };
+  v.show('acme/shop');
+  await settle();
+  assert.match(v.el.textContent, /nothing is sent from here/);
+  assert.deepEqual(buttons(v.el).filter(b => /^Agree/.test(b.textContent)).map(b => b.textContent), []);
+  press(v.el, 'Answer in the session');
+  assert.deepEqual(opened, ['s1']);
+});
+
+test('a recommended handover says that sending it starts a new session', async () => {
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select() {}, hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  answer = { projects: [proj({ advice: [advice({ verdict: 'handover', text: 'Hand the rest over.' })] })] };
+  v.show('acme/shop');
+  await settle();
+  assert.match(v.el.textContent, /asks the session to start a new session/);
+  assert.equal(buttons(v.el).filter(b => b.textContent === 'Agree and send').length, 0);
+  asked.length = 0;
+  press(v.el, 'Agree and hand over');
+  await settle();
+  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true });
+});
+
 test('how to try a line: the newer steps win, and a question for them is seen', () => {
   const lead = { text: 'by the lead', at: 50 };
   assert.deepEqual(M.tryOf({}), { text: '', by: '', at: 0, asked: false });

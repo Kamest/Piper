@@ -75,7 +75,7 @@ VERDICTS = {
 WITH_TEXT = ("continue", "return", "answer")      # what the agent would be told
 BLOCKING = {"FAILED", "ERROR", "REFUSED", "CRITICAL", "HIGH", "NOT DONE"}
 TOOLS = ("lead_overview", "lead_read", "lead_recommend", "lead_tell", "lead_answer", "lead_delegate")
-TOOLS_REV = 6             # a running lead with older tools is replaced before it hears anything new
+TOOLS_REV = 7             # a running lead with older tools is replaced before it hears anything new
 CHAT_TRIES = 2            # a question the lead's turn left unanswered is asked once more
 MAX_CHAT = 300
 PROJECT = "*"             # the `ref` of a chat entry about the whole project
@@ -122,6 +122,7 @@ How to judge:
 - `return`: something required is missing, unproven or outside the assignment. Say in `text` what and why.
 - `handover`: the session was compacted %(handover)d times or more and stands at a finished part; a fresh session should go on from the
   task record. Say in `reason` whether the record holds the goal, the open items, the failed attempts and the next step.
+  A session with `handed_over_to` has done that already: judge only what is left for it here.
 - `done`: every requirement has evidence and nothing is left that the agent could do itself.
 - `ask_user`: a change of the assignment, a contradiction in it, production, a deployment, a push or merge into a shared branch, anything
   sent to other people, money, or a third attempt along a way that failed twice. Say in `reason` what has to be decided,
@@ -216,7 +217,7 @@ def active() -> bool:
 
 def _blank() -> dict:
     return {"members": [], "out": [], "session": None, "paused": False, "told": [], "advice": [], "day": "", "wakes": 0, "turns": 0,
-            "hold": "", "retry_at": 0.0, "fails": 0, "sent": {"keys": []}, "again": {}, "chat": [], "rev": 0}
+            "hold": "", "retry_at": 0.0, "fails": 0, "sent": {"keys": []}, "again": {}, "chat": [], "rev": 0, "heirs": []}
 
 
 def load() -> dict:
@@ -239,6 +240,7 @@ def load() -> dict:
         r["chat"] = [c for c in r["chat"] if isinstance(c, dict) and c.get("id") and c.get("ref") and c.get("state")
                      and (c.get("kind") != "note" or isinstance(c.get("why"), list))]
         r["out"] = [t for t in r["out"] if isinstance(t, str)]
+        r["heirs"] = [t for t in r["heirs"] if isinstance(t, str)]
         r["told"] = [t for t in r["told"] if isinstance(t, str)]
         r["again"] = {k: v for k, v in r["again"].items() if isinstance(v, (int, float))}
         r["sent"] = {"keys": [t for t in r["sent"].get("keys") or [] if isinstance(t, str)]}
@@ -457,6 +459,36 @@ class Lead:
                 self.bump()
         return bool(on)
 
+    def _lead_heirs(self, key: str, rec: dict, led: set) -> None:
+        """A session that a led session handed its work to is led too: the lead recommended the handover, so it goes on
+        watching where the work went. Once only - taken out by the user it stays out."""
+        sessions = list(self.sessions.values())
+        rec["heirs"] = [i for i in rec["heirs"] if i in self.sessions]
+        more = True
+        while more:   # a handover of a handover within one look
+            more = False
+            for s in sessions:
+                if s.id in led or s.id in rec["heirs"] or s.kind != "project" or s.hidden or s.origin != "handoff" \
+                        or s.parent not in led or base(s.project) != key:
+                    continue
+                parent = next((m for m in rec["members"] if m["id"] == s.parent and m["kind"] == "session"), None)
+                if parent is None or s.created < parent["added"]:   # what it handed over before it was led is not the lead's
+                    continue
+                rec["members"].append({"kind": "session", "id": s.id, "added": s.created, "from": s.parent})   # led from its start
+                rec["heirs"].append(s.id)
+                led.add(s.id)
+                more = True
+                audit({"event": "lead-member", "project": key, "kind": "session", "id": s.id, "on": True, "from": s.parent})
+
+    def _lead_heir(self, sid: str, since: float = 0.0):
+        """The running session this one handed its work to since it is led (None = none): such a session is not handed over twice."""
+        return next((s for s in self.sessions.values() if s.parent == sid and s.origin == "handoff" and s.kind == "project"
+                     and not s.hidden and s.pid is not None and s.created >= since), None)
+
+    @staticmethod
+    def _lead_since(rec: dict, sid: str) -> float:
+        return next((m["added"] for m in rec["members"] if m["id"] == sid), 0.0)
+
     def _lead_prune(self, key: str, rec: dict) -> None:
         """A removed session and a line that is over leave the lead."""
         runs = {r["id"]: r for r in lines.load_runs()}
@@ -466,11 +498,14 @@ class Lead:
             if base(r["project"]) == key and r["id"] not in led and r["id"] not in rec["out"] and (
                     r.get("status") in lines.OPEN or r.get("status") == "done" and not r.get("closed") and self._lead_went_on(r)):
                 rec["members"].append({"kind": "line", "id": r["id"], "added": time.time()})
+        self._lead_heirs(key, rec, led)
         keep = []
         for m in rec["members"]:
             if m["kind"] == "session":
                 s = self.sessions.get(m["id"])
                 ok = s is not None and not s.hidden and base(s.project) == key
+                if ok and m.get("from"):   # taken along by mistake: handed over before its parent was led
+                    ok = s.created >= self._lead_since(rec, m["from"])
             else:
                 run = runs.get(m["id"]) or {}
                 ok = run.get("status") in lines.OPEN or run.get("status") == "done" and not run.get("closed")
@@ -851,7 +886,8 @@ class Lead:
         return {"project": key,
                 "work": [{k: t[k] for k in ("kind", "id", "title", "state", "compactions")} for t in self._lead_tasks(rec)],
                 "to_judge": [dict({k: x[k] for k in ("key", "what", "kind", "id", "title", "gate", "gate_label", "question", "problem") if x.get(k)},
-                                  verdicts=[v for v in VERDICTS[x["what"]] if v != "finish" or x.get("can_finish")])
+                                  verdicts=[v for v in VERDICTS[x["what"]] if (v != "finish" or x.get("can_finish")) and (v != "handover" or self._lead_heir(x["id"], self._lead_since(rec, x["id"])) is None)],
+                                  **({"handed_over_to": h.id} if (h := self._lead_heir(x["id"], self._lead_since(rec, x["id"]))) is not None else {}))
                              for x in subjects if x["key"] not in done],
                 "questions": [dict({"question": c["id"], "text": c["text"]}, **({} if c["ref"] == PROJECT else {"line": c["ref"]}))
                               for c in rec["chat"] if c["state"] in ("new", "told") and c["kind"] != "note"],
@@ -1040,6 +1076,8 @@ class Lead:
                 raise ValueError("%r does not wait any more - see lead_overview" % akey[:120])
             if verdict not in VERDICTS[x["what"]] or verdict == "finish" and not x.get("can_finish"):
                 raise ValueError("verdict must be one of %s" % ", ".join(v for v in VERDICTS[x["what"]] if v != "finish" or x.get("can_finish")))
+            if verdict == "handover" and (heir := self._lead_heir(x["id"], self._lead_since(rec, x["id"]))) is not None:
+                raise ValueError("this session already handed its work over to %s (%s). Use done when nothing is left for it here, or ask_user" % (heir.id, _clip(heir.title, 80)))
             if verdict == "continue" and x.get("problem"):
                 raise ValueError("continue is not possible here: %s. Use return or ask_user" % x["problem"])
             if verdict in WITH_TEXT and x["what"] != "gate" and not text:
