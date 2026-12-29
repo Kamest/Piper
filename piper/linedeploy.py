@@ -144,6 +144,7 @@ class LineDeploy:
             return {"ok": True, "deployed": done, "already": True}   # also when piperd ended right after the merge
         if self._line_remote_head(top, branch) != head:
             raise ValueError("the branch %s changed on the server after the gate showed it - look at it again" % branch)
+        self._line_agreed_still(run)
         forge = self._line_forge(run)
         if forge is None:
             raise ValueError("the project has no GitLab project or GitHub repository to merge on")

@@ -121,7 +121,7 @@ export function gateDiff(run: Pick<LineRun, 'gate' | 'deploy_to' | 'branch'>): {
       const by = ['high', 'medium', 'low'].map((s) => [list.filter((f) => f.severity === s).length, s] as const).filter(([n]) => n);
       return say(by.length ? `${by.map(([n, s]) => `${n} ${s}`).join(', ')}:` : `${plural(Number(c.findings), 'finding')}:`, (list.find((f) => f.severity === by[0]?.[1]) ?? list[0])?.text);
     }
-    case 'G5': return say(changes[0]?.text ? `${changes[0].text}.` : `${run.branch}.`, last);
+    case 'G5': return c.ok === false ? say('The push did not go through:', c.error) : say(changes[0]?.text ? `${changes[0].text}.` : `${run.branch}.`, last);
     case 'G6': { const p = c.pipeline as { id?: number; status?: string } | undefined; return say('The pipeline is red.', p?.id ? `Pipeline ${p.id}: ${p.status ?? 'failed'}` : c.error); }
     case 'G7': return c.ok === false ? say('The merge request was not made:', c.error) : say('The branch is on the server.', 'Its merge request is not made yet.');
     case 'G8': return c.ok === false ? say('Nothing was merged:', c.error) : say('The merge request exists.', `${run.deploy_to || 'The test branch'} does not have the change yet.`);
@@ -137,7 +137,7 @@ export function gateWarns(run: Pick<LineRun, 'gate' | 'deploy_to' | 'branch'>): 
   const g = run.gate, out: string[] = [];
   // the first line says these already, in the host's words; the agent's words (a commit, a summary) never hide a warning
   const said = [g?.ctx.error, g?.ctx.skipped, g?.ctx.skipped && `Not run: ${g.ctx.skipped}`];
-  if (g?.ctx.held) out.push(`You agreed to this at the push, but it asks: ${String(g.ctx.held)}.`);
+  if (g?.ctx.held && !(g.ctx.error && String(g.ctx.held).includes(String(g.ctx.error)))) out.push(`You agreed to this at the push, but it asks: ${String(g.ctx.held)}.`);
   for (const b of boxesOf(g)) {
     if (b.state === 'unavailable' || b.state === 'error') { out.push(`${b.title}: ${b.rows[0]?.text ?? 'could not check'}`); continue; }
     if (b.title === 'Requirements of the brief') {

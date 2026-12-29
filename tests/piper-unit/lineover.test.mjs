@@ -58,6 +58,8 @@ test('the first line of a gate says what is different, with the questions of a b
   assert.equal(d('G3', { ok: false, exit: 1, command: 'npm test' }), 'Failed with exit 1: npm test');
   assert.equal(d('G4', { findings: 3, list: [{ severity: 'low', text: 'a' }, { severity: 'high', text: 'b' }, { severity: 'low', text: 'c' }] }), '1 high, 2 low: b');
   assert.equal(d('G8', { ok: false, error: 'conflict' }), 'Nothing was merged: conflict');
+  assert.equal(d('G5', { ok: false, error: 'rejected by the server' }), 'The push did not go through: rejected by the server');
+  assert.deepEqual(O.gateWarns({ gate: { gate: 'G8', ctx: { ok: false, error: 'conflict', held: 'the step before it did not finish: conflict' }, evidence: { boxes: [] } } }), [], 'said once, in the first line');
   const warns = O.gateWarns({ gate: { gate: 'G5', ctx: {}, evidence: { boxes: [{ title: 'Requirements of the brief', state: 'ready', rows: [{ text: '1. a', chips: ['NOT DONE'] }, { text: '2. b', chips: ['UNVERIFIED'] }, { text: '3. c', chips: ['PARTLY'] }] }] } } });
   assert.deepEqual(warns, ['2 requirements of the brief are not done.']);
   // the subject of a commit and the agent's summary are the agent's words: they hide no warning

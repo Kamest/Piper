@@ -112,7 +112,7 @@ export function gateDiff(run) {
             const by = ['high', 'medium', 'low'].map((s) => [list.filter((f) => f.severity === s).length, s]).filter(([n]) => n);
             return say(by.length ? `${by.map(([n, s]) => `${n} ${s}`).join(', ')}:` : `${plural(Number(c.findings), 'finding')}:`, (list.find((f) => f.severity === by[0]?.[1]) ?? list[0])?.text);
         }
-        case 'G5': return say(changes[0]?.text ? `${changes[0].text}.` : `${run.branch}.`, last);
+        case 'G5': return c.ok === false ? say('The push did not go through:', c.error) : say(changes[0]?.text ? `${changes[0].text}.` : `${run.branch}.`, last);
         case 'G6': {
             const p = c.pipeline;
             return say('The pipeline is red.', p?.id ? `Pipeline ${p.id}: ${p.status ?? 'failed'}` : c.error);
@@ -130,7 +130,7 @@ export function gateWarns(run) {
     const g = run.gate, out = [];
     // the first line says these already, in the host's words; the agent's words (a commit, a summary) never hide a warning
     const said = [g?.ctx.error, g?.ctx.skipped, g?.ctx.skipped && `Not run: ${g.ctx.skipped}`];
-    if (g?.ctx.held)
+    if (g?.ctx.held && !(g.ctx.error && String(g.ctx.held).includes(String(g.ctx.error))))
         out.push(`You agreed to this at the push, but it asks: ${String(g.ctx.held)}.`);
     for (const b of boxesOf(g)) {
         if (b.state === 'unavailable' || b.state === 'error') {

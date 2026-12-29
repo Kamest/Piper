@@ -15,7 +15,8 @@ running sessions survive it.
   description editable there) and to the merge into the test branch; "Only push" asks at each step as before. The agreement
   holds for the shown commit and target only: a red pipeline or one that was not seen, a conflict, another commit on the
   branch, here or on the server, or a failed step stops the line and asks, and the whole agreement is gone. The branch on the server is compared and the pipeline asked again
-  before each act; one that runs once more is waited for. A first red pipeline then asks at L3 as well, and only you answer it. No level, setting
+  before each act; one that runs once more is waited for,
+  while a conflict or a failed step is shown at once. A first red pipeline then asks at L3 as well, and only you answer it. No level, setting
   or lead can give it, and a repository without a pipeline says that nothing checks the push. Lines open at a gate from an
   older version go on as they did.
 - **Lead: "Done without you" lists what it did today by itself**, with the text it wrote and what it left to you and why,

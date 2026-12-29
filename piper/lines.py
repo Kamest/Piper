@@ -568,22 +568,39 @@ def agree(run: dict, gate: dict, values: dict | None, now: float) -> dict | None
     return out
 
 
-def agreed_why(run: dict, gate: dict, head: str, ci_now: dict | None = None) -> str | None:
-    """None: nothing was agreed for this gate. "" : it stands on what the human agreed to. Else why it asks after all.
-    ci_now: the commit's pipeline as the forge has it at this moment, in the shape of the step's result."""
-    a, g, ctx, ev = run.get("agreed"), gate.get("gate"), gate.get("ctx") or {}, gate.get("evidence") or {}
-    if not isinstance(a, dict) or g not in ("G7", "G8") or (a.get("mr") is None if g == "G7" else not a.get("deploy")):
-        return None
+def _ci_result(run: dict) -> dict:
+    return next((s.get("result") or {} for s in reversed(run.get("steps") or []) if s.get("node") == "ci"), {})
+
+
+def _not_green(agreed: dict, ci: dict) -> str:
+    """"" = green, or a repository that has no pipeline, as its card said."""
+    if ci.get("status") == "success" or not agreed.get("ci") and not ci.get("status") and ci.get("skipped") == NO_PIPELINE:
+        return ""
+    return "the pipeline is not green: %s" % (ci.get("status") or ci.get("skipped") or "no result")
+
+
+def agreed_lost(run: dict, gate: dict) -> str:
+    """Why the agreement cannot hold at this gate whatever the forge says now ("" = it still may): nothing is waited for then."""
+    ctx = gate.get("ctx") or {}
     if ctx.get("ok") is False or ctx.get("trouble") or ctx.get("stale") or ctx.get("answered"):
         return "the step before it did not finish: %s" % (ctx.get("error") or "see below")
     if any(not p.get("decided") for p in run.get("proposals") or []):
         return "there is news about the line you have not decided about"
+    return _not_green(run.get("agreed") or {}, _ci_result(run))
+
+
+def agreed_why(run: dict, gate: dict, head: str, ci_now: dict | None = None) -> str | None:
+    """None: nothing was agreed for this gate. "" : it stands on what the human agreed to. Else why it asks after all.
+    ci_now: the commit's pipeline as the forge has it at this moment, in the shape of the step's result."""
+    a, g, ev = run.get("agreed"), gate.get("gate"), gate.get("evidence") or {}
+    if not isinstance(a, dict) or g not in ("G7", "G8") or (a.get("mr") is None if g == "G7" else not a.get("deploy")):
+        return None
+    if (why := agreed_lost(run, gate)):
+        return why
     if not head or head != a.get("head") or run.get("pushed_head") != a["head"]:
         return "the branch is not at the commit you agreed to (%s) any more" % str(a.get("head"))[:10]
-    ci = next((s.get("result") or {} for s in reversed(run.get("steps") or []) if s.get("node") == "ci"), {})
-    for ci in (ci, ci_now if ci_now is not None else ci):   # it may have run again, or failed late, since the step
-        if ci.get("status") != "success" and (a.get("ci") or ci.get("status") or ci.get("skipped") != NO_PIPELINE):
-            return "the pipeline is not green: %s" % (ci.get("status") or ci.get("skipped") or "no result")
+    if ci_now is not None and (why := ci_lost(run, ci_now)):
+        return why
     if any(set(r.get("chips") or []) & {"REFUSED", "ERROR", "NOT COMMITTED"} for b in ev.get("boxes") or [] for r in b.get("rows") or []) \
             or any(b.get("state") in ("unavailable", "error") for b in ev.get("boxes") or []):
         return "something here needs a look"
@@ -596,11 +613,19 @@ def agreed_why(run: dict, gate: dict, head: str, ci_now: dict | None = None) -> 
     return ""
 
 
+def ci_lost(run: dict, now: dict) -> str:
+    """Why the pipeline as it is at this moment ends the agreement: it may have run again, failed late, or be gone from the
+    list although it was seen."""
+    a = run.get("agreed") or {}
+    return _not_green(dict(a, ci=a.get("ci") or bool(_ci_result(run).get("status"))), now)
+
+
 def passing(run: dict) -> bool:
     """The open gate was agreed to at the push and the host still looks whether that holds: it does not ask (yet)."""
     gate = next((g for g in reversed(run.get("gates") or []) if not g.get("decided")), None)
     return run.get("status") == "gate" and gate is not None and gate.get("evidence") is None \
-        and (run.get("agreed") or {}).get({"G7": "mr", "G8": "deploy"}.get(gate["gate"], "")) not in (None, "")
+        and (run.get("agreed") or {}).get({"G7": "mr", "G8": "deploy"}.get(gate["gate"], "")) not in (None, "") \
+        and not agreed_lost(run, gate)
 
 
 def can_finish(run: dict, gate: dict | None) -> bool:

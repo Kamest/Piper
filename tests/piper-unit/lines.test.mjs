@@ -508,7 +508,7 @@ test('the closing card says what cannot be agreed to and what is not checked; an
   assert.deepEqual([c.buttons().at(-1), cls(c.card(), 'ln-check').length], ['Push', 0]);
   c.done();
   c = await cardOf(push({ ci: false, mr: THEN.mr, deploy: { to: 'test', refused: 'test is protected', new: 0 } }), { deploy_to: 'test' });
-  assert.match(c.card().textContent, /this repository has no pipeline: nothing checks the push first/);
+  assert.match(c.card().textContent, /no pipeline is known in this repository: nothing checks the push first/);
   assert.match(c.card().textContent, /test is protected/);
   assert.equal(cls(c.card(), 'ln-check').at(-1).children[0].disabled, true);
   assert.equal(c.buttons().at(-1), 'Do both');

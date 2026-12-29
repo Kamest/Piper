@@ -920,7 +920,7 @@ export function createLines(deps: LinesDeps) {
         : { label: 'Stop the line…', danger: true, disabled: busy, title: 'Its branch, worktree and session stay', run: () => stopDialog(run) }], { label: 'more answers' }));
 
     if (g.passing) gateGo = () => undefined;   // nothing to answer; ⋯ still stops it or takes it over
-    if (g.passing) return h('div', { class: 'pending ln-gate', 'aria-label': label }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, label), h('span', { class: 'grow' }), more),
+    if (g.passing) return h('div', { class: 'pending ln-gate', 'aria-label': words.title }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), h('span', { class: 'grow' }), more),
       h('div', { class: 'pctx' }, g.polled ? 'You agreed to this at the push. The pipeline of this commit runs once more: green, the line goes on; otherwise it asks you.'
         : 'You agreed to this at the push. The host looks whether everything is as you saw it…'));
 
@@ -1012,7 +1012,7 @@ export function createLines(deps: LinesDeps) {
       return { box, el: h('label', { class: 'ln-check' }, box, h('b', {}, name), h('span', { class: 'mut' }, showBidi(text))) };
     };
     const push = row('Push the branch', `${run.branch} → the server${head ? `, last commit ${head}` : ''}`, true, true);
-    const mr = then.mr ? row('Create the merge request', then.mr.refused || (then.ci ? 'when the pipeline is green' : 'this repository has no pipeline: nothing checks the push first'), !!d.mr && mrOk, !mrOk, (v) => { d.mr = v; }) : null;
+    const mr = then.mr ? row('Create the merge request', then.mr.refused || (then.ci ? 'when the pipeline is green' : 'no pipeline is known in this repository: nothing checks the push first'), !!d.mr && mrOk, !mrOk, (v) => { d.mr = v; }) : null;
     const test = then.deploy ? row(`Merge into ${then.deploy.to}`, then.deploy.refused || `${then.deploy.new} ${then.deploy.new === 1 ? 'commit is' : 'commits are'} new for it; only this line’s branch${then.mr ? '' : then.ci ? ', when the pipeline is green' : ', without a pipeline'}`,
       withTest(), !testOk, (v) => { d.test = v; }) : null;
     const fields = then.mr && mrOk ? h('div', { class: 'ln-fields' }, mrField(d, 'title', 'Title', then.mr.draft.title ?? ''), mrField(d, 'target', 'Into', then.mr.draft.target ?? ''),

@@ -37,6 +37,7 @@ RETRY_S = 15.0          # a step that found no free slot asks again
 CI_EVERY = 20.0
 CI_NO_PIPELINE_S = 180  # no pipeline for the pushed branch after this long: unverified, said on G7
 CI_MAX_S = 3600
+CI_SETTLE_S = 30   # a merge request may start a pipeline of its own: this long after it the forge is not asked yet
 ASK_DIALOG_S = 20       # an agent's own dialog (a question, a permission) is open this long: the line says that it waits
 TASK_LOST_S = 30        # a task without a proof that it reached the agent, and no turn began: the step starts again
 START_HELD_S = 20   # a Direct session that has not started by then asks something in its terminal
@@ -1426,10 +1427,26 @@ class LineRunner:
             return {"ok": False, "draft": draft, "error": "a merge request targeting %r is refused (policy mr_target_protected)" % target}
         return {"ok": True, "draft": draft}
 
+    def _line_agreed_still(self, run: dict) -> None:
+        """Right before the write of a step the human agreed to at the push, which nobody looks at now: the branch here, the
+        one it follows and the server's are at the agreed commit, and its pipeline is as it was. Raises: the gate asks."""
+        a = run.get("agreed")
+        if not a:
+            return
+        top, branch = self._line_top(run), run["branch"]
+        if gitops.current_branch(top) != branch or (gitops.upstream(top) or "").split("/", 1)[-1] != branch:
+            raise ValueError("the worktree is not on the line's branch %s any more" % branch)
+        if gitops._git(top, "rev-parse", "HEAD").strip() != a["head"] or self._line_fetch(top) or self._line_remote_head(top, branch) != a["head"]:
+            raise ValueError("the branch is not at the commit you agreed to (%s) any more, here or on the server" % a["head"][:10])
+        now = self._line_ci_now(run)
+        if (why := "the pipeline runs once more" if now is None else lines.ci_lost(run, now)):
+            raise ValueError(why)
+
     def _line_do_mr(self, run: dict) -> dict:
         _approved(run, "G7")
         if run.get("mr"):
             return {"ok": True, "mr": run["mr"], "already": True}
+        self._line_agreed_still(run)
         self._ci_cache.pop(self.gui_project(run["worktree"])["key"], None)
         ci = self.git_ci(run["worktree"])
         if ci.get("error"):   # creating blind could make a second one
@@ -1444,10 +1461,6 @@ class LineRunner:
                 return {"ok": True, "mr": {k: mine.get(k) for k in ("iid", "web_url", "title")}, "already": True}
         if d.get("target") in (self.policy.get("mr_target_protected") or []):
             raise ValueError("a merge request targeting %r is refused (policy mr_target_protected)" % d.get("target"))
-        if (a := run.get("agreed")):   # nobody looks at this one: the forge takes the branch as it is there at this moment
-            top = self._line_top(run)
-            if self._line_fetch(top) or self._line_remote_head(top, run["branch"]) != a["head"]:
-                raise ValueError("the branch on the server is not at the commit you agreed to (%s) any more" % a["head"][:10])
         mr = self.create_mr(run["worktree"], d.get("title") or run["title"], d.get("description") or "", d.get("target") or "", True)
         audit({"event": "line-mr", "line": run["id"], "iid": mr.get("iid")})
         return {"ok": True, "mr": {k: mr.get(k) for k in ("iid", "web_url", "title")}}
@@ -1462,6 +1475,9 @@ class LineRunner:
             ci_now = None
             if lines.passing(run):
                 if time.time() - (gate.get("polled") or 0) < CI_EVERY:
+                    return
+                last = run["steps"][-1] if run.get("steps") else {}
+                if gate["gate"] == "G8" and last.get("node") == "mr" and time.time() - last["ended"] < CI_SETTLE_S:
                     return
                 ci_now = self._line_ci_now(run)
                 if ci_now is None:
