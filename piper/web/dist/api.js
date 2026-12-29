@@ -126,6 +126,8 @@ export const api = {
     create: (project, task, title, opts, agent = 'claude', remember = false, imageRebuild = false, runtime = 'hole', images = []) => call('POST', '/api/sessions', { project, task, title, runtime, ...(images.length ? { images } : {}), ...(opts && Object.keys(opts).length ? { opts } : {}), ...(agent !== 'claude' ? { agent } : {}), ...(remember ? { remember_for_project: true } : {}), ...(imageRebuild ? { image_rebuild: true } : {}) }),
     act: (id, action, options = {}) => call('POST', `/api/sessions/${encodeURIComponent(id)}/${action}`, options),
     /** 9.157: set aside for later (true) / back into Running */
+    /** somebody looked at the session in the state that began at `since`: phones get no notification about that turn */
+    sessionSeen: (id, since) => call('POST', `/api/sessions/${encodeURIComponent(id)}/seen`, { since }),
     setLater: (id, on) => call('POST', `/api/sessions/${encodeURIComponent(id)}/later`, { on }),
     rename: (id, title) => call('POST', `/api/sessions/${encodeURIComponent(id)}/title`, { title }),
     decide: (id, approve, always = false, sessionAlways = false, secret, similarHour = false) => call('POST', `/api/pending/${encodeURIComponent(id)}`, { approve, ...(always ? { always } : {}), ...(sessionAlways ? { session_always: true } : {}), ...(secret !== undefined ? { secret } : {}), ...(similarHour ? { similar_hour: true } : {}) }),

@@ -288,6 +288,9 @@ browser/PWA; Settings remains available later.
 Notifications can arrive with Piper closed on the phone, but the paired computer
 must remain online with Piper and its mobile bridge running. Focus, OS settings
 and the push provider can delay or suppress display; “sent” is not a delivery receipt.
+A notification waits 30 seconds. It is not sent when the card or question is answered by
+then, the agent works again, or you opened the finished session (or used Piper with it on
+screen) on the computer or another device. A window merely left open does not count.
 
 By default the bridge encrypts a generic alert. After enabling notifications,
 **Show session names** in the same panel optionally includes the session name

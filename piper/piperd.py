@@ -91,6 +91,7 @@ Routes:
   shields what appears inside it after the sandbox's start):
   POST /api/fs/create {project, path, kind: file|dir, text?}   -> {path, sha?}  the parent must exist
   POST /api/fs/scratch {project, ext}   -> {path, sha}   a new development/scratch/scratch[_N].<ext>, kept out of git
+  POST /api/sessions/<id>/seen {since} -> {ok}   looked at in the state of that `since`: its finished turn is not pushed to a phone
   POST /api/sessions/<id>/later {on}   -> {ok, later}   9.157: set aside for later (true) / back into Running
   POST /api/fs/rename {project, from, to}   -> {from, to}   file or dir, into an existing dir too
   POST /api/fs/upload?project=&path=&conflict=fail|keep-both|replace  body: the raw bytes (<= 50 MiB)
@@ -2012,6 +2013,10 @@ class Handler(BaseHTTPRequestHandler):
                     options = {"expected_run": str(body["run"])} if "run" in body else {}
                     if MANAGER.send(parts[2], str(body.get("text", "")), **options) is False:
                         raise ValueError("Submission unconfirmed. Check the terminal before sending again.")
+                    self._json(200, {"ok": True})
+                    return
+                if parts[3] == "seen":
+                    MANAGER.saw(parts[2], body.get("since"))
                     self._json(200, {"ok": True})
                     return
                 if parts[3] == "later":   # 9.157: set aside for later / back into Running

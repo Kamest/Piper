@@ -35,7 +35,7 @@ import { createTurnReview } from './turnreview.js';
 import { createInbox, inboxCommands, inboxName, sessionFlow } from './inbox.js';
 import { createProd } from './prod.js';
 import { cardDanger, createFeed, decidedElsewhere, feedApi, pendingText } from './feed.js';
-import { openMattermost, startPresence } from './mm.js';
+import { newlySeen, onUserInput, openMattermost, startPresence } from './mm.js';
 import { createDiag } from './diag.js';
 import { openHistory } from './history.js';
 import { labelText, openMenu, placeMenu, peekPosition } from './menu.js';
@@ -347,6 +347,7 @@ function startBackground() {
         return;
     backgroundStarted = true;
     startPresence();
+    onUserInput(tellSeen);
     window.setInterval(() => {
         if (document.hidden)
             return;
@@ -2775,15 +2776,26 @@ function onScreen(id) {
         return false;
     return id === active || (grid && gridIdsShown().includes(id));
 }
+/** The sessions actually visible in the foreground. */
+function viewedSessions() {
+    if (document.hidden || !document.hasFocus())
+        return [];
+    return state.sessions.filter((s) => (drawer && s.kind === 'advisor') ||
+        (view === 'convo' && s.id === active) ||
+        (view === 'term' && (grid ? gridIdsShown().includes(s.id) : s.id === active)));
+}
 /** Only a session actually visible in the foreground acknowledges its alerts. */
 function dismissViewedNotices() {
-    if (document.hidden || !document.hasFocus())
-        return;
-    const ids = state.sessions.filter((s) => (drawer && s.kind === 'advisor') ||
-        (view === 'convo' && s.id === active) ||
-        (view === 'term' && (grid ? gridIdsShown().includes(s.id) : s.id === active))).map((s) => s.id);
-    if (notices.dismissSessions(ids))
+    if (notices.dismissSessions(viewedSessions().map((s) => s.id)))
         bellSoon();
+}
+const seenTold = new Map();
+/** The user is here: the finished turns on screen need no push to a phone. */
+function tellSeen() {
+    for (const s of newlySeen(viewedSessions(), seenTold)) {
+        api.sessionSeen(s.id, s.since).catch((e) => { if (!(e instanceof ApiError))
+            seenTold.delete(s.id); }); // a lost request: with the next input
+    }
 }
 window.addEventListener('focus', dismissViewedNotices);
 document.addEventListener('visibilitychange', dismissViewedNotices);

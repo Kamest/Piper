@@ -729,6 +729,7 @@ class Session:
         self.hidden = kw.get("hidden", False)
         later = kw.get("later")
         self.later = float(later) if isinstance(later, (int, float)) and not isinstance(later, bool) and later > 0 else 0.0
+        self.seen_since = 0.0   # the `since` of the finished turn somebody looked at (mobilepush.py); not saved
         self.notice = kw.get("notice", "")
         self.handed: dict | None = None   # hostenv.py: the values themselves, during a start only - never a FIELD
         self.handed_env = [x for x in kw.get("handed_env") or [] if isinstance(x, str)]
@@ -1446,6 +1447,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         audit({"event": "later" if on else "later-back", "session": s.id})
         self.bump()
         return s.later
+
+    def saw(self, sid: str, since) -> None:
+        """Somebody used the GUI with this session on screen in the state that began at `since`: no push about it."""
+        s = self.get(sid)
+        if isinstance(since, bool) or not isinstance(since, (int, float)) or not math.isfinite(since):
+            raise ValueError("since must be the session's own")
+        s.seen_since = max(s.seen_since, min(float(since), s.since))   # never a state that is still to come
 
     def get(self, sid: str) -> Session:
         s = self.sessions.get(sid)

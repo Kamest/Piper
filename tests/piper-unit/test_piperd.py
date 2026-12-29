@@ -1337,6 +1337,13 @@ class PiperdHttpTest(unittest.TestCase):
             self.assertEqual(json.loads(body), {"ok": True, "title": "Canonical title", "title_source": "manual"})
             rename.assert_called_once_with("s1", "  Canonical   title  ")
 
+    def test_a_looked_at_session_is_told_to_the_manager(self):
+        from unittest import mock
+        with mock.patch.object(piperd.MANAGER, "saw", create=True) as saw:
+            code, _, body = post("/api/sessions/s1/seen", {"since": 12.5}, token=self.tok)
+        self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
+        saw.assert_called_once_with("s1", 12.5)
+
     def test_set_aside_for_later_takes_only_a_true_on(self):
         """9.157: POST /api/sessions/<id>/later {on} - anything but JSON true brings it back"""
         from unittest import mock

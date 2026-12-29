@@ -192,7 +192,7 @@ async def verify(js, until, ab, out, origin, fixture, work):
                 # Navigate away: no Piper page or QUIC GUI connection remains in this browser.
                 await ab('open', 'about:blank')
                 hook('Stop')
-                deadline = time.monotonic() + 15
+                deadline = time.monotonic() + mobilepush.HOLD_SECONDS + 15   # nobody opens it: sent after the wait
                 while 'attention' not in delivered and time.monotonic() < deadline: await asyncio.sleep(.1)
                 assert 'attention' in delivered, 'closed app did not get a background event from piperd/bridge'
                 workers = (await command('Target.getTargets'))['targetInfos']

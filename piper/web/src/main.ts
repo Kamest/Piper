@@ -36,7 +36,7 @@ import { createTurnReview } from './turnreview.js';
 import { createInbox, inboxCommands, inboxName, sessionFlow } from './inbox.js';
 import { createProd } from './prod.js';
 import { cardDanger, createFeed, decidedElsewhere, feedApi, pendingText, type Subject } from './feed.js';
-import { openMattermost, startPresence } from './mm.js';
+import { newlySeen, onUserInput, openMattermost, startPresence } from './mm.js';
 import { createDiag } from './diag.js';
 import { openHistory } from './history.js';
 import { labelText, openMenu, placeMenu, peekPosition, type MenuEntry, type MenuHandle, type MenuItem } from './menu.js';
@@ -296,6 +296,7 @@ function startBackground(): void {
   if (backgroundStarted) return;
   backgroundStarted = true;
   startPresence();
+  onUserInput(tellSeen);
   window.setInterval(() => {
     if (document.hidden) return;
     document.querySelectorAll<HTMLElement>('.startup-clock').forEach((el) => {
@@ -2334,15 +2335,26 @@ function onScreen(id: string): boolean {
   return id === active || (grid && gridIdsShown().includes(id));
 }
 
-/** Only a session actually visible in the foreground acknowledges its alerts. */
-function dismissViewedNotices(): void {
-  if (document.hidden || !document.hasFocus()) return;
-  const ids = state.sessions.filter((s) =>
+/** The sessions actually visible in the foreground. */
+function viewedSessions(): Session[] {
+  if (document.hidden || !document.hasFocus()) return [];
+  return state.sessions.filter((s) =>
     (drawer && s.kind === 'advisor') ||
     (view === 'convo' && s.id === active) ||
-    (view === 'term' && (grid ? gridIdsShown().includes(s.id) : s.id === active))
-  ).map((s) => s.id);
-  if (notices.dismissSessions(ids)) bellSoon();
+    (view === 'term' && (grid ? gridIdsShown().includes(s.id) : s.id === active)));
+}
+
+/** Only a session actually visible in the foreground acknowledges its alerts. */
+function dismissViewedNotices(): void {
+  if (notices.dismissSessions(viewedSessions().map((s) => s.id))) bellSoon();
+}
+
+const seenTold = new Map<string, number>();
+/** The user is here: the finished turns on screen need no push to a phone. */
+function tellSeen(): void {
+  for (const s of newlySeen(viewedSessions(), seenTold)) {
+    api.sessionSeen(s.id, s.since).catch((e) => { if (!(e instanceof ApiError)) seenTold.delete(s.id); });   // a lost request: with the next input
+  }
 }
 
 window.addEventListener('focus', dismissViewedNotices);

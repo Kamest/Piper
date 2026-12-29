@@ -138,6 +138,8 @@ export const api = {
   act: (id: string, action: 'stop' | 'approve' | 'retry' | 'forget', options: { runtime?: 'hole' } = {}) =>
     call('POST', `/api/sessions/${encodeURIComponent(id)}/${action}`, options),
   /** 9.157: set aside for later (true) / back into Running */
+  /** somebody looked at the session in the state that began at `since`: phones get no notification about that turn */
+  sessionSeen: (id: string, since: number) => call<{ ok: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/seen`, { since }),
   setLater: (id: string, on: boolean) => call<{ ok: boolean; later: number }>('POST', `/api/sessions/${encodeURIComponent(id)}/later`, { on }),
   rename: (id: string, title: string) => call<{ title: string; title_source: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/title`, { title }),
   decide: (id: string, approve: boolean, always = false, sessionAlways = false, secret?: string, similarHour = false) =>

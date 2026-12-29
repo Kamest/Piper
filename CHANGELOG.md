@@ -27,6 +27,11 @@ running sessions survive it.
   line (`builds`: measured by piper, host or agent, exit, seconds, commit) so lines can be compared. The help of the
   levels and gates in the project dialog now says what the code does: L2 and L3 pass these gates without the switches,
   and a gate switched off is passed at L1 too. Verified: `test_linerun.py` (LineCommandTest), `lines.test.mjs`.
+- **Phone notifications wait 30 seconds.** A phone got one the moment any session finished a turn or asked, also while you
+  sat at the computer. Now it hears only of what is still open after 30 seconds: not of a card or a question answered by
+  then, a session that works again, or a finished turn you opened on any device (`POST /api/sessions/<id>/seen`, sent on
+  real input with the session on screen; a window left open does not count). The mobile bridge needs a restart too.
+  Verified by `test_mobilepush.py`, `test_waiting.py`, `test_piperd.py` and `mm.test.mjs`.
 - **Lead: a choice it leaves to you comes with the words for the session.** A recommendation "your decision" for a
   finished turn now carries the exact words the session gets when you take the lead's choice ("Agree and send"); the
   tool refuses one without them, and a handover without them too. The lead no longer calls work finished while the

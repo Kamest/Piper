@@ -239,7 +239,7 @@ class NotificationSnapshotTest(unittest.TestCase):
             'provider-1': types.SimpleNamespace(id='provider-1', state='waiting', kind='project', hidden=False, since=12)},
             pending={'p1': {'id': 'p1', 'session': 'one', 'payload': 'PRIVATE'},
                      'p2': {'id': 'p2', 'session': 'provider-1', 'payload': 'PRIVATE'}})
-        self.assertEqual(mobilepush.snapshot(manager), {'sessions': [{'id': 'one', 'state': 'attention', 'since': 10, 'title': '', 'quiet': False}], 'lines': [], 'pending': ['p1'], 'pending_sessions': {'p1': 'one'}})
+        self.assertEqual(mobilepush.snapshot(manager), {'sessions': [{'id': 'one', 'state': 'attention', 'since': 10, 'title': '', 'seen': False, 'quiet': False}], 'lines': [], 'pending': ['p1'], 'pending_sessions': {'p1': 'one'}})
 
     def test_a_session_set_aside_does_not_push_its_finished_turn_but_its_card(self):
         """9.157: set aside for later = its finished turn (waiting, an idle attention) waits quietly; a card, trust or
@@ -279,25 +279,72 @@ class NotificationSnapshotTest(unittest.TestCase):
         self.assertFalse(watch.changed({'sessions': [], 'pending': []}))
 
 
+class HeldAlertTest(unittest.TestCase):
+    """A phone hears only of what nobody answered or opened within HOLD_SECONDS."""
+    def setUp(self):
+        self.watch, self.held = mobilepush.Events(), mobilepush.Held()
+        self.step(0)
+
+    def step(self, now, *rows, pending=()):
+        value = {'sessions': [{'id': 's', 'title': 'Export', **row} for row in rows], 'pending': list(pending),
+                 'pending_sessions': {card: 's' for card in pending}}
+        self.watch.changed(value)
+        keys = self.held.ready(value, self.watch.fresh, now)
+        return mobilepush.alert_title(value, keys) if keys else None
+
+    def test_a_turn_nobody_opened_is_sent_once_after_the_wait(self):
+        row = {'state': 'waiting', 'since': 1}
+        self.assertEqual([self.step(now, row) for now in (3, 18, 32, 33, 36, 90)], [None, None, None, 'Export', None, None])
+
+    def test_answered_opened_or_set_aside_within_the_wait_is_never_sent(self):
+        for after in ({'state': 'working', 'since': 2}, {'state': 'waiting', 'since': 1, 'seen': True},
+                      {'state': 'waiting', 'since': 1, 'quiet': True}):
+            with self.subTest(after=after):
+                self.setUp()
+                self.step(3, {'state': 'waiting', 'since': 1})
+                self.assertEqual([self.step(now, after) for now in (20, 33, 60)], [None] * 3)
+
+    def test_the_next_turn_waits_its_own_time(self):
+        self.step(3, {'state': 'waiting', 'since': 1})
+        self.step(20, {'state': 'working', 'since': 2})
+        self.assertEqual([self.step(now, {'state': 'waiting', 'since': 3}) for now in (25, 33, 54, 55)], [None, None, None, 'Export'])
+
+    def test_a_card_waits_for_its_decision(self):
+        row = {'state': 'working', 'since': 1}
+        self.step(3, row, pending=['a', 'b'])
+        self.assertIsNone(self.step(20, row, pending=['b']))
+        self.assertEqual(self.step(33, row, pending=['b']), 'Export')
+        self.step(40, row, pending=['c'])
+        self.assertIsNone(self.step(80, row))
+
+    def test_snapshot_marks_only_a_looked_at_finished_turn_as_seen(self):
+        S = lambda **k: types.SimpleNamespace(**{'kind': 'project', 'hidden': False, 'since': 5, 'title': '', 'idle': False, 'seen_since': 5, **k})
+        manager = types.SimpleNamespace(lock=threading.RLock(), pending={}, sessions={
+            'turn': S(id='turn', state='waiting'), 'idle': S(id='idle', state='attention', idle=True),
+            'older': S(id='older', state='waiting', seen_since=4), 'prompt': S(id='prompt', state='attention'), 'trust': S(id='trust', state='trust')})
+        self.assertEqual({x['id'] for x in mobilepush.snapshot(manager)['sessions'] if x['seen']}, {'turn', 'idle'})
+
+
 @unittest.skipIf(pywebpush is None, 'optional Web Push runtime not installed')
 class PushDispatcherTest(unittest.IsolatedAsyncioTestCase):
     async def test_new_events_do_not_reset_provider_backoff_or_flood_the_same_phone(self):
         import asyncio
         clock = [0]
         ticks = [0]
+        sent = []
         state = {'v': 1, 'devices': {'peer': {'grant': 'g', 'push': {'id': 'p'}}}}
         def events(_token):
-            return {'sessions': [], 'pending': [str(ticks[0])]}
+            return {'sessions': [], 'pending': [str(n) for n in range(ticks[0] + 1)]}
         async def pause(_seconds):
             clock[0] += 3; ticks[0] += 1
-            if ticks[0] == 9: raise asyncio.CancelledError
+            if ticks[0] == 20: raise asyncio.CancelledError
         with mock.patch.object(mobile, 'load_state', return_value=state), \
                 mock.patch.object(mobilepush, '_events', side_effect=events), \
-                mock.patch.object(mobilepush, 'send', return_value=429) as send, \
+                mock.patch.object(mobilepush, 'send', side_effect=lambda *a, **k: sent.append(clock[0]) or 429), \
                 mock.patch.object(mobilepush, 'monotonic', side_effect=lambda: clock[0]), \
                 mock.patch.object(mobilepush.asyncio, 'sleep', side_effect=pause):
             with self.assertRaises(asyncio.CancelledError): await mobilepush.run('fixture-token')
-        self.assertEqual(send.call_count, 1, 'new cards must not bypass the 30-second provider backoff')
+        self.assertEqual(sent, [33], 'the first card after its wait; new cards must not bypass the 30-second provider backoff')
 
     async def test_without_subscriptions_the_worker_never_polls_piperd(self):
         import asyncio

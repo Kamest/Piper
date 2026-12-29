@@ -479,7 +479,7 @@ test('viewing a session removes only its alerts, persists across windows, and pe
 
 test('session alert acknowledgement requires a visible session and foreground document', () => {
   const source = readFileSync(new URL('../../piper/web/dist/main.js', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('function dismissViewedNotices()'), source.indexOf("window.addEventListener('focus', dismissViewedNotices)"));
+  const body = source.slice(source.indexOf('function viewedSessions()'), source.indexOf("window.addEventListener('focus', dismissViewedNotices)"));
   const log = new NoticeLog();
   const doc = { hidden: false, hasFocus: () => true };
   const state = { sessions: [{ id: 'a' }, { id: 'b' }, { id: 'advisor', kind: 'advisor' }] };
