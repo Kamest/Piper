@@ -226,6 +226,178 @@ class DeployTest(Lap):
         self.assertEqual(e(["a"] * 2 + ["b"] * 2 + ["main"] * 3, "main", ""), "main 3, a 2, b 2")
 
 
+class FinishTogetherTest(DeployTest):
+    """One card at the push: the push, the merge request and the test branch in one decision of the human's."""
+    ALL = {"then": ["mr", "deploy"], "title": "Export of orders", "target": "main", "description": "By hand."}
+
+    def to_g5(self, workflow=True, **project):
+        self.colleague("test", "test-only.txt", new=True)
+        if workflow:
+            self.colleague("main", ".gitlab-ci.yml", "build: {script: make}\n")
+        self.enroll(dict({"target": "main", "deploy": "test"}, **project))
+        rid = self.issue_line()
+        return rid, self.to_gate(rid, "G5")
+
+    def test_one_decision_pushes_makes_the_merge_request_and_merges_into_the_test_branch(self):
+        rid, r = self.to_g5()
+        then, head = r["gate"]["evidence"]["then"], git(self.top(rid), "rev-parse", "HEAD")
+        self.assertEqual((then["ci"], then["mr"]["draft"]["target"], then["mr"]["refused"], then["deploy"]), (True, "main", "", {"to": "test", "refused": "", "new": then["deploy"]["new"]}))
+        self.assertGreaterEqual(then["deploy"]["new"], 1)
+        self.assertEqual((self.mrs, self.merges), ([], []))
+        self.decide(rid, values=self.ALL)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], self.merges), ("done", [(BRANCH, "test", head)]))
+        self.assertEqual([(m["title"], m["target"], m["description"], m["draft"]) for m in self.mrs], [("Export of orders", "main", "By hand.", True)])
+        self.assertEqual([(g["gate"], g.get("by"), g.get("skipped")) for g in r["gates"][-3:]], [("G5", None, None), ("G7", "agreed", None), ("G8", "agreed", None)])
+        self.assertIsNone(r["agreed"])
+        self.assertIn("and agreed to the merge request, the merge into test", " ".join(t["text"] for t in r["timeline"]))
+        self.assertEqual([(e["gate"], e.get("by")) for e in reversed(common.audit_tail(400)) if e["event"] == "line-gate" and e["line"] == rid][-3:],
+                         [("G5", None), ("G7", "agreed"), ("G8", "agreed")])
+        m = linerun.metrics(lines.load_run(rid))
+        self.assertEqual((m["gates_agreed"], m["decisions"]["continue"]), (2, m["gates_asked"]))
+
+    def test_the_push_alone_and_the_merge_request_alone_ask_for_the_rest(self):
+        rid, _r = self.to_g5()
+        self.decide(rid, values={"then": []})
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["gate"]["ctx"].get("held"), self.mrs), ("G7", None, []))
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        rid = self.issue_line(issue=dict(ISSUE, iid=13))
+        self.to_gate(rid, "G5")
+        self.decide(rid, values={"then": ["mr"]})
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["gate"]["ctx"].get("held"), len(self.mrs), self.merges), ("G8", None, 1, []))
+
+    def test_a_red_pipeline_ends_the_agreement_and_the_fixed_commit_is_asked_about_again(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "failed"}
+        self.decide(rid, values=self.ALL)
+        self.assertEqual((self.settle(rid)["at"], self.mrs), ("G6", []))
+        self.decide(rid, "skip")                                  # "go on without fixing" is no agreement with a red merge
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], self.mrs, self.merges), ("G7", None, [], []))
+
+    def test_a_pipeline_that_was_not_seen_asks(self):
+        for workflow, answer in ((True, {}), (False, {"error": "the forge did not answer"}), (False, {"note": "piperd has no token"})):
+            run = {"agreed": {"head": "a", "ci": workflow, "mr": {}, "deploy": ""}, "pushed_head": "a", "steps": [
+                {"node": "ci", "result": {"ok": True, "status": "", "skipped": answer.get("error") or answer.get("note") or lines.NO_PIPELINE}}]}
+            self.assertIn("pipeline is not green", lines.agreed_why(run, {"gate": "G7", "ctx": {}, "evidence": {"boxes": []}}, "a"), answer)
+        run["steps"][0]["result"]["skipped"] = lines.NO_PIPELINE   # a repository without a pipeline, said on the card
+        self.assertEqual(lines.agreed_why(run, {"gate": "G7", "ctx": {}, "evidence": {"boxes": []}}, "a"), "")
+
+    def test_a_conflict_stops_at_the_test_branch_and_the_merge_request_stays(self):
+        rid, _r = self.to_g5()
+        self.refuse = "merge request !31 cannot be merged: conflict"
+        self.decide(rid, values=self.ALL)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], len(self.mrs), self.merges), ("G8", None, 1, []))
+        self.assertIn("conflict", self.texts(r))
+        self.refuse = None                                        # nothing is tried again by itself
+        self.assertEqual((self.tick(rid, 3)["at"], self.merges), ("G8", []))
+        self.assertTrue(r["gate"]["can_finish"])
+
+    def test_a_commit_after_the_agreement_stops_it_and_what_was_written_stays(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "running"}
+        self.decide(rid, values=self.ALL)
+        for _ in range(6):
+            r = self.tick(rid)
+        self.assertEqual(r["at"], "ci")
+        git(self.top(rid), "commit", "-q", "--allow-empty", "-m", "late")
+        self.ci = {"status": "success"}
+        run = lines.load_run(rid)
+        run["step"]["polled"] = 0
+        lines.save_run(run)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], self.mrs, r["agreed"]), ("G7", [], None))
+        self.assertIn("not at the commit you agreed to", r["gate"]["ctx"]["held"])
+        self.assertEqual(r["mr_draft"]["title"], "Export of orders")
+
+    def test_a_commit_on_the_server_or_another_test_branch_stops_the_merge(self):
+        rid, _r = self.to_g5()
+        run = lines.load_run(rid)
+        run.update(agreed={"head": "a", "ci": False, "mr": None, "deploy": "test"}, pushed_head="a", deploy_to="test",
+                   steps=[{"node": "ci", "result": {"ok": True, "status": "success"}}])
+        g = {"gate": "G8", "ctx": {}, "evidence": {"boxes": [], "deploy": {"head": "a", "to": "test"}}}
+        self.assertEqual(lines.agreed_why(run, g, "a"), "")
+        self.assertIn("the server has another commit", lines.agreed_why(run, dict(g, evidence={"boxes": [], "deploy": {"head": "b", "to": "test"}}), "a"))
+        self.assertIn("another one", lines.agreed_why(dict(run, deploy_to="stage"), g, "a"))
+        self.assertIn("needs a look", lines.agreed_why(run, dict(g, evidence={"boxes": [{"rows": [{"chips": ["REFUSED"]}]}], "deploy": {"head": "a", "to": "test"}}), "a"))
+        self.assertIn("news", lines.agreed_why(dict(run, proposals=[{"id": "p1"}]), g, "a"))
+        self.assertIsNone(lines.agreed_why(dict(run, agreed=None), g, "a"))    # a line of an older version
+
+    def test_only_what_the_card_offered_can_be_agreed_to_and_only_by_the_human(self):
+        rid, r = self.to_g5(level="L3")
+        for bad in ({"then": ["deploy"]}, {"then": ["prod"]}, {"then": "mr"}):
+            self.assertEqual(self.decide(rid, values=bad, code=409)["error"][:4] != "", True)
+        self.assertEqual(self.line(rid)["at"], "G5")
+        with self.assertRaises(lines.LineError):
+            self.m.line_decide(rid, r["gate"]["id"], "continue", values=self.ALL, by="lead")
+        self.assertEqual((self.line(rid)["at"], self.line(rid)["agreed"]), ("G5", None))
+
+    def test_the_merge_request_goes_where_the_card_showed_also_when_the_setting_changed_meanwhile(self):
+        rid, _r = self.to_g5()
+        self.colleague("dev", "dev.txt", new=True)
+        self.ci = {"status": "running"}
+        self.decide(rid, values={"then": ["mr"]})                 # nothing was changed on the card: what it showed counts
+        self.tick(rid, 4)
+        self.enroll({"target": "dev", "deploy": "test"})
+        self.ci = {"status": "success"}
+        run = lines.load_run(rid)
+        run["step"]["polled"] = 0
+        lines.save_run(run)
+        self.assertEqual((self.settle(rid)["at"], [m["target"] for m in self.mrs]), ("G8", ["main"]))
+
+    def test_a_later_part_with_its_merge_request_needs_one_decision_too(self):
+        rid, _r = self.to_g5()
+        self.decide(rid, values=self.ALL)
+        self.settle(rid)
+        self.two_weeks(rid)
+        self.go_on(rid)
+        r = self.to_gate(rid, "G5")
+        then = r["gate"]["evidence"]["then"]
+        self.assertEqual((then["mr"], then["deploy"]["to"], r["mr"]["iid"]), (None, "test", 7))
+        self.decide(rid, values={"then": ["mr", "deploy"]}, code=409)
+        self.decide(rid, values={"then": ["deploy"]})
+        r = self.settle(rid)
+        self.assertEqual((r["status"], len(self.mrs), len(self.merges)), ("done", 1, 2))
+
+    def test_somebody_elses_commit_on_the_server_stops_before_the_merge_request(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "running"}
+        self.decide(rid, values=self.ALL)
+        self.tick(rid, 4)
+        self.colleague(BRANCH, "late.txt")
+        self.ci = {"status": "success"}
+        run = lines.load_run(rid)
+        run["step"]["polled"] = 0
+        lines.save_run(run)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], self.mrs), ("G7", []))
+        self.assertIn("not at the commit you agreed to", r["gate"]["ctx"]["held"])
+
+    def test_a_gate_that_was_agreed_to_does_not_ask_while_the_host_looks(self):
+        run = {"id": "l1", "status": "gate", "agreed": {"mr": {}, "deploy": ""}, "gates": [{"id": "g1", "gate": "G7", "evidence": None}]}
+        self.assertTrue(lines.passing(run))
+        self.assertFalse(lines.passing(dict(run, gates=[{"id": "g1", "gate": "G8", "evidence": None}])))
+        self.assertFalse(lines.passing(dict(run, gates=[{"id": "g1", "gate": "G7", "evidence": {}}])))
+        self.assertFalse(lines.passing({k: v for k, v in run.items() if k != "agreed"}))
+
+    def test_a_stop_and_a_next_part_leave_no_agreement_behind(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "running"}
+        self.decide(rid, values=self.ALL)
+        for _ in range(6):
+            self.tick(rid)
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        self.go_on(rid)
+        self.assertNotIn("agreed", lines.load_run(rid))
+
+
+for _n in [n for n in dir(DeployTest) if n.startswith("test_")]:   # they run in their own class
+    setattr(FinishTogetherTest, _n, None)
+
+
 class NoChangeTest(Lap):
     def at_implement(self):
         self.enroll()

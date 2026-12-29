@@ -13,12 +13,12 @@ import { issueList } from './issuepick.js';
 import { atGate, HOW, POWERS, POWERS_HELP, tryOf, verdictWord } from './lead.js';
 import { briefView } from './linebrief.js';
 import { chatWaits, createLineChat } from './linechat.js';
-import { checkRows, factGrid, gateWords, lineFactRows, linePhases, phaseBar } from './lineover.js';
+import { canAgree, checkRows, factGrid, factsTitle, gateDiff, gateNext, gateWarns, gateWords, lineFactRows, linePhases, phaseBar } from './lineover.js';
 import { parseMarkdown, renderMarkdown } from './markdown.js';
 import { toggleMenu, type MenuEntry } from './menu.js';
 import { parseForgeUrl, projectForRef } from './startwork.js';
 import { markBidi, showBidi } from './text.js';
-import type { LeadAdvice, LeadProject, LineAsk, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary, Project, SessionIssue, StartOpts } from './types.js';
+import type { LeadAdvice, LeadProject, LineAsk, LineConductorProposal, LineProject, LineProposal, LineRailRow, LineRun, LineStatus, LineStripStep, LinesList, LinesSummary, LineThen, Project, SessionIssue, StartOpts } from './types.js';
 
 export type LineSection = 'needs' | 'running' | 'shadow' | 'done';
 
@@ -116,7 +116,7 @@ export function railMeta(row: LineRailRow, mandatory: string[], sinceText: (ts: 
     if (row.state === 'skipped') return `skipped · ${row.why ?? ''}`;
     if (row.state === 'now') return `waits for you${row.since ? ' · ' + sinceText(row.since) : ''}`;
     if (row.state === 'todo') return mandatory.includes(row.node) ? 'always asks' : '';
-    return [row.by === 'lead' ? BY_LEAD[row.decision ?? ''] ?? 'decided by the lead' : DECIDED[row.decision ?? ''] ?? row.decision ?? '', row.secs !== undefined ? `waited ${dur(row.secs)}` : ''].filter(Boolean).join(' · ');
+    return [row.by === 'agreed' ? 'agreed to by you at the push' : row.by === 'lead' ? BY_LEAD[row.decision ?? ''] ?? 'decided by the lead' : DECIDED[row.decision ?? ''] ?? row.decision ?? '', row.secs !== undefined ? `waited ${dur(row.secs)}` : ''].filter(Boolean).join(' · ');
   }
   if (row.state === 'todo') return '';
   const who = row.kind === 'agent' ? ['agent', AGENT[row.agent ?? ''] ?? row.agent ?? ''].filter(Boolean).join(' · ') : 'fixed';
@@ -137,6 +137,12 @@ export function railMeta(row: LineRailRow, mandatory: string[], sinceText: (ts: 
     if (row.tokens) facts.push(`${fmtTokens(row.tokens.input + row.tokens.output + row.tokens.cache_write)} tokens`);
   }
   return [who, ...facts, row.secs !== undefined ? dur(row.secs) : ''].filter(Boolean).join(' · ');
+}
+
+/** the same at the closing card, where every step is Piper's own: what came out of it, no kind */
+export function closingMeta(row: LineRailRow): string {
+  if (row.state === 'bad' || row.state === 'now') return row.state === 'bad' ? 'failed' : 'waits for you';
+  return railMeta(row, []).replace(/^fixed( · )?/, '') || (row.state === 'done' ? 'done' : '');
 }
 
 /** a line that is over and may get its next part (linelap.py) */
@@ -223,7 +229,7 @@ export function lineFacts(run: Pick<LineRun, 'rail' | 'status' | 'step' | 'wait'
 }
 
 /** the project dialog's words about levels and gates: what lines.py gate_skipped does, no more */
-export const LEVEL_HELP = 'L0 shadow: the line only records what it would do. L1: every gate asks, except those switched off below. L2 also passes Implementation done, a green build that Piper ran itself and a review without findings. L3 also lets the agent fix the first red pipeline. Nothing is passed when something is wrong, and the brief, the push, the merge request and the test branch always ask.';
+export const LEVEL_HELP = 'L0 shadow: the line only records what it would do. L1: every gate asks, except those switched off below. L2 also passes Implementation done, a green build that Piper ran itself and a review without findings. L3 also lets the agent fix the first red pipeline. Nothing is passed when something is wrong, and the brief, the push, the merge request and the test branch are always yours: the last two ask by themselves, or together with the push.';
 export const GATE_HELP: Record<string, string> = {
   G2: 'L2 and L3 pass it. Switched off it is passed at L1 too.',
   G3: 'L2 and L3 pass a green build that Piper or the host ran itself. Switched off the same holds at L1. A red build and one only reported by the agent always ask.',
@@ -235,7 +241,7 @@ export const GATE_HELP: Record<string, string> = {
 export function gateWhy(run: LineRun, mandatory: string[]): string {
   const g = run.gate;
   if (!g) return '';
-  if (mandatory.includes(g.gate)) return 'This always asks: no level and no setting passes it.';
+  if (mandatory.includes(g.gate)) return g.gate === 'G7' || g.gate === 'G8' ? 'This asks unless you agreed to it at the push: no level and no setting passes it.' : 'This always asks: no level and no setting passes it.';
   if (g.gate === 'GX') return 'Asks because a step did more than its scope allows.';
   if (g.gate === 'GM') return 'Asks because the state changed by hand during a step.';
   if (g.ctx.exhausted) return 'Asks because the fix rounds are used up.';
@@ -350,8 +356,10 @@ export interface LinesDeps {
   comment?(issue: SessionIssue, text: string, onSent: () => void): void;
 }
 
-interface Draft { note: string; title?: string; target?: string; description?: string }
+/** note: what you wrote for the agent (the lead's text comes into it only by Edit); mr, test: what is ticked at the push */
+interface Draft { note: string; edit?: boolean; title?: string; target?: string; description?: string; mr?: boolean; test?: boolean; then?: string[] }
 
+const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
 const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
@@ -711,7 +719,6 @@ export function createLines(deps: LinesDeps) {
           worker && !pane && deps.hasSession(worker) ? h('button', { class: 'small', title: run.current?.session ? 'the session of the running step' : 'the session that writes for this line', onclick: () => openPane(worker) }, 'Session') : null,
           more))));
     const detail = h('div', { class: 'ln-detail' });
-    detail.append(standBox(run));
     if (run.status !== 'shadow') detail.append(phaseBar(linePhases(run), true));
     gateGo = null;
     const next = decided === run.id && run.status !== 'gate' ? nextWaiting(runs(), run.id) : null;
@@ -724,6 +731,7 @@ export function createLines(deps: LinesDeps) {
     if (run.status === 'shadow') detail.append(h('p', { class: 'mut' }, 'Shadow: the line only records what it would do. Nothing was started.'));
     for (const p of (run.proposals ?? []).filter((x) => !x.decided)) detail.append(proposalCard(run, p));
     if (run.status === 'gate' && run.gate) detail.append(gateCard(run));
+    detail.append(standBox(run));
     const howto = tryBox(run);
     if (howto) detail.append(howto);
     const tried = triedBox(run);
@@ -862,7 +870,7 @@ export function createLines(deps: LinesDeps) {
     return rail;
   }
 
-  function step(r: LineRailRow): HTMLElement {
+  function step(r: LineRailRow, meta = railMeta(r, mandatory())): HTMLElement {
     const cls = `ln-step ${r.state === 'now' ? 'next' : r.state}${r.kind === 'gate' ? ' gate' : ''}`;
     const name = r.kind === 'gate' ? `${r.node} ${r.label}` : r.label;
     return h('li', { class: cls },
@@ -870,103 +878,172 @@ export function createLines(deps: LinesDeps) {
       r.session && deps.hasSession(r.session)
         ? h('button', { class: 'link ln-name', title: 'open the session of this step', ...(r.session === pane ? { 'aria-current': 'true' } : {}), onclick: () => openPane(String(r.session)) }, name)
         : h('span', { class: 'ln-name' }, name),
-      h('span', { class: 'ln-meta' }, showBidi(railMeta(r, mandatory()))));
+      h('span', { class: 'ln-meta' }, showBidi(meta)));
   }
 
+  /** The open gate: three lines and the answers. What the host read stands folded under them; what is wrong never does. */
   function gateCard(run: LineRun): HTMLElement {
     const g = run.gate!;
     const d = draftOf(run);
     const label = data?.gates[g.gate] ?? run.step?.label ?? g.gate;
     const words = gateWords(run, label);
     const ev = g.evidence ?? null;
-    const trouble = g.ctx.trouble === true || g.ctx.ok === false;
+    if (g.passing) return h('div', { class: 'pending ln-gate', 'aria-label': label }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, label)),
+      h('div', { class: 'pctx' }, 'You agreed to this at the push. The host looks whether everything is as you saw it…'));
     const loop = run.loop === 'ci' ? `pipeline fix ${run.rounds.ci} of 2` : run.rounds.fix ? `fix round ${run.rounds.fix} of 2` : '';
-    const body = h('div', { class: 'pbody' });
-    if (typeof g.ctx.command === 'string' && g.ctx.command) body.append(h('div', { class: 'pfact' }, showBidi(g.ctx.command)));
-    if (g.gate === 'G3' && g.ctx.host_verified === false && !g.ctx.skipped) body.append(h('div', { class: 'pwarn' }, g.ctx.unbuilt ? 'A part of the change was not built' : 'Reported by the agent, not verified by the host'));
-    if (words.title === 'Build and tests did not run') body.append(h('div', { class: 'pwarn' }, showBidi(String(g.ctx.skipped))), h('div', { class: 'row' },
-      h('button', { class: 'small', onclick: () => { const p = data?.projects.find((x) => x.key === run.project); if (p) projectDialog(p); } }, 'Set the test command…'),
-      h('button', { class: 'small', disabled: busy, onclick: () => void decide(run, 'again') }, 'Run it again')));
-    const brief = g.gate === 'G1' && !!ev?.text;
-    if (ev?.summary && !brief) body.append(h('div', { class: 'pctx' }, showBidi(ev.summary)));
+    const stopped = !!g.ctx.held || ['G6', 'G7', 'G8'].includes(g.gate) && (g.ctx.ok === false || !!run.agreed);
+    const unbuilt = g.gate === 'G3' && !!g.ctx.skipped;       // the agent would have nothing to fix
+    const extra = ['GX', 'GM'].includes(g.gate);
     const advice = deps.advice?.(run.id);
-    const scroll = h('div', { class: 'pscroll' }, advice && atGate(advice, run.id, g.id) ? adviceBox(advice, run) : null, body);
-    if (!ev) scroll.append(h('section', { class: 'pevidence checking' }, h('div', { class: 'pe-head' }, h('span', {}, label), h('time', {}, 'checking…')),
-      h('div', { class: 'pe-row mut' }, 'The host is reading the facts. Continue waits for them.')));
-    const note = h('textarea', { rows: '2', 'data-f': 'note', 'aria-label': 'Note to the agent', placeholder: 'What the agent should change' });
-    if (brief) {
-      const key = (k: string) => `${g.id}:${k}`;
-      scroll.append(briefView(showBidi(ev!.text), { openRel: () => undefined, isOpen: (k) => openBrief.has(key(k)),
-        setOpen: (k, on) => { if (on) openBrief.add(key(k)); else openBrief.delete(key(k)); },
-        answer: (n) => {
-          note.value = `${note.value.trimEnd()}${note.value.trim() ? '\n' : ''}Question ${n}: `;
-          note.dispatchEvent(new Event('input'));
-          note.focus();
-          note.scrollIntoView({ block: 'center' });
-        } }));
-    } else if (ev?.text && g.gate !== 'G7') scroll.append(h('details', { class: 'pe-diffstat ln-text', open: true }, h('summary', {}, h('span', { class: 'mut' }, 'Text · '), h('span', { class: 'pe-link' }, 'Fold')),
-      h('pre', { class: 'pe-diff' }, showBidi(ev.text))));
-    for (const b of ev?.boxes ?? []) scroll.append(evidenceBox(b));
-    const field = (key: 'title' | 'target' | 'description', text: string, area = false) => {
-      const first = run.mr_draft?.[key] ?? '';
-      if (d[key] === undefined) d[key] = first;
-      const input = area ? h('textarea', { rows: '6', 'data-f': key, 'aria-label': text }) : h('input', { type: 'text', 'data-f': key, 'aria-label': text });
-      input.value = d[key] ?? '';
-      input.addEventListener('input', () => { d[key] = input.value; });
-      return h('label', { class: 'pctx' }, text, input);
-    };
-    if (g.gate === 'G7') scroll.append(field('title', 'Title'), field('target', 'Target branch'), field('description', 'Description', true));
-    note.value = d.note;
-    const stop = closesPart(run)
-      ? h('button', { title: 'Nothing has to change in the repository: the line is finished as before', onclick: () => stopDialog(run) }, 'Close this part')
-      : h('button', { title: 'Stop the line: its branch and session stay', onclick: () => stopDialog(run) }, 'Stop the line');
-    const take = h('button', { title: 'Work in the session by hand; the line waits until you resume it', onclick: () => void decide(run, 'takeover') }, 'Take over');
+    const lead = advice && atGate(advice, run.id, g.id) ? advice : undefined;
+    const theirs = lead?.verdict === 'return' && !extra && !unbuilt ? lead.text : '';   // goes only with the answer that returns the work
+    const ready = d.edit ? words.fix : theirs || words.fix;   // opened for editing, only what you left there goes
+    const closing = g.gate === 'G5' && canAgree(ev?.then) ? closingBox(run, ev!.then!, d) : null;
+
+    // the answers
+    const ret = extra || unbuilt ? null : h('button', { title: words.fix ? `Sends the note to the agent; without one: ${words.fix}` : 'Sends the note to the agent and repeats the step',
+      onclick: () => void decide(run, 'return', ready) }, words.ret);
     const cont = h('button', { title: ev ? 'Go on to the next step' : 'Waits for the host’s facts', onclick: () => void decide(run, words.go) }, words.cont);
-    const finish = g.can_finish && !closesPart(run)
-      ? h('button', { title: g.gate === 'G8' ? 'The line is done; nothing is merged into the test branch' : 'Nothing has to change in the repository: the line is done without a push and a merge request',
-        onclick: () => void decide(run, 'finish') }, g.gate === 'G8' ? 'Finish without it' : 'Finish without a change') : null;
+    const again = unbuilt ? h('button', { onclick: () => void decide(run, 'again') }, 'Run it again') : null;
+    const canFinish = g.can_finish && !closesPart(run);
     const same = g.gate === 'G2' && g.ctx.unchanged === true;   // Finish is the usual way on; the host lets Continue pass when there is something to push
-    const ret = h('button', { title: words.fix ? `Sends your note to the agent; without one: ${words.fix}` : 'Send the note to the agent and repeat the step', onclick: () => void decide(run, 'return', words.fix) }, words.ret);
-    if (g.gate === 'G3' && g.ctx.skipped) ret.title = 'Nothing was built, so the agent has nothing to fix: go on without the build, run it again or set the command';
-    const first = same && finish ? finish : words.fix || g.ctx.ok === false ? ret : ['GX', 'GM'].includes(g.gate) ? null : cont;   // never the one that cannot be pressed
+    const finish = canFinish && (same || g.gate === 'G8') ? h('button', { onclick: () => void decide(run, 'finish') }, g.gate === 'G8' ? 'Finish without it' : 'Finish without a change') : null;
+    const back = !!ret && (!!words.fix || g.ctx.ok === false && g.gate !== 'G7' && g.gate !== 'G8' || !!theirs);
+    const first = same && finish ? finish : back ? ret : again ?? closing?.all ?? (extra ? null : cont);   // never one that cannot be pressed
     first?.classList.add('primary');
     first?.append(' ', h('kbd', {}, kbd('⌘⏎', 'Ctrl')));
-    gateGo = () => { const b = note.value.trim() ? ret : first; if (b && !b.disabled) b.click(); };   // a note you wrote is for the agent
+    const typed = () => !!d.note.trim();
+    gateGo = () => { const b = typed() && ret ? ret : first; if (b && !b.disabled) b.click(); };   // a note you wrote is for the agent
+    const more = h('button', { class: 'small ghost', 'aria-label': 'more answers', title: 'more answers' }, '⋯');
+    more.addEventListener('click', () => toggleMenu(more, () => [
+      canFinish && !finish && { label: 'Finish without a change', disabled: busy, title: 'Nothing has to change in the repository: the line is done without a push and a merge request', run: () => void decide(run, 'finish') },
+      { label: 'Take over', disabled: busy, title: 'Work in the session by hand; the line waits until you resume it', run: () => void decide(run, 'takeover') }, null,
+      closesPart(run) ? { label: 'Close this part', disabled: busy, title: 'Nothing has to change in the repository: the line is finished as before', run: () => stopDialog(run) }
+        : { label: 'Stop the line…', danger: true, disabled: busy, title: 'Its branch, worktree and session stay', run: () => stopDialog(run) }], { label: 'more answers' }));
+
+    // the three lines
+    const diff = gateDiff(run);
+    const verdict = !lead ? '' : lead.verdict === 'continue' ? (words.go === 'skip' && !g.ctx.exhausted ? words.ret : closing ? 'Go on' : words.cont) : lead.verdict === 'return' ? words.ret : lead.verdict === 'ask_user' ? 'Decide yourself' : cap(verdictWord(lead.verdict));
+    const next = first === finish && finish ? 'finish' : first === again && again ? 'again' : first === ret && ret ? 'fix' : 'go';
+    const line = (name: string, fact: string, text: string) => [h('dt', {}, name), h('dd', {}, h('span', { class: 'ln-clamp', title: showBidi(`${fact} ${text}`.trim()) }, fact ? h('b', {}, showBidi(fact)) : null, fact && text ? ' ' : null, showBidi(text)))];
+    const three = h('dl', { class: 'ln-three' }, ...(ev || diff.fact ? line('What is different', diff.fact, diff.text) : []), ...(lead ? line('The lead', `${verdict}.`, lead.reason) : []),
+      ...(closing ? [] : line('What happens', '', gateNext(run, next))));
+
+    // the text for the agent: the lead's as it is until you change it
+    const note = h('textarea', { rows: '3', 'data-f': 'note', 'aria-label': 'Note to the agent', placeholder: 'What the agent should change' });
+    note.value = d.note;
+    const edit = (text: string) => { d.edit = true; d.note = text; draw(true); mainEl.querySelector<HTMLElement>('[data-f="note"]')?.focus(); };
+    // without a text there is nothing to return: at the last steps a link opens the note, elsewhere the button itself does
+    const empty = !!ret && !d.edit && !theirs && !words.fix;
+    const last = ['G5', 'G7', 'G8'].includes(g.gate);
+    const open = empty && !last ? h('button', { title: 'write what the agent should change', onclick: () => edit('') }, 'Return with a note…') : null;
+    const to = !ret || open ? null : d.edit ? h('label', { class: 'pctx' }, `Goes to the agent with “${words.ret}”`, note)
+      : theirs ? h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `Goes to the agent with “${words.ret}” · prepared by the lead `, h('button', { class: 'link small', onclick: () => edit(theirs) }, 'Edit')),
+        h('div', { class: 'feed-msg-text mut ln-clamp', title: showBidi(theirs) }, showBidi(theirs)))
+        : h('button', { class: 'link small ln-addnote', onclick: () => edit('') }, empty ? 'Return it with a note…' : 'Add a note to the agent…');
+
+    // what is behind them
+    const brief = g.gate === 'G1' && !!ev?.text;
+    const boxes = ev?.boxes ?? [];
+    const rest: (Node | null)[] = [];
+    if (brief) rest.push(fold(run, `brief ${g.id}`, 'Brief', () => [briefView(showBidi(ev!.text), { openRel: () => undefined, isOpen: (k) => openBrief.has(`${g.id}:${k}`),
+      setOpen: (k, on) => { if (on) openBrief.add(`${g.id}:${k}`); else openBrief.delete(`${g.id}:${k}`); },
+      answer: (n) => { edit(`${d.note.trimEnd()}${d.note.trim() ? '\n' : ''}Question ${n}: `); mainEl.querySelector<HTMLElement>('[data-f="note"]')?.scrollIntoView({ block: 'center' }); } })], true));
+    if (ev && (boxes.length || ev.text && !brief)) rest.push(fold(run, `facts ${g.id}`, showBidi(factsTitle(boxes)), () => [
+      ev.summary && !brief ? h('div', { class: 'pctx' }, showBidi(ev.summary)) : null, ...boxes.map((b) => evidenceBox(b)),
+      ev.text && !brief && g.gate !== 'G7' ? h('pre', { class: 'pe-diff ln-gatetext' }, showBidi(ev.text)) : null]));
+    if (lead) rest.push(fold(run, `lead ${g.id}`, 'Why the lead says so', () => [h('p', { class: 'pctx' }, showBidi(lead.reason)),
+      lead.text ? h('p', { class: 'pctx' }, showBidi(`${lead.verdict === 'return' ? 'Its text for the agent' : 'Its words'}: ${lead.text}`)) : null]));
+
+    const field = (key: 'title' | 'target' | 'description', text: string, first: string, area = false) => mrField(d, key, text, first, area);
+    const fields = g.gate === 'G7' ? h('div', { class: 'ln-fields' }, field('title', 'Title', run.mr_draft?.title ?? ''), field('target', 'Into', run.mr_draft?.target ?? ''),
+      field('description', 'Description', run.mr_draft?.description ?? '', true)) : null;
     const sync = () => {
-      const can = gateCan(run, note.value, busy, words.fix);
-      cont.disabled = !can.cont; if (finish) finish.disabled = !can.other; ret.disabled = !can.ret; stop.disabled = take.disabled = !can.other;
+      const can = gateCan(run, d.note, busy, ready);
+      cont.disabled = !can.cont;
+      if (closing) closing.all.disabled = !can.cont || !closing.some();
+      for (const b of [finish, again, open]) if (b) b.disabled = !can.other;
+      if (ret) ret.disabled = !can.ret;
     };
     note.addEventListener('input', () => { d.note = note.value; sync(); });
+    closing?.on(sync);
     sync();
-    if (!['GX', 'GM'].includes(g.gate)) scroll.append(h('label', { class: 'pctx' }, words.fix ? 'Note to the agent (optional)' : `Note to the agent, sent with “${words.ret}”`, note));
-    scroll.append(h('div', { class: 'pwhy' }, gateWhy(run, mandatory())));
-    return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Gate ${g.gate}: ${label}` },
-      h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), loop ? h('span', { class: 'mut' }, loop) : null,
-        h('span', { class: 'grow' }), g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : trouble ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null),
-      scroll,
-      h('div', { class: 'row pbtns' }, stop, h('span', { class: 'grow' }), take, finish, cont, ret));
+    const command = unbuilt ? h('button', { class: 'link small', onclick: () => { const p = data?.projects.find((x) => x.key === run.project); if (p) projectDialog(p); } }, 'Set the test command…') : null;
+    const mark = g.ctx.ok === false ? h('span', { class: 'prisk high' }, 'FAILED') : g.ctx.trouble === true ? h('span', { class: 'prisk medium' }, 'NEEDS A LOOK') : null;
+    const buttons = [open ?? (empty ? null : ret), finish, cont, again, closing?.all ?? null].filter((b): b is HTMLButtonElement => !!b && b !== first);
+    return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Your decision: ${words.title}` },
+      h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), loop || stopped ? h('span', { class: 'mut' }, [loop, stopped ? 'stopped here' : ''].filter(Boolean).join(' · ')) : null,
+        h('span', { class: 'grow' }), mark, more),
+      three, ...gateWarns(run).map((x) => h('div', { class: 'pwarn' }, showBidi(x))),
+      ev ? null : h('div', { class: 'pctx' }, 'The host is reading the facts; going on waits for them.'),
+      stopped ? closingSteps(run) : null, closing?.el ?? null, fields, to, ...rest,
+      h('div', { class: 'pwhy' }, gateWhy(run, mandatory())),
+      h('div', { class: 'row pbtns ln-foot' }, command, h('span', { class: 'grow' }), ...buttons, first));
+  }
+
+  function mrField(d: Draft, key: 'title' | 'target' | 'description', text: string, first: string, area = false): HTMLElement {
+    if (d[key] === undefined) d[key] = first;
+    const input = area ? h('textarea', { rows: '6', 'data-f': key, 'aria-label': text }) : h('input', { type: 'text', 'data-f': key, 'aria-label': text });
+    input.value = d[key] ?? '';
+    input.addEventListener('input', () => { d[key] = input.value; });
+    return h('label', {}, text, input);
+  }
+
+  /** the push, the merge request and the test branch in one decision: what is ticked, and what stops it on the way */
+  function closingBox(run: LineRun, then: LineThen, d: Draft): { el: HTMLElement; all: HTMLButtonElement; some(): boolean; on(f: () => void): void } {
+    const head = (run.gate?.evidence?.push?.head ?? '').slice(0, 7);
+    let changed = (): void => undefined;
+    const mrOk = !!then.mr && !then.mr.refused;
+    const testOk = !!then.deploy && !then.deploy.refused;
+    if (d.mr === undefined) d.mr = mrOk;
+    if (d.test === undefined) d.test = testOk;
+    const withMr = () => mrOk && !!d.mr;
+    const withTest = () => testOk && !!d.test && (withMr() || !then.mr);
+    const all = h('button', { onclick: () => { d.then = [...(withMr() ? ['mr'] : []), ...(withTest() ? ['deploy'] : [])]; void decide(run, 'continue'); } });
+    const words = h('span', {});
+    all.append(words);
+    const row = (name: string, text: string, on: boolean, fixed: boolean, set?: (v: boolean) => void) => {
+      const box = h('input', { type: 'checkbox', checked: on, disabled: fixed });
+      box.checked = on;
+      box.addEventListener('change', () => { set?.(box.checked); update(); });
+      return { box, el: h('label', { class: 'ln-check' }, box, h('b', {}, name), h('span', { class: 'mut' }, showBidi(text))) };
+    };
+    const push = row('Push the branch', `${run.branch} → the server${head ? `, last commit ${head}` : ''}`, true, true);
+    const mr = then.mr ? row('Create the merge request', then.mr.refused || (then.ci ? 'when the pipeline is green' : 'this repository has no pipeline: nothing checks the push first'), !!d.mr && mrOk, !mrOk, (v) => { d.mr = v; }) : null;
+    const test = then.deploy ? row(`Merge into ${then.deploy.to}`, then.deploy.refused || `${then.deploy.new} ${then.deploy.new === 1 ? 'commit is' : 'commits are'} new for it; only this line’s branch${then.mr ? '' : then.ci ? ', when the pipeline is green' : ', without a pipeline'}`,
+      withTest(), !testOk, (v) => { d.test = v; }) : null;
+    const fields = then.mr && mrOk ? h('div', { class: 'ln-fields' }, mrField(d, 'title', 'Title', then.mr.draft.title ?? ''), mrField(d, 'target', 'Into', then.mr.draft.target ?? ''),
+      fold(run, `mr ${run.gate?.id ?? ''}`, 'Description', () => [mrField(d, 'description', '', then.mr!.draft.description ?? '', true)])) : null;
+    const update = () => {
+      if (test) { test.box.disabled = !testOk || !!then.mr && !withMr(); test.box.checked = withTest(); }   // there is no merge into the test branch without the merge request
+      fields?.classList.toggle('hidden', !withMr());
+      const n = 1 + Number(withMr()) + Number(withTest());
+      words.textContent = n === 3 ? 'Do all three' : n === 2 ? 'Do both' : 'Push';
+      changed();
+    };
+    const el = h('div', { class: 'ln-closing' }, h('div', { class: 'ln-checks' }, push.el, mr?.el ?? null, test?.el ?? null), fields,
+      h('div', { class: 'pwhy' }, `It stops and asks you when ${then.ci ? 'the pipeline is red or was not seen' : 'a pipeline is red'}, when the merge has a conflict, or when the branch is no longer at ${head || 'this commit'}.`));
+    update();
+    return { el, all, some: () => withMr() || withTest(), on: (f) => { changed = f; } };
+  }
+
+  /** where the last steps stopped: what is done of them and what is not */
+  function closingSteps(run: LineRun): HTMLElement {
+    const rows = railParts(run.rail ?? []).at(-1)!.rows;
+    const last = ['push', 'ci', 'mr', 'deploy'].map((n) => rows.filter((r) => r.node === n).at(-1)).filter((r): r is LineRailRow => !!r);
+    return h('ol', { class: 'ln-rail', 'aria-label': 'the last steps' }, ...last.map((r) => step(r, closingMeta(r))));
   }
 
   /** the head of the line: the lead's summary; what moved since it, or without a lead the facts alone */
   function standBox(run: LineRun): HTMLElement {
     const note = run.lead_note;
     const f = lineFacts(run);
-    const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
     const facts = [f.done && `Done: ${f.done}.`, `Now: ${f.now}.`, f.left && `Left: ${f.left}.`].filter(Boolean).join(' ');
     const moved = note && (note.end ? note.end !== run.ended : note.gate !== run.gate?.id);
     return h('section', { class: 'pevidence ln-stand', 'aria-label': 'where the line stands' },
       h('div', { class: 'pe-head' }, h('span', {}, note ? 'Summary by the lead' : 'Where it stands'), note ? h('time', {}, ago(note.at)) : null),
       h('p', {}, showBidi(note ? note.text : facts)),
       moved ? h('p', { class: 'mut' }, showBidi(`Since then: ${cap(f.now)}.${f.left ? ` Left: ${f.left}.` : ''}`)) : null);
-  }
-
-  /** the lead's word at the gate: it presses nothing, its text only goes into the note when you say so */
-  function adviceBox(a: LeadAdvice, run: LineRun): HTMLElement {
-    const words = gateWords(run, '');
-    return h('section', { class: 'pevidence' }, h('div', { class: 'pe-head' }, h('span', {}, `The lead recommends: ${a.verdict === 'continue' ? (words.go === 'skip' && !run.gate?.ctx.exhausted ? words.ret : words.cont) : a.verdict === 'return' ? words.ret : verdictWord(a.verdict)}`), h('time', {}, ago(a.at))),
-      h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.reason))),
-      a.text ? h('div', { class: 'pe-row' }, h('span', {}, showBidi(a.text)), a.verdict === 'return' ? h('button', { class: 'link small', title: 'puts this text into the note below; nothing is sent',
-        onclick: () => { draftOf(run).note = a.text; draw(true); } }, 'Use as the note') : null) : null);
   }
 
   /** an event's proposal (lineevents.py): what happened, and the two answers; nothing moves before one */
@@ -1049,8 +1126,11 @@ export function createLines(deps: LinesDeps) {
     const g = run.gate;
     if (!g) return;
     const d = draftOf(run);
-    const values = g.gate === 'G7' && decision === 'continue' ? { title: d.title ?? '', target: d.target ?? '', description: d.description ?? '' } : undefined;
-    const done = await post(run, 'gate', { gate: g.id, decision, note: d.note.trim() ? d.note : fix, ...(values ? { values } : {}) });
+    const then = g.gate === 'G5' ? d.then ?? [] : [];
+    delete d.then;   // one press, one answer: a refused one is not repeated by “Only push”
+    const values = decision === 'continue' && (g.gate === 'G7' || then.length) ? { title: d.title ?? '', target: d.target ?? '', description: d.description ?? '', ...(then.length ? { then } : {}) } : undefined;
+    const note = decision !== 'return' ? '' : d.note.trim() ? d.note : fix;   // the text for the agent goes only with the answer that sends the work back
+    const done = await post(run, 'gate', { gate: g.id, decision, note, ...(values ? { values } : {}) });
     if (!done) return;
     drafts.delete(`${run.id}:${g.id}`);
     decided = run.id;
@@ -1261,7 +1341,7 @@ export function createLines(deps: LinesDeps) {
       leadBox.classList.toggle('hidden', !!p?.shadow_effective || (deps.led?.(pick.value, '') ?? null) === null);
       const off = p?.disabled_gates.length ? ` ${p.disabled_gates.join(', ')} ${p.disabled_gates.length === 1 ? 'is' : 'are'} switched off at level ${p.level}.` : '';
       hint.textContent = markBidi(p?.shadow_effective ? 'Shadow mode: the line only records what it would do; nothing starts.'
-        : `Starts with Intake and analysis and stops at G1 with a brief for you. G1, G5${p?.deploy ? ', G7 and G8' : ' and G7'} always ask.${off}`);
+        : `Starts with Intake and analysis and stops at G1 with a brief for you. Only you approve the brief, the push, the merge request${p?.deploy ? ' and the merge into the test branch' : ''}; the last ones can be agreed to at the push.${off}`);
     };
     const setIssue = (to: LineStart['issue']) => {
       ++refSeq;

@@ -12,7 +12,7 @@ class Element {
   remove() { this.parent?.drop(this); }
   setAttribute(k, v) { this.attrs[k] = v; if (k.startsWith('data-')) this.dataset[k.slice(5)] = v; if (k === 'disabled') this.disabled = true; }
   addEventListener(k, f) { this.listeners[k] = f; }
-  get classList() { return { add: c => { this.className += ' ' + c; } }; }
+  get classList() { return { add: c => { this.className += ' ' + c; }, toggle: (c, on) => { this.className = this.className.split(' ').filter(x => x !== c).join(' ') + (on ? ' ' + c : ''); } }; }
   get firstChild() { return this.children[0] ?? null; }
   removeChild(c) { this.children.splice(this.children.indexOf(c), 1); }
   replaceChildren() { this.children = []; }
@@ -185,7 +185,7 @@ test('module off: the view asks piperd nothing and holds nothing', async () => {
   assert.ok(card, 'the open gate\'s card is in the overview');
   assert.ok(!cls(v.el, 'ln-rail').some(r => cls(r, 'ln-gate').length), 'and not among the folded steps');
   const buttons = walk(card).filter(e => e.tagName === 'button');
-  assert.deepEqual(buttons.map(b => [b.textContent.replace(/ \S*⏎$| Ctrl.*$/, ''), b.disabled]), [['Stop the line', false], ['Take over', false], ['Go on although it failed', true], ['Let the agent fix it', false]]);
+  assert.deepEqual(buttons.map(b => [b.textContent.replace(/ \S*⏎$| Ctrl.*$/, ''), b.disabled]), [['⋯', false], ['Add a note to the agent…', false], ['Go on although it failed', true], ['Let the agent fix it', false]]);
   on = false;
   v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
   assert.equal(v.count(), 0);
@@ -383,10 +383,9 @@ test('a gate where nothing was built offers no Return, and a build of a part say
   assert.deepEqual(L.gateCan(gate({ ok: true, skipped: 'no build command' }), 'install it', false), { cont: true, ret: false, other: true });
   assert.equal(L.gateCan(gate({ ok: false }), 'fix it', false).ret, true);
   assert.equal(L.gateWhy(gate({ ok: true, host_verified: false, skipped: 'no build command' }), []), 'Asks because nothing was built.');
-  const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../../piper/web/dist/lines.js', import.meta.url), 'utf8');
-  assert.match(src, /Nothing was built, so the agent has nothing to fix/);
-  assert.match(src, /g\.ctx\.unbuilt \? 'A part of the change was not built'/);
+  const c = await cardOf({ gate: 'G3', ctx: { ok: true, unbuilt: 'docs/ was not built' }, evidence: EV({ boxes: [{ title: 'Build and tests', state: 'ready', rows: [{ text: 'docs/ was not built', chips: ['UNVERIFIED'] }] }] }) });
+  assert.deepEqual(cls(c.card(), 'pwarn').map(x => x.textContent), ['docs/ was not built']);
+  c.done();
 });
 
 test('a gate is announced once, and after a decision the longest waiting line is next', () => {
@@ -417,6 +416,146 @@ test('on a phone a tapped line comes into view: it stands under the list in the 
   v.show('nope');
   await new Promise(r => setTimeout(r, 20));
   assert.equal(went, 1, 'beside the list nothing scrolls');
+});
+
+// the open gate's card, drawn by the real view; `sent`: what its answers post
+const EV = (more = {}) => ({ boxes: [], text: '', summary: '', collected: 1, ...more });
+async function cardOf(g, more = {}, advice) {
+  const run = { ...base, status: 'gate', at: g.gate, gate: { id: 'g9', opened: 1, ctx: {}, evidence: EV(), ...g }, rail: [], ...more };
+  const sent = [];
+  const v = L.createLines({ on: () => true, phone: () => false, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {}, advice: () => advice });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => { if (opts?.method === 'POST') sent.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ ...LIST, lines: [run] }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
+  v.show(run.id);
+  await new Promise(r => setTimeout(r, 15));
+  const card = () => cls(v.el, 'ln-gate')[0];
+  const buttons = () => walk(card()).filter(e => e.tagName === 'button').map(b => b.textContent.replace(/ \S*⏎$| Ctrl.*$/, ''));
+  const press = async (text) => { const b = walk(card()).find(e => e.tagName === 'button' && e.textContent.startsWith(text)); assert.ok(b && !b.disabled, `button ${text}`); b.listeners.click?.({ stopPropagation() {} }); await new Promise(r => setTimeout(r, 15)); };
+  const tick = (name, on) => { const i = cls(card(), 'ln-check').find(x => x.textContent.startsWith(name)).children[0]; i.checked = on; i.listeners.change(); };
+  return { card, buttons, press, tick, sent, done: () => { globalThis.fetch = real; v.hide(); } };
+}
+const returns = (more = {}) => ({ id: 'a1', key: 'gate:l0123456789:g9', what: 'gate', kind: 'line', ref: base.id, verdict: 'return', text: 'Add the header row.', reason: 'Point 2 is missing.', at: 1, ...more });
+
+test('the lead\'s text for the agent is in sight, can be changed, and goes only with the answer that sends the work back', async () => {
+  const g = { gate: 'G4', ctx: { ok: true, findings: 1, list: [{ severity: 'medium', text: 'The header is empty' }] } };
+  let c = await cardOf(g, {}, returns());
+  assert.match(cls(c.card(), 'ln-three')[0].textContent, /What is different1 medium: The header is emptyThe leadLet the agent fix it\. Point 2 is missing\.What happensFix, build and tests/);
+  assert.match(cls(c.card(), 'ln-send')[0].textContent, /prepared by the lead EditAdd the header row\./);
+  await c.press('Go on without fixing');
+  assert.deepEqual(c.sent.map(x => [x.decision, x.note]), [['skip', '']], 'the other answer takes no text along');
+  c.done();
+  c = await cardOf(g, {}, returns());
+  await c.press('Let the agent fix it');
+  assert.deepEqual(c.sent.map(x => [x.decision, x.note]), [['return', 'Add the header row.']]);
+  c.done();
+  c = await cardOf(g, {}, returns());
+  await c.press('Edit');
+  const area = walk(c.card()).find(e => e.tagName === 'textarea');
+  assert.equal(area.value, 'Add the header row.');
+  area.value = 'Only the header.'; area.listeners.input();
+  await c.press('Let the agent fix it');
+  assert.equal(c.sent[0].note, 'Only the header.');
+  c.done();
+  c = await cardOf({ gate: 'G2', ctx: { ok: true } }, {}, returns());
+  await c.press('Edit');
+  const cleared = walk(c.card()).find(e => e.tagName === 'textarea');
+  cleared.value = ''; cleared.listeners.input();
+  assert.equal(walk(c.card()).find(e => e.tagName === 'button' && e.textContent.startsWith('Return with the note')).disabled, true, 'a text you deleted is not sent after all');
+  c.done();
+  c = await cardOf(push(THEN), { deploy_to: 'test' }, returns({ verdict: 'continue', text: '' }));
+  assert.match(cls(c.card(), 'ln-three')[0].textContent, /The leadGo on\. /);
+  c.done();
+});
+
+test('what is wrong is never folded, and a build that did not run offers to run again and no return', async () => {
+  const c = await cardOf({ gate: 'G3', ctx: { ok: true, skipped: 'the image is missing' }, evidence: EV({ boxes: [
+    { title: 'Build and tests', state: 'ready', rows: [{ text: 'Not run: the image is missing', chips: ['UNVERIFIED'] }] },
+    { title: 'Left as it is by you', state: 'ready', rows: [{ text: '2 finding(s) of the review', chips: ['NOT FIXED'] }] },
+    { title: 'Extra check', state: 'unavailable', rows: [{ text: 'no answer' }] }, { title: 'Theirs', state: 'ready', rows: [{ text: 'limit reached', chips: ['OVER'], chip_tone: 'bad' }, { text: 'fine', chips: ['OK'], chip_tone: 'ok' }] }] }) }, {}, returns());
+  assert.deepEqual(cls(c.card(), 'pwarn').map(x => x.textContent), ['2 finding(s) of the review', 'Extra check: no answer', 'limit reached']);
+  assert.deepEqual(c.buttons(), ['⋯', 'Set the test command…', 'Go on without them', 'Run it again']);
+  assert.equal(cls(c.card(), 'ln-send').length, 0, 'the lead\'s text has nowhere to go here');
+  await c.press('Run it again');
+  assert.equal(c.sent[0].decision, 'again');
+  c.done();
+});
+
+const THEN = { ci: true, mr: { draft: { title: 'Export', target: 'main', description: 'About.' }, refused: '' }, deploy: { to: 'test', refused: '', new: 3 } };
+const push = (then) => ({ gate: 'G5', evidence: EV({ push: { head: '366b9ed123' }, then }) });
+test('one card finishes the line: what is ticked goes in one decision, the push alone takes nothing along', async () => {
+  let c = await cardOf(push(THEN), { deploy_to: 'test' });
+  assert.match(c.card().textContent, /Finish the line/);
+  assert.match(c.card().textContent, /pipeline is red or was not seen, when the merge has a conflict, or when the branch is no longer at 366b9ed\./);
+  assert.deepEqual(c.buttons().slice(-3), ['Return it with a note…', 'Only push', 'Do all three']);
+  await c.press('Do all three');
+  assert.deepEqual([c.sent[0].decision, c.sent[0].values], ['continue', { title: 'Export', target: 'main', description: 'About.', then: ['mr', 'deploy'] }]);
+  c.done();
+  c = await cardOf(push(THEN), { deploy_to: 'test' });
+  c.tick('Merge into test', false);
+  assert.equal(c.buttons().at(-1), 'Do both');
+  c.tick('Merge into test', true);
+  c.tick('Create the merge request', false);
+  assert.equal(cls(c.card(), 'ln-check').at(-1).children[0].disabled, true, 'no merge into the test branch without the merge request');
+  assert.equal(walk(c.card()).filter(e => e.tagName === 'button').at(-1).disabled, true, 'nothing beyond the push is ticked');
+  await c.press('Only push');
+  assert.deepEqual([c.sent[0].decision, c.sent[0].values], ['continue', undefined]);
+  c.done();
+});
+
+test('the closing card says what cannot be agreed to and what is not checked; an older gate asks for the push as before', async () => {
+  let c = await cardOf(push(null));
+  assert.deepEqual([c.buttons().at(-1), cls(c.card(), 'ln-check').length], ['Push', 0]);
+  c.done();
+  c = await cardOf(push({ ci: false, mr: THEN.mr, deploy: { to: 'test', refused: 'test is protected', new: 0 } }), { deploy_to: 'test' });
+  assert.match(c.card().textContent, /this repository has no pipeline: nothing checks the push first/);
+  assert.match(c.card().textContent, /test is protected/);
+  assert.equal(cls(c.card(), 'ln-check').at(-1).children[0].disabled, true);
+  assert.equal(c.buttons().at(-1), 'Do both');
+  c.done();
+  c = await cardOf(push({ ...THEN, mr: null }), { deploy_to: 'test', mr: { iid: 7 } });
+  await c.press('Do both');
+  assert.deepEqual(c.sent[0].values.then, ['deploy'], 'a line that has its merge request');
+  c.done();
+});
+
+test('a stop on the way says where and why, and a gate that is only being looked at asks nothing', async () => {
+  const rail = [{ node: 'push', kind: 'fixed', label: 'Push', state: 'done' }, { node: 'ci', kind: 'fixed', label: 'Pipeline', state: 'done', status: 'success' }, { node: 'mr', kind: 'fixed', label: 'Merge request', state: 'done' }, { node: 'deploy', kind: 'fixed', label: 'Merge into the test branch', state: 'bad' }];
+  let c = await cardOf({ gate: 'G8', can_finish: true, ctx: { ok: false, error: 'merge request !31 cannot be merged: conflict', held: 'the step before it did not finish: conflict' } }, { deploy_to: 'test', rail });
+  assert.match(c.card().textContent, /The merge into test has a conflict.*stopped here/);
+  assert.deepEqual(cls(c.card(), 'ln-step').map(x => x.className.replace('ln-step ', '')), ['done', 'done', 'done', 'bad']);
+  assert.deepEqual(cls(c.card(), 'ln-step').map(x => cls(x, 'ln-meta')[0].textContent), ['done', 'pipeline success', 'done', 'failed']);
+  assert.deepEqual(c.buttons().slice(-3), ['Finish without it', 'Try the merge again', 'Let the agent resolve it']);
+  await c.press('Let the agent resolve it');
+  assert.match(c.sent[0].note, /Do not merge or rebase test into this branch/);
+  c.done();
+  c = await cardOf({ gate: 'G7', evidence: null, passing: true });
+  assert.deepEqual([c.buttons(), /You agreed to this at the push/.test(c.card().textContent)], [[], true]);
+  c.done();
+  assert.equal(L.railMeta({ node: 'G7', kind: 'gate', label: 'x', state: 'done', decision: 'continue', by: 'agreed', secs: 1 }, []), 'agreed to by you at the push · waited 1 s');
+});
+
+test('a brief is returned only with your words: the button opens the note first', async () => {
+  const c = await cardOf({ gate: 'G1', evidence: EV({ text: '# Summary\nx\n' }) });
+  assert.deepEqual(c.buttons().slice(-2), ['Return with a note…', 'Approve, start the work']);
+  await c.press('Return with a note…');
+  assert.deepEqual(c.sent, []);
+  const back = walk(c.card()).find(e => e.tagName === 'button' && e.textContent === 'Return with the note');
+  assert.equal(back.disabled, true);
+  const area = walk(c.card()).find(e => e.tagName === 'textarea');
+  area.value = 'Also the old feeds.'; area.listeners.input();
+  await c.press('Return with the note');
+  assert.deepEqual([c.sent[0].decision, c.sent[0].note], ['return', 'Also the old feeds.']);
+  c.done();
+});
+
+test('no code of a gate stands on its card', async () => {
+  for (const g of ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8']) {
+    const c = await cardOf({ gate: g, ctx: g === 'G6' ? { ok: false } : {} }, { deploy_to: 'test' });
+    assert.doesNotMatch(c.card().textContent, /\bG\d\b/, g);
+    assert.ok(cls(c.card(), 'ln-foot').length && cls(c.card(), 'primary').length === 1, g);
+    c.done();
+  }
 });
 
 test('closing a finished line asks about the sessions that still run', async () => {

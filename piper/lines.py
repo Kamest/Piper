@@ -534,6 +534,72 @@ def after_step_skip(run: dict, node: str) -> str:
     return past_ci(run)
 
 
+# "Finish the line": at the push the human may agree at once to the merge request and to the test branch as well. Their
+# gates stay on the path; one that stands exactly on what was agreed is passed as the human's own word (`by` AGREED),
+# anything else opens it as ever. Only the human agrees (linerun.line_decide), no level, no setting and no lead.
+AGREED = "agreed"
+NO_PIPELINE = "no pipeline for the pushed commit"   # the forge was asked and has none; any other reason is "not known"
+
+
+def agree(run: dict, gate: dict, values: dict | None, now: float) -> dict | None:
+    """What the human agreed to beyond the push at this G5 (None: the push alone). Only what its card offered."""
+    then = (values or {}).get("then")
+    if not then:
+        return None
+    if not isinstance(then, list) or any(x not in ("mr", "deploy") for x in then):
+        raise LineError("then must be a list of mr, deploy")
+    ev = gate.get("evidence") or {}
+    offer, head = ev.get("then") or {}, (ev.get("push") or {}).get("head") or ""
+    if not head or not offer:
+        raise LineError("the gate did not show what comes after the push: push first")
+    out: dict = {"at": now, "head": head, "ci": bool(offer.get("ci")), "mr": None, "deploy": ""}
+    if "mr" in then:
+        if run.get("mr") or not (offer.get("mr") or {}).get("draft") or offer["mr"].get("refused"):
+            raise LineError("the merge request cannot be agreed to here")
+        shown = offer["mr"]["draft"]   # all of what the card showed, not only what was changed on it: the target may be set anew meanwhile
+        out["mr"] = {k: values[k] if isinstance(values.get(k), str) and values[k].strip() else str(shown.get(k) or "")
+                     for k in ("title", "target", "description")}
+    if "deploy" in then:
+        to = offer.get("deploy") or {}
+        if not to.get("to") or to.get("refused") or not (run.get("mr") or out["mr"] is not None):
+            raise LineError("the merge into the test branch cannot be agreed to here")
+        out["deploy"] = to["to"]
+    return out
+
+
+def agreed_why(run: dict, gate: dict, head: str) -> str | None:
+    """None: nothing was agreed for this gate. "" : it stands on what the human agreed to. Else why it asks after all."""
+    a, g, ctx, ev = run.get("agreed"), gate.get("gate"), gate.get("ctx") or {}, gate.get("evidence") or {}
+    if not isinstance(a, dict) or g not in ("G7", "G8") or (a.get("mr") is None if g == "G7" else not a.get("deploy")):
+        return None
+    if ctx.get("ok") is False or ctx.get("trouble") or ctx.get("stale") or ctx.get("answered"):
+        return "the step before it did not finish: %s" % (ctx.get("error") or "see below")
+    if any(not p.get("decided") for p in run.get("proposals") or []):
+        return "there is news about the line you have not decided about"
+    if not head or head != a.get("head") or run.get("pushed_head") != a["head"]:
+        return "the branch is not at the commit you agreed to (%s) any more" % str(a.get("head"))[:10]
+    ci = next((s.get("result") or {} for s in reversed(run.get("steps") or []) if s.get("node") == "ci"), {})
+    if ci.get("status") != "success" and (a.get("ci") or ci.get("status") or ci.get("skipped") != NO_PIPELINE):
+        return "the pipeline is not green: %s" % (ci.get("status") or ci.get("skipped") or "no result")
+    if any(set(r.get("chips") or []) & {"REFUSED", "ERROR", "NOT COMMITTED"} for b in ev.get("boxes") or [] for r in b.get("rows") or []) \
+            or any(b.get("state") in ("unavailable", "error") for b in ev.get("boxes") or []):
+        return "something here needs a look"
+    if g == "G8":
+        pin = ev.get("deploy") or {}
+        if pin.get("to") != a["deploy"] or run.get("deploy_to") != a["deploy"]:
+            return "the test branch is another one than you agreed to (%s)" % a["deploy"]
+        if pin.get("head") != a["head"]:
+            return "the server has another commit of the branch than you agreed to"
+    return ""
+
+
+def passing(run: dict) -> bool:
+    """The open gate was agreed to at the push and the host still looks whether that holds: it does not ask (yet)."""
+    gate = next((g for g in reversed(run.get("gates") or []) if not g.get("decided")), None)
+    return run.get("status") == "gate" and gate is not None and gate.get("evidence") is None \
+        and (run.get("agreed") or {}).get({"G7": "mr", "G8": "deploy"}.get(gate["gate"], "")) not in (None, "")
+
+
 def can_finish(run: dict, gate: dict | None) -> bool:
     """May the line be done here, without the rest of its path: nothing was changed (G1, or G2 when the part has no
     commit), or everything is on the forge and only the test branch is asked about (G8)."""
@@ -794,7 +860,7 @@ def public(run: dict) -> dict:
     """A line as the GUI gets it: the stored record without the task text (the brief file holds it)."""
     out = {k: run.get(k) for k in ("id", "project", "title", "status", "at", "created", "updated", "rounds", "loop",
                                    "steps", "gates", "timeline", "sessions", "branch", "worktree", "returns",
-                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to", "closed", "howto")}
+                                   "wait", "stalled", "mr", "mr_draft", "paused_from", "event", "start", "deploy_to", "closed", "howto", "agreed")}
     out["part"] = part(run)
     s = run_settings(config(), run)
     out["setup"] = {"agent": s["agent"] or "claude", "review_agent": s["review_agent"], "opts": s["opts"], "target": s["target"], "deploy": s["deploy"],
@@ -820,9 +886,9 @@ def public(run: dict) -> dict:
     kind, label = NODES.get(run.get("at") or "", ("", ""))
     out["step"] = {"node": run.get("at"), "kind": kind, "label": label}
     gate = next((g for g in reversed(run.get("gates") or []) if not g.get("decided")), None)
-    out["waiting"] = "you" if run.get("status") in ("gate", "stalled", "paused") or (run.get("step") or {}).get("blocked") else \
+    out["waiting"] = "" if passing(run) else "you" if run.get("status") in ("gate", "stalled", "paused") or (run.get("step") or {}).get("blocked") else \
         "a free slot" if run.get("status") == "queued" else "the agent" if kind == "agent" and run.get("status") == "active" else ""
-    out["gate"] = dict(gate, can_finish=can_finish(run, gate)) if gate else None
+    out["gate"] = dict(gate, can_finish=can_finish(run, gate), **({"passing": True} if passing(run) else {})) if gate else None
     return out
 
 
@@ -841,7 +907,7 @@ class Lines:
         import lineconductor   # noqa: PLC0415 - it imports this module
         cfg = config()
         return {"projects": cfg["projects"], "open": sum(1 for r in runs if r.get("status") in OPEN),
-                "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled") or r.get("status") == "active" and (r.get("step") or {}).get("blocked")
+                "waiting": sum(1 for r in runs if r.get("status") in ("gate", "stalled") and not passing(r) or r.get("status") == "active" and (r.get("step") or {}).get("blocked")
                                or any(not p.get("decided") for p in r.get("proposals") or []))
                 + len(lineconductor.open_proposals()),
                 "shadow": cfg["shadow"], "asks": self.line_asks(), "items": [self._line_task(r) for r in runs if r.get("status") in OPEN]}

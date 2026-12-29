@@ -93,7 +93,7 @@ def next_part(run: dict, now: float, reopen: dict) -> None:
     run["part"], run["part_at"] = lines.part(run) + 1, now
     run["rounds"], run["loop"], run["step"], run["heard"] = {"fix": 0, "ci": 0}, "", None, now
     for k in ("pending_note", "typed", "answered", "stalled", "wait", "tried", "waits_since", "event", "requirements", "req_status", "brief",
-              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended", "deployed", "howto", "unfixed", "left_out", "resent"):
+              "mr_draft", "paused_from", "taken_from", "taken_then", "start", "ended", "deployed", "howto", "unfixed", "left_out", "resent", "agreed"):
         run.pop(k, None)
     run["sessions"].pop("writer", None)   # a fresh writer: the files carry what matters, not a weeks-old conversation
     run["reopen"] = reopen

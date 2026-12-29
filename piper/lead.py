@@ -342,12 +342,33 @@ def line_notes() -> dict:
     return out
 
 
-CHAT_FIELDS = ("id", "kind", "text", "at", "state", "answer", "answered", "checks", "helper", "by", "said", "told", "needs", "send", "sent", "to", "back", "about", "act")
+CHAT_FIELDS = ("id", "kind", "text", "at", "state", "answer", "answered", "checks", "helper", "by", "said", "told", "needs", "send", "sent", "to", "back", "about", "act", "kept")
 
 
 def talk(rec: dict) -> list[dict]:
     """The conversation: what the user said, with the answers, and what the lead said by itself (once it did)."""
     return [c for c in rec["chat"] if c.get("kind") == "ask" or c.get("kind") == "note" and c["state"] == "done" and c.get("answer")]
+
+
+ACTED = "Done by me, without your click: "
+
+
+def acts(rec: dict, since: float) -> list[dict]:
+    """What Piper did for this lead without the user's click, and what a power would have covered but was left to the user with
+    the reason; the newest first. The whole record, not the last messages the view gets."""
+    out = []
+    for c in rec["chat"]:
+        line = "" if c["ref"] == PROJECT else c["ref"]
+        if c["kind"] == "note" and c.get("act") and (c.get("answered") or 0) >= since:
+            did, _sep, wrote = (c.get("answer") or "").partition("\n\n")   # a record of an older version has only the message
+            out.append({"at": c["answered"], "line": line, "title": "", "did": c.get("did") or did.removeprefix(ACTED).rstrip("."),
+                        "wrote": c.get("wrote") or "\n".join(x.removeprefix("> ") for x in wrote.splitlines()), "left": ""})
+        elif c.get("kept") and not c.get("sent") and not c.get("left") and (c.get("answered") or 0) >= since:
+            out.append({"at": c["answered"], "line": line, "title": "", "did": "", "wrote": "", "left": c["kept"]})
+    for a in rec["advice"]:
+        if a.get("left") and not a.get("outcome") and a["at"] >= since:
+            out.append({"at": a["at"], "line": a["ref"] if a["kind"] == "line" else "", "title": a["title"], "did": "", "wrote": "", "left": a["left"]})
+    return sorted(out, key=lambda x: -x["at"])
 
 
 def line_hows() -> dict:
@@ -1480,7 +1501,7 @@ class Lead:
             run = lines.load_run(m["id"])
         except KeyError:
             return False
-        if any((g.get("decided") or 0) > at and not g.get("skipped") and g.get("by") != "lead" for g in run.get("gates") or []):
+        if any((g.get("decided") or 0) > at and not g.get("skipped") and g.get("by") not in ("lead", lines.AGREED) for g in run.get("gates") or []):
             return True
         return any(t.get("human") and (t.get("started") or 0) > at
                    for s in (self.sessions.get(i) for i in (run.get("sessions") or {}).get("all") or []) if s is not None for t in s.turns)
@@ -1505,7 +1526,7 @@ class Lead:
             return "%d steps in a row went without you: look at it before the next one" % ACT_RUN
         return ""
 
-    def _lead_acted(self, key: str, mid: str, power: str, ref: str, title: str, what: str, words: str, fn=None) -> None:
+    def _lead_acted(self, key: str, mid: str, power: str, ref: str, title: str, what: str, words: str, fn=None, shown: str = "") -> None:
         """Count the act, keep it in the conversation where the user reads it, and in the audit (no text there)."""
         now = time.time()
         with self._lead_lock:
@@ -1520,9 +1541,9 @@ class Lead:
                 m["acts"] = {"run": (n.get("run") or 0) + 1, "bad": (n.get("bad") or 0) + (power in ("return", "fix")), "at": now}
             if fn is not None:
                 fn(rec)
-            said = "Done by me, without your click: %s%s." % (what, " (%s)" % title if ref == PROJECT and title else "")
+            said = ACTED + "%s%s." % (what, " (%s)" % title if ref == PROJECT and title else "")
             rec["chat"] = (rec["chat"] + [{"id": "x" + secrets.token_hex(4), "ref": ref, "kind": "note", "text": "", "why": [], "at": now, "state": "done",
-                                           "answer": said + ("\n\n" + "\n".join("> " + ln for ln in words.splitlines()) if words else ""), "answered": now, "act": power}])[-MAX_CHAT:]
+                                           "answer": said + ("\n\n" + "\n".join("> " + ln for ln in words.splitlines()) if words else ""), "answered": now, "act": power, "did": said.removeprefix(ACTED).rstrip("."), "wrote": words or shown}])[-MAX_CHAT:]
             save(st)
         audit({"event": "lead-act", "project": key, "power": power, "id": mid})
         self.bump()
@@ -1606,6 +1627,12 @@ class Lead:
             except (LeadError, KeyError, ValueError) as e:
                 why = str(e)[:300]
         if why:
+            with self._lead_lock:
+                st = load()
+                for b in (st.get(key) or _blank())["chat"]:
+                    if b["id"] == cid:
+                        b["kept"] = why   # not `left`: that is the user's "read it and left it be"
+                save(st)
             audit({"event": "lead-act-left", "project": key, "power": "continue", "id": c["ref"]})
             return {"left_to_the_user": why}
 
@@ -1613,7 +1640,8 @@ class Lead:
             b = next((b for b in rec["chat"] if b["id"] == cid), None)
             if b is not None:
                 b.update(sent=time.time(), to=to, act="continue")
-        self._lead_acted(key, c["ref"], "continue", c["ref"], "", "the next step was sent to the line's session", "", sent)
+                b.pop("kept", None)
+        self._lead_acted(key, c["ref"], "continue", c["ref"], "", "the next step was sent to the line's session", "", sent, shown=c["send"])
         return {"carried_out": "the words were sent to the line's session"}
 
     def _lead_start(self, key: str, args: dict) -> dict:
@@ -1822,6 +1850,7 @@ class Lead:
                 b.update({"left": True, "needs": False} if leave else {"send": text, "sent": time.time(), "to": to})
                 if not leave:
                     _settle(rec, b["ref"])
+                b.pop("kept", None)   # the user decided about it: it is not left to them any more
         out = self._lead_edit(project, fn)
         audit({"event": "lead-send", "project": project, "line": c["ref"], "sent": not leave})
         return out
@@ -1934,6 +1963,8 @@ class Lead:
         if full:
             titles = {r["id"]: r["title"] for r in lines.load_runs()}
             out["talk"] = [dict({k: c.get(k) for k in CHAT_FIELDS}, line="" if c["ref"] == PROJECT else c["ref"], title=titles.get(c["ref"], "")) for c in talk(rec)[-60:]]
+            day = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
+            out["acts"] = [dict(x, title=x["title"] or titles.get(x["line"], "")) for x in acts(rec, day)]
             out.update(history=[{k: a.get(k) for k in fields} for a in rec["advice"][:-61:-1]], score=score(rec["advice"]),
                        wakes=rec["wakes"] if rec["day"] == time.strftime("%Y-%m-%d") else 0, wakes_max=config()["wakes_max"])
         return out

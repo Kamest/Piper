@@ -1436,6 +1436,21 @@ class PowerSwitchTest(LeadBase):
         self.assertEqual(self.tool(self.ld, "lead_recommend", key=x["key"], verdict="answer", text="The first.", reason="As the brief says."), {"stored": True})
         self.assertEqual(self.typed, [])                                            # a dialog in the terminal is the user's
 
+    def test_what_it_did_and_what_it_left_is_listed_for_the_day_also_from_an_older_record(self):
+        self.power("return")
+        self.assertIn("carried_out", self.advise("return", "The test is missing.\nAnd the docs."))
+        a = self.api()["acts"]
+        self.assertEqual([(x["did"], x["wrote"], x["left"]) for x in a], [("the work went back with a note (%s)" % self.s.title, "The test is missing.\nAnd the docs.", "")])
+        now = time.time()
+        rec = {"advice": [{"what": "gate", "kind": "line", "ref": "l1", "title": "Export", "at": now, "left": "2 attempts"},
+                          {"what": "gate", "kind": "line", "ref": "l1", "title": "Export", "at": now, "left": "x", "outcome": "same"}],
+               "chat": [{"kind": "note", "ref": "l2", "act": "return", "answered": now - 5, "answer": lead.ACTED + "the work went back with a note.\n\n> One.\n> Two."},
+                        {"kind": "note", "ref": "l2", "act": "return", "answered": now - 99999, "answer": lead.ACTED + "old."},
+                        {"kind": "note", "ref": "l3", "answered": now - 9, "send": "x", "kept": "keys were pressed", "answer": "a"},
+                        {"kind": "note", "ref": "l3", "answered": now - 9, "send": "x", "kept": "keys were pressed", "sent": now, "answer": "a"}]}
+        self.assertEqual([(x["line"], x["did"], x["wrote"], x["left"]) for x in lead.acts(rec, now - 100)],
+                         [("l1", "", "", "2 attempts"), ("l2", "the work went back with a note", "One.\nTwo.", ""), ("l3", "", "", "keys were pressed")])
+
     def test_after_two_returns_in_a_row_the_next_one_is_the_users(self):
         self.power("return", "continue")
         for _ in range(2):

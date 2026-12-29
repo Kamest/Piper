@@ -355,7 +355,7 @@ def metrics(run: dict, now: float | None = None) -> dict:
     builds = [build_row(s) for s in run.get("steps") or [] if s.get("node") == "verify" and isinstance(s.get("result"), dict)]
     agents = [s for s in steps if s["kind"] == "agent"]
     known = [s["tokens"] for s in agents if isinstance(s["tokens"], dict)]
-    asked = [g for g in run.get("gates") or [] if not g.get("skipped")]
+    asked = [g for g in run.get("gates") or [] if not g.get("skipped") and g.get("by") != lines.AGREED]
     waited = sum(max(0.0, (g.get("decided") or now) - g["opened"]) for g in asked)
     end = lines.ended(run) if run.get("status") in ("done", "stopped") else now
     idle = sum(max(0.0, (h.get("next") or 0) - (h.get("ended") or 0)) for h in run.get("history") or [])   # between two parts
@@ -368,6 +368,7 @@ def metrics(run: dict, now: float | None = None) -> dict:
             "fixed_secs": round(sum(s["secs"] for s in steps if s["kind"] != "agent"), 1),
             "gate_wait_secs": round(waited, 1), "gates_asked": len(asked),
             "gates_skipped": sum(1 for g in run.get("gates") or [] if g.get("skipped")),
+            "gates_agreed": sum(1 for g in run.get("gates") or [] if g.get("by") == lines.AGREED),   # with the push, in one decision
             "decisions": {d: sum(1 for g in asked if g.get("decision") == d) for d in lines.DECISIONS},
             # every build of the line: who measured it (piper: the project's command run by piperd; host: an extension or the
             # isolated build; agent: reported only), so lines can be compared by what was really measured
@@ -511,6 +512,7 @@ class LineRunner:
                 return
             if kind == "end":
                 run["status"], run["at"], run["step"], run["ended"] = "done", "done", None, now
+                run.pop("agreed", None)
                 lines.note(run, "done", "Line done", now)
                 audit({"event": "line-done", "line": run["id"]})
                 return
@@ -1332,6 +1334,33 @@ class LineRunner:
         audit({"event": "line-push", "line": run["id"], "branch": r.get("branch")})
         return {"ok": True, "branch": r.get("branch"), "remote_head": self._line_remote_head(top, run["branch"]) or None}
 
+    @staticmethod
+    def _line_has_ci(top: str) -> bool:
+        """The repository says itself that its pushes start a pipeline."""
+        try:
+            flows = os.listdir(os.path.join(top, ".github", "workflows"))
+        except OSError:
+            flows = []
+        return os.path.isfile(os.path.join(top, ".gitlab-ci.yml")) or any(f.endswith((".yml", ".yaml")) for f in flows)
+
+    def _line_then(self, run: dict, top: str) -> dict:
+        """What may be agreed to together with the push, as far as it is known before it (lines.agree). Read again, on the
+        server's state, at the gates themselves (lines.agreed_why)."""
+        out: dict = {"ci": self._line_has_ci(top), "mr": None, "deploy": None}
+        if not run.get("mr"):
+            d = self._line_do_mr_draft(run)
+            out["mr"] = {"draft": d["draft"], "refused": d.get("error") or ""}
+        to = run.get("deploy_to") or ""
+        if to:
+            home = self._top(self.gui_project(run["project"]))
+            stale = self._line_fetch(home)
+            theirs = "refs/remotes/%s/%s" % (gitops.branch_remote(top, run["branch"]) or "origin", to)
+            on = gitops.ref_exists(top, theirs)
+            why = self._line_deploy_refused(run, home, to) or ("" if on else "%s is not on the server" % to) or (
+                "the server did not answer: %s" % stale if stale else "")
+            out["deploy"] = {"to": to, "refused": why, "new": int(gitops._git(top, "rev-list", "--count", "%s..HEAD" % theirs).strip() or 0) if on else 0}
+        return out
+
     def _line_ci(self, run: dict, step: dict) -> None:
         now = time.time()
         if now - (step.get("polled") or 0) < CI_EVERY:
@@ -1352,7 +1381,7 @@ class LineRunner:
         elif p and p.get("status") in ("success", "failed", "canceled"):
             res = {"ok": p["status"] == "success", "status": p["status"], "pipeline": {k: p.get(k) for k in ("id", "status", "web_url")}}
         elif not p and now - step["started"] > CI_NO_PIPELINE_S:
-            res = {"ok": True, "status": "", "skipped": ci.get("note") or ci.get("error") or "no pipeline for the pushed commit"}
+            res = {"ok": True, "status": "", "skipped": ci.get("note") or ci.get("error") or lines.NO_PIPELINE}
         elif now - step["started"] > CI_MAX_S:
             res = {"ok": True, "status": "", "skipped": "the pipeline still runs after %d min" % (CI_MAX_S // 60)}
         if res is None:
@@ -1409,13 +1438,26 @@ class LineRunner:
                 import evidence   # noqa: PLC0415
                 ev = {"boxes": [evidence.unavailable("the evidence could not be collected (%s)" % type(e).__name__, "Evidence")],
                       "text": "", "collected": time.time(), "push": None, "summary": ""}
+            head = ""
+            if run.get("agreed"):
+                try:   # the commit here and the one on the server, asked now
+                    top = self._line_top(run)
+                    head = gitops._git(top, "rev-parse", "HEAD").strip()
+                    if self._line_fetch(top) or self._line_remote_head(top, run["branch"]) != head:
+                        head = ""
+                except (gitops.GitError, KeyError, OSError, ValueError):
+                    pass   # not known: it asks
 
             def fn(r):
                 g = next((x for x in r["gates"] if x["id"] == gid and not x.get("decided")), None)
                 if g is None:
                     return False
                 g["evidence"] = ev
-            self._line_update(rid, fn)
+                self._line_agreed(r, g, head)
+            passed = self._line_update(rid, fn)
+            if passed is not None and passed.get("status") != "gate":
+                self._lines_wake()
+                return
         settings = self._line_settings(run)
         s = self.sessions.get(run["sessions"].get("writer") or "")
         if s is None or s.state not in _active() or gate.get("stopped") or settings.get("hold"):
@@ -1424,6 +1466,33 @@ class LineRunner:
         if time.time() - gate["opened"] < mins * 60 or s.state == "working":
             return
         self._line_release(rid, gid, s, "after %d min at the gate" % mins)
+
+    def _line_agreed(self, run: dict, gate: dict, head: str) -> None:
+        """Pass the gate the human agreed to at the push, or say on it why it asks after all (inside _line_update)."""
+        why = lines.agreed_why(run, gate, head)
+        if why is None:
+            return
+        g, now = gate["gate"], time.time()
+        if g == "G7":   # also when it asks after all: what the human wrote is not lost
+            self._line_mr_values(run, run["agreed"]["mr"])
+        if why:   # one surprise ends the whole agreement: what comes after it asks too
+            run.pop("agreed", None)
+            gate["ctx"] = dict(gate.get("ctx") or {}, held=scrub(why)[:300])
+            lines.note(run, "gate", "You agreed to this at the push, but it asks: %s" % gate["ctx"]["held"], now, gate=g)
+            return
+        gate.update(decided=now, decision="continue", by=lines.AGREED)
+        lines.note(run, "decision", "%s: as you agreed at the push" % lines.GATES[g], now, gate=g)
+        audit({"event": "line-gate", "line": run["id"], "gate": g, "decision": "continue", "by": lines.AGREED})
+        self._line_enter(run, lines.after_gate(run, g, "continue", gate.get("ctx") or {}), {}, now)
+
+    @staticmethod
+    def _line_mr_values(run: dict, values: dict) -> None:
+        """The merge request as the human wrote it."""
+        d = dict(run.get("mr_draft") or {})
+        for k, cap in (("title", 255), ("target", 200), ("description", 20000)):
+            if isinstance(values.get(k), str) and values[k].strip():
+                d[k] = scrub(common.no_bidi(values[k])).strip()[:cap]
+        run["mr_draft"] = d
 
     def _line_release(self, rid: str, gid: str, s, why: str) -> None:
         """Stop a line's waiting writer session: it holds no slot, Continue resumes its conversation."""
@@ -1486,7 +1555,7 @@ class LineRunner:
     def _line_evidence(self, run: dict, gate: dict) -> dict:
         """What the gate's card shows, read on the host. What could not be read is said, not left out."""
         import evidence   # noqa: PLC0415
-        g, ctx, boxes, text, pin, pin_deploy = gate["gate"], gate.get("ctx") or {}, [], "", None, None
+        g, ctx, boxes, text, pin, pin_deploy, then = gate["gate"], gate.get("ctx") or {}, [], "", None, None, None
         chip = lambda ok: ["OK"] if ok else ["FAILED"]   # noqa: E731
         try:
             top = self._line_top(run)
@@ -1557,6 +1626,11 @@ class LineRunner:
                 pin = {"head": head, "token": token}
             except (gitops.GitError, OSError, ValueError) as e:
                 boxes.append(evidence.unavailable("git: %s" % str(e)[:200], "Push"))
+            if pin:
+                try:
+                    then = self._line_then(run, top)
+                except (gitops.GitError, OSError, ValueError, KeyError):
+                    then = None   # only the push is offered; the later gates ask by themselves
         if g == "G6":
             p = ctx.get("pipeline") or {}
             rows = [{"text": "pipeline %s: %s %s" % (p.get("id", ""), p.get("status", ""), p.get("web_url") or ""), "chips": ["FAILED"]},
@@ -1620,7 +1694,7 @@ class LineRunner:
                 if r.get("chips") and "chip_tone" not in r:
                     r["chip_tone"] = "ok" if set(r["chips"]) <= CHIPS_OK else "bad" if set(r["chips"]) & CHIPS_BAD else "warn"
         last = next((s for s in reversed(run["steps"]) if s.get("kind") == "agent"), None)
-        return {"boxes": boxes, "text": text, "collected": time.time(), "push": pin, "deploy": pin_deploy,
+        return {"boxes": boxes, "text": text, "collected": time.time(), "push": pin, "deploy": pin_deploy, "then": then,
                 "summary": ((last or {}).get("result") or {}).get("summary", "") if g in ("G1", "G2", "G4", lines.GATE_SCOPE) else ""}
 
     # ------------------------------------------------------------ the human's decisions (the GUI token)
@@ -1682,17 +1756,21 @@ class LineRunner:
             if decision == "continue" and g == "G8" and not (gate["evidence"] or {}).get("deploy"):
                 err.append("there is nothing to merge into the test branch, see the gate")
                 return False
+            agreed = None
+            if decision == "continue" and g == "G5" and isinstance(values, dict):
+                agreed = lines.agree(run, gate, values, now)   # LineError: something the card did not offer
+            run.pop("agreed", None)   # any later decision of the human's replaces what was agreed before
+            if agreed:
+                run["agreed"] = agreed
             if decision == "continue" and g == "G7" and isinstance(values, dict):
-                d = dict(run.get("mr_draft") or {})
-                for k, cap in (("title", 255), ("target", 200), ("description", 20000)):
-                    if isinstance(values.get(k), str) and values[k].strip():
-                        d[k] = scrub(common.no_bidi(values[k])).strip()[:cap]
-                run["mr_draft"] = d
+                self._line_mr_values(run, values)
             gate.update(decided=now, decision=decision, note_chars=len(note), **({"by": by} if by else {}))
             label = lines.GATES.get(g) or lines.EXTRA_GATES[g]
             self._line_deploy_to(run)
             if decision == "continue":
-                lines.note(run, "decision", "%s continued at %s %s" % (who, g, label), now, gate=g)
+                more = ", ".join(x for x in ("the merge request" if agreed and agreed["mr"] is not None else "",
+                                             "the merge into %s" % agreed["deploy"] if agreed and agreed["deploy"] else "") if x)
+                lines.note(run, "decision", "%s continued at %s %s%s" % (who, g, label, ", and agreed to %s" % more if more else ""), now, gate=g)
                 then = (ctx.get("then") or {}) if g in lines.EXTRA_GATES else {}
                 nctx = dict(then.get("ctx") or {})
                 if changed:   # by hand, after a step that changed nothing
@@ -1938,8 +2016,8 @@ class LineRunner:
             if st not in ("gate", "stalled", "paused"):
                 continue
             gate = next((g for g in reversed(r["gates"]) if not g.get("decided")), None) if st == "gate" else None
-            if st == "gate" and gate is None:
-                continue
+            if st == "gate" and (gate is None or lines.passing(r)):
+                continue   # agreed to at the push: the host looks first whether it still stands, and only then it may ask
             what = ("Decide: %s" % (lines.GATES.get(gate["gate"]) or lines.EXTRA_GATES[gate["gate"]]) if gate
                     else "Line stalled" if st == "stalled" else "Line paused")
             out.append({"key": "line:%s:%s" % (r["id"], gate["id"] if gate else st), "kind": "action",

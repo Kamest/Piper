@@ -20,6 +20,7 @@ export function createLead(deps) {
     let sig = '';
     let asked = '';
     let talked = '';
+    const wrote = new Set(); // the acts whose text is unfolded
     let typed;
     const current = () => data?.projects.find((p) => p.project === project);
     async function load() {
@@ -99,6 +100,24 @@ export function createLead(deps) {
         return h('li', { class: `ln-step ${bad ? 'bad' : over ? 'done' : waits ? 'next' : ''}${t.state === 'gate' ? ' gate' : ''}` }, h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, bad ? '✗' : over ? '✓' : waits ? '→' : '·'), name, h('span', { class: 'ln-meta' }, [t.kind, t.issue ? `#${t.issue}` : '', taskWord(t), t.kind === 'line' && t.compactions === null ? '' : compactionWord(t.compactions), t.since ? ago(t.since) : ''].filter(Boolean).join(' · '), ' ', h('button', { class: 'link small mut', disabled: busy, title: 'the work goes on, the lead no longer watches it', 'aria-label': showBidi(`Take ${t.title} from the lead`),
             onclick: () => void post('member', { project: p.project, kind: t.kind, id: t.id, on: false }) }, 'Take out')));
     }
+    /** today's acts under a power, and what was left to you with the reason; nothing of it ever left this computer's sessions */
+    function actsBox(p) {
+        const all = p.acts ?? [];
+        if (!all.length)
+            return null;
+        const done = all.filter((a) => !a.left);
+        const from = Math.min(...all.map((a) => a.at));
+        const row = (a) => {
+            const key = `${a.at} ${a.line}`;
+            const words = a.wrote ? h('details', { class: 'ln-more', open: wrote.has(key) }, h('summary', { class: 'mut small' }, 'what it wrote'), h('p', { class: 'pctx' }, showBidi(a.wrote))) : null;
+            words?.addEventListener('toggle', () => { if (words.open)
+                wrote.add(key);
+            else
+                wrote.delete(key); });
+            return h('div', { class: 'arow' + (a.left ? ' risk-push' : '') }, h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })), h('span', { class: 'atext' }, h('b', {}, a.left ? 'left to you' : showBidi(a.did)), h('span', { class: 'mut' }, a.line || a.title ? ' · ' : '', a.line ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(a.line) }, showBidi(a.title || a.line)) : showBidi(a.title), a.left ? ` · ${showBidi(a.left)}` : ''), words), h('span', { class: 'aproj' }, ''));
+        };
+        return h('section', { class: 'pevidence ld-acts', 'aria-label': 'done without you today' }, h('div', { class: 'pe-head' }, h('span', {}, `Done without you · today ${done.length}`), h('time', {}, `since ${stamp(from)}`)), h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...all.map(row))), h('div', { class: 'pe-note' }, 'Nothing here was pushed, merged or sent outside: that is always yours.'));
+    }
     const draw = (force = false) => keepEdit(el, () => drawAll(force));
     function drawAll(force) {
         const p = current();
@@ -132,15 +151,17 @@ export function createLead(deps) {
             } });
         });
         const said = p.talk ?? [];
+        const needs = said.filter((c) => c.needs);
+        const rest = said.filter((c) => !c.needs);
+        const about = (c) => () => (c.line ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'));
         const past = (p.history ?? []).filter((a) => a.outcome);
         let talkEl = null;
         const detail = h('div', { class: 'ln-detail' }, p.hold ? h('p', { class: 'pwarn' }, p.asks ? 'The lead’s own session waits for your answer in its terminal. ' : `The lead rests: ${showBidi(p.hold)}. `, p.asks && deps.hasSession(p.session)
-            ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null, ...p.advice.map((a) => card(p, a)), said.length ? h('div', { class: 'prop-h' }, 'Conversation') : null, said.length ? talkEl = h('div', { class: 'ln-chat ld-talk', 'aria-live': 'polite' }, ...said.flatMap((c) => talk.entry(c, p, () => (c.line
-            ? h('button', { class: 'link small', title: 'open the line', onclick: () => deps.openLine(c.line) }, showBidi(c.title || c.line)) : h('span', {}, 'the project'))))) : null, input, h('div', { class: 'prop-h' }, 'Led work'), p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
+            ? h('button', { class: 'link', onclick: () => deps.select(p.session) }, 'Open its session') : null) : null, p.advice.length || needs.length ? h('div', { class: 'prop-h' }, 'Needs you') : null, ...p.advice.map((a) => card(p, a)), needs.length ? h('div', { class: 'ln-chat ld-needs' }, ...needs.flatMap((c) => talk.entry(c, p, about(c)))) : null, actsBox(p), rest.length ? h('div', { class: 'prop-h' }, 'Conversation') : null, rest.length ? talkEl = h('div', { class: 'ln-chat ld-talk', 'aria-live': 'polite' }, ...rest.flatMap((c) => talk.entry(c, p, about(c)))) : null, input, h('div', { class: 'prop-h' }, 'Led work'), p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
             : h('p', { class: 'mut' }, 'Nothing yet. The project’s lines come under the lead by themselves; a session does by right click › Put under the lead.'), past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null, past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' ? ' risk-push' : '') }, h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })), h('span', { class: 'atext', title: showBidi(a.reason) }, h('b', {}, `${showBidi(a.title)}: ${verdictWord(a.verdict)}`), h('span', { class: 'mut' }, ` · ${a.gate ? a.gate + ' · ' : ''}${outcomeWord(a)}`)), h('span', { class: 'aproj' }, ''))))) : null);
         el.append(detail);
         detail.scrollTop = top;
-        const mark = `${p.project}:${said.length}`;
+        const mark = `${p.project}:${rest.length}`;
         if (talkEl) {
             if (mark !== talked)
                 toEnd(talkEl);

@@ -6,6 +6,20 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Lines: a gate says in three lines what is different, what the lead advises and what happens next.** Everything else on
+  the card is folded; what is wrong (not built, not fixed, over a limit, a check that did not answer) never is. The answers
+  stay in sight while a long card scrolls, Stop and Take over moved under "⋯". The text the lead prepared for the agent
+  stands on the card, can be edited and goes only with the answer that sends the work back; a Return without a text opens
+  the note first.
+- **Lines: one card finishes the line.** At the push you can agree at once to the merge request (title, target and
+  description editable there) and to the merge into the test branch; "Only push" asks at each step as before. The agreement
+  holds for the shown commit and target only: a red pipeline or one that was not seen, a conflict, another commit on the
+  branch, here or on the server, or a failed step stops the line and asks, and the whole agreement is gone. No level, setting
+  or lead can give it, and a repository without a pipeline says that nothing checks the push. Lines open at a gate from an
+  older version go on as they did.
+- **Lead: "Done without you" lists what it did today by itself**, with the text it wrote and what it left to you and why,
+  under what waits for you and above the conversation. The acts of older records are listed too.
+  Verified: `test_linedeploy.py` (FinishTogetherTest), `test_lead.py`, `lines.test.mjs`, `lineover.test.mjs`, `lead.test.mjs`.
 - **A line can be steered at any moment, by you and through the lead.** "Skip step" leaves out the step a line stands at,
   also while its agent works or never got its task: the analysis, the implementation once something is committed, the
   build, the review, a fix, or waiting for the pipeline. The gates before the push and the merge request say "Skipped on

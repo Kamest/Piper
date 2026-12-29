@@ -1514,6 +1514,8 @@ export interface LeadTask {
 }
 export interface LeadCheck { text: string; state: 'reported' | 'failed' | 'open'; evidence: string }
 export interface LeadChat { id: string; /** ask: your words with the answer; note: the lead spoke first */ kind?: 'ask' | 'note' | null; /** it waits for your word */ needs?: boolean | null; /** the words it prepared for the line's session */ send?: string | null; sent?: number | null; /** the session it went to, and when that was done with it */ to?: string | null; back?: number | null; text: string; at: number; state: 'new' | 'told' | 'checking' | 'done' | 'failed'; /** the session that finds it out: the line's kind, or Direct by your click */ helper?: string | null; by?: 'line' | 'direct' | null; /** the answer of the lead that this check verifies */ about?: string | null; /** what the lead said at once when it handed the question over */ said?: string | null; told?: number | null; answer?: string | null; answered?: number | null; checks?: LeadCheck[] | null; /** the power under which Piper did this without your click */ act?: string | null }
+/** one thing of today that Piper did for the lead without your click, or (left) did not and why */
+export interface LeadAct { at: number; line: string; title: string; did: string; wrote: string; left: string }
 export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number; /** carried out under a power */ acted?: number }
 export interface LeadProject {
   project: string;
@@ -1532,6 +1534,7 @@ export interface LeadProject {
   powers?: string[];
   /** GET /api/lead only */
   history?: LeadAdvice[];
+  acts?: LeadAct[];
   score?: LeadScore;
   wakes?: number;
   wakes_max?: number;
@@ -1557,7 +1560,7 @@ export interface LineRailRow {
   kind: 'agent' | 'fixed' | 'gate' | 'end' | 'part';
   label: string;
   state: 'done' | 'bad' | 'skipped' | 'now' | 'todo';
-  /** who decided at the gate when it was not you: 'lead' (a power of the project) */
+  /** who decided at the gate when it was not a click there: 'lead' (a power of the project), 'agreed' (you, already at the push) */
   by?: string;
   secs?: number;
   agent?: string;
@@ -1588,12 +1591,26 @@ export interface LineGate {
   ctx: Record<string, unknown>;
   opened: number;
   /** null: the host is still reading the facts - Continue waits for them */
-  evidence?: { boxes: import('./evidence.js').Evidence[]; text: string; summary: string; collected: number } | null;
+  evidence?: { boxes: import('./evidence.js').Evidence[]; text: string; summary: string; collected: number;
+    /** the push: the commit that goes out, and what may be agreed to together with it (absent: a gate opened by an older version) */
+    push?: { head: string } | null; then?: LineThen | null } | null;
+  /** it was agreed to at the push and the host still looks whether that holds: nothing is asked yet */
+  passing?: boolean;
   /** the line may be done here without the rest of its path (nothing changed, or not into the test branch) */
   can_finish?: boolean;
 }
 
+/** beyond the push: the merge request (null: the line has one) and the merge into the test branch (null: the project has none).
+ *  refused: why it cannot be agreed to; ci: the repository starts a pipeline for a push */
+export interface LineThen {
+  ci: boolean;
+  mr: { draft: { title?: string; target?: string; description?: string }; refused: string } | null;
+  deploy: { to: string; refused: string; new: number } | null;
+}
+
 export interface LineRun {
+  /** what you agreed to at the push and what still stands */
+  agreed?: { head: string; mr?: object | null; deploy?: string } | null;
   /** what the line works with; `own`: the keys chosen for this line, the rest is the project's */
   setup?: { agent: string; review_agent: string; runtime: 'hole' | 'direct'; opts: (keyof StartOpts)[]; target: string; deploy: string; own: string[] };
   id: string;

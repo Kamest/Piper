@@ -33,6 +33,7 @@ globalThis.fetch = async (url, opts = {}) => { asked.push([opts.method ?? 'GET',
 globalThis.location = { origin: 'http://127.0.0.1:1', protocol: 'http:', host: '127.0.0.1:1', hash: '', search: '' };
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 globalThis.sessionStorage = globalThis.localStorage;
+globalThis.requestAnimationFrame = f => { f(); return 0; };
 
 const D = '../../piper/web/dist/';
 const { buildQueue, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
@@ -185,6 +186,24 @@ test('the view: a session recommendation is judged or sent here, a gate is decid
   await settle();
   assert.deepEqual(asked.find(a => a[1] === '/api/lead/member')[2], { project: 'acme/shop', kind: 'session', id: 's1', on: false });
   assert.equal(buttons(v.el).filter(b => ['Continue', 'Return'].includes(b.textContent)).length, 0, 'no gate is decided in the lead view');
+});
+
+test('what waits for you comes first, then what was done without you today with the text it wrote, then the conversation', async () => {
+  const note = (id, extra) => ({ id, kind: 'note', state: 'done', text: '', at: NOW, answered: NOW, answer: id, line: 'l1', title: 'Add export', ...extra });
+  answer = { projects: [proj({ talk: [note('talked'), note('asks you', { needs: true })], acts: [{ at: NOW - 10, line: 'l1', title: 'Add export', did: '', wrote: '', left: '2 attempts in a row did not get it done' },
+    { at: NOW - 50, line: 'l1', title: 'Add export', did: 'the work went back with a note', wrote: 'The test is missing.', left: '' }] })] };
+  const opened = [];
+  const v = createLead({ on: () => true, toast() {}, select() {}, hasSession: () => false, openLine: id => opened.push(id), openSettings() {}, changed() {} });
+  v.sync(answer);
+  v.show('acme/shop');
+  await settle();
+  const text = v.el.textContent;
+  const at = ['Needs you', 'asks you', 'Done without you · today 1', 'left to you', '2 attempts in a row', 'the work went back with a note', 'The test is missing.', 'Conversation', 'talked', 'Led work'].map(x => text.indexOf(x));
+  assert.ok(at.every((x, i) => x >= 0 && (!i || x > at[i - 1])), String(at));
+  assert.equal(text.split('asks you').length, 2, 'said once, not again in the conversation');
+  press(walk(v.el).find(e => (e.className ?? '').includes('ld-acts')), 'Add export');
+  assert.deepEqual(opened, ['l1']);
+  v.hide();
 });
 
 test('Verify this answer sends the answer it stands under, and a failed one is tried again with it', () => {

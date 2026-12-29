@@ -48,6 +48,20 @@ test('a gate says what happened and what its buttons do', () => {
   assert.equal(w('G1').fix, '', 'a brief goes back only with your words');
 });
 
+test('the first line of a gate says what is different, with the questions of a brief counted', () => {
+  const d = (gate, ctx = {}, evidence = null) => { const x = O.gateDiff({ gate: { gate, ctx, evidence }, deploy_to: 'test', branch: '7-export' }); return `${x.fact} ${x.text}`.trim(); };
+  const brief = '# Summary\nx\n\n# Open questions\n1. Which name?\n   Recommended: the parent.\n2. Old feeds too?\n';
+  assert.equal(d('G1', {}, { text: brief, boxes: [] }), '2 questions. 1 without a recommended answer: write it in the note.');
+  assert.equal(d('G1', {}, { text: '# Summary\nx\n', boxes: [] }), 'The brief is written. It asks you nothing.');
+  assert.equal(d('G1', {}, { text: '# Summary\nx\n\n# Open questions\nWhich name?\n', boxes: [] }), 'The brief has open questions. They stand below.');
+  assert.equal(d('G1', {}, { text: 'Written another way.', boxes: [] }), 'The brief is written. Read it below.');
+  assert.equal(d('G3', { ok: false, exit: 1, command: 'npm test' }), 'Failed with exit 1: npm test');
+  assert.equal(d('G4', { findings: 3, list: [{ severity: 'low', text: 'a' }, { severity: 'high', text: 'b' }, { severity: 'low', text: 'c' }] }), '1 high, 2 low: b');
+  assert.equal(d('G8', { ok: false, error: 'conflict' }), 'Nothing was merged: conflict');
+  const warns = O.gateWarns({ gate: { gate: 'G5', ctx: {}, evidence: { boxes: [{ title: 'Requirements of the brief', state: 'ready', rows: [{ text: '1. a', chips: ['NOT DONE'] }, { text: '2. b', chips: ['UNVERIFIED'] }, { text: '3. c', chips: ['PARTLY'] }] }] } } });
+  assert.deepEqual(warns, ['2 requirements of the brief are not done.']);
+});
+
 test('an unanswered question says why', () => {
   assert.match(chatWaits({ state: 'new' }, { paused: false, hold: 'the plan limit' }), /rests: the plan limit/);
   assert.match(chatWaits({ state: 'new' }, { paused: true, hold: '' }), /paused/);

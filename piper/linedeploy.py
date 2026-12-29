@@ -1,7 +1,7 @@
 """Lines, the branches around the target: the test branch a finished line is merged into, and whether the target is known.
 
 The test branch (a project's `deploy`, off by default). Once a line's merge request exists, gate G8 asks whether the
-branch is to be merged into the test branch too; the project's own pipeline then deploys it, the line does not watch
+branch is to be merged into the test branch too (or the human agreed to it already at the push, lines.agree); the project's own pipeline then deploys it, the line does not watch
 that. The merge is `gitlab.merge_into` / `github.merge_into`: through a merge request, of exactly the commit the gate
 showed, and the line's branch stays - a change request goes on there. After it the line is done and waits for whoever
 tests it. A conflict or a refusal of the forge comes back to G8 with the reason; nothing is resolved or forced here.
