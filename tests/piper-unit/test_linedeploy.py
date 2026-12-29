@@ -71,6 +71,31 @@ class DeployTest(Lap):
     def texts(self, r):
         return " | ".join(row["text"] for b in r["gate"]["evidence"]["boxes"] for row in b["rows"])
 
+    def test_the_pipeline_shown_is_of_the_commit_that_is_merged(self):
+        rid, _r = self.to_g8()
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["status"], "done")
+        top = self.top(rid)
+        with open(os.path.join(top, "later.txt"), "w") as f:
+            f.write("x")
+        git(top, "add", "-A", "--", "later.txt")
+        git(top, "commit", "-qm", "Later")
+        git(top, "push", "-q", "origin", "HEAD")
+        head = git(top, "rev-parse", "HEAD").strip()
+
+        def green(run):   # the line's own push
+            next(s for s in reversed(run["steps"]) if s["node"] == "ci")["result"] = {"ok": True, "status": "success"}
+        self.m._line_update(rid, green)
+        with mock.patch.object(self.m, "git_ci", return_value={"pipeline": {"id": 1, "status": "failed", "sha": head}}):
+            self.assertEqual(post("/api/lines/%s/review" % rid, {}, token=self.gui)[0], 200)
+            self.settle(rid)
+            self.agent(rid, handoff={"findings.md": "No findings.\n"})
+            self.assertEqual(self.settle(rid)["gate"]["gate"], "G4")
+            self.decide(rid)
+            r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "G8")
+        self.assertIn("pipeline of the branch: failed", self.texts(r))
+
     def test_the_test_environment_is_an_address_without_a_login(self):
         for bad in ("test.example.com", "ftp://test.example.com", "https://user" + "@test.example.com", "https://test.example.com/a b", "javascript:alert(1)"):
             with self.assertRaises(lines.LineError, msg=bad):

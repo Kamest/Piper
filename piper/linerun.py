@@ -774,7 +774,7 @@ class LineRunner:
             if (r.get("step") or {}).get("session") == s.id and r.get("status") == "active":
                 name = STEP_FILES.get(r["step"].get("node"))
                 missing = name if name and not (self._line_file(r, name) or "").strip() else ""
-                if name == TRY_FILE and not missing and not self._line_fresh(r, r["step"], name):
+                if name in (TRY_FILE, "findings.md") and not missing and not self._line_fresh(r, r["step"], name):
                     missing = name   # an earlier part's
                 if missing == TRY_FILE and self._line_idle(r):
                     missing = ""     # nothing changed: there is nothing to try
@@ -999,7 +999,7 @@ class LineRunner:
             if not result["ok"]:
                 result["error"] = "the brief %s/brief.md is missing or empty" % HANDOFF_DIR
         elif node == "review":
-            text = self._line_file(run, "findings.md")
+            text = self._line_file(run, "findings.md") if self._line_fresh(run, step, "findings.md") else None   # an earlier review's says nothing of this one
             found = parse_findings(text or "")
             unread = unread_findings(text or "")
             result.update(ok=text is not None, findings=len(found), list=found)
@@ -1119,6 +1119,8 @@ class LineRunner:
                 run["pushed"], run["pushed_at"] = True, now
             if node == "review" and result.get("ok"):
                 run.pop("unreviewed", None)   # linelap.reviewed_to
+            if node == "fix" and run.get("recheck") and step.get("head"):
+                run.setdefault("unreviewed", step["head"])   # until a review reads the fix too
             if result.get("remote_head"):   # what the line pushed, or what the human saw at the scope gate
                 run["pushed_head"], run["remote_at"] = result["remote_head"], now
             if "requirements" in extra:
@@ -1939,6 +1941,8 @@ class LineRunner:
                 err.append("no step runs: the line is %s" % run.get("status"))
                 return False
             nxt = lines.after_step_skip(run, node)   # LineError: not this step
+            if (run.get("reopen") or {}).get("kind") == "review":
+                nxt = "done"   # it did not begin: the line stays as it was, nothing is offered to be pushed
             if ready[1]:
                 err.append(ready[1])
                 return False

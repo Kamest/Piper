@@ -119,6 +119,8 @@ class LineDeploy:
             rows.append({"text": "%s is not on the server" % to, "chips": ["REFUSED"]})
         ci = next((s for s in reversed(run.get("steps") or []) if s.get("node") == "ci"), None)
         res = (ci or {}).get("result") or {}
+        if (run.get("recheck") or {}).get("sent"):   # pushed by hand and only reviewed here: the line's last pipeline was of an older commit
+            res = self._line_ci_now(run) or {"skipped": "it still runs"}
         rows.append({"text": "pipeline of the branch: %s" % (res.get("status") or "not verified (%s)" % (res.get("skipped") or "no result")),
                      "chips": ["OK"] if res.get("status") == "success" else ["FAILED"] if res.get("status") else ["UNVERIFIED"]})
         rows.append({"text": "The line's branch stays. What the merge starts (a pipeline, a deployment) is not watched by the line", "chips": []})

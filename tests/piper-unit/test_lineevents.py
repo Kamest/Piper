@@ -6,7 +6,9 @@ import unittest
 from unittest import mock
 
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
+import gitops
 import lineevents
+import linerun
 import lines
 import settings
 from test_linerun import RunBase, git
@@ -264,6 +266,97 @@ class LineEventsTest(RunBase):
         self.settle(rid)
         self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
         self.assertEqual((self.line(rid)["status"], self.after(rid)["commits"]), ("stopped", 1))
+
+    def test_findings_of_an_earlier_review_are_not_the_answer_of_this_one(self):
+        rid = self.done_line()
+        old = os.path.join(self.top(rid), linerun.HANDOFF_DIR, "findings.md")
+        with open(old, "w") as f:
+            f.write("No findings.\n")
+        os.utime(old, (1, 1))
+        self.by_hand(rid, "pushed.txt", push=True)
+        self.review(rid)
+        self.settle(rid)
+        self.agent(rid)                                        # reports, writes no findings
+        r = self.settle(rid)
+        self.assertEqual((r["gate"]["gate"], r["gate"]["ctx"]["ok"]), ("G4", False))
+        self.assertIn("findings.md is missing", r["gate"]["ctx"]["error"])
+        self.assertTrue(lines.load_run(rid)["unreviewed"])
+
+    def test_a_fix_whose_review_was_skipped_stays_unreviewed(self):
+        rid = self.done_line()
+        self.by_hand(rid, "pushed.txt", push=True)
+        self.review(rid)
+        self.reviewed(rid, "- [high] pushed.txt:1 - wrong\n")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["at"], "fix")
+        self.agent(rid, files={"fixed.txt": "x"}, commit="Fix it")
+        for _ in range(8):
+            r = self.settle(rid)
+            if r["at"] == "review":
+                break
+            if r["status"] == "gate":
+                self.decide(rid)
+            else:
+                self.agent(rid, handoff={"verify.txt": "exit: 0\n"})
+        self.assertEqual(r["at"], "review")
+        self.assertEqual(post("/api/lines/%s/skip" % rid, {}, token=self.gui)[0], 200)
+        self.to_gate(rid, "G5")
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["status"], "done")
+        self.assertEqual(self.after(rid)["files"], ["fixed.txt"])
+
+    def test_a_branch_rewritten_before_the_review_begins_is_not_reviewed(self):
+        rid = self.done_line()
+        started = len(self.started)
+        self.by_hand(rid, "pushed.txt", push=True)
+        self.review(rid)
+        git(self.top(rid), "commit", "-q", "--amend", "-m", "Later")
+        git(self.top(rid), "reset", "-q", "--soft", "HEAD~2")
+        git(self.top(rid), "commit", "-qm", "Another history")
+        git(self.top(rid), "push", "-q", "-f", "origin", "HEAD")
+        r = self.tick(rid, 2)
+        self.assertEqual((r["status"], len(self.started)), ("done", started))
+        self.assertIn("rewritten", r["timeline"][-1]["text"])
+        self.assertFalse(self.after(rid)["known"])
+
+    def test_a_branch_rewritten_only_here_is_not_known_either(self):
+        rid = self.done_line()
+        git(self.top(rid), "commit", "-q", "--amend", "-m", "Another history")
+        self.assertEqual((self.after(rid)["known"], self.after(rid)["can"]), (False, False))
+
+    def test_a_review_skipped_before_it_began_offers_no_push(self):
+        rid = self.done_line()
+        self.by_hand(rid, "local.txt")
+        self.review(rid)
+        self.assertEqual(post("/api/lines/%s/skip" % rid, {}, token=self.gui)[0], 200)
+        self.assertEqual((self.line(rid)["status"], self.after(rid)["commits"]), ("done", 1))
+
+    def test_a_merge_is_shown_when_it_changed_something_itself(self):
+        rid = self.done_line()
+        top = self.top(rid)
+        for n, text in (("clean.txt", ""), ("own.txt", "resolved by hand\n")):
+            git(top, "switch", "-q", "--detach", "origin/main")
+            with open(os.path.join(top, n + ".main"), "w") as f:
+                f.write("x")
+            git(top, "add", "-A", "--", n + ".main")
+            git(top, "commit", "-qm", "Theirs " + n)
+            git(top, "push", "-q", "origin", "HEAD:main")
+            git(top, "switch", "-q", lines.load_run(rid)["branch"])
+            git(top, "merge", "-q", "--no-ff", "--no-commit", "origin/main")
+            if text:
+                with open(os.path.join(top, n), "w") as f:
+                    f.write(text)
+                git(top, "add", "--", n)
+            git(top, "commit", "-qm", "Merge " + n)
+            a = self.after(rid)
+            self.assertEqual((a.get("commits"), a.get("subjects"), a.get("files")), (1, ["Merge own.txt"], ["own.txt"]) if text else (None, None, None))
+
+    def test_looking_asks_no_forge(self):
+        rid = self.done_line()
+        self.by_hand(rid, "local.txt")
+        self.m._line_update(rid, lambda r: r.pop("mr_draft", None) and None)
+        with mock.patch.object(self.m, "mr_draft", side_effect=AssertionError("asked")), mock.patch.object(gitops, "fetch", side_effect=AssertionError("fetched")):
+            self.assertEqual(self.after(rid)["commits"], 1)
 
     def test_nothing_is_reviewed_in_a_merged_branch(self):
         rid = self.done_line()
