@@ -1280,7 +1280,7 @@ class Handler(BaseHTTPRequestHandler):
             elif body is not None and parts[2:] == ["send"]:
                 self._json(200, MANAGER.lead_send(text("project"), text("id"), text("text"), body.get("leave") is True, text("empty")))
             elif body is not None and parts[2:] == ["advice"]:
-                self._json(200, MANAGER.lead_judge(text("project"), text("id"), text("decision"), body.get("send") is True, text("empty")))
+                self._json(200, MANAGER.lead_judge(text("project"), text("id"), text("decision"), body.get("send") is True, text("empty"), text("text")))
             else:
                 self._err(404, "not found")
         except KeyError:

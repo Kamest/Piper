@@ -44,6 +44,8 @@ const { createTalk, sentWord, sendPrepared } = await import(D + 'linechat.js');
 const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
 const buttons = n => walk(n).filter(e => e.tagName === 'button');
 const press = (n, text) => { const b = buttons(n).find(e => e.textContent === text); assert.ok(b, 'button ' + text); return b.listeners.click(); };
+/** the buttons under a recommendation, in their order */
+const cardButtons = n => walk(n).filter(e => /\bpbtns\b/.test(e.className)).flatMap(buttons).map(b => b.textContent);
 const settle = () => new Promise(r => setTimeout(r, 10));
 
 const NOW = 1_800_000_000;
@@ -130,7 +132,7 @@ test('the words: compactions, outcomes, agreement, the lead row', () => {
   assert.deepEqual([0, 1, 2, null, undefined].map(M.compactionWord), ['0 compactions', '1 compaction', '2 compactions', 'compactions not known', 'compactions not known']);
   assert.equal(M.outcomeWord(advice({ outcome: 'stale' })), 'outdated before you decided');
   assert.equal(M.outcomeWord(advice({ outcome: 'different', decision: 'return' })), 'you returned it, not as recommended');
-  assert.equal(M.outcomeWord(advice({ outcome: 'different', decision: 'different' })), 'you disagreed');
+  assert.equal(M.outcomeWord(advice({ outcome: 'different', decision: 'different' })), 'you dismissed it');
   assert.equal(M.outcomeWord(advice({ outcome: 'same', decision: 'sent' })), 'you sent it');
   assert.equal(M.scoreWord({ same: 0, different: 0, judged: 0, asked: 1, stale: 2 }), '');
   assert.equal(M.scoreWord({ same: 9, different: 1, judged: 10, asked: 0, stale: 0 }), '9 of 10 as recommended');
@@ -185,7 +187,7 @@ test('the view: a session recommendation is judged or sent here, a gate is decid
   press(v.el, 'Decide at the gate');
   assert.deepEqual(opened, ['line l1']);
   asked.length = 0;
-  press(v.el, 'Agree and send');
+  press(v.el, 'Send');
   await settle();
   assert.deepEqual(asked[0].slice(1), ['/api/lead/advice', { project: 'acme/shop', id: 'a1', decision: 'same', send: true }]);
   press(v.el, 'Take out');
@@ -257,7 +259,7 @@ test('refused for keys in the prompt: the card says why and sends once you say t
   const real = globalThis.fetch;
   globalThis.fetch = async (url, opts = {}) => (opts.method === 'POST' ? (asked.push([opts.method, String(url), JSON.parse(opts.body)]),
     new Response(JSON.stringify({ error: 'keys were pressed', typed: true, confirmation: 'reviewed' }), { status: 409, headers: { 'content-type': 'application/json' } })) : real(url, opts));
-  press(v.el, 'Agree and send');
+  press(v.el, 'Send');
   await settle();
   globalThis.fetch = real;
   assert.match(v.el.textContent, /Nothing was sent\. If its prompt is empty/);
@@ -316,28 +318,28 @@ test('your question about a session goes with that session, and the answer opens
   assert.equal(field().value, '');
 });
 
-test('a question of the agent is answered in its session: the card opens it and offers no Agree', async () => {
+test('a question of the agent is answered in its session: the card opens it and offers no Send', async () => {
   const opened = [];
   const v = createLead({ on: () => true, toast: t => assert.fail(t), select: sid => opened.push(sid), hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
   answer = { projects: [proj({ advice: [advice({ what: 'question', verdict: 'answer', text: 'Choose B.' })] })] };
   v.show('acme/shop');
   await settle();
   assert.match(v.el.textContent, /nothing is sent from here/);
-  assert.deepEqual(buttons(v.el).filter(b => /^Agree/.test(b.textContent)).map(b => b.textContent), []);
+  assert.deepEqual(cardButtons(v.el), ['Dismiss', 'Answer in the session']);
   press(v.el, 'Answer in the session');
   assert.deepEqual(opened, ['s1']);
 });
 
-test('a recommendation without words for the session says that agreeing sends nothing, and opens the session first', async () => {
+test('a recommendation without words for the session is closed or leads to the session, finished work is only closed', async () => {
   const opened = [];
   const v = createLead({ on: () => true, toast: t => assert.fail(t), select: sid => opened.push(sid), hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
-  for (const [verdict, says] of [['done', /holds this work for finished\. Agreeing sends the session nothing/], ['ask_user', /prepared no words for the session: agreeing sends it nothing/]]) {
+  for (const [verdict, says, does] of [['done', /holds this work for finished/, ['Dismiss']], ['ask_user', /prepared no words for the session/, ['Dismiss', 'Open the session']]]) {
     answer = { projects: [proj({ advice: [advice({ verdict, text: '' })] })] };
     v.show('acme/shop');
     await settle();
     assert.match(v.el.textContent, says);
-    assert.deepEqual(buttons(v.el).filter(b => /^Agree/.test(b.textContent)).map(b => [b.textContent, b.className ?? '']), [['Agree, send nothing', '']]);
-    assert.equal(buttons(v.el).find(b => b.textContent === 'Open the session').className, 'primary');
+    assert.deepEqual(cardButtons(v.el), does);
+    assert.equal(buttons(v.el).find(b => b.textContent === does.at(-1)).className, 'primary');
   }
   press(v.el, 'Open the session');
   assert.deepEqual(opened, ['s1']);
@@ -345,12 +347,46 @@ test('a recommendation without words for the session says that agreeing sends no
   answer = { projects: [proj({ advice: [advice({ verdict: 'ask_user', text: 'Yes, push it.' })] })] };
   v.show('acme/shop');
   await settle();
-  assert.doesNotMatch(v.el.textContent, /sends it nothing|sends the session nothing/);
-  assert.equal(buttons(v.el).find(b => b.textContent === 'Agree and send').className, 'primary');
+  assert.doesNotMatch(v.el.textContent, /prepared no words|for finished/);
+  assert.equal(buttons(v.el).find(b => b.textContent === 'Send').className, 'primary');
   asked.length = 0;
-  press(v.el, 'Agree and send');
+  press(v.el, 'Send');
   await settle();
   assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true });
+});
+
+test('the words on the card are yours to change: what you wrote goes, under its own name, and Dismiss sends nothing', async () => {
+  const opened = [];
+  const v = createLead({ on: () => true, toast: t => assert.fail(t), select: sid => opened.push(sid), hasSession: () => true, openLine() {}, openSettings() {}, changed() {} });
+  answer = { projects: [proj({ advice: [advice()] })] };
+  v.show('acme/shop');
+  await settle();
+  const field = () => walk(v.el).find(e => e.dataset?.edit === 'a1');
+  assert.equal(field().value, advice().text);
+  assert.deepEqual(cardButtons(v.el), ['Dismiss', 'Send']);
+  press(v.el, 's1');   // the name opens the session
+  assert.deepEqual(opened, ['s1']);
+  field().value = '  ';
+  field().listeners.input();
+  assert.equal(buttons(v.el).find(b => b.textContent === 'Send').disabled, true);
+  field().value = 'Go on, but skip the test.';
+  field().listeners.input();
+  v.show('acme/shop');   // news draws the view again: your words stay
+  await settle();
+  assert.equal(field().value, 'Go on, but skip the test.');
+  asked.length = 0;
+  press(v.el, 'Send');
+  await settle();
+  assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'edited', send: true, text: 'Go on, but skip the test.' });
+  for (const [verdict, decision] of [['continue', 'different'], ['done', 'same']]) {
+    answer = { projects: [proj({ advice: [advice({ verdict, text: verdict === 'done' ? '' : 'Go.' })] })] };
+    v.show('acme/shop');
+    await settle();
+    asked.length = 0;
+    press(v.el, 'Dismiss');
+    await settle();
+    assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision });
+  }
 });
 
 test('a recommended handover says that sending it starts a new session', async () => {
@@ -359,9 +395,9 @@ test('a recommended handover says that sending it starts a new session', async (
   v.show('acme/shop');
   await settle();
   assert.match(v.el.textContent, /asks the session to start a new session/);
-  assert.equal(buttons(v.el).filter(b => b.textContent === 'Agree and send').length, 0);
+  assert.equal(buttons(v.el).filter(b => b.textContent === 'Send').length, 0);
   asked.length = 0;
-  press(v.el, 'Agree and hand over');
+  press(v.el, 'Send and hand over');
   await settle();
   assert.deepEqual(asked[0][2], { project: 'acme/shop', id: 'a1', decision: 'same', send: true });
 });

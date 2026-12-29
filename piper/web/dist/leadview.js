@@ -7,6 +7,8 @@ import { compactionWord, leadGlyph, OPINION, outcomeWord, powersWord, scoreTitle
 import { stamp } from './lines.js';
 import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
+/** rows a text needs, for a browser without field-sizing; the field never takes the whole screen */
+const rowsOf = (text) => Math.min(10, Math.max(2, text.split('\n').reduce((n, l) => n + Math.ceil((l.length || 1) / 70), 0)));
 const errText = (e) => String(e instanceof Error ? e.message : e);
 export function createLead(deps) {
     const el = h('div', { class: 'ln-main ld-view' });
@@ -24,6 +26,7 @@ export function createLead(deps) {
     let talked = '';
     const wrote = new Set(); // the acts whose text is unfolded
     let typed;
+    const edits = new Map(); // the words for a session as you changed them, by recommendation
     const current = () => data?.projects.find((p) => p.project === project);
     async function load() {
         if (!deps.on()) {
@@ -77,23 +80,42 @@ export function createLead(deps) {
         } return ok; } });
     function card(p, a) {
         const empty = typed?.id === a.id ? typed.confirmation : '';
-        const judge = (decision, send = false) => void post('advice', { project: p.project, id: a.id, decision, send, ...(send && empty ? { empty } : {}) });
+        const judge = (decision, more = {}) => post('advice', { project: p.project, id: a.id, decision, ...more });
         const what = a.what === 'gate' ? `decision: ${a.gate_label || 'gate'}` : a.what === 'question' ? 'question of the agent' : 'finished turn';
         const send = a.what === 'turn' && !!a.text;
         const over = a.verdict === 'handover';
         const asks = a.what === 'question'; // a dialog in the session's terminal: nothing can be sent into it from here
-        const buttons = a.what === 'gate'
-            ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
-            : asks ? [h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
-                h('button', { class: 'primary', disabled: !deps.hasSession(a.ref), title: 'the session waits for your choice in its terminal', onclick: () => openRef(a) }, 'Answer in the session')]
-                // without words for the session an agreement reaches nobody: the way on is the session itself
-                : [h('button', { class: send ? 'small' : 'primary', disabled: !deps.hasSession(a.ref), onclick: () => openRef(a) }, 'Open the session'),
-                    h('button', { disabled: busy, title: 'counts against the lead; nothing is sent', onclick: () => judge('different') }, 'Disagree'),
-                    h('button', { disabled: busy, title: 'counts for the lead; nothing is sent, the session stays as it is', onclick: () => judge('same') }, 'Agree, send nothing'),
-                    send ? h('button', { class: 'primary', disabled: busy, title: over ? 'the text goes to the session as your message; it then starts a new session that takes the work over, also led' : 'the text goes to the session as your message',
-                        onclick: () => judge('same', true) }, empty ? EMPTY : over ? 'Agree and hand over' : 'Agree and send') : null];
-        return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · ${showBidi(a.title)}`), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null, h('div', { class: 'pctx' }, showBidi(a.reason)), asks ? h('div', { class: 'pctx mut' }, 'The session asks you in its terminal and waits there. This is what the lead would answer; nothing is sent from here.') : null, a.left ? h('div', { class: 'pctx mut' }, `Piper did not carry this out by itself: ${showBidi(a.left)}.`) : null, !send && !asks && a.what === 'turn' ? h('div', { class: 'pctx mut' }, a.verdict === 'done' ? 'The lead holds this work for finished. Agreeing sends the session nothing.'
-            : 'The lead prepared no words for the session: agreeing sends it nothing. What you decide goes into the session itself.') : null, send && over ? h('div', { class: 'pctx mut' }, 'Sending this asks the session to start a new session for the rest of the work. The lead watches the new one too.') : null, empty ? h('div', { class: 'pwarn' }, TYPED) : null)), h('div', { class: 'row pbtns' }, ...buttons));
+        const here = a.kind === 'line' || deps.hasSession(a.ref);
+        const words = send ? h('textarea', { class: 'feed-input ld-words', rows: String(rowsOf(edits.get(a.id) ?? a.text)), 'aria-label': 'the text for the session' }) : null;
+        const go = send ? h('button', { class: 'primary', disabled: busy, title: over ? 'the text goes to the session as your message; it then starts a new session that takes the work over, also led' : 'the text goes to the session as your message',
+            onclick: () => {
+                const text = (edits.get(a.id) ?? a.text).trim();
+                // your own words under their own name: a piperd that does not know it refuses, it never sends the lead's instead
+                void judge(text === a.text.trim() ? 'same' : 'edited', { send: true, ...(text === a.text.trim() ? {} : { text }), ...(empty ? { empty } : {}) }).then((ok) => { if (ok)
+                    edits.delete(a.id); });
+            } }, empty ? EMPTY : over ? 'Send and hand over' : 'Send') : null;
+        if (words && go) {
+            words.value = edits.get(a.id) ?? a.text;
+            words.dataset.edit = a.id;
+            go.disabled = busy || !words.value.trim();
+            words.addEventListener('input', () => {
+                edits.set(a.id, words.value);
+                go.disabled = busy || !words.value.trim();
+                if (empty) {
+                    typed = undefined;
+                    draw(true);
+                } // the confirmation was for the older words
+            });
+        }
+        const close = h('button', { class: a.verdict === 'done' ? 'primary' : '', disabled: busy, title: 'the card goes away; nothing is sent, the session stays as it is',
+            onclick: () => void judge(a.verdict === 'done' ? 'same' : 'different').then((ok) => { if (ok)
+                edits.delete(a.id); }) }, 'Dismiss');
+        const buttons = a.what === 'gate' ? [h('button', { class: 'primary', onclick: () => openRef(a) }, 'Decide at the gate')]
+            : asks ? [close, h('button', { class: 'primary', disabled: !here, title: 'the session waits for your choice in its terminal', onclick: () => openRef(a) }, 'Answer in the session')]
+                // without words for the session the way on is the session itself; finished work needs neither
+                : [close, go ?? (a.verdict === 'done' ? null : h('button', { class: 'primary', disabled: !here, onclick: () => openRef(a) }, 'Open the session'))];
+        return h('div', { class: 'pending', tabindex: '0', 'aria-label': `Recommendation: ${verdictWord(a.verdict)}, ${a.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, `Recommends: ${verdictWord(a.verdict)} · `, here ? h('button', { class: 'link ln-name', title: a.kind === 'line' ? 'open the line' : 'open the session', onclick: () => openRef(a) }, showBidi(a.title)) : showBidi(a.title)), h('span', { class: 'mut' }, `${what} · ${ago(a.at)}`)), h('div', { class: 'pscroll' }, h('div', { class: 'pbody' }, words ?? (a.text ? h('div', { class: 'pfact' }, showBidi(a.text)) : null), h('div', { class: 'pctx' }, showBidi(a.reason)), asks ? h('div', { class: 'pctx mut' }, 'The session asks you in its terminal and waits there. This is what the lead would answer; nothing is sent from here.') : null, a.left ? h('div', { class: 'pctx mut' }, `Piper did not carry this out by itself: ${showBidi(a.left)}.`) : null, !send && !asks && a.what === 'turn' ? h('div', { class: 'pctx mut' }, a.verdict === 'done' ? 'The lead holds this work for finished.'
+            : 'The lead prepared no words for the session. What you decide goes into the session itself.') : null, send && over ? h('div', { class: 'pctx mut' }, 'Sending this asks the session to start a new session for the rest of the work. The lead watches the new one too.') : null, empty ? h('div', { class: 'pwarn' }, TYPED) : null)), h('div', { class: 'row pbtns' }, ...buttons));
     }
     function task(p, t) {
         const over = taskOver(t), waits = taskWaits(t);

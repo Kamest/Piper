@@ -1034,7 +1034,7 @@ class Lead:
                 "signals": [{"signal": c["id"], "line": c["ref"], "noticed": [w["text"] for w in c["why"]]}
                             for c in rec["chat"] if c["state"] in ("new", "told") and c["kind"] == "note"],
                 "said_about_the_project": self._lead_said(rec, PROJECT),
-                "your_recent_recommendations": [{k: a.get(k) for k in ("kind", "ref", "title", "verdict", "reason", "outcome", "decision")}
+                "your_recent_recommendations": [dict({k: a.get(k) for k in ("kind", "ref", "title", "verdict", "reason", "outcome", "decision")}, **({"the_user_sent_instead": a["wrote"]} if a.get("wrote") else {}))
                                                 for a in rec["advice"][-12:]]}
 
     @staticmethod
@@ -2084,11 +2084,15 @@ class Lead:
         with self._lead_lock:
             return self._lead_public(project, load().get(project) or _blank())
 
-    def lead_judge(self, project: str, aid: str, decision: str, send: bool = False, empty: str = "") -> dict:
-        """POST /api/lead/advice: the human says whether they agree with a recommendation about a session (a gate's is
-        compared with their decision there). `send`: they also send its text to that session, as their own message."""
-        if decision not in ("same", "different"):
-            raise LeadError("decision must be same or different")
+    def lead_judge(self, project: str, aid: str, decision: str, send: bool = False, empty: str = "", text: str = "") -> dict:
+        """POST /api/lead/advice: what the human did with a recommendation about a session (a gate's is compared with their
+        decision there). `send`: its text goes to that session, as their own message; `edited` with `text` = they followed it in
+        their own words. `different` = they closed it unsent. A question is answered in its session: closing its card judges nothing."""
+        if decision not in ("same", "different", "edited"):
+            raise LeadError("decision must be same, different or edited")
+        text = _clip(text, MAX_TEXT)
+        if (decision == "edited") != bool(send and text):   # never the lead's words where the human wrote others
+            raise LeadError("edited goes with send and the text")
         self._lead_need(project)
         with self._lead_lock:
             rec = load().get(project) or _blank()
@@ -2100,19 +2104,21 @@ class Lead:
             if a.get("outcome") or a["key"] not in {x["key"] for x in self._lead_subjects(rec, time.time())}:
                 raise LeadError("the session went on meanwhile - this recommendation is outdated")
         if send:
-            if decision != "same" or not a["text"] or a["what"] != "turn":
+            if decision == "different" or not a["text"] or a["what"] != "turn":
                 raise LeadError("there is nothing to send")
-            self._lead_type(self.get(a["ref"]), a["text"], "advice:" + aid, empty)
+            self._lead_type(self.get(a["ref"]), text or a["text"], "advice:" + aid, empty)
+        outcome = "open" if a["verdict"] == "ask_user" or a["what"] == "question" else "same" if decision == "edited" else decision
+        did = "edited" if decision == "edited" else "sent" if send else decision
 
         def fn(rec):
             b = next((b for b in rec["advice"] if b["id"] == aid), None)
             if b is not None:
-                b.update(outcome="open" if b["verdict"] == "ask_user" else decision, decision="sent" if send else decision, decided=time.time())
+                b.update(outcome=outcome, decision=did, decided=time.time(), **({"wrote": text} if text else {}))
                 for m in rec["members"]:
                     if m["id"] == b["ref"]:
                         m.pop("acts", None)   # the user looked and decided: the lead's count of acts in a row starts anew
         out = self._lead_edit(project, fn)
-        audit({"event": "lead-outcome", "project": project, "verdict": a["verdict"], "decision": "sent" if send else decision, "outcome": decision})
+        audit({"event": "lead-outcome", "project": project, "verdict": a["verdict"], "decision": did, "outcome": outcome})
         return out
 
     # ------------------------------------------------------------ what the GUI reads

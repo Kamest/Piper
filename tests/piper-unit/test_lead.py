@@ -751,6 +751,24 @@ class JudgeTest(LeadBase):
             self.assertEqual(self.s.clear_at, 0.0)   # does not release other waiting work
         self.assertEqual(self.typed, [(self.s.id, "Go on with the test.")])
 
+    def test_the_words_you_changed_are_the_ones_that_go(self):
+        a = self.advise()
+        for bad in (dict(decision="edited"), dict(decision="edited", send=True), dict(decision="same", send=True, text="Mine."), dict(decision="different", send=True)):
+            self.api("advice", code=409, id=a["id"], **bad)   # never the lead's words where you wrote others
+        self.assertEqual(self.typed, [])
+        out = self.api("advice", id=a["id"], decision="edited", send=True, text="Go on, but skip the test.")
+        self.assertEqual(self.typed, [(self.s.id, "Go on, but skip the test.")])
+        self.assertEqual((out["score"]["same"], out["history"][0]["decision"]), (1, "edited"))
+        mine = self.tool(self.ld, "lead_overview")["your_recent_recommendations"][-1]
+        self.assertEqual(mine["the_user_sent_instead"], "Go on, but skip the test.")   # the lead learns how you put it
+
+    def test_closing_the_card_of_a_question_judges_nothing(self):
+        self.s.state, self.s.idle, self.s.questions = "attention", False, [{"id": "q1", "text": "A or B?", "ts": time.time() - 60}]
+        x = self.tool(self.ld, "lead_overview")["to_judge"][0]
+        self.tool(self.ld, "lead_recommend", key=x["key"], verdict="answer", text="B", reason="The assignment says B.")
+        out = self.api("advice", id=self.api()["advice"][0]["id"], decision="different")
+        self.assertEqual((out["advice"], out["score"]["judged"], self.typed), ([], 0, []))
+
     def test_disagree_counts_against_the_lead_and_nothing_is_sent(self):
         out = self.api("advice", id=self.advise()["id"], decision="different")
         self.assertEqual((self.typed, out["score"]["different"]), ([], 1))

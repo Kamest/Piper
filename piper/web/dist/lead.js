@@ -2,7 +2,7 @@
 // the led work. piperd owns the record (lead.py); a lead recommends, answers and hands work over; the human decides.
 const VERDICT = { continue: 'continue', return: 'return', handover: 'new session', done: 'finished', finish: 'finish',
     answer: 'answer', ask_user: 'your decision' };
-const DECIDED = { same: 'you agreed', different: 'you disagreed', sent: 'you sent it', continue: 'you continued', return: 'you returned it',
+const DECIDED = { same: 'you agreed', different: 'you dismissed it', sent: 'you sent it', edited: 'you sent it in your own words', continue: 'you continued', return: 'you returned it',
     takeover: 'you took it over', finish: 'you finished it', stop: 'you stopped it', skip: 'you went on without the fix', again: 'you ran the build again' };
 export const verdictWord = (v) => VERDICT[v] ?? v;
 /** what Piper may carry out for a project's lead without your click: [power, switch label, what it means]. lead.py POWERS */

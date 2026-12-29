@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- **A recommendation of the lead has two answers: Send and Dismiss.** Its words stand in a field on the card, so you can
+  change them before they go; the lead then sees what you sent instead. The name on the card opens the session. The score
+  follows by itself: sent counts for the lead, dismissed against it, finished work you close counts for it, and closing the
+  card of a question counts neither way.
 - **The lead changes its own proposals when you say so.** It now sees its open recommendations with their words and rewrites
   them on the same card instead of telling you what to type; a click on the older card sends nothing. Newer words prepared for a
   line's session take the place of older unsent ones, also when you wrote about the whole project. When your message says to send them, Piper sends them to a
