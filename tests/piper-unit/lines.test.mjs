@@ -423,7 +423,7 @@ const EV = (more = {}) => ({ boxes: [], text: '', summary: '', collected: 1, ...
 async function cardOf(g, more = {}, advice) {
   const run = { ...base, status: 'gate', at: g.gate, gate: { id: 'g9', opened: 1, ctx: {}, evidence: EV(), ...g }, rail: [], ...more };
   const sent = [];
-  const v = L.createLines({ on: () => true, phone: () => false, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {}, advice: () => advice });
+  const v = L.createLines({ on: () => true, phone: () => false, toast() {}, select() {}, hasSession: () => false, modal() {}, closeModal() {}, openSettings() {}, changed() {}, advice: () => typeof advice === 'function' ? advice() : advice });
   const real = globalThis.fetch;
   globalThis.fetch = async (url, opts) => { if (opts?.method === 'POST') sent.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ ...LIST, lines: [run] }), { status: 200, headers: { 'content-type': 'application/json' } }); };
   v.sync({ projects: ['acme/shop'], open: 1, waiting: 1, shadow: false });
@@ -433,7 +433,7 @@ async function cardOf(g, more = {}, advice) {
   const buttons = () => walk(card()).filter(e => e.tagName === 'button').map(b => b.textContent.replace(/ \S*⏎$| Ctrl.*$/, ''));
   const press = async (text) => { const b = walk(card()).find(e => e.tagName === 'button' && e.textContent.startsWith(text)); assert.ok(b && !b.disabled, `button ${text}`); b.listeners.click?.({ stopPropagation() {} }); await new Promise(r => setTimeout(r, 15)); };
   const tick = (name, on) => { const i = cls(card(), 'ln-check').find(x => x.textContent.startsWith(name)).children[0]; i.checked = on; i.listeners.change(); };
-  return { card, buttons, press, tick, sent, done: () => { globalThis.fetch = real; v.hide(); } };
+  return { card, buttons, press, tick, sent, redraw: () => v.show(run.id), done: () => { globalThis.fetch = real; v.hide(); } };
 }
 const returns = (more = {}) => ({ id: 'a1', key: 'gate:l0123456789:g9', what: 'gate', kind: 'line', ref: base.id, verdict: 'return', text: 'Add the header row.', reason: 'Point 2 is missing.', at: 1, ...more });
 
@@ -500,6 +500,24 @@ test('one card finishes the line: what is ticked goes in one decision, the push 
   assert.equal(walk(c.card()).filter(e => e.tagName === 'button').at(-1).disabled, true, 'nothing beyond the push is ticked');
   await c.press('Only push');
   assert.deepEqual([c.sent[0].decision, c.sent[0].values], ['continue', undefined]);
+  c.done();
+});
+
+test('the merge request starts with the lead\'s words, also folded and also when they come later; what you wrote stays', async () => {
+  const lead = returns({ verdict: 'continue', text: '', mr: { title: 'Totals', description: 'By the lead.' } });
+  let c = await cardOf(push(THEN), { deploy_to: 'test' }, lead);
+  assert.match(c.card().textContent, /Description · written by the lead/);
+  await c.press('Do all three');
+  assert.deepEqual(c.sent[0].values, { title: 'Totals', target: 'main', description: 'By the lead.', then: ['mr', 'deploy'] });
+  c.done();
+  let now;
+  c = await cardOf(push(THEN), { deploy_to: 'test' }, () => now);
+  const field = (name) => walk(c.card()).find(e => e.tagName === 'input' && e.attrs['aria-label'] === name);
+  assert.equal(field('Title').value, 'Export');
+  field('Into').value = 'develop'; field('Into').listeners.input();
+  now = { ...lead, mr: { title: 'Totals', target: 'other' } };
+  c.redraw();
+  assert.deepEqual([field('Title').value, field('Into').value], ['Totals', 'develop']);
   c.done();
 });
 

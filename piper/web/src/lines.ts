@@ -357,7 +357,7 @@ export interface LinesDeps {
 }
 
 /** note: what you wrote for the agent (the lead's text comes into it only by Edit); mr, test: what is ticked at the push */
-interface Draft { note: string; edit?: boolean; title?: string; target?: string; description?: string; mr?: boolean; test?: boolean; then?: string[] }
+interface Draft { note: string; edit?: boolean; title?: string; target?: string; description?: string; mr?: boolean; test?: boolean; then?: string[]; was?: Partial<Record<'title' | 'target' | 'description', string>> }
 
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
@@ -896,7 +896,7 @@ export function createLines(deps: LinesDeps) {
     const lead = advice && atGate(advice, run.id, g.id) ? advice : undefined;
     const theirs = lead?.verdict === 'return' && !extra && !unbuilt ? lead.text : '';   // goes only with the answer that returns the work
     const ready = d.edit ? words.fix : theirs || words.fix;   // opened for editing, only what you left there goes
-    const closing = g.gate === 'G5' && canAgree(ev?.then) ? closingBox(run, ev!.then!, d) : null;
+    const closing = g.gate === 'G5' && canAgree(ev?.then) ? closingBox(run, ev!.then!, d, lead?.mr ?? {}) : null;
 
     // the answers
     const ret = extra || unbuilt ? null : h('button', { title: words.fix ? `Sends the note to the agent; without one: ${words.fix}` : 'Sends the note to the agent and repeats the step',
@@ -959,8 +959,8 @@ export function createLines(deps: LinesDeps) {
       lead.text ? h('p', { class: 'pctx' }, showBidi(`${lead.verdict === 'return' ? 'Its text for the agent' : 'Its words'}: ${lead.text}`)) : null]));
 
     const field = (key: 'title' | 'target' | 'description', text: string, first: string, area = false) => mrField(d, key, text, first, area);
-    const fields = g.gate === 'G7' ? h('div', { class: 'ln-fields' }, field('title', 'Title', run.mr_draft?.title ?? ''), field('target', 'Into', run.mr_draft?.target ?? ''),
-      field('description', 'Description', run.mr_draft?.description ?? '', true)) : null;
+    const fields = g.gate === 'G7' ? h('div', { class: 'ln-fields' }, field('title', 'Title', lead?.mr?.title ?? run.mr_draft?.title ?? ''), field('target', 'Into', lead?.mr?.target ?? run.mr_draft?.target ?? ''),
+      field('description', lead?.mr?.description ? 'Description · written by the lead' : 'Description', lead?.mr?.description ?? run.mr_draft?.description ?? '', true)) : null;
     const sync = () => {
       const can = gateCan(run, d.note, busy, ready);
       cont.disabled = !can.cont;
@@ -984,8 +984,14 @@ export function createLines(deps: LinesDeps) {
       h('div', { class: 'row pbtns ln-foot' }, command, h('span', { class: 'grow' }), ...buttons, first));
   }
 
+  /** what a field starts with; newer words of the lead come in only where you changed nothing */
+  function prefill(d: Draft, key: 'title' | 'target' | 'description', first: string): void {
+    if (d[key] === undefined || d[key] === d.was?.[key]) d[key] = first;
+    d.was = { ...d.was, [key]: first };
+  }
+
   function mrField(d: Draft, key: 'title' | 'target' | 'description', text: string, first: string, area = false): HTMLElement {
-    if (d[key] === undefined) d[key] = first;
+    prefill(d, key, first);
     const input = area ? h('textarea', { rows: '6', 'data-f': key, 'aria-label': text }) : h('input', { type: 'text', 'data-f': key, 'aria-label': text });
     input.value = d[key] ?? '';
     input.addEventListener('input', () => { d[key] = input.value; });
@@ -993,13 +999,14 @@ export function createLines(deps: LinesDeps) {
   }
 
   /** the push, the merge request and the test branch in one decision: what is ticked, and what stops it on the way */
-  function closingBox(run: LineRun, then: LineThen, d: Draft): { el: HTMLElement; all: HTMLButtonElement; some(): boolean; on(f: () => void): void } {
+  function closingBox(run: LineRun, then: LineThen, d: Draft, by: NonNullable<LeadAdvice['mr']>): { el: HTMLElement; all: HTMLButtonElement; some(): boolean; on(f: () => void): void } {
     const head = (run.gate?.evidence?.push?.head ?? '').slice(0, 7);
     let changed = (): void => undefined;
     const mrOk = !!then.mr && !then.mr.refused;
     const testOk = !!then.deploy && !then.deploy.refused;
     if (d.mr === undefined) d.mr = mrOk;
     if (d.test === undefined) d.test = testOk;
+    if (then.mr) prefill(d, 'description', by.description ?? then.mr.draft.description ?? '');   // folded or not, what stands there goes
     const withMr = () => mrOk && !!d.mr;
     const withTest = () => testOk && !!d.test && (withMr() || !then.mr);
     const all = h('button', { onclick: () => { d.then = [...(withMr() ? ['mr'] : []), ...(withTest() ? ['deploy'] : [])]; void decide(run, 'continue'); } });
@@ -1015,8 +1022,8 @@ export function createLines(deps: LinesDeps) {
     const mr = then.mr ? row('Create the merge request', then.mr.refused || (then.ci ? 'when the pipeline is green' : 'no pipeline is known in this repository: nothing checks the push first'), !!d.mr && mrOk, !mrOk, (v) => { d.mr = v; }) : null;
     const test = then.deploy ? row(`Merge into ${then.deploy.to}`, then.deploy.refused || `${then.deploy.new} ${then.deploy.new === 1 ? 'commit is' : 'commits are'} new for it; only this line’s branch${then.mr ? '' : then.ci ? ', when the pipeline is green' : ', without a pipeline'}`,
       withTest(), !testOk, (v) => { d.test = v; }) : null;
-    const fields = then.mr && mrOk ? h('div', { class: 'ln-fields' }, mrField(d, 'title', 'Title', then.mr.draft.title ?? ''), mrField(d, 'target', 'Into', then.mr.draft.target ?? ''),
-      fold(run, `mr ${run.gate?.id ?? ''}`, 'Description', () => [mrField(d, 'description', '', then.mr!.draft.description ?? '', true)])) : null;
+    const fields = then.mr && mrOk ? h('div', { class: 'ln-fields' }, mrField(d, 'title', 'Title', by.title ?? then.mr.draft.title ?? ''), mrField(d, 'target', 'Into', by.target ?? then.mr.draft.target ?? ''),
+      fold(run, `mr ${run.gate?.id ?? ''}`, by.description ? 'Description · written by the lead' : 'Description', () => [mrField(d, 'description', '', by.description ?? then.mr!.draft.description ?? '', true)])) : null;
     const update = () => {
       if (test) { test.box.disabled = !testOk || !!then.mr && !withMr(); test.box.checked = withTest(); }   // there is no merge into the test branch without the merge request
       fields?.classList.toggle('hidden', !withMr());

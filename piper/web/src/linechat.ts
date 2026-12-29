@@ -96,8 +96,9 @@ export function createTalk(deps: TalkDeps) {
   /** what the lead prepared for the session: you read it, change it, send it */
   function prepared(c: LeadChat): HTMLElement | null {
     if (!c.send) return null;
-    if (c.sent) return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `${c.act ? 'Piper sent it for the lead' : 'you sent it'} to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)), c.to ? h('div', { class: 'mut small' }, sentWord(c, deps.phase(c.to)), ' ',
+    if (c.sent) return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, `${c.act === 'order' ? 'sent on your word' : c.act ? 'Piper sent it for the lead' : 'you sent it'} to the session ${time(c.sent)}`), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)), c.to ? h('div', { class: 'mut small' }, sentWord(c, deps.phase(c.to)), ' ',
       deps.hasSession(c.to) ? h('button', { class: 'link small', onclick: () => deps.open(c.to!) }, 'Open the session') : null) : null);
+    if (c.old) return h('div', { class: 'ln-send' }, h('div', { class: 'feed-msg-who mut' }, 'prepared for the session, replaced by newer words'), h('div', { class: 'feed-msg-text mut' }, showBidi(c.send)));
     const empty = typed.get(c.id);
     const edit = edits.get(c.id);
     const area = edit === undefined ? null : h('textarea', { class: 'feed-input', rows: '4', 'aria-label': 'the text for the session' });

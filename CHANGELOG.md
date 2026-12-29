@@ -6,6 +6,14 @@ running sessions survive it.
 
 ## Unreleased
 
+- **The lead changes its own proposals when you say so.** It now sees its open recommendations with their words and rewrites
+  them on the same card instead of telling you what to type; a click on the older card sends nothing. Newer words prepared for a
+  line's session take the place of older unsent ones, also when you wrote about the whole project. When your message says to send them, Piper sends them to a
+  session in a sandbox and shows the exact words under your message; to a session without one they wait for your click. The push,
+  the merge request and the merge stay on the line's card.
+- **The lead words the merge request.** At the push and at the merge request it writes the title and the description (and another target when you name
+  one). They stand in the fields of the card, never over what you changed there, and go only with your click.
+  Verified by `test_lead.py`, `lines.test.mjs` and `lead.test.mjs`.
 - **Lines: a gate says in three lines what is different, what the lead advises and what happens next.** Everything else on
   the card is folded; what is wrong (not built, not fixed, over a limit, a check that did not answer) never is. The answers
   stay in sight while a long card scrolls, Stop and Take over moved under "⋯". The text the lead prepared for the agent

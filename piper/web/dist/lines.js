@@ -829,7 +829,7 @@ export function createLines(deps) {
         const lead = advice && atGate(advice, run.id, g.id) ? advice : undefined;
         const theirs = lead?.verdict === 'return' && !extra && !unbuilt ? lead.text : ''; // goes only with the answer that returns the work
         const ready = d.edit ? words.fix : theirs || words.fix; // opened for editing, only what you left there goes
-        const closing = g.gate === 'G5' && canAgree(ev?.then) ? closingBox(run, ev.then, d) : null;
+        const closing = g.gate === 'G5' && canAgree(ev?.then) ? closingBox(run, ev.then, d, lead?.mr ?? {}) : null;
         // the answers
         const ret = extra || unbuilt ? null : h('button', { title: words.fix ? `Sends the note to the agent; without one: ${words.fix}` : 'Sends the note to the agent and repeats the step',
             onclick: () => void decide(run, 'return', ready) }, words.ret);
@@ -894,7 +894,7 @@ export function createLines(deps) {
             rest.push(fold(run, `lead ${g.id}`, 'Why the lead says so', () => [h('p', { class: 'pctx' }, showBidi(lead.reason)),
                 lead.text ? h('p', { class: 'pctx' }, showBidi(`${lead.verdict === 'return' ? 'Its text for the agent' : 'Its words'}: ${lead.text}`)) : null]));
         const field = (key, text, first, area = false) => mrField(d, key, text, first, area);
-        const fields = g.gate === 'G7' ? h('div', { class: 'ln-fields' }, field('title', 'Title', run.mr_draft?.title ?? ''), field('target', 'Into', run.mr_draft?.target ?? ''), field('description', 'Description', run.mr_draft?.description ?? '', true)) : null;
+        const fields = g.gate === 'G7' ? h('div', { class: 'ln-fields' }, field('title', 'Title', lead?.mr?.title ?? run.mr_draft?.title ?? ''), field('target', 'Into', lead?.mr?.target ?? run.mr_draft?.target ?? ''), field('description', lead?.mr?.description ? 'Description · written by the lead' : 'Description', lead?.mr?.description ?? run.mr_draft?.description ?? '', true)) : null;
         const sync = () => {
             const can = gateCan(run, d.note, busy, ready);
             cont.disabled = !can.cont;
@@ -915,16 +915,21 @@ export function createLines(deps) {
         const buttons = [open ?? (empty ? null : ret), finish, cont, again, closing?.all ?? null].filter((b) => !!b && b !== first);
         return h('div', { class: 'pending ln-gate', tabindex: '0', 'aria-label': `Your decision: ${words.title}` }, h('div', { class: 'phead' }, h('span', { class: 'pdot' }), h('strong', {}, words.title), loop || stopped ? h('span', { class: 'mut' }, [loop, stopped ? 'stopped here' : ''].filter(Boolean).join(' · ')) : null, h('span', { class: 'grow' }), mark, more), three, ...gateWarns(run).map((x) => h('div', { class: 'pwarn' }, showBidi(x))), ev ? null : h('div', { class: 'pctx' }, 'The host is reading the facts; going on waits for them.'), stopped ? closingSteps(run) : null, closing?.el ?? null, fields, to, ...rest, h('div', { class: 'pwhy' }, gateWhy(run, mandatory())), h('div', { class: 'row pbtns ln-foot' }, command, h('span', { class: 'grow' }), ...buttons, first));
     }
-    function mrField(d, key, text, first, area = false) {
-        if (d[key] === undefined)
+    /** what a field starts with; newer words of the lead come in only where you changed nothing */
+    function prefill(d, key, first) {
+        if (d[key] === undefined || d[key] === d.was?.[key])
             d[key] = first;
+        d.was = { ...d.was, [key]: first };
+    }
+    function mrField(d, key, text, first, area = false) {
+        prefill(d, key, first);
         const input = area ? h('textarea', { rows: '6', 'data-f': key, 'aria-label': text }) : h('input', { type: 'text', 'data-f': key, 'aria-label': text });
         input.value = d[key] ?? '';
         input.addEventListener('input', () => { d[key] = input.value; });
         return h('label', {}, text, input);
     }
     /** the push, the merge request and the test branch in one decision: what is ticked, and what stops it on the way */
-    function closingBox(run, then, d) {
+    function closingBox(run, then, d, by) {
         const head = (run.gate?.evidence?.push?.head ?? '').slice(0, 7);
         let changed = () => undefined;
         const mrOk = !!then.mr && !then.mr.refused;
@@ -933,6 +938,8 @@ export function createLines(deps) {
             d.mr = mrOk;
         if (d.test === undefined)
             d.test = testOk;
+        if (then.mr)
+            prefill(d, 'description', by.description ?? then.mr.draft.description ?? ''); // folded or not, what stands there goes
         const withMr = () => mrOk && !!d.mr;
         const withTest = () => testOk && !!d.test && (withMr() || !then.mr);
         const all = h('button', { onclick: () => { d.then = [...(withMr() ? ['mr'] : []), ...(withTest() ? ['deploy'] : [])]; void decide(run, 'continue'); } });
@@ -947,7 +954,7 @@ export function createLines(deps) {
         const push = row('Push the branch', `${run.branch} → the server${head ? `, last commit ${head}` : ''}`, true, true);
         const mr = then.mr ? row('Create the merge request', then.mr.refused || (then.ci ? 'when the pipeline is green' : 'no pipeline is known in this repository: nothing checks the push first'), !!d.mr && mrOk, !mrOk, (v) => { d.mr = v; }) : null;
         const test = then.deploy ? row(`Merge into ${then.deploy.to}`, then.deploy.refused || `${then.deploy.new} ${then.deploy.new === 1 ? 'commit is' : 'commits are'} new for it; only this line’s branch${then.mr ? '' : then.ci ? ', when the pipeline is green' : ', without a pipeline'}`, withTest(), !testOk, (v) => { d.test = v; }) : null;
-        const fields = then.mr && mrOk ? h('div', { class: 'ln-fields' }, mrField(d, 'title', 'Title', then.mr.draft.title ?? ''), mrField(d, 'target', 'Into', then.mr.draft.target ?? ''), fold(run, `mr ${run.gate?.id ?? ''}`, 'Description', () => [mrField(d, 'description', '', then.mr.draft.description ?? '', true)])) : null;
+        const fields = then.mr && mrOk ? h('div', { class: 'ln-fields' }, mrField(d, 'title', 'Title', by.title ?? then.mr.draft.title ?? ''), mrField(d, 'target', 'Into', by.target ?? then.mr.draft.target ?? ''), fold(run, `mr ${run.gate?.id ?? ''}`, by.description ? 'Description · written by the lead' : 'Description', () => [mrField(d, 'description', '', by.description ?? then.mr.draft.description ?? '', true)])) : null;
         const update = () => {
             if (test) {
                 test.box.disabled = !testOk || !!then.mr && !withMr();

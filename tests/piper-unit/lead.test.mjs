@@ -227,6 +227,15 @@ test('under the sent words stands what became of them', () => {
   assert.match(el.textContent, /you sent it to the session.*Post the comment\..*works on it/);
 });
 
+test('words sent on your order say so; words that newer ones replaced cannot be sent any more', () => {
+  const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, send: async () => true, redraw() {} });
+  const draw = (c) => { const el = new Element('div'); el.append(...talk.entry({ id: 'n1', kind: 'note', text: '', at: 1, state: 'done', answer: 'Two.', answered: 2, send: 'Add a test.', ...c }, proj())); return el; };
+  assert.match(draw({ act: 'order', sent: 3 }).textContent, /sent on your word to the session.*Add a test\./);
+  const old = draw({ old: true });
+  assert.match(old.textContent, /replaced by newer wordsAdd a test\./);
+  assert.equal(buttons(old).length, 0);
+});
+
 test('the lead\'s view scrolls on a narrow screen, so its card never covers the way out', () => {
   const css = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
   const narrow = css.slice(css.indexOf('.ln-detail { padding: var(--s3); overflow-y: visible; }'));

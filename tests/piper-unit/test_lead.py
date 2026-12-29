@@ -614,6 +614,54 @@ class JudgeTest(LeadBase):
         self.assertEqual((out["advice"], out["score"]["same"], out["score"]["judged"]), ([], 1, 1))
         self.assertIn("outdated", self.api("advice", code=409, id=a["id"], decision="same", send=True)["error"])
 
+    def ask(self, text):
+        self.api("say", text=text)
+        self.m.lead_tick(now=time.time() + 60)
+        return lead.load()[KEY]["chat"][-1]["id"]
+
+    def got(self):
+        """What the led session got; the lead's own wake-ups go to the lead."""
+        return [t for t in self.typed if t[0] == self.s.id]
+
+    def test_the_lead_rewrites_its_open_recommendation_when_the_user_says_so(self):
+        old = self.advise("ask_user", "Make the consent optional.")
+        q = self.ask("The consent is required.")
+        row = self.tool(self.ld, "lead_overview")["open_recommendations"][0]   # with its key and its words: what it needs to change them
+        self.assertEqual((row["key"], row["id"], row["text"]), (old["key"], self.s.id, "Make the consent optional."))
+        self.tool(self.ld, "lead_recommend", key=row["key"], verdict="ask_user", text="Make the consent required.", reason="As you said.")
+        got = self.api()["advice"]
+        self.assertEqual([a["text"] for a in got], ["Make the consent required."])
+        self.api("advice", code=404, id=old["id"], decision="same", send=True)   # a click on the card from before sends nothing
+        self.assertEqual(self.got(), [])
+        self.tool(self.ld, "lead_answer", question=q, text="Changed.")
+        self.api("advice", id=got[0]["id"], decision="same", send=True)
+        self.assertEqual(self.got(), [(self.s.id, "Make the consent required.")])
+        self.assertEqual(self.tool(self.ld, "lead_overview")["open_recommendations"], [])
+
+    def test_the_users_order_sends_the_words_into_a_sandbox_and_never_beside_it(self):
+        self.advise("ask_user", "Make the consent optional.")
+        key = self.api()["advice"][0]["key"]
+        args = dict(key=key, verdict="ask_user", text="Make the consent required.", reason="As you said.")
+        with self.assertRaisesRegex(ValueError, "needs the open message of the user"):
+            self.tool(self.ld, "lead_recommend", question="q1", **args)
+        q = self.ask("Required, and send it to them.")
+        self.s.runtime = "direct"
+        out = self.tool(self.ld, "lead_recommend", question=q, **args)
+        self.assertIn("without a sandbox", out["left_to_the_user"])
+        self.assertEqual((self.got(), self.api()["advice"][0]["text"]), ([], "Make the consent required."))   # rewritten, it waits for the click
+        self.s.runtime = "hole"
+        with mock.patch.object(self.m, "_dialog_up", return_value=True):
+            self.assertIn("dialog", self.tool(self.ld, "lead_recommend", question=q, **args)["left_to_the_user"])
+        self.assertIn("carried_out", self.tool(self.ld, "lead_recommend", question=q, **args))
+        self.assertEqual((self.got(), self.api()["advice"]), ([(self.s.id, "Make the consent required.")], []))
+        self.tool(self.ld, "lead_answer", question=q, text="Sent.")
+        c = self.api()["talk"][-1]
+        self.assertEqual((c["send"], c["act"], c["to"], bool(c["sent"])), ("Make the consent required.", "order", self.s.id, True))   # you see the exact words
+        self.assertEqual(self.api()["acts"], [])      # your order is no act of the lead's own
+        self.s.state, self.s.idle, self.s.stop_ts = "waiting", True, self.s.stop_ts + 1   # another turn: the answered message covers nothing more
+        with self.assertRaisesRegex(ValueError, "needs the open message"):
+            self.tool(self.ld, "lead_recommend", question=q, **dict(args, key=self.key(self.ld)))
+
     def test_a_recommendation_is_announced_until_you_judge_it(self):
         self.assertEqual(self.m.lines_asks(), [])
         a = self.advise()
@@ -1668,7 +1716,7 @@ class OrderTest(LeadBase):
         self.settle(self.rid)
 
     def say(self, text, line=True):
-        self.api("ask", line=self.rid if line else "", text=text)
+        self.api("ask", line=self.rid, text=text) if line else self.api("say", text=text)
         self.m.lead_tick(now=time.time() + 60)
         return lead.load()[KEY]["chat"][-1]["id"]
 
@@ -1725,6 +1773,59 @@ class OrderTest(LeadBase):
         self.assertEqual(self.line(self.rid)["at"], lines.GATE_MANUAL)
         self.order(q, "stop")
         self.assertEqual(self.line(self.rid)["status"], "stopped")
+
+    def test_the_lead_words_the_merge_request_and_the_user_sends_it(self):
+        self.to_gate(self.rid, "G5")
+        self.m.lead_tick(now=time.time() + 60)
+        ld = self.lead_session()
+        shown = self.tool(ld, "lead_read", id=self.rid)["gate"]["merge_request"]
+        self.assertTrue(shown["title"] and shown["target"])
+        key = next(x for x in self.tool(ld, "lead_overview")["to_judge"] if x["what"] == "gate")["key"]
+        args = dict(key=key, verdict="ask_user", reason="All has evidence.", summary="It is ready.")
+        for mr, why in (({"title": 1}, "each a text"), ({"labels": "x"}, "each a text"), ({"target": "nowhere"}, "not on the server"), ({"target": self.line(self.rid)["branch"]}, "cannot be the target"),
+                        ({"target": "--x"}, "invalid branch")):
+            with self.subTest(mr), self.assertRaisesRegex(ValueError, why):
+                self.tool(ld, "lead_recommend", mr=mr, **args)
+        self.tool(ld, "lead_recommend", mr={"title": "Totals of an\nempty basket", "description": "What changes."}, **args)
+        self.assertEqual(self.api()["advice"][0]["mr"], {"title": "Totals of an empty basket", "description": "What changes."})
+        self.tool(ld, "lead_recommend", mr={"title": "Empty basket"}, **args)      # worded anew on the same key
+        self.assertEqual([a["mr"] for a in self.api()["advice"]], [{"title": "Empty basket"}])
+        self.assertEqual((self.line(self.rid)["at"], self.line(self.rid).get("agreed")), ("G5", None))   # it sent nothing
+
+    def test_the_merge_request_is_worded_only_where_one_is_written(self):
+        self.to_gate(self.rid, "G1")
+        self.m.lead_tick(now=time.time() + 60)
+        ld = self.lead_session()
+        key = next(x for x in self.tool(ld, "lead_overview")["to_judge"] if x["what"] == "gate")["key"]
+        self.assertNotIn("merge_request", self.tool(ld, "lead_read", id=self.rid)["gate"])
+        with self.assertRaisesRegex(ValueError, "no merge request is written"):
+            self.tool(ld, "lead_recommend", key=key, verdict="continue", reason="x", mr={"title": "x"})
+
+    def test_newer_words_take_the_place_of_older_ones_and_go_on_the_users_word(self):
+        self.to_gate(self.rid, "G2")
+        self.decide(self.rid, "takeover")
+        q = self.say("What now?")
+        ld, w = self.lead_session(), self.m.sessions[lines.load_run(self.rid)["sessions"]["writer"]]
+        w.state, w.idle, w.pid = "waiting", True, os.getpid()
+        self.tool(ld, "lead_answer", question=q, text="A test.", send="Add a test.")
+        first = lead.load()[KEY]["chat"][-1]["id"]
+        q = self.say("Two tests, send it.", line=False)
+        with self.assertRaisesRegex(ValueError, "name it as `line`"):
+            self.tool(ld, "lead_answer", question=q, text="Two.", send="Add two tests.")
+        with self.assertRaisesRegex(ValueError, "no line"):
+            self.tool(ld, "lead_answer", question=q, text="Two.", send="Add two tests.", line="l999999999999")
+        typed = len(self.typed)
+        w.runtime = "direct"
+        out = self.tool(ld, "lead_answer", question=q, text="Two.", send="Add two tests.", line=self.rid, send_now=True)
+        self.assertIn("without a sandbox", out["left_to_the_user"])
+        self.assertEqual(len(self.typed), typed)
+        self.assertIn("newer words", self.api("send", code=409, id=first, text="Add a test.")["error"])
+        w.runtime = "hole"
+        self.assertIn("carried_out", self.tool(ld, "lead_answer", question=self.say("Three, send it."), text="Three.", send="Add three tests.", send_now=True))
+        self.assertEqual(self.typed[-1], (w.id, "Add three tests."))
+        self.assertEqual([(c["send"], bool(c.get("old")), c.get("act")) for c in self.api()["talk"] if c.get("send")],
+                         [("Add a test.", True, None), ("Add two tests.", True, None), ("Add three tests.", False, "order")])
+        self.assertEqual(self.api()["acts"], [])
 
     def test_words_reach_an_agent_without_a_sandbox_only_under_a_power(self):
         self.to_gate(self.rid, "G2")

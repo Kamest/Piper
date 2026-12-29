@@ -287,10 +287,13 @@ LEAD = [
          {"id": S, "turns": I, "file": S, "offset": I}, ["id"]),
     tool("lead_recommend", "Store your recommendation for one to_judge item; the user decides, unless they let Piper carry such a "
          "step out (the result then says carried_out, or left_to_the_user and why). text: what the agent should be "
-         "told (continue, return, answer; ask_user for a finished turn: the words it gets when the user takes your choice). reason: one or two sentences for the user. summary (a line; always give it): one "
+         "told (continue, return, answer; ask_user for a finished turn: the words it gets when the user takes your choice). The same key again "
+         "takes the place of your open recommendation: that is how you change its words. question: the id of the user's open message that tells you to "
+         "send these words to a session now. mr: the merge request as you word it, at the gate of the push or of the merge request. reason: one or two sentences for the user. summary (a line; always give it): one "
          "paragraph of three to five short sentences for the user: what happened, what is happening now, what is left.",
          {"key": S, "verdict": {"type": "string", "enum": ["continue", "return", "answer", "handover", "done", "finish", "ask_user"]},
-          "text": S, "reason": S, "summary": S}, ["key", "verdict", "reason"]),
+          "text": S, "reason": S, "summary": S, "question": S,
+          "mr": {"type": "object", "properties": {"title": S, "description": S, "target": S}}}, ["key", "verdict", "reason"]),
     tool("lead_tell", "Speak to the user first, about one of the `signals`: two to five short sentences - what happened, what you think, what you "
          "propose. An empty text says nothing. needs_you: the user has to decide or do something now. send: the exact words for the "
          "session of a finished line; the user sends them with a click. how_to_try: the whole steps for trying the change by hand, in "
@@ -298,9 +301,10 @@ LEAD = [
          {"signal": S, "text": S, "needs_you": {"type": "boolean"}, "send": S, "how_to_try": S}, ["signal", "text"]),
     tool("lead_answer", "Answer one of the user's `questions` about a line, or write the summary Piper asks for when a line ended. "
          "checks (optional): what there is to check on the test environment, state reported (say by whom in evidence), failed or open. "
-         "send (optional): the exact words for the session of a finished line; the user sends them with a click. "
+         "send (optional): the exact words for the line's session, in place of older ones nobody sent; the user sends them with a click. "
+         "send_now: the user's message tells you to send them now. line: the line the words are for, when the message is about the whole project. "
          "how_to_try (optional): the whole steps for trying the change by hand, in Markdown; the line's card shows them.",
-         {"question": S, "text": S, "send": S, "how_to_try": S, "checks": {"type": "array", "items": {"type": "object", "properties": {
+         {"question": S, "text": S, "send": S, "send_now": {"type": "boolean"}, "line": S, "how_to_try": S, "checks": {"type": "array", "items": {"type": "object", "properties": {
              "text": S, "state": {"type": "string", "enum": ["reported", "failed", "open"]}, "evidence": S}, "required": ["text", "state"]}}},
          ["question", "text"]),
     tool("lead_delegate", "Hand the work an open question needs to a new session of that line (look at the test environment, run a job, "
