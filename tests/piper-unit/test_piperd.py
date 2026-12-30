@@ -14,6 +14,7 @@ from unittest import mock
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import common
 import piperd
+import ptyhost
 import wsproto
 
 PORT = int(os.environ["PIPER_PORT"])
@@ -2254,6 +2255,58 @@ class PiperdWebSocketTest(unittest.TestCase):
             send(dict(msg, seq=3, d="\r"))
             self.assertEqual(read()["t"], "refused")
             self.assertTrue(control.call("subscribe", id=sid)["info"]["input_hold"])
+
+    @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
+    def test_acknowledged_draft_is_not_held_by_a_ptyhost_from_before_v12(self):
+        """ptyhost v10/v11 remembers who typed last (`input` with an epoch) and holds the input when that client leaves
+        a draft. It outlives piperd's updates, so piperd gives the ownership back after every acknowledged input."""
+        host, handle, drop = self.ph.host, self.ph.host._handle, self.ph.host._drop
+        for version, held in ((11, False), (12, True)):   # 12 here only shows that the emulated host does hold
+            owner = {}
+
+            def wait(pred):
+                end = time.monotonic() + 5
+                while not pred() and time.monotonic() < end:
+                    time.sleep(0.01)
+                return pred()
+
+            def old_handle(c, req):
+                s = host.sessions.get(req.get("id"))
+                if req.get("op") == "input" and s and not s.input_hold and not req.get("auto"):
+                    owner[s.id] = c if req.get("input_epoch") else None
+                return handle(c, req)
+
+            def old_drop(c):
+                for sid in [k for k, v in owner.items() if v is c]:
+                    if host.sessions[sid].typed.key_at > host.sessions[sid].typed.enter_at:
+                        host._hold_input(host.sessions[sid])
+                return drop(c)
+
+            sid = "draft-v%d" % version
+            control = self.ph.client()
+            self.addCleanup(control.close)
+            self.assertTrue(control.call("spawn", id=sid, argv=["/bin/cat"], env={"PATH": "/usr/bin:/bin"}, locked=False)["ok"])
+            self.addCleanup(lambda sid=sid, control=control: control.call("signal", id=sid, sig=15))
+            with self.subTest(version=version), mock.patch.object(ptyhost, "VERSION", version), \
+                    mock.patch.object(host, "_handle", old_handle), mock.patch.object(host, "_drop", old_drop), \
+                    mock.patch.object(piperd.MANAGER, "get", return_value=object()):
+                b, _, _ = self.open(sid=sid)
+
+                def read(want):
+                    while True:
+                        op, payload = ws_read(b)
+                        if op == wsproto.OP_TEXT and json.loads(payload)["t"] == want:
+                            return json.loads(payload)
+                b.sendall(ws_frame(json.dumps({"auth": self.tok}).encode()))
+                epoch = read("hello")["info"]["input_epoch"]
+                for seq in (1, 2):
+                    b.sendall(ws_frame(json.dumps({"t": "in", "seq": seq, "epoch": epoch, "d": "1"}).encode()))
+                    self.assertEqual(read("input-ack")["seq"], seq)
+                self.assertTrue(wait(lambda: len(host.sessions[sid].subscribers) == 1))
+                b.close()
+                self.assertTrue(wait(lambda: not host.sessions[sid].subscribers))
+                time.sleep(0.1)
+                self.assertEqual(bool(host.sessions[sid].input_hold), held)
 
     @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
     def test_two_windows_disconnect_and_reload_keep_other_terminal_and_process_alive(self):

@@ -260,6 +260,24 @@ class PtyHostTest(unittest.TestCase):
         self.assertTrue(session.input_hold)
         self.assertFalse(any(r["ok"] for r in replies))
 
+    def test_a_window_that_leaves_an_acknowledged_draft_holds_nothing(self):
+        """Every byte was confirmed, so nothing is uncertain: a digit that answered a dialog, erased text or a
+        half-written prompt must not cover the terminal with "input may be missing" after a reload or a restart."""
+        host = ptyhost.Host()
+        self.addCleanup(host.sel.close)
+        session = ptyhost.Session("draft", 1, 999999, 80, 24, None, False)
+        host.sessions[session.id] = session
+        client, replies = mock.Mock(), []
+        host.clients.add(client)
+        host._send = lambda c, msg: replies.append(msg)
+        with mock.patch.object(ptyhost.os, "write", side_effect=lambda fd, data: len(data)):
+            host._handle(client, dict(op="input", id=session.id, rid="digit", input_epoch=session.input_epoch,
+                                      data=ptyclient.b64(b"1")))
+        self.assertTrue(replies[-1]["written"])
+        host._drop(client)
+        self.assertEqual(session.input_hold, "")
+        self.assertGreater(session.typed.key_at, session.typed.enter_at)   # automatic text still waits for the human
+
     def test_one_failing_event_does_not_end_the_host(self):
         """review 2026-10-05: an exception in one handler killed the loop - and with ptyhost every sandbox"""
         orig, boom = self.host._read_client, []

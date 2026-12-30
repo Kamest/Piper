@@ -2949,6 +2949,9 @@ class Handler(BaseHTTPRequestHandler):
                     forward(event)
                 gate["held"], gate["open"] = [], True
             next_seq = 1
+            # ptyhost v10/v11 holds the input when a client leaves a draft, although every byte was acknowledged: a reload
+            # or a restart of piperd then covered the terminal. An empty input without an epoch gives that ownership back.
+            owns_draft = not eid and (r.get("info") or {}).get("input_epoch") and pc.call("ping").get("version") in (10, 11)
             while True:
                 op, payload = ws.recv()
                 require_auth()
@@ -2990,6 +2993,8 @@ class Handler(BaseHTTPRequestHandler):
                             typed_at = time.time()
                         if seq:
                             ws.send_text(json.dumps({"t": "input-ack", "seq": seq}))
+                            if owns_draft:
+                                pc.call("input", id=sid, data="")
                 elif msg.get("t") == "take":   # "Use here": the attached terminal detaches, this view sizes again
                     # take = this connection becomes the TTY (the old one gets tty-taken), the plain
                     # subscribe right after drops the flag again; `from` past the end: no replay

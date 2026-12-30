@@ -147,6 +147,8 @@ export function textDots(bytes, ios = appleTouch()) {
 function appleTouch() {
     return /iPad|iPhone|iPod/.test(navigator.userAgent ?? '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
+/** What xterm reports by itself, one report per write: focus in / out and the mouse (SGR). Losing one changes nothing in the prompt. */
+const REPORT = /^\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm])$/;
 export class TermView {
     id;
     cwd;
@@ -187,6 +189,7 @@ export class TermView {
     inputReady = false;
     inputSeq = 0;
     inputAck = 0;
+    typedSeq = 0; // the last input that was not a mouse or focus report: only that one can be missing from the prompt
     inputUncertain = false;
     inputHold = '';
     resuming = '';
@@ -1363,7 +1366,7 @@ export class TermView {
         ws.binaryType = 'arraybuffer';
         this.ws = ws;
         this.inputReady = false;
-        this.inputSeq = this.inputAck = 0;
+        this.inputSeq = this.inputAck = this.typedSeq = 0;
         this.replaying = true;
         this.touchKeys?.reset();
         this.syncKeys();
@@ -1470,7 +1473,7 @@ export class TermView {
                     return;
                 }
                 this.inputAck = msg.seq;
-                if (this.inputAck === this.inputSeq && !this.inputUncertain)
+                if (this.inputAck >= this.typedSeq && !this.inputUncertain)
                     this.rememberInput(false);
             }
             else if (msg.t === 'input-held' && msg.epoch === this.inputEpoch && msg.hold) {
@@ -1706,7 +1709,7 @@ export class TermView {
     interrupted() {
         this.inputReady = false;
         this.inputHold = this.resuming = '';
-        if (this.inputSeq !== this.inputAck)
+        if (this.typedSeq > this.inputAck)
             this.holdInput();
     }
     holdInput() {
@@ -1734,26 +1737,34 @@ export class TermView {
     }
     send(msg) {
         const input = msg.t === 'in';
+        const report = input && (msg.binary === true || REPORT.test(String(msg.d)));
         if (input && this.channelClosed) {
-            this.drop('terminal channel closed');
+            this.drop('terminal channel closed', report);
             return;
         }
         if (input && terminalStreamVisibleOnly() && (this.replaying || !this.inputState.alive || this.processExited)) {
-            this.drop('remote stream paused');
+            this.drop('remote stream paused', report);
+            return;
+        }
+        // the host would refuse it, and a refusal asks the user to check the terminal
+        if (report && (this.processExited || (msg.binary === true || String(msg.d).startsWith('\x1b[<')) && this.ev.startupLocked?.())) {
+            this.drop('process takes no input', true);
             return;
         }
         if (this.ws?.readyState === WebSocket.OPEN) {
             if (input && (!this.inputReady || this.inputUncertain)) {
-                this.drop('check terminal input');
+                this.drop('check terminal input', report);
                 return;
             }
             if (input) {
                 if (!msg.d)
                     return;
                 if (this.inputEpoch) { // a host before v10 has no ACK: only input that really did not leave (drop) is asked about
-                    if (this.inputSeq === this.inputAck)
-                        this.rememberInput(true);
                     msg = { ...msg, epoch: this.inputEpoch, seq: ++this.inputSeq };
+                    if (!report) {
+                        this.typedSeq = this.inputSeq;
+                        this.rememberInput(true);
+                    }
                 }
             }
             try {
@@ -1763,32 +1774,33 @@ export class TermView {
             }
             catch {
                 if (input)
-                    this.drop('send failed');
+                    this.drop('send failed', report);
                 this.ws.close();
             }
         }
         else if (input)
-            this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket');
+            this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket', report);
     }
     /** 9.155: input xterm produced that never left (__piperTermDiag) */
-    drop(why) {
+    drop(why, report = false) {
         this.input.dropped++;
         this.input.dropAt = Date.now();
         this.input.dropWhy = why;
-        if (!this.channelClosed && !this.processExited && !this.inputUncertain)
+        if (!report && !this.channelClosed && !this.processExited && !this.inputUncertain)
             this.holdInput();
     }
+    /** xterm's onBinary carries only mouse reports in the default encoding */
     sendBinary(d) {
         if (this.channelClosed) {
-            this.drop('terminal channel closed');
+            this.drop('terminal channel closed', true);
             return;
         }
         if (terminalStreamVisibleOnly() && (this.replaying || !this.inputState.alive || this.processExited)) {
-            this.drop('remote stream paused');
+            this.drop('remote stream paused', true);
             return;
         }
         if (this.ws?.readyState !== WebSocket.OPEN) {
-            this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket');
+            this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket', true);
             return;
         }
         if (this.inputEpoch) {
@@ -1796,7 +1808,7 @@ export class TermView {
             return;
         }
         if (!this.inputReady || this.inputUncertain) {
-            this.drop('check terminal input');
+            this.drop('check terminal input', true);
             return;
         }
         const buf = new Uint8Array(d.length);
@@ -1807,7 +1819,7 @@ export class TermView {
             this.input.sentAt = Date.now();
         }
         catch {
-            this.drop('send failed');
+            this.drop('send failed', true);
             this.ws.close();
         }
     }

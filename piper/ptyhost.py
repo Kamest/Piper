@@ -67,7 +67,7 @@ import sys
 import termios
 import time
 
-VERSION = 11  # 11: preceding Enter in versioned pending; 10: process-bound input receipts; 9: geometry-aware replay
+VERSION = 12  # 12: a client that leaves an acknowledged draft holds nothing; 11: preceding Enter in versioned pending; 10: process-bound input receipts; 9: geometry-aware replay
 BUFFER_CAP = int(os.environ.get("PIPER_PTY_BUFFER", str(8 << 20)))
 LOG_CAP = max(65536, int(os.environ.get("PIPER_PTY_LOG_BYTES", str(16 << 20))))
 GEOMETRY_CAP = 4096   # bounded resize history, including clients resizing between every output byte
@@ -214,7 +214,6 @@ class Session:
         self.input_epoch = os.urandom(16).hex()
         self.input_hold = ""
         self.input_version = 0
-        self.input_owner = None
         self.written = 0
         self.receipts = []   # byte boundary, client and request id, only until the kernel accepts the input
         self.wbuf = bytearray()                 # input not yet accepted by the PTY
@@ -607,10 +606,6 @@ class Host:
                 # The unsent suffix may include Enter. It must not flush after
                 # this client has gone away, even if the PTY becomes writable.
                 self._fail_input(s)
-            if s.input_owner is c:
-                s.input_owner = None
-                if s.typed.key_at > s.typed.enter_at:
-                    self._hold_input(s)
             if s.tty is c:   # a closed tab or a crashed client: the others size the PTY again
                 self._set_tty(s, None)
         try:
@@ -736,7 +731,6 @@ class Host:
                 s.typed.auto(data)
             else:
                 s.typed.feed(data)
-                s.input_owner = c if req.get("input_epoch") else None
             s.wbuf += data
             if data and req.get("input_epoch") and "rid" in req:
                 s.receipts.append((s.written + len(s.wbuf), c, req["rid"]))

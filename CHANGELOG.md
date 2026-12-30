@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- **ptyhost changed** (optional: the fix works with the running one too). **"Terminal input may be missing" no longer
+  appears when nothing is missing.** It covered the terminal after a reload or a restart whenever your last key was not
+  Enter (a digit in a dialog, erased text, a draft), although every key had arrived, and also when only a focus or mouse
+  report of the terminal was lost. It now asks only about keys whose delivery is not confirmed. Verified by
+  `test_ptyhost.py`, `test_piperd.py`, `term-redraw.test.mjs` and with the ptyhost v11 source.
 - **A recommendation of the lead has two answers: Send and Dismiss.** Its words stand in a field on the card, so you can
   change them before they go; the lead then sees what you sent instead. The name on the card opens the session. The score
   follows by itself: sent counts for the lead, dismissed against it, finished work you close counts for it, and closing the

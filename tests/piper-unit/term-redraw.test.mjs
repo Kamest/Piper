@@ -375,6 +375,50 @@ test('a missing digit or unacknowledged paste blocks Enter across reconnect unti
   }
 });
 
+test('a lost focus or mouse report never asks the user to check the terminal', () => {
+  const hello = {t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1'}};
+  // the encodings of vendor/xterm/xterm.mjs: _handleTextAreaFocus/Blur, SGR through onData, DEFAULT through onBinary
+  const reports = [['data','\x1b[I'],['data','\x1b[O'],['data','\x1b[<35;12;7M'],['data','\x1b[<0;12;7m'],['binary','\x1b[M #$']];
+  for (const [i,[via,bytes]] of reports.entries()) for (const lost of ['in flight','offline']) {
+    const {view,ws}=connected('report-'+i+lost);
+    ws.server(hello);
+    if (lost==='in flight') { view.term[via](bytes); assert.equal(ws.sent.at(-1).seq,1); }
+    ws.close(); ws.onclose({code:1006});
+    if (lost==='offline') view.term[via](bytes);
+    flush();
+    const next=FakeSocket.last;next.onopen();next.server(hello);
+    assert.equal(view.inputUncertain,false,lost+' '+JSON.stringify(bytes));
+    view.term.data('x');
+    assert.deepEqual(next.sent.filter(m=>m.t==='in').map(m=>m.d),['x']);
+    view.dispose();
+  }
+});
+
+test('a report after an unconfirmed key does not hide that the key may be lost', () => {
+  const hello = {t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1'}};
+  const {view,ws}=connected('report-after-key');
+  ws.server(hello);
+  view.term.data('\x1b[I'); view.term.data('2'); view.term.data('\x1b[O');
+  ws.server({t:'input-ack',seq:1});
+  ws.close(); ws.onclose({code:1006}); flush();
+  const next=FakeSocket.last;next.onopen();next.server(hello);
+  assert.equal(view.inputUncertain,true);
+  view.dispose();
+});
+
+test('a mouse report over an ended or starting process is not sent to be refused', () => {
+  let locked=true;
+  const {view,ws}=connected('report-refused',{startupLocked:()=>locked});
+  ws.server({t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1'}});
+  view.term.data('\x1b[<35;12;7M');
+  locked=false;
+  ws.server({t:'exit',rc:0});
+  view.term.data('\x1b[<35;12;7M'); view.term.data('\x1b[O'); view.term.binary('\x1b[M #$');
+  assert.equal(ws.sent.some(m=>m.t==='in'),false);
+  assert.equal(view.inputUncertain,false);
+  view.dispose();
+});
+
 test('a PTY host without acknowledgements asks only about input that did not leave', () => {
   {   // typed and sent, then piperd restarts: nothing is known to be missing, so nothing covers the terminal
     const {view,ws}=connected('input-legacy-sent');
