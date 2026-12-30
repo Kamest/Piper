@@ -47,9 +47,9 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(hostrun.categories(cmd), want, cmd)
 
     def test_the_typed_line_the_marker_and_the_output(self):
-        # the visible line: the setup file sourced the first time, then only `__piper_run 'CMD'` - no markers, no nonce
+        # the visible line: a fresh guard followed by `__piper_run 'CMD'` - no markers, no nonce
         self.assertEqual(hostrun.typed_line("make x", "/bin/zsh", "/h/host-1.sh"),
-                         " . '/h/host-1.sh'; __piper_run 'make x'\r")
+                         " . '/h/host-1.sh' && __piper_run 'make x'\r")
         self.assertEqual(hostrun.typed_line("echo 'a'", "/bin/sh"), " __piper_run 'echo '\\''a'\\'''\r")
         self.assertEqual(hostrun.typed_line("echo 'a\\'", "/usr/bin/fish"), r" __piper_run 'echo \'a\\\''" + "\r")
         self.assertIn("\n  eval \"$1\"\n", hostrun.setup_script("/bin/zsh", "/h/n"))
@@ -132,6 +132,8 @@ class FlowTest(unittest.TestCase):
         class Pty:
             def __init__(self):
                 self.alive = {}
+                self.epoch = "shell-one"
+                self.version = 0
 
             def call(self, op, **kw):
                 if op == "spawn":
@@ -140,8 +142,12 @@ class FlowTest(unittest.TestCase):
                 if op == "list":
                     return {"sessions": [{"id": k, "alive": True, "pid": v, "bytes": 10} for k, v in self.alive.items()]}
                 if op == "pending":
-                    return {"ok": True, "key_at": 0.0, "enter_at": 0.0}
+                    return {"ok": True, "key_at": 0.0, "enter_at": 0.0,
+                            "input_epoch": self.epoch, "input_version": self.version}
                 if op == "input":
+                    if kw.get("input_epoch", self.epoch) != self.epoch or kw.get("input_version", self.version) != self.version:
+                        return {"ok": False, "error": "terminal input changed"}
+                    self.version += 1
                     import base64
                     line = base64.b64decode(kw["data"]).decode()
                     test.typed.append((kw["id"], line, kw.get("auto")))
@@ -156,6 +162,7 @@ class FlowTest(unittest.TestCase):
                             b"\x1b]133;D;%d;piper-%s\x07" % (test.answer["rc"], nonce.encode())
                     threading.Timer(0.05, lambda: test.m.hosts.on_event(
                         {"ev": "data", "id": kw["id"], "data": base64.b64encode(out).decode()})).start()
+                    return {"ok": True, "written": True}
                 return {"ok": True}
         self.pty = Pty()
         patches = [mock.patch.object(self.m, "pty", self.pty, create=True),
@@ -223,6 +230,38 @@ class FlowTest(unittest.TestCase):
         self.assertEqual((card["payload"]["command"], card["payload"]["cwd"]), ("open .", self.root))
         self.assertIn("declined", err)
 
+    def test_shell_respawn_input_and_checkout_replacement_invalidate_the_card(self):
+        def approve(card):
+            self.m.decide(card["id"], True)
+        args = {"command": "true", "reason": "identity check"}
+        self.assertIsNone(self.run_tool(args, approve)[1])
+        for kind in ("epoch", "input", "checkout"):
+            def change(card):
+                if kind == "epoch":
+                    self.pty.epoch = "shell-two"
+                elif kind == "input":
+                    self.pty.version += 1
+                else:
+                    os.rename(self.root, self.root + "-old")
+                    os.mkdir(self.root)
+                approve(card)
+            with self.subTest(kind=kind):
+                _, err, _ = self.run_tool(args, change)
+                self.assertIn("changed", err or "")
+                self.assertEqual(len(self.typed), 1)
+
+    def test_input_after_the_last_busy_check_is_refused_by_the_pty(self):
+        original = self.pty.call
+        def race(op, **kw):
+            if op == "input":
+                self.pty.version += 1
+            return original(op, **kw)
+        with mock.patch.object(self.pty, "call", race):
+            _, err, _ = self.run_tool({"command": "true", "reason": "timing"},
+                                       decide=lambda c: self.m.decide(c["id"], True))
+        self.assertIn("changed", err or "")
+        self.assertEqual(self.typed, [])
+
     def test_allowed_it_runs_in_the_sessions_shell_and_reuses_it(self):
         res, err, card = self.run_tool({"command": "open .", "reason": "show the folder"},
                                        decide=lambda c: self.m.decide(c["id"], True))
@@ -231,7 +270,7 @@ class FlowTest(unittest.TestCase):
         tid, line, auto = self.typed[0]
         self.assertTrue(auto)   # piperd's own input, never the human's
         setup = os.path.join(hostrun.run_dir(), tid + ".sh")
-        self.assertEqual(line, " . '%s'; __piper_run 'open .'\r" % setup)   # the function once, no markers on the line
+        self.assertEqual(line, " . '%s' && __piper_run 'open .'\r" % setup)   # fresh guard, no markers on the line
         with open(setup) as f:
             self.assertIn("__piper_run() {", f.read())
         self.assertEqual(os.stat(setup).st_mode & 0o777, 0o600)
@@ -246,7 +285,7 @@ class FlowTest(unittest.TestCase):
         res, err, _c = self.run_tool({"command": "ls ~/.ssh", "reason": "list"},
                                      decide=lambda c: self.m.decide(c["id"], True, always=True))
         self.assertEqual((res["rc"], "output" in res, bool(res.get("output_withheld"))), (3, False, True))
-        self.assertEqual(self.typed[1][:2], (tid, " __piper_run 'ls ~/.ssh'\r"))
+        self.assertEqual(self.typed[1][:2], (tid, " . '%s' && __piper_run 'ls ~/.ssh'\r" % setup))
         self.assertEqual(self.s.approvals.count(self.m.approval_scope("host_run", {"danger": True})), 0)
         self.assertFalse(audits("host-run")[0]["output_to_agent"])
 
@@ -258,30 +297,60 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(len(self.typed), 1)
         orig = self.pty.call
         with mock.patch.object(hostrun, "IDLE_WAIT", 1), mock.patch.object(
-                self.pty, "call", lambda op, **kw: {"ok": True, "key_at": time.time() - 9, "enter_at": time.time() - 20}
+                self.pty, "call", lambda op, **kw: {"ok": True, "key_at": time.time() - 9, "enter_at": time.time() - 20,
+                                                "input_epoch": self.pty.epoch, "input_version": self.pty.version}
                 if op == "pending" else orig(op, **kw)):
             _r, err, _c = self.run_tool({"command": "true", "reason": "x"}, decide=lambda c: self.m.decide(c["id"], True))
         self.assertIn("unsent text", err)
         self.assertEqual(len(self.typed), 1)
 
-    def test_a_shell_that_lost_the_function_gets_it_again_and_nothing_runs_twice(self):
+    def test_a_missing_marker_is_never_permission_to_replay_the_command(self):
         self.run_tool({"command": "true", "reason": "open the shell"}, decide=lambda c: self.m.decide(c["id"], True))
-        self.lost = 1   # `exec zsh` / `unset -f`: the next line finds no __piper_run, prints no start marker
+        self.lost = 1
         with mock.patch.object(hostrun, "START_WAIT", 0.3):
-            res, err, _c = self.run_tool({"command": "date", "reason": "x"}, decide=lambda c: self.m.decide(c["id"], True))
-        self.assertIsNone(err)
-        self.assertEqual(res["rc"], 0)
-        self.assertEqual([t[1].startswith(" . '") for t in self.typed], [True, False, True])
-        self.lost = 2
-        with mock.patch.object(hostrun, "START_WAIT", 0.3):
-            _r, err, _c = self.run_tool({"command": "date", "reason": "x"}, decide=lambda c: self.m.decide(c["id"], True))
-        self.assertIn("did not start the command; nothing ran", err)
-        self.assertEqual(len(self.typed), 5)
+            res, err, _ = self.run_tool({"command": "date", "reason": "x"}, decide=lambda c: self.m.decide(c["id"], True))
+        self.assertIsNone(res)
+        self.assertIn("uncertain", err)
+        self.assertEqual(len(self.typed), 2)
+        self.assertTrue(all(line.startswith(" . '") for _, line, _ in self.typed))
 
 
 @NEEDS_PTY
+class OldHostTest(unittest.TestCase):
+    def test_a_ptyhost_from_before_input_versions_still_runs_commands(self):
+        m = _env.manager(self)
+        m.pty = mock.Mock()
+        self.addCleanup(setattr, m, "pty", None)
+        m.pty.call.return_value = {"ok": True, "key_at": 0.0, "enter_at": 0.0}
+        self.assertEqual(m._host_input_identity("host-1"), {})      # nothing to bind to; _host_busy still checks the keys
+        for bad in ({"ok": False}, {"ok": True, "key_at": 0.0, "enter_at": 0.0, "input_epoch": "e"}):
+            m.pty.call.return_value = bad
+            with self.assertRaisesRegex(ValueError, "Cannot verify the host shell"):
+                m._host_input_identity("host-1")
+
+
 class RealShellTest(unittest.TestCase):
     """The typed line and its marker in real shells, through the in-thread ptyhost."""
+
+    def test_shell_which_moved_to_another_directory_never_evaluates_the_command(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=_env.ROOT) as folder:
+            wanted, other = (os.path.join(folder, name) for name in ("selected", "other"))
+            os.mkdir(wanted)
+            os.mkdir(other)
+            nonce = os.path.join(folder, "nonce")
+            for shell in ("/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash"):
+                if not os.access(shell, os.X_OK):
+                    continue
+                with self.subTest(shell=shell):
+                    with open(nonce, "w") as f:
+                        f.write("abc123")
+                    script = hostrun.setup_script(shell, nonce, cwd=wanted)
+                    p = subprocess.run([shell, "-c", script + "\n__piper_run 'echo wrong > ran'"],
+                                       cwd=other, capture_output=True)
+                    self.assertFalse(os.path.exists(os.path.join(other, "ran")))
+                    self.assertEqual(hostrun.marker("abc123").search(p.stdout).group(1), b"256")
 
     def test_the_marker_gives_the_exit_code_and_the_output(self):
         m = _env.manager(self, pty=True)

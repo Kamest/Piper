@@ -119,7 +119,7 @@ window.WebSocket=FakeSocket;
 const write=(t,s)=>new Promise(r=>t.write(s,r));
 const snapshot=t=>{const b=t.buffer.active;return {lines:Array.from({length:b.length},(_,i)=>({text:b.getLine(i).translateToString(true),wrapped:b.getLine(i).isWrapped})),x:b.cursorX,y:b.cursorY,base:b.baseY,cols:t.cols,rows:t.rows}};
 const makeView=(cols,rows,hello=true)=>{
- const view=new TermView('synthetic','/synthetic',{onRefused(){},onExit(){},onConnection(){},onImage:async()=>''});
+ const view=new TermView('synthetic','/synthetic',{onRefused(){},onExit(){},onConnection(){},onFile:async()=>''});
  document.querySelector('#replay').replaceChildren(view.el);view.term.open(view.host);
  // Hold the renderer at the announced geometry; layout/focus is not under test.
  view.frozen=true;view.connect();const ws=FakeSocket.last;ws.onopen();if(hello)ws.server({t:'hello',info:{cols,rows,tty:0,replay_geometry:true}});
@@ -158,7 +158,7 @@ window.runOrdering=async()=>{
 window.runQuietGeometry=async()=>{
  window.lastView?.dispose();
  const host=document.createElement('div');Object.assign(host.style,{position:'fixed',inset:'16px',background:'#151515',zIndex:10});document.body.append(host);
- const view=new TermView('geometry-quiet','/synthetic',{onRefused(){},onExit(){},onConnection(){},onImage:async()=>''});
+ const view=new TermView('geometry-quiet','/synthetic',{onRefused(){},onExit(){},onConnection(){},onFile:async()=>''});
  view.host.style.width=(innerWidth-32)+'px';view.host.style.height=(innerHeight-32)+'px';
  view.mount(host);const ws=FakeSocket.last;ws.onopen();
  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
@@ -180,7 +180,7 @@ window.runQuietGeometry=async()=>{
 window.runCheckpoint=async(size)=>{
  window.lastView?.dispose();
  const urls=[];installTransport({visibleTerminalsOnly:true,socket(url){urls.push(url);return new FakeSocket(url)},fetch(){throw Error('unused')}});
- const view=new TermView('checkpoint','/synthetic',{onRefused(){},onExit(){},onConnection(){},onImage:async()=>''});
+ const view=new TermView('checkpoint','/synthetic',{onRefused(){},onExit(){},onConnection(){},onFile:async()=>''});
  document.querySelector('#replay').replaceChildren(view.el);view.term.open(view.host);view.frozen=true;
  const expected=new Terminal({cols:96,rows:47,scrollback:10000,allowProposedApi:true});document.querySelector('#ordered').replaceChildren();expected.open(document.querySelector('#ordered'));
  const enc=new TextEncoder(),seed='history line: checkpoint and retained screen\r\n';

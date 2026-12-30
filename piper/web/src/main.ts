@@ -1,4 +1,5 @@
 import { nativeFileMenu } from './nativefiles.js';
+import { checkoutPath } from './filedrop.js';
 import { applyFontSizes } from './fontsize.js';
 import { mobileLimited, onTransportReady, reportTransportState, transportRevision } from './transport.js';
 import { connectionLost, connectionRestored } from './restartui.js';
@@ -12,14 +13,14 @@ import { environmentId, machineKey, windowKey, windowSlot, workspaceOrder, moveW
 
 import { isSend } from './sendkeys.js';
 import './legacy.js';   // first: carries the pre-rename browser state over
-import { absorbFragmentToken, api, ApiError, call, refreshHost, refreshRemoteHosts, dropImage, forgetToken, fsFind, fsIndex, downloadFile, rawImage, projectGitStatus, sandboxFile as readSandboxFile, sandboxImage, saveText, setToken, token, type ProjectCreateJob } from './api.js';
+import { absorbFragmentToken, api, ApiError, call, refreshHost, refreshRemoteHosts, dropFile, forgetToken, fsFind, fsIndex, downloadFile, rawImage, projectGitStatus, sandboxFile as readSandboxFile, sandboxImage, saveText, setToken, token, type ProjectCreateJob } from './api.js';
 import { createEditor } from './cmeditor.js';
 import { createAudit, flowBar, flowStrip, istateButton } from './board.js';
 import { appKey, appMod, hostKey, scratchKey, isMac, kbd } from './clipkeys.js';
 import { createComposer } from './composer.js';
 import { createMoveUI, moveDisabled, movedReason } from './move.js';
 import { createConvo, hiddenPaths, resumePicker } from './convo.js';
-import { ago, agoText, clear, fi, fold, h, unfold, sideSplitter } from './dom.js';
+import { ago, agoText, clear, fi, fold, h, keepPromptFocus, unfold, sideSplitter } from './dom.js';
 import { createFiles, externalKey, FILES_FLAGS, headerBranch, IMAGE_RE, splitPathLine, worktreeEdits, worktreeFollow, worktreeGitId, type WorktreeHint } from './files.js';
 import { openImageView } from './imageview.js';
 import { createHttpPanel, httpTabWanted } from './httppanel.js';
@@ -28,13 +29,14 @@ import { showMobilePushWelcome } from './mobilesettings.js';
 import { hasHttpEnvDraft } from './httpview.js';
 import { classBadge, createDbView, dbApi, dbCard, type DbCardData, type DbObjects } from './dbview.js';
 import { createDbSection } from './dbsection.js';
+import { issueList } from './issuepick.js';
 import { blockGroupKey, startupStatus, startupElapsed, attachLabel, deniedDomain, exitReason, issueTask, plural, protectedText, showBidi, markBidi } from './text.js';
 import { changeMark, createGitPanel, projectRel, type ChangeMark } from './gitpanel.js';
 import { createTurnReview } from './turnreview.js';
 import { createInbox, inboxCommands, inboxName, sessionFlow } from './inbox.js';
 import { createProd } from './prod.js';
 import { cardDanger, createFeed, decidedElsewhere, feedApi, pendingText, type Subject } from './feed.js';
-import { openMattermost, startPresence } from './mm.js';
+import { newlySeen, onUserInput, openMattermost, startPresence } from './mm.js';
 import { createDiag } from './diag.js';
 import { openHistory } from './history.js';
 import { labelText, openMenu, placeMenu, peekPosition, type MenuEntry, type MenuHandle, type MenuItem } from './menu.js';
@@ -49,7 +51,9 @@ import { LayerStack } from './layers.js';
 import { branchNameProblem, shortDir, worktreeLabel, worktreeNameProblem } from './gitwindow.js';
 import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
-import { createLines, lineBar, lineStrip } from './lines.js';
+import { adviceFor, isLed, leadOf, leadSub } from './lead.js';
+import { createLead } from './leadview.js';
+import { createLines, lineBar, lineNews, lineStrip, seenAsks } from './lines.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -64,14 +68,14 @@ import { filesKeymapFor, filterShortcuts, keyChips, keyGate, type KeyGate, type 
 import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, layoutReduce, LEGACY_KEYS, migrateLayout, persisted, queueShown as layQueueShown, stripShown,
   type Layout, type LayoutAction, type LayoutResult, FOLD_VIEWS, QUEUE_VIEWS, overviewElsewhere } from './layout.js';
 import { openPalette, type Command } from './palette.js';
-import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, missingIssueTracker, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
+import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows, type HeadBit, type Tone } from './inspector.js';
-import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type QItem } from './queue.js';
+import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type PickGroup, type QItem } from './queue.js';
 import { NavHistory, type Place } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
 import { fileMatches, fileUrlReference, markdownText, mentionedProjects, onGithub, piperTarget, piperUrl, projectFileTargets, referenceProjects, referenceUrl, relativeFile, sessionScope, type Mention, type Reference, type TerminalLinkTarget } from './references.js';
-import type { InitialImage, Agent, BoardCard, GitBranches, HostTerm, Issue, IssueRow, Module, Pending, Project, Session, SessionIssue, SessionStartResult, SessionUnlock, StartOpts, State } from './types.js';
+import type { InitialImage, Agent, BoardCard, GitBranches, HostTerm, Module, Pending, Project, Session, SessionIssue, SessionStartResult, SessionUnlock, StartOpts, State } from './types.js';
 
 const POLL_MS = 1500;
 const BOARD_MS = 5000;
@@ -98,7 +102,7 @@ const moveUI = createMoveUI({ modal, closeModal, toast, session,
   showCard: (id) => {
     select(id);
     const p = state.pending.find(p => p.session === id);
-    if (p) { pendingPick = p.id; renderPending(); focusPending(); }
+    if (p) { pendingPick = p.id; renderPending(); focusPending(p.id); }
     else terms.get(id)?.focus();
   },
 });
@@ -126,6 +130,7 @@ let inspector = false;   // the right column shows the context panel
 let lastActive = '';   // what ⌘\ pairs with
 let prevStates = new Map<string, string>();
 let prevHistoryWarnings = new Map<string, string>();
+let prevAsks: Set<string> | null = null;   // gates and questions of lines already announced
 let prevPending: Set<string> | null = null;   // confirmation ids already announced (null = not seeded yet)
 // `${session id}:${detail}` of permission cards closed with × - N9: kept for the tab (sessionStorage), a reload brought
 // every closed card back
@@ -137,7 +142,7 @@ function closeAsk(key: string): void {
 }
 let pendingSelect = '';   // a session just started from the GUI: switch to it once /api/state lists it
 let addStarted = '';   // that session joins an open grid as another pane (it replaces none)
-type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines';
+type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines' | 'lead';
 let view: View = 'term';
 let grid = false;               // ⌘G: up to 9 panes at once (sessions, host shells, Database - W26), in the layout the user picked (W3) - the grid (or a zoomed pane, 9.45) is the center
 let gridAdd = false;   // 9.38: the "Add to grid" cell shows (gridSlot)
@@ -193,13 +198,14 @@ function switchWorkspace(id: string): void {
   }
 }
 /** views that are not about one session (no context panel, no composer) */
-const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines']);
+const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines', 'lead']);
 /** a view that belongs to a feature module: gone while the module is off */
 // D8: Audit is core (the security log) - its icon and palette row in every preset, no module
-const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], notes: ['notes'] };
+const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], lead: ['lead'], notes: ['notes'] };
 
 /** a view whose module is off has none (W23: the inbox lives while GitLab or GitHub is on) */
 function viewOn(v: View): boolean {
+  if (v === 'setup' && localMvp()) return false;
   if (mobileLimited() && (v === 'settings' || v === 'setup')) return false;
   if (v === 'quiet' && localState.quiet?.active) return true;
   if (sshOnly(active) && !GLOBAL_VIEWS.has(v)) return v === 'term';
@@ -208,6 +214,7 @@ function viewOn(v: View): boolean {
 }
 /** a feature module is on (an older piperd sends none: everything on) */
 const on = (m: Module): boolean => moduleOn(localState, m);
+const localMvp = (): boolean => !!localState.features?.local_mvp;
 let drawer = false;   // ⌘0: the chat with the Global agent (Feed on) - it has the right column
 let queueStrip = true;   // the strip, not the whole queue (the user's mode, or folded in Files / HTTP)
 syncLayout();
@@ -256,7 +263,16 @@ function boot(): void {
   syncTheme();
   // N1: "Auto" follows the OS while the page is open
   window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (themeNow === 'auto') { themeNow = ''; syncTheme(); } });
-  window.matchMedia('(max-width: 640px)').addEventListener('change', () => { if (!bodyEl.classList.contains('grid')) files.setNarrow(phoneWidth()); renderActbar(); });
+  window.matchMedia('(max-width: 640px)').addEventListener('change', () => {
+    if (!bodyEl.classList.contains('grid')) files.setNarrow(phoneWidth());
+    const wasPhone = document.body.classList.contains('phone-shell');
+    renderActbar();
+    // Rotation changes the navigation even when no session state changes on the next poll.
+    if (wasPhone !== phoneShell()) {
+      renderHeader(session(active));
+      syncTerminalKeys();
+    }
+  });
   document.addEventListener('keydown', globalKeys);
   // browsers ignore a permission request outside a user gesture: ask on the first click
   if (!mobilePushClient() && 'Notification' in window && Notification.permission === 'default') {
@@ -280,6 +296,7 @@ function startBackground(): void {
   if (backgroundStarted) return;
   backgroundStarted = true;
   startPresence();
+  onUserInput(tellSeen);
   window.setInterval(() => {
     if (document.hidden) return;
     document.querySelectorAll<HTMLElement>('.startup-clock').forEach((el) => {
@@ -330,6 +347,7 @@ window.addEventListener('storage', (e) => {
 
 // ------------------------------------------------------------------ polling
 let polledOnce = false;
+let startupFailed = false;
 let polling = false;   // a poll loop is scheduled (the token dialog stops it, hashchange may restart it)
 let pollTimer = 0;
 let pollRequest: Promise<void> | null = null;
@@ -357,7 +375,7 @@ async function pollState(): Promise<void> {
     document.getElementById('banner')?.remove();
     // 9.168: the restarted piperd answers; 9.170: the setup card checks again (a reinstall removed its row)
     if (restartAnswered()) { etag = ''; toast('Piper is answering again'); setup.recheck(); }
-    refreshRemoteHosts(remoteChanged);
+    if (!(r.data ?? localState).features?.local_mvp) refreshRemoteHosts(remoteChanged);
     if (r.data) {
       localState = r.data;
       state = projectHosts(localState);
@@ -374,6 +392,7 @@ async function pollState(): Promise<void> {
       extensionRequests();
       inbox.sync(state.inbox);
       prod.sync(state.prod);
+      leadView.sync(state.lead);
       linesView.sync(state.lines);
       feed.sync(state.feed);
       limits.sync(on('usage') ? state.limits : null, on('usage') && on('codex') ? state.codex_limits : null);
@@ -397,10 +416,11 @@ async function pollState(): Promise<void> {
         pendingSelect = '';
         select(id);
       }
+      const firstState = !polledOnce;
+      polledOnce = true;
       render();
       placeHostRuns();
-      if (!polledOnce) {   // a draft restored after a reload names its session once one is shown
-        polledOnce = true;
+      if (firstState) {   // a draft restored after a reload names its session once one is shown
         if (quietView.restoreDraft()) setView('quiet');
         if (composer.open()) composer.sync();
         const target = piperTarget(new URL(location.href));
@@ -425,6 +445,10 @@ async function pollState(): Promise<void> {
       toast('The token in the link was refused - Piper goes on with the one saved in this browser.');
     } else {
       connectionLost();
+      if (!polledOnce && !startupFailed) {
+        startupFailed = true;
+        render();
+      }
     }
   }
 }
@@ -566,7 +590,7 @@ let wnShown = false;   // the one-time What's new screen: once per page (piperd 
 let oneTimeThisPage = false;   // this page load opened a one-time screen (setup, Security, restore): What's new waits for the next open
 function syncFeatures(): void {
   globalStacks.sync(on('stack_overview') && on('stack'));
-  setup.prime();
+  if (!localMvp()) setup.prime();
   if (state.features && !state.features.onboarded && !setupAuto) {
     setupAuto = true;
     oneTimeThisPage = true;
@@ -678,6 +702,12 @@ function notifyTransitions(): void {
     }
   }
   prevPending = ids;
+  const asks = [...state.lines?.asks ?? [], ...state.lead?.asks ?? []];
+  for (const a of lineNews(prevAsks, asks)) {
+    if (document.hasFocus() && (a.line ? view === 'lines' && linesView.line() === a.line : view === 'lead' && leadView.project() === a.project)) continue;
+    notify(`${a.title}: ${a.what}`, rawProjectKey(a.project), a.session || a.key, () => (a.line ? openLine(a.line) : openLead(a.project)), a.session || undefined);
+  }
+  prevAsks = seenAsks(prevAsks, asks);
 }
 
 /** G3: one "needs you" number - the queue's Needs you (queue.needs()) - in the title, the app badge, the Overview
@@ -897,7 +927,13 @@ function renderWindowBar(): void {
   const list = h('button', { class: 'ghost workspace-list', hidden: workspaceSlots.size < 2, onclick: (e: Event) => workspaceMenu(e.currentTarget as HTMLElement) }, `Workspaces ${workspaceSlots.size} ▾`);
   // A poll does not replace focused controls or an open menu's anchor unless their labels actually changed.
   const next = h('div', { class: 'workspace-bar-inner' }, content, plus, h('span', { class: 'grow' }), list);
-  if (winbar.firstElementChild?.outerHTML !== next.outerHTML) winbar.replaceChildren(next);
+  if (winbar.firstElementChild?.outerHTML !== next.outerHTML) {
+    const previous = winbar.querySelector<HTMLElement>('.workspace-tabs');
+    const changed = previous?.querySelector<HTMLElement>('.on')?.dataset.slot !== String(windowSlot());
+    winbar.replaceChildren(next);
+    content.scrollLeft = previous?.scrollLeft ?? 0;
+    if (changed) content.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
 }
 // Drag a tab onto another one: it lands before or after it, by which half the pointer is over.
 const workspaceDrop = (e: DragEvent): { tab: HTMLElement; slot: number; after: boolean } | null => {
@@ -971,7 +1007,7 @@ function render(): void {
   // Historical terminals can be replayed; keep only eight recent renderers.
   // Live sessions and panes the user is looking at retain their buffers and input.
   const ended = [...terms].filter(([id]) => ['exited', 'error', 'blocked'].includes(session(id)?.state ?? ''));
-  const keep = new Set([active, ...(view === 'term' && grid ? gridIdsShown() : [])]);
+  const keep = new Set([active, linesView.pane(), ...(view === 'term' && grid ? gridIdsShown() : [])]);
   let excess = ended.length - 8;
   for (const [id, t] of ended) {
     if (excess <= 0) break;
@@ -1046,7 +1082,7 @@ function renderQueueMini(): void {
   // (a crash = exited with a Needs you item) - it must not drop off the rail
   const onRail = new Set(list.map((s) => s.id));
   for (const s of state.sessions) {
-    if (s.hidden || s.kind === 'prodcheck' || onRail.has(s.id)) continue;
+    if (!ownRow(s) || onRail.has(s.id)) continue;
     if (s.state === 'error' || s.state === 'blocked' || waits.has(s.id)) { list.push(s); onRail.add(s.id); }
   }
   const aside = laterSessions(state.sessions, laterIds()).filter((s) => !onRail.has(s.id));
@@ -1446,7 +1482,7 @@ function renderActbar(): void {
   const tools = navigationTools();
   const hidden = hiddenToolState(tools, toolPins);
   const sig = JSON.stringify([needs, !!adv, adv?.state, chat, view, grid, overviewOn, overviewStep, onAgent, dash, state.inbox?.new, state.prod?.new,
-    state.features?.modules, state.stack_up, globalStacks.count(), globalStacks.isOpen(), notices.unread, !!closeNotices, !!state.host_terms?.on, !!state.prod?.on, toolPins, !!toolsMenu, queueShown() && !stripOn(),
+    state.features?.modules, state.stack_up, globalStacks.count(), globalStacks.isOpen(), notices.unread, !!closeNotices, !!state.host_terms?.on, !!state.prod?.on, toolPins, !!toolsMenu, linesView.count(), queueShown() && !stripOn(),
     phoneShell(), !!closeMoreSheet, mobileLimited()]);
   // Phone: a session's detail has ‹ Sessions in its header (S4), so the tab bar gives it the room (phase 1 decision)
   document.body.classList.toggle('phone-detail', phoneShell() && PHONE_DETAIL.has(view) && !overviewOn && !onAgent && !closeNotices && !!session(active));
@@ -1802,12 +1838,20 @@ function openItem(it: QItem): void {
   foldNarrowQueue();
   const prompt = it.action?.actions.find((op) => op.op === 'decide' && op.args.prompt === true);
   if (prompt) { openCredentialCard(String(prompt.args.id)); return; }
+  const request = it.action?.actions.find(op => op.op === 'decide')?.args.id;
+  if (typeof request === 'string') {
+    if (!state.pending.some(p => p.id === request)) return;
+    pendingPick = request;
+    renderPending();
+  }
   selKey = it.key;   // GitLab / Production keep it; a session sets it in select()
   const a = it.action;
   const e = it.event;
   const subj = a?.subject ?? e?.subject;
   if (a && (a.level === 'gitlab' || a.subject.type === 'issue' || a.subject.type === 'mr')) return openGitlab(a.subject.key);
   if (a?.level === 'prod' || subj?.type === 'prod') return setView('prod');
+  if (it.led?.kind === 'lead') return openLead(it.led.id);
+  if (it.led?.kind === 'line') return openLine(it.led.id);
   if (subj?.type === 'line') return openLine(subj.key);
   if (e && (subj?.type === 'issue' || subj?.type === 'mr')) return openGitlab(subj.key);
   if (it.session && session(it.session)) {
@@ -1835,6 +1879,9 @@ function openGitlab(key: string): void {
 function isSelected(it: QItem): boolean {
   if (view === 'gitlab') return !!it.action && it.action.subject.key === glKey && (it.source === 'gitlab');
   if (view === 'prod') return it.source === 'prod';
+  if (it.led?.kind === 'lead') return view === 'lead' && leadView.project() === it.led.id;
+  // a folded line stands for its session on screen
+  if (it.line) return view === 'lines' ? linesView.line() === it.line.id : QUEUE_VIEWS.has(view) && !queue.lineOpen(it.line.id) && it.line.kids.some((k) => k.session === active);
   if (!QUEUE_VIEWS.has(view) || !it.session || it.session !== active) return false;
   // the item it was opened from; when that one is gone (answered), every item of the session
   return !selKey || selKey === it.key || !queue.has(selKey);
@@ -1910,10 +1957,12 @@ function railEntries(s: Session): MenuEntry[] {
       disabled: moveTarget(order, railPins, s.id, -1) < 0 && 'already at the top (pinned sessions stay on top)' } : false,
     inList ? { label: 'Move down', icon: 'fi-down', run: () => moveInRail(s.id, 1), keys: kbd('⌘⇧↓'),
       disabled: moveTarget(order, railPins, s.id, 1) < 0 && 'already at the bottom (pinned sessions stay on top)' } : false,
-    s.kind !== 'prodcheck' && (ACTIVE.has(s.state) || ended) && s.state !== 'stopping' && !sshOnly(s.id) ? (isLater(s.id)
+    s.kind !== 'prodcheck' && s.kind !== 'lead' && (ACTIVE.has(s.state) || ended) && s.state !== 'stopping' && !sshOnly(s.id) ? (isLater(s.id)
       ? { label: ended ? 'Back to Ended' : 'Back to Running', icon: 'fi-later', run: () => setLater(s, false), title: ended ? 'Back to Ended without resuming the agent' : 'into Running again: ⌘1–9, the rail and Your turn' }
       : { label: 'Set aside for later', icon: 'fi-later', run: () => setLater(s, true),
         title: ended ? 'Move to Later without resuming the agent. Opening it shows Conversation.' : 'Keeps it running but out of the way: off the rail, ⌘1–9, the grid and Your turn, folded under Later in the Overview. Its finished turns and questions wait there quietly; approval cards and permission requests still reach you. A click on it there brings it back.' }) : false,
+    leadEntry(s),
+    leadAskEntry(s),
     s.kind !== 'advisor' ? { label: 'Rename…', icon: 'fi-pen', run: () => renameSession(s) } : false,
     null,
     on('quiet') && s.kind !== 'prodcheck' && !refHost(s.id) && live ? { label: 'Request a quiet window…', icon: 'fi-settings', run: () => openQuiet(s.id, true), title: 'Ask other sessions to pause for heavy work',
@@ -2213,11 +2262,16 @@ function sessionUrl(uri: string, source = session(active)): boolean {
       if (host && !hosts.get(host)?.snapshot) { pendingHostLink = uri; return true; }
       toast('Session not found'); return true;
     }
-    if (owner) referenceSession(owner.id);
+    // Selecting a session normally visits Terminal. A direct view link is one navigation,
+    // so do not insert a transient Terminal entry between the source and its destination.
+    if (owner && target.view && !target.path && !target.table && !target.commit && viewOn(target.view as View)) {
+      backFromLater(owner.id);
+      activate(owner.id);
+    } else if (owner) referenceSession(owner.id);
     if (target.path && owner) linkTask(openReference(owner, { kind: 'file', path: target.path, line: target.line }, target.view === 'files'));
     else if (target.table && owner) linkTask(openDbReference(owner, target.table, target.connection));
     else if (target.commit && owner) linkTask(openReference(owner, { kind: 'commit', hash: target.commit }));
-    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'lines'].includes(target.view)) setView(target.view as View);
+    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'quiet', 'notes', 'lines', 'lead'].includes(target.view)) setView(target.view as View);
     else if (url.pathname === '/' || target.session) { if (owner) setView('term'); }
     else toast('This Piper link has no supported destination');
   } catch { toast('Invalid Piper link'); }
@@ -2282,15 +2336,26 @@ function onScreen(id: string): boolean {
   return id === active || (grid && gridIdsShown().includes(id));
 }
 
-/** Only a session actually visible in the foreground acknowledges its alerts. */
-function dismissViewedNotices(): void {
-  if (document.hidden || !document.hasFocus()) return;
-  const ids = state.sessions.filter((s) =>
+/** The sessions actually visible in the foreground. */
+function viewedSessions(): Session[] {
+  if (document.hidden || !document.hasFocus()) return [];
+  return state.sessions.filter((s) =>
     (drawer && s.kind === 'advisor') ||
     (view === 'convo' && s.id === active) ||
-    (view === 'term' && (grid ? gridIdsShown().includes(s.id) : s.id === active))
-  ).map((s) => s.id);
-  if (notices.dismissSessions(ids)) bellSoon();
+    (view === 'term' && (grid ? gridIdsShown().includes(s.id) : s.id === active)));
+}
+
+/** Only a session actually visible in the foreground acknowledges its alerts. */
+function dismissViewedNotices(): void {
+  if (notices.dismissSessions(viewedSessions().map((s) => s.id))) bellSoon();
+}
+
+const seenTold = new Map<string, number>();
+/** The user is here: the finished turns on screen need no push to a phone. */
+function tellSeen(): void {
+  for (const s of newlySeen(viewedSessions(), seenTold)) {
+    api.sessionSeen(s.id, s.since).catch((e) => { if (!(e instanceof ApiError)) seenTold.delete(s.id); });   // a lost request: with the next input
+  }
 }
 
 window.addEventListener('focus', dismissViewedNotices);
@@ -2363,6 +2428,7 @@ function setView(v: View, then?: () => void): void {
   if (view === 'convo') convo.hide();
   if (view === 'host') hostView.hide();
   if (view === 'lines' && v !== 'lines') linesView.hide();
+  if (view === 'lead' && v !== 'lead') leadView.hide();
   composerDismissed = false;
   if (!viewOn(v)) return;   // a module that is off has no view (a key, an old link)
   // into Files / HTTP: the whole queue folds to the strip while there (the code gets the width) - not stored (W12 #5)
@@ -2380,6 +2446,7 @@ function setView(v: View, then?: () => void): void {
   else if (v === 'prod') prod.redraw();
   else if (v === 'usage') usage.show();
   else if (v === 'lines') linesView.show();
+  else if (v === 'lead') leadView.show();
   else if (v === 'timesheet') timesheet.show();
   else if (v === 'notes') notes.show();
   else if (v === 'settings') settings.show();
@@ -2496,12 +2563,46 @@ let panelEl: HTMLElement | null = null;
 const sessionPanels = new Map<string, HTMLElement>();
 bodyEl.append(viewEl);
 
-function renderMain(): void {
-  syncTerminalKeys();
-  const s = session(active);
-  if (!s && !GLOBAL_VIEWS.has(view)) view = 'term';
+/** the one terminal of a session, made when it is first shown */
+function sessionTerm(v: Session): TermView {
+  const have = terms.get(v.id);
+  if (have) return have;
+  const t = new TermView(v.id, v.path, {
+    startupLocked: () => {
+      const current = session(v.id);
+      return !!current && current.runtime !== 'direct' && ['spawning', 'starting', 'attesting'].includes(current.state);
+    },
+    onCopyFailed: (message, retry) => toast(message, retry),
+    onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
+    onExit: () => undefined,
+    onConnection: () => undefined,
+    onFile: async (f) => (refHost(v.id) ? '' : checkoutPath(window.__piperNative?.pathFor?.(f) ?? '', v.path)) || dropFile(v.id, f),
+    onOutside: (path, line) => (path.startsWith('/tmp/') ? void sandboxFile(v.id, path, line)
+      : toast(`${path} is outside the project - ⇧+click opens it in IntelliJ if it is on this Mac.`)),
+    onUrl: (uri) => sessionUrl(uri, v),
+    onLinkChoice: chooseTerminalLink,
+    onReference: (ref, e, chosen) => {
+      // session C (board P5b): on the phone a tapped path:line asks first - Open in Files or Copy path, as a sheet;
+      // a path without a line (an image, a folder) still opens at once
+      if (!chosen && ref.kind === 'file' && ref.line && phoneShell()) { refSheet(v, ref); return; }
+      linkTask(openReference(v, ref, e.metaKey || e.ctrlKey));
+    },
+    onOpenFile: (path, line, full) => openTermFile(v, path, line, full),
+    onPathMenu: (e, rel, abs, line) => pathMenu(e, v, rel, abs, line),
+    onFocus: () => { if (view === 'term' && grid && active !== v.id) makeActive(v.id); },
+    onConversation: () => {
+      if (active !== v.id) select(v.id);
+      setView('convo');
+    },
+  });
+  terms.set(v.id, t);
+  t.el.dataset.sid = v.id;
+  return t;
+}
+
+function renderHeader(s: Session | undefined): void {
   // the Database view is its own full-height workspace (its header line is in its left column)
-  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
+  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || view === 'lead' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
   // the same header stays (a poll changed something else): no flicker, the spinner keeps turning
   nextHead.dataset.sid = s?.id ?? '';
   if (nextHead.outerHTML !== headEl.outerHTML) {
@@ -2510,9 +2611,17 @@ function renderMain(): void {
   }
   const backupStrip = document.getElementById('mobile-backup');
   if (backupStrip) headEl.after(backupStrip);
+}
+
+function renderMain(): void {
+  syncTerminalKeys();
+  const s = session(active);
+  if (!s && !GLOBAL_VIEWS.has(view)) view = 'term';
+  renderHeader(s);
   bodyEl.classList.toggle('flush', view === 'db');
   if (view !== 'term') {
-    for (const t of terms.values()) t.el.classList.add('hidden');
+    const lent = view === 'lines' ? linesView.pane() : '';
+    for (const t of terms.values()) t.el.classList.toggle('hidden', t.id !== lent);
     for (const el of sessionPanels.values()) el.classList.add('hidden');
     hideGridExtras([]);
     // G-N11-6: the grid's splitters (z-index 3) and Add cell stayed over the view (Database's Add, Settings' sections)
@@ -2525,12 +2634,13 @@ function renderMain(): void {
     panelEl = null;
     if (view === 'quiet') quietView.update();
     const want = view === 'quiet' ? quietView.el : view === 'files' ? files.el : view === 'http' ? httpPanel.el : view === 'db' ? dbView.el : view === 'convo' ? convo.el : view === 'review' ? turnReview.el : view === 'gitlab' ? gitlabView : view === 'prod' ? prodView
-      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
+      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'lead' ? leadView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
     if (viewEl.firstChild !== want && !(view === 'settings' && settings.el.closest('.wk-project-settings'))) {
       clear(viewEl);
       viewEl.append(want);
     }
     viewEl.classList.remove('hidden');
+    if (view === 'lines') linesView.drawPane();
     if (view === 'files') files.resumeHttp();
     else if (view === 'review') {   // the agent entered / left its worktree: Review follows it, as Git and Files do
       if (s && s.kind === 'project' && turnReview.shown() !== gitId(s)) turnReview.show(gitId(s)); else turnReview.sync();
@@ -2542,7 +2652,7 @@ function renderMain(): void {
     } else if (view === 'host') {
       hostView.sync();
     } else if (view === 'prod') {
-      prod.redraw();
+      // setView requests the report. Rendering again must not supersede that request.
       prodOff.classList.toggle('hidden', !!state.prod?.on);
     }
     return;
@@ -2554,33 +2664,12 @@ function renderMain(): void {
   const shownIds = grid ? gridIdsShown() : [];
   // the focused pane: a host shell / Database pane the keyboard is in, else the active session
   const focusId = shownIds.includes(gridFocus) && paneKind(gridFocus) !== 'session' ? gridFocus : active;
-  for (const v of visible) if (!terms.has(v.id)) {
-    const t = new TermView(v.id, v.path, {
-      onCopyFailed: (message, retry) => toast(message, retry),
-      onRefused: (why, retry) => toast(why === 'locked' ? 'The terminal is locked until the isolation check has passed.' : `Input refused: ${why}`, retry),
-      onExit: () => undefined,
-      onConnection: () => undefined,
-      onImage: (f) => dropImage(v.id, f),
-      onOutside: (path, line) => (path.startsWith('/tmp/') ? void sandboxFile(v.id, path, line)
-        : toast(`${path} is outside the project - ⇧+click opens it in IntelliJ if it is on this Mac.`)),
-      onUrl: (uri) => sessionUrl(uri, v),
-      onLinkChoice: chooseTerminalLink,
-      onReference: (ref, e, chosen) => {
-        // session C (board P5b): on the phone a tapped path:line asks first - Open in Files or Copy path, as a sheet;
-        // a path without a line (an image, a folder) still opens at once
-        if (!chosen && ref.kind === 'file' && ref.line && phoneShell()) { refSheet(v, ref); return; }
-        linkTask(openReference(v, ref, e.metaKey || e.ctrlKey));
-      },
-      onOpenFile: (path, line, full) => openTermFile(v, path, line, full),
-      onPathMenu: (e, rel, abs, line) => pathMenu(e, v, rel, abs, line),
-      onFocus: () => { if (grid && active !== v.id) makeActive(v.id); },
-      onConversation: () => {
-        if (active !== v.id) select(v.id);
-        setView('convo');
-      },
-    });
-    terms.set(v.id, t);
-    t.el.dataset.sid = v.id;
+  for (const v of visible) {
+    const t = sessionTerm(v);
+    if (t.el.parentElement !== bodyEl) {   // new, or back from a line's pane: shown and fitted below
+      bodyEl.append(t.el);
+      t.el.classList.add('hidden');
+    }
     t.mount(bodyEl);
   }
   // Map order is the last time a terminal was shown, not its creation time.
@@ -2667,6 +2756,7 @@ function renderMain(): void {
   const panelFocused = !!panelEl?.contains(document.activeElement);
   panelEl?.remove();
   slotEl.remove();
+  const previousHoldHost = holdEl?.parentElement;
   holdEl?.remove(); holdEl = null;
   if (grid) {
     hostView.sync();   // shells closed elsewhere: their terminals go
@@ -2684,15 +2774,22 @@ function renderMain(): void {
   clearGridLayout();
   const chooseSessions = !s && !autoSelectSession && state.sessions.some((session) => !session.hidden);
   // Keep the session picker available in an empty workspace even when installation checks have warnings.
-  panelEl = s ? statePanel(s) : !chooseSessions && setup.wanted(state) ? h('div', { class: 'panel setup-panel' }, setup.el) : emptyHub(chooseSessions);
+  panelEl = !polledOnce ? h('div', { class: 'empty', role: 'status' },
+    startupFailed ? 'Loading sessions failed. Retrying…' : 'Loading sessions…')
+    : s ? statePanel(s) : !chooseSessions && !localMvp() && setup.wanted(state) ? h('div', { class: 'panel setup-panel' }, setup.el) : emptyHub(chooseSessions);
   // the end bar is a strip above the body: inside it (a row beside the file pane) it would be a column
   if (panelEl?.classList.contains('endbar') || panelEl?.classList.contains('statusbars')) bodyEl.before(panelEl);
   else if (panelEl) bodyEl.append(panelEl);
   // session C (board P5a): on the phone the waiting input is a strip above the key dock, not only in Session info
   if (s?.hold && phoneShell()) {
     holdEl = holdStrip(s);
-    const keys = terms.get(s.id)?.el.querySelector(':scope .thostwrap > .termkeys');
-    if (keys) keys.before(holdEl); else bodyEl.after(holdEl);
+    const terminal = terms.get(s.id);
+    const keys = terminal?.el.querySelector(':scope .thostwrap > .termkeys');
+    if (keys) {
+      keys.before(holdEl);
+      // Make the last prompt line readable on the first frame with Send now.
+      if (keys.parentElement !== previousHoldHost) terminal?.refit(true);
+    } else bodyEl.after(holdEl);
   }
   if (panelFocused) focusDetail();
   syncTerminalKeys();
@@ -2704,13 +2801,15 @@ function holdStrip(s: Session): HTMLElement {
   return h('div', { class: 'ph-hold', role: 'status' }, h('span', { class: 'ph-hold-ic', 'aria-hidden': 'true' }, '⌨'),
     h('span', { class: 'ph-hold-text' }, markBidi(`Waiting: ${s.hold}`)),
     h('button', { class: 'link', title: 'send the waiting text once the terminal prompt is empty',
-      onclick: () => void api.inputClear(s.id).catch((e: unknown) => toast('Not sent: ' + String(e instanceof Error ? e.message : e))) }, 'Send now'));
+      onpointerdown: keepPromptFocus(s.id),
+      onclick: () => void api.inputClear(s.id, s.input_run, s.input_hold).catch((e: unknown) => toast('Not sent: ' + String(e instanceof Error ? e.message : e))) }, 'Send now'));
 }
 
 /** Selection and process state, not retained scrollback or WebSocket lifetime, own mobile input. */
 function syncTerminalKeys(): void {
-  const shown = view === 'term' ? grid ? gridIdsShown() : [active] : [];
-  const focus = grid && shown.includes(gridFocus) ? gridFocus : active;
+  const lent = view === 'lines' ? linesView.pane() : '';
+  const shown = view === 'term' ? grid ? gridIdsShown() : [active] : lent ? [lent] : [];
+  const focus = lent ? lent : grid && shown.includes(gridFocus) ? gridFocus : active;
   for (const [id, term] of terms) {
     const s = session(id);
     term.setInputState(!!s && !s.moved && hasPty(s) && !['exited', 'error', 'stopping', 'blocked'].includes(s.state),
@@ -3269,9 +3368,9 @@ function renderInspector(): void {
   const stopped = ['blocked', 'error', 'exited'].includes(s.state);
   nf.body.append(...([
     ...refused,
-    s.kind === 'project' ? h('div', { class: 'prop-h' }, 'Start options') : null,
-    ...(s.kind === 'project' ? (Object.keys(START_OPT_TEXT) as (keyof StartOpts)[]).map((k) => startOptRow(s, k)) : []),
-    s.kind === 'project' ? h('p', { class: 'faint small' }, stopped ? 'Applies at the next start (Continue).' : 'Change them while the session is stopped, then Continue.') : null,
+    !localMvp() && s.kind === 'project' ? h('div', { class: 'prop-h' }, 'Start options') : null,
+    ...(!localMvp() && s.kind === 'project' ? (Object.keys(START_OPT_TEXT) as (keyof StartOpts)[]).map((k) => startOptRow(s, k)) : []),
+    !localMvp() && s.kind === 'project' ? h('p', { class: 'faint small' }, stopped ? 'Applies at the next start (Continue).' : 'Change them while the session is stopped, then Continue.') : null,
     h('div', { class: 'prop-h' }, 'Access'),
     // unfiltered by the setting for every session (not this session's start option): where to turn it off
     net.unrestricted && !s.opts?.unrestricted ? prop('Egress filter', 'off', 'warn',
@@ -3425,7 +3524,8 @@ function workSections(s: Session): HTMLElement[] {
     const sec = fold('held-input', 'Waiting input');
     sec.body.append(h('p', { class: 'small' }, `⌨ ${s.hold} `, h('button', {
       class: 'link small', title: 'send the waiting text once the terminal prompt is empty',
-      onclick: () => void api.inputClear(s.id).catch((e: unknown) => toast('Not sent: ' + String(e instanceof Error ? e.message : e))),
+      onpointerdown: keepPromptFocus(s.id),
+      onclick: () => void api.inputClear(s.id, s.input_run, s.input_hold).catch((e: unknown) => toast('Not sent: ' + String(e instanceof Error ? e.message : e))),
     }, 'Send now')));
     sec.auto(true);
     out.push(sec.el);
@@ -3438,6 +3538,7 @@ const gitBase = (id: string): string => id.split('~')[0] ?? id;
 const gitTree = (id: string) => id.includes('~') ? id.slice(id.indexOf('~') + 1) : '';
 const gitProject = (id: string) => { const s = session(gitBase(id)); return s ? (gitTree(id) ? `${s.project}@${gitTree(id)}` : s.project) : ''; };
 const git = createGitPanel({
+  localOnly: localMvp,
   toast, modal, closeModal, modalOver, closeAllModals, phone: () => phoneShell(),
   session: (id) => session(gitBase(id)),
   sessionCreated: (id) => { void poll().then(() => { select(id); setView('term'); }); },
@@ -3515,9 +3616,68 @@ const globalStacks = createStackOverview({ toast, modal, closeModal, dashboard: 
   changed: () => { actSig = ''; renderActbar(); } });
 const dbSection = createDbSection({ pending: () => state.pending, open: (connection) => openDb(connection), openPane: (connection) => openDbPane(connection) });   // 9.37: the beside pair needs no grid module
 const usage = createUsage();
+/** Lead: one project's lead, opened from its row in Led projects */
+const leadView = createLead({ on: () => on('lead'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), openLine: (id) => openLine(id),
+  openSettings: () => { settings.show('lead'); setView('settings'); }, changed: () => { etag = ''; } });
+function openLead(project: string): void {
+  if (!on('lead')) { toast('Lead is switched off (Settings › Features)'); return; }
+  leadView.show(project);
+  if (view !== 'lead') setView('lead');
+}
+/** the overview's line of leads: the only one opens at once, several are a menu */
+function leadsMenu(at: HTMLElement): void {
+  const list = state.lead?.projects ?? [];
+  if (list.length === 1) return openLead(list[0]!.project);
+  openMenu(at, list.map((p): MenuItem => ({ label: markBidi(p.project), search: p.project, hint: leadSub(p), run: () => openLead(p.project) })), { label: 'Leads', back: () => at.focus() });
+}
+const leadFor = (s: Session) => (on('lead') && s.kind === 'project' && !refHost(s.id) && s.origin !== 'line' ? leadOf(state.lead, s.project) : undefined);
+/** a session's menu: what the project's lead thinks of it, led or not. You write the question, the answer comes in the lead's view. */
+function leadAskEntry(s: Session): MenuEntry {
+  const p = leadFor(s);
+  return !!p && { label: 'Ask the lead’s opinion…', icon: 'fi-later', run: () => { openLead(p.project); leadView.about(s.id, s.title); }, disabled: p.paused && 'The lead is paused.',
+    title: 'the lead reads this session and says what it thinks; the session gets nothing and stays as it is' };
+}
+/** a session's menu: under its project's lead, or out again. A line's session goes with its line. */
+function leadEntry(s: Session): MenuEntry {
+  const p = leadFor(s);
+  if (!p) return false;
+  const led = isLed(p, 'session', s.id);
+  return { label: led ? 'Take from the lead' : 'Put under the lead', icon: 'fi-later', run: () => void leadView.member(p.project, 'session', s.id, !led),
+    title: led ? 'the session goes on; the lead no longer watches it' : 'the lead reads its conversation and recommends the next step; it sends nothing by itself' };
+}
 /** Lines: its view, and the way from a queue row, a session's chip or the inbox to one line */
-const linesView = createLines({ on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
-  openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); } });
+const linesView = createLines({ projects: () => state.projects, forge: () => ({ any: on('gitlab') || on('github'), github: on('github') }), codex: () => on('codex'), phone: () => phoneShell(),
+  defaultRuntime: () => localState.default_runtime ?? 'hole', modalOver,
+  startOpt: (k) => ({ label: k === 'docker' ? 'Docker' : START_OPT_TEXT[k].label, hint: START_OPT_TEXT[k].hint, enforced: !!localState.start_opts_enforced?.includes(k) }),
+  on: () => on('lines'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), modal, closeModal,
+  openSettings: () => { settings.show('lines'); setView('settings'); }, changed: () => { actSig = ''; renderActbar(); },
+  running: (sid) => { const s = session(sid); return !!s && canStop(s); }, stopSession: (sid) => { const s = session(sid); if (s) confirmStop(s); },
+  endSession: async (sid) => { const s = session(sid); if (s && canStop(s)) await act(s, 'stop'); },
+  sessionPane: lendSession, focusSession: (sid) => terms.get(sid)?.focus(),
+  freeze: (on) => { for (const t of terms.values()) t.freeze(on); }, foldIcon: () => icon('panel-close'), pref: { get: (k) => readStore(k), set: writeStore },
+  advice: (id) => on('lead') ? adviceFor(state.lead, 'line', id) : undefined,
+  phase: (sid) => session(sid)?.state ?? '', leadOn: () => on('lead'), leader: (project) => on('lead') ? leadOf(state.lead, project) : undefined, leadSettings: () => { settings.show('lead'); setView('settings'); },
+  led: (project, id) => { const p = on('lead') ? leadOf(state.lead, project) : undefined; return p ? isLed(p, 'line', id) : null; },
+  lead: (project, id, yes) => leadView.member(project, 'line', id, yes),
+  comment: (issue, text, onSent) => inbox.comment(issue, text, onSent) });
+/** a session next to its line: the session view's own terminal, moved there while the line shows it (one terminal, one size) */
+function lendSession(sid: string, into: HTMLElement): boolean {
+  const v = session(sid);
+  if (!v) return false;
+  if (!hasPty(v)) {
+    const next = statePanel(v) ?? h('p', { class: 'mut' }, 'No terminal yet');
+    if (into.childElementCount !== 1 || into.firstElementChild?.outerHTML !== next.outerHTML) into.replaceChildren(next);
+    return true;
+  }
+  const t = sessionTerm(v);
+  const was = t.el.parentElement === into && !t.el.classList.contains('hidden');
+  if (into.childElementCount !== 1 || into.firstElementChild !== t.el) into.replaceChildren(t.el);
+  t.mount(into);
+  t.el.classList.remove('hidden', 'focused', 'gcell');
+  Object.assign(t.el.style, { left: '', top: '', width: '', height: '' });   // its place in the grid, which sets it again
+  if (!was) { syncTerminalKeys(); t.refit(); }
+  return true;
+}
 function openLine(id: string): void {
   if (!on('lines')) { toast('Lines are switched off (Settings › Features)'); return; }
   if (view !== 'lines') setView('lines');
@@ -3531,7 +3691,7 @@ const hostView = createHostView({
     onLinkChoice: chooseTerminalLink,
     onExit: () => undefined,
     onConnection: () => undefined,
-    onImage: () => Promise.reject(new Error('an image goes to a session, not to a host shell')),
+    onFile: () => Promise.reject(new Error('a file goes to a session, not to a host shell')),
   }),
   currentProject: () => { const s = session(active); return s?.kind === 'project' ? s.project : ''; },
   openSettings: () => { settings.show('features'); setView('settings'); },
@@ -3672,6 +3832,11 @@ function projectGit(project: string): { marks: Map<string, ChangeMark>; branch: 
 }
 
 const files = createFiles({
+  opened: (project, path, line) => {
+    navSession = active;
+    navFile = { project, path, line };
+    navRecord();
+  },
   phone: () => phoneShell(),
   menuSheet: (items) => phoneShell() && (menuSheet(items), true),
   notice: (text) => { notices.add(text, 'files'); bellSoon(); },
@@ -3985,6 +4150,8 @@ const queue = createQueue({
     later: laterIds(),
     label: (st) => LABEL[st] ?? st,
     gone: state.pending_gone ?? [],
+    lead: on('lead') ? state.lead ?? null : null,
+    lines: on('lines') ? localState.lines?.items ?? [] : [],
   }),
   feedOn: () => !!state.feed?.on,
   legacy: () => !state.queue && state.sessions.length > 0,
@@ -4057,6 +4224,7 @@ const queue = createQueue({
     .catch((e: unknown) => toast(String(e instanceof Error ? e.message : e))),
   rebuildPending: () => rebuildArmed(),
   resumeConversations: (sid) => showResume(sid),
+  openLeads: leadsMenu,
   forget: (sid) => { const s = session(sid); if (s) void act(s, 'forget'); },
   menu: (sid, x, y) => { const s = session(sid); if (s) openRailMenu(s, x, y); },
   saveOrder: (ids) => saveRailOrder(ids),
@@ -4133,7 +4301,8 @@ const composer = createComposer({
     const s = session(id);
     return s ? (s.kind === 'advisor' ? 'Global agent' : s.title) : id;
   },
-  sendTo: (id, text) => sendText(id, text),
+  run: (id) => session(id)?.input_run,
+  sendTo: (id, text, run) => sendText(id, text, run),
   busy: (id) => session(id)?.state === 'working',
   live: (id) => sendable(session(id)),
   blocked: (id) => movedReason(session(id)),
@@ -4143,7 +4312,7 @@ const composer = createComposer({
     if (view === 'term') terms.get(active)?.focus();
     renderMain();
   },
-  others: (id) => state.sessions.filter((s) => s.id !== id && s.kind === 'project' && !s.hidden && sendable(s))
+  others: (id) => session(id)?.hidden ? [] : state.sessions.filter((s) => s.id !== id && s.kind === 'project' && !s.hidden && sendable(s))
     .map((s) => ({ id: s.id, title: s.kind === 'advisor' ? 'Global agent' : s.title })),
   confirm: (title, text, ok) => modal(title, h('pre', { class: 'confirm' }, text),
     h('div', { class: 'row' }, button('Cancel', closeModal), h('button', { class: 'primary', onclick: () => { closeModal(); ok(); } }, 'Send'))),
@@ -4151,14 +4320,14 @@ const composer = createComposer({
 });
 main.append(headEl, bodyEl, composer.el);
 
-async function sendText(id: string, text: string): Promise<boolean> {
+async function sendText(id: string, text: string, run = session(id)?.input_run): Promise<boolean> {
   const why = movedReason(session(id));
   if (why) { toast(why); return false; }
   try {
-    await api.send(id, text);
+    await api.send(id, text, run);
     return true;
   } catch (e) {
-    toast('Not sent: ' + String(e instanceof Error ? e.message : e));
+    toast('Delivery unconfirmed. Check the terminal before retrying. ' + String(e instanceof Error ? e.message : e));
     return false;
   }
 }
@@ -4307,7 +4476,7 @@ function unlockProps(s: Session): HTMLElement[] {
   const rows = unlockRows(s.unlock, !!state.gui_flags?.git_hole, state.gui_flags?.unlocks_required !== false).map((r) => {
     const t = UNLOCK_TEXT[r.key];
     return prop(r.label, r.value, r.tone, r.action === 'lock' ? t.on : t.warn[0],
-      h('button', { class: 'mini', onclick: () => (r.action === 'lock' ? void setUnlock(s, r.key, false) : confirmUnlock(s, r.key)) }, r.action === 'lock' ? 'Lock' : 'Unlock…'));
+      localMvp() ? undefined : h('button', { class: 'mini', onclick: () => (r.action === 'lock' ? void setUnlock(s, r.key, false) : confirmUnlock(s, r.key)) }, r.action === 'lock' ? 'Lock' : 'Unlock…'));
   });
   const grants = (s.approval_grants ?? []).filter(g => g.expires_at * 1000 > Date.now()).map(g => prop(g.description,
     'until ' + new Date(g.expires_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }), 'mut', undefined,
@@ -4393,6 +4562,7 @@ let pendingPick = '';
  *  is not on screen is one of them ("question"), until closed; "waiting for your input" is the same state and is not */
 function renderPending(): void {
   let box = document.getElementById('pending');
+  if (pendingPick && !pendingPick.startsWith('s:') && !state.pending.some(p => p.id === pendingPick)) pendingPick = '';
   const picked = pendingPick || (selKey.startsWith('a:p:') ? selKey.slice(4) : '');
   // N3: an off module's card waits in the queue and floats only when you pick its row
   const list = state.pending.filter((p) => cardVisible(p, (module) => on(module as Module), p.id === picked));
@@ -4409,13 +4579,21 @@ function renderPending(): void {
     box = h('div', { id: 'pending' });
     main.insertBefore(box, composer.el);
   }
-  const shown = shownCard(list, picked, (p) => !!dangerLabel(p));
-  const ask = shown ? null : asking.find((s) => `s:${s.id}` === pendingPick) ?? asking[0]!;
+  const pickedQuestion = asking.find((s) => `s:${s.id}` === pendingPick);
+  const shown = pickedQuestion ? undefined : shownCard(list, picked, (p) => !!dangerLabel(p));
+  const ask = shown ? null : pickedQuestion ?? asking[0]!;
   const rest = [...list.filter((p) => p !== shown).map((p) => KIND_SHORT[p.kind] ?? p.kind), ...asking.filter((s) => s !== ask).map(() => 'question')];
+  const all = [...list.map((p) => p.id), ...asking.map((s) => 's:' + s.id)];
+  const pageTo = (id: string) => {
+    pendingPick = id;
+    renderPending();
+    focusPending(id);
+  };
   // rebuilt only when what shows changes: a poll must not swap the button under the mouse
   const ids = [shown ? shown.id + (dangerLabel(shown) ? '!' : '') + (shown.kind === 'http_auth_signin' ? ':' + String(shown.payload?.state ?? '') : '') : `s:${ask!.id}:${ask!.detail}`, ...rest].join(' ');
   const evidenceKey = JSON.stringify(shown?.payload?.evidence ?? null);
-  if (box.dataset.ids === ids) {
+  const order = JSON.stringify(all);
+  if (box.dataset.ids === ids && box.dataset.order === order) {
     // Update only the facts: polling must not replace an Allow button under the pointer.
     if (shown && box.dataset.evidence !== evidenceKey) {
       box.querySelector('.pevidence')?.replaceWith(evidenceBox(shown.payload?.evidence as Evidence | undefined));
@@ -4425,28 +4603,28 @@ function renderPending(): void {
     return;
   }
   box.dataset.ids = ids;
+  box.dataset.order = order;
   box.dataset.evidence = evidenceKey;
-  const hadFocus = box.contains(document.activeElement);
+  const restoreFocus = !!shown && box.dataset.request === shown.id && box.contains(document.activeElement);
+  box.dataset.request = shown?.id ?? 's:' + ask!.id;
   clear(box);
   box.append(shown ? pendingCard(shown) : askCard(ask!));
   if (rest.length && phoneShell()) {
     // phone (board A): the card is a sheet; ‹ 1 of N › pages through the waiting cards
-    const all = [...list.map((p) => p.id), ...asking.map((s) => `s:${s.id}`)];
     const at = all.indexOf(shown ? shown.id : `s:${ask!.id}`);
-    const go = (d: number) => () => { pendingPick = all[(at + d + all.length) % all.length]!; renderPending(); focusPending(); };
+    const go = (d: number) => () => pageTo(all[(at + d + all.length) % all.length]!);
     box.prepend(h('div', { class: 'ppager' },
       h('button', { class: 'icon', 'aria-label': 'previous card', onclick: go(-1) }, h('i', { class: 'fi fi-chev-l', 'aria-hidden': 'true' })),
       h('span', { class: 'ppager-n', title: moreLine(rest) }, `${at + 1} of ${all.length}`),
       h('button', { class: 'icon', 'aria-label': 'next card', onclick: go(1) }, h('i', { class: 'fi fi-chev-r', 'aria-hidden': 'true' }))));
   } else if (rest.length) {
     // the bar shows the next one here; ⌘J goes through the whole queue (Needs you)
-    const all = [...list.map((p) => p.id), ...asking.map((s) => `s:${s.id}`)];
     const next = all[(all.indexOf(shown ? shown.id : `s:${ask!.id}`) + 1) % all.length]!;   // round the stack, not back and forth
-    box.append(h('button', { class: 'pmore', title: 'show the next card here', onclick: () => { pendingPick = next; renderPending(); focusPending(); } },
+    box.append(h('button', { class: 'pmore', title: 'show the next card here', onclick: () => pageTo(next) },
       h('span', { class: 'pdot' }), h('span', { class: 'pmore-n' }, markBidi(moreLine(rest).split(' · ')[0]!)),
       h('span', { class: 'pmore-k' }, markBidi(moreLine(rest).split(' · ').slice(1).join(' · '))), h('kbd', {}, kbd('⌘J'))));
   }
-  if (hadFocus) focusPending();   // a new card arrived while you were on one: y / n keep working
+  if (restoreFocus) focusPending();
   scheduleToastPosition();
 }
 
@@ -4484,9 +4662,9 @@ function renderPhoneQuestion(): void {
 }
 
 /** ⌘J lands on the card (y / n work there, never in the terminal) */
-function focusPending(): boolean {
+function focusPending(expected?: string): boolean {
   const card = document.querySelector<HTMLElement>('#pending .pending');
-  if (!card) return false;
+  if (!card || (expected && card.parentElement?.dataset.request !== expected)) return false;
   card.focus({ preventScroll: true });
   return true;
 }
@@ -4627,6 +4805,7 @@ function pendingCard(p: Pending): HTMLElement {
   } }, markBidi(m.why))) : null;
   const whyDetail = m.whyDetail ? h('div', { class: 'pwhy mut' }, markBidi(m.whyDetail)) : null;
   const details = h('details', { class: 'pdetails' }, h('summary', {}, 'Details'), summaryPre(p.summary));
+  if (p.kind === 'git_commit' && typeof p.payload?.preview === 'string') details.append(summaryPre(p.payload.preview));
   const card: HTMLElement = h('div', { class: 'pending' + (danger ? ' pdanger' : '') + (db ? ' dbpending' : ''), tabindex: '0',
     'aria-label': `${p.title}: ${pendingText(p)} - y allow, n deny` },
     head,
@@ -4687,6 +4866,7 @@ function pendingCard(p: Pending): HTMLElement {
     if (!act) return;
     e.preventDefault();
     e.stopPropagation();
+    if (e.repeat || !card.isConnected || card.parentElement?.dataset.request !== p.id) return;
     if (!(waiting && act === 'allow')) pick[act]();
   });
   return card;
@@ -4838,7 +5018,7 @@ async function start(project: string, task: string, title: string, opts: StartOp
     }
     if (!current()) return false;
     const r = await api.create(project, task, title, opts, agent, remember, false, runtime, images);
-    if (remember) writeStore('piper.runtime.' + baseProjectRef(project), runtime);
+    if (remember && !localMvp()) writeStore('piper.runtime.' + baseProjectRef(project), runtime);
     rememberStarted(r.data);
     etag = '';
     const id = (r.data as { id?: string } | null)?.id;
@@ -4926,7 +5106,8 @@ function startOptsBox(): { el: HTMLElement; seg: HTMLElement; agentStatus: HTMLE
   function sync(): void {
     const ssh = hosts.get(targetId)?.host.mode === 'ssh';
     const fixed = ssh || allProjects;
-    if (fixed) runtime = 'direct';
+    if (localMvp()) runtime = 'hole';
+    else if (fixed) runtime = 'direct';
     const available = availability();
     if (project && targetId && !resolved.has(draft)) {
       const savedAgent = target().project_session_defaults?.[baseProjectRef(project)]?.agent;
@@ -4944,28 +5125,28 @@ function startOptsBox(): { el: HTMLElement; seg: HTMLElement; agentStatus: HTMLE
       ? `Neither Claude nor Codex is installed on ${name}. Install one there — Piper picks it up automatically.`
       : `${agentName(currentAgent())} is no longer installed on ${name}. Your choice is kept — install ${agentName(currentAgent())} there${available?.[other] ? ' or switch to ' + agentName(other) : ''}. Piper notices it automatically.`);
     agentBtns.forEach((b, i) => { const now = b.dataset.agent === currentAgent(); b.classList.toggle('on', now); b.setAttribute('aria-checked', String(now)); b.tabIndex = now ? 0 : -1; b.disabled = !project || available?.[b.dataset.agent as Agent] === false || i === 1 && !codexOn(); b.hidden = i === 1 && !codexOn(); });
-    runtimeBtns.forEach((b, i) => { const now = runtime === (i === 0 ? 'hole' : 'direct'); b.classList.toggle('on', now); b.setAttribute('aria-checked', String(now)); b.tabIndex = now ? 0 : -1; b.disabled = fixed; b.hidden = fixed; });
+    runtimeBtns.forEach((b, i) => { const now = runtime === (i === 0 ? 'hole' : 'direct'); b.classList.toggle('on', now); b.setAttribute('aria-checked', String(now)); b.tabIndex = now ? 0 : -1; b.disabled = fixed || (localMvp() && i === 1); b.hidden = b.disabled; });
     directOnly.classList.toggle('hidden', !fixed); runtimeEl.classList.toggle('direct-only', fixed);
     nativeText.textContent = markBidi(allProjects ? `All projects runs Direct: the agent works in your account on ${targetId ? name : 'this computer'} with its native permissions and reads every project folder, configuration and secrets included.` : targetId ? `Direct: the agent works in your account on ${name} without the Hole sandbox.${ssh ? ` ${name} is SSH only; for Hole, add it again with Piper service.` : ''}` : 'No Hole sandbox: the agent runs in your account with its native permissions.');
-    choices.classList.toggle('hidden', runtime === 'direct'); nativeNote.classList.toggle('hidden', runtime !== 'direct');
+    choices.classList.toggle('hidden', localMvp() || runtime === 'direct'); nativeNote.classList.toggle('hidden', runtime !== 'direct');
     unavailable.classList.toggle('hidden', !project || codexOn() || draft.agent !== 'codex');
     const enforced = new Set(target().start_opts_enforced ?? []);
     for (const [key, cb] of optionInputs) { cb.checked = !!project && (!!draft.opts[key] || enforced.has(key)); cb.disabled = !project || enforced.has(key); cb.closest('label')!.title = markBidi(enforced.has(key) ? 'Enabled globally' : START_OPT_TEXT[key].hint); cb.closest('label')!.hidden = key === 'idea' && !!targetId; }
     remember.checked = draft.remember; remember.disabled = !project; rememberEl.style.display = allProjects ? 'none' : ''; syncRb();
   }
   for (const group of [seg, runtimeEl]) group.addEventListener('keydown', e => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); const buttons = [...group.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(b => !b.hidden); const next = buttons.find(b => b !== document.activeElement); next?.click(); next?.focus(); });
-  return { el, seg, agentStatus, agentNote, canStart, runtimeEl, rememberEl, host(id, preserveAgent = false) { carriedAgent = preserveAgent ? carriedAgent ?? (preferred.has(draft) ? draft.agent : undefined) : undefined; targetId = id; project = ''; runtime = hosts.get(id)?.host.mode === 'ssh' ? 'direct' : target().default_runtime ?? (id ? 'direct' : 'hole'); draft = drafts()(''); if (carriedAgent) draft.agent = carriedAgent; allProjects = false; sync(); }, lockDirect(on) { if (on === allProjects) return; if (on) beforeAll = runtime; else runtime = beforeAll; allProjects = on; sync(); }, load(key) { if (key !== project) { project = key; draft = drafts()(key); if (carriedAgent) draft.agent = carriedAgent; const saved = readStore('piper.runtime.' + baseProjectRef(key)); if (saved === 'hole' || saved === 'direct') runtime = saved; } sync(); }, value: () => runtime === 'direct' ? {} : Object.fromEntries(Object.entries(draft.opts).filter(([k]) => k !== 'idea' || !targetId)), agent: currentAgent, runtime: () => runtime, remember: () => !allProjects && draft.remember };
+  return { el, seg, agentStatus, agentNote, canStart, runtimeEl, rememberEl, host(id, preserveAgent = false) { carriedAgent = preserveAgent ? carriedAgent ?? (preferred.has(draft) ? draft.agent : undefined) : undefined; targetId = id; project = ''; runtime = hosts.get(id)?.host.mode === 'ssh' ? 'direct' : target().default_runtime ?? (id ? 'direct' : 'hole'); draft = drafts()(''); if (carriedAgent) draft.agent = carriedAgent; allProjects = false; sync(); }, lockDirect(on) { if (on === allProjects) return; if (on) beforeAll = runtime; else runtime = beforeAll; allProjects = on; sync(); }, load(key) { if (key !== project) { project = key; draft = drafts()(key); if (carriedAgent) draft.agent = carriedAgent; const saved = readStore('piper.runtime.' + baseProjectRef(key)); if (saved === 'hole' || saved === 'direct') runtime = saved; } sync(); }, value: () => localMvp() || runtime === 'direct' ? {} : Object.fromEntries(Object.entries(draft.opts).filter(([k]) => k !== 'idea' || !targetId)), agent: currentAgent, runtime: () => runtime, remember: () => !allProjects && draft.remember };
 }
-
-const TIPS: [string, string][] = [
-  ['Needs you comes first', 'The queue puts what waits for you on top: an answer, an approval card, a blocked start.'],
-  ['⌘K does everything', 'New session, any view, any project, Setup. Type what you mean.'],
-  ['Changes, commit, push', 'The context panel shows the diff of a session; commit and push without leaving the page.'],
-];
 
 /** no session and nothing to fix: the empty main area starts the first session and shows the first steps
  * . The tips go once any session exists; "n modules are off" keeps the gallery findable. */
 function emptyHub(chooseSessions: boolean): HTMLElement {
+  const local = localMvp();
+  const TIPS: [string, string][] = [
+    ['Needs you comes first', 'The queue puts what waits for you on top: an answer, an approval card, a blocked start.'],
+    ['⌘K does everything', 'New session, any view, any project' + (local ? '' : ', Setup') + '. Type what you mean.'],
+    ['Changes, commit, push', 'The context panel shows the diff of a session; commit and push without leaving the page.'],
+  ];
   const projects = state.projects.filter((p) => p.exists);
   const fresh = !state.sessions.some((x) => !x.hidden);
   const off = offModules(state.features);
@@ -4974,7 +5155,8 @@ function emptyHub(chooseSessions: boolean): HTMLElement {
   return h('div', { class: 'empty hub' },
     offerCard(extDeps),
     h('h1', {}, fresh ? 'Start your first session' : 'No session'),
-    h('p', {}, fresh ? 'Pick a project on ' + machineCaption() + '. Choose direct execution with the native agent login, or a Hole sandbox when it is installed.'
+    h('p', {}, fresh ? 'Pick a project on ' + machineCaption() + (local ? ' to start a session in a Hole sandbox.'
+      : '. Choose direct execution with the native agent login, or a Hole sandbox when it is installed.')
       : chooseSessions ? 'Open a session from the list, or start a new one.'
         : on('agent') ? 'Start a new session in a project, or start the Global agent.' : 'Start a new session in a project.'),
     projects.length ? h('div', { class: 'hub-projects' },
@@ -4984,8 +5166,8 @@ function emptyHub(chooseSessions: boolean): HTMLElement {
       h('button', { class: 'link', onclick: () => showResume() }, 'Resume a conversation…'),
       chooseSessions && on('grid') ? h('button', { class: 'link', onclick: () => gridChooser() }, 'Choose panes…') : null),
     fresh ? h('div', { class: 'hub-tips' }, h('div', { class: 'tlabel-text' }, 'THE FIRST 10 MINUTES'),
-      h('div', { class: 'hub-tip-row' }, ...TIPS.map(([t, d]) => h('div', { class: 'hub-tip' }, h('b', {}, kbd(t)), h('span', { class: 'mut small' }, d))))) : null,
-    h('div', { class: 'hub-links' },
+      h('div', { class: 'hub-tip-row' }, ...(local ? TIPS.slice(0, 2) : TIPS).map(([t, d]) => h('div', { class: 'hub-tip' }, h('b', {}, kbd(t)), h('span', { class: 'mut small' }, d))))) : null,
+    local ? null : h('div', { class: 'hub-links' },
       off ? h('button', { class: 'link small', onclick: () => setView('setup') }, `${off} module${off === 1 ? ' is' : 's are'} off - see what they do ›`) : null,
       h('button', { class: 'link small', onclick: () => setView('setup') }, 'Installation check & features')));
 }
@@ -5527,7 +5709,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
       closeModal(); etag = ''; openSession(prev.id);
     }).catch((e: unknown) => toast(`Could not resume the session: ${String(e instanceof Error ? e.message : e)}`)) }, `Resume ${prev.title} instead`));
   }
-  function draw(): void {
+  function draw(refreshBranches = false): void {
     const all = isAll(chosen);
     projectName.textContent = markBidi(all ? 'All projects' : chosen ? rawProjectKey(chosen) : hostLoading ? 'Loading projects…' : 'Choose a project…');
     const running = state.sessions.filter(s => s.project === chosen && !s.hidden && LIVE.has(s.state)).length;
@@ -5536,7 +5718,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     syncPickerPath();
     projectButton.disabled = launching || hostLoading || !!targetId && hosts.get(targetId)?.online !== true;
     const hasCheckout = !all && hosts.get(targetId)?.host.mode !== 'ssh';
-    where.load(hasCheckout ? chosen : '', hasCheckout ? checkout : '');
+    where.load(hasCheckout ? chosen : '', hasCheckout ? checkout : '', refreshBranches);
     where.el.classList.toggle('hidden', !hasCheckout);
     opts.lockDirect(all);
     opts.load(chosen);
@@ -5632,7 +5814,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
       issuesOf = '';
       if (fromIssue && !trackerAvailable()) fromIssue = false;
     }
-    draw();
+    draw(byHand);
     if (!attachedTask) syncRef();
   }
   function syncRef(): void {
@@ -5681,94 +5863,37 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     if (issuesOf === chosen && issueBox.firstChild) { issueBox.querySelector<HTMLElement>('input')?.focus(); return; }
     issuesOf = chosen;
     const project = chosen;
-    const details = new Map<number, Promise<Issue | null>>();
-    const detail = (it: IssueRow) => {
-      if (!details.has(it.iid)) details.set(it.iid, api.issue(project, it.iid, glProject).then((r) => r.data));
-      return details.get(it.iid)!;
-    };
-    const si = h('input', { type: 'search', placeholder: 'Search issues, #number or URL…', autocomplete: 'off', 'aria-label': 'Search issues' }) as HTMLInputElement;
-    si.value = issueSearch; issueSearch = '';
-    const rows = h('div', { class: 'plist' });
-    const note = h('p', { class: 'mut small' });
-    issueBox.replaceChildren(si, rows, note);
-    let items: IssueRow[] = [];
-    let glProject: string | undefined;
-    let at = -1;
-    let seq = 0;
-    let typing = 0;
-    const mark = () => rows.querySelectorAll('.pitem').forEach((b, i) => b.classList.toggle('cursor', i === at));
-    const preview = (it: IssueRow) => {
-      const body = h('div', { class: 'ipreview' }, h('p', { class: 'mut' }, 'Loading issue…'));
-      modalOver(`#${it.iid} ${it.title}`, body, button('Back', closeModal));
-      void detail(it).then((d) => {
-        if (!d) return;
-        const meta = [d.author && `author ${d.author}`, d.assignees?.length && `assigned to ${d.assignees.join(', ')}`,
-          d.labels?.length && d.labels.join(', '), d.updated_at && `updated ${d.updated_at.slice(0, 10)}`].filter(Boolean).join(' · ');
-        clear(body);
-        if (d.web_url) body.append(h('a', { href: d.web_url, target: '_blank', rel: 'noopener' }, d.forge === 'github' ? 'GitHub ↗' : 'GitLab ↗'));
-        if (meta) body.append(h('p', { class: 'mut small' }, meta));
-        body.append(h('div', { class: 'body' }, d.description?.trim() || '(no description)'),
-          ...(d.notes ?? []).map((n) => h('div', { class: 'inote' }, h('p', { class: 'mut small' }, `${n.author ?? '?'} · ${n.created_at?.slice(0, 10) ?? ''}`), h('div', { class: 'body' }, n.body))));
-      }).catch((e: unknown) => body.replaceChildren(h('p', { class: 'bad' }, String(e instanceof Error ? e.message : e))));
-    };
-    const chooseIssue = (i: number) => {
-      const it = items[i];
-      if (!it) return;
-      const replaceTask = !task.value.trim() || task.value === attachedTask || !!parseForgeUrl(task.value, on('github'));
-      attachedTask = issueTask(it, glProject);
-      attachedTitle = title = `#${it.iid} ${it.title}`.slice(0, 200);
-      const initialTask = attachedTask;
-      if (replaceTask) task.value = attachedTask;
-      refTitle = false; refUrl = ''; ++refSeq;
-      resumeId = glProject ? resumableFor(glProject, it.iid)?.id ?? '' : '';
-      syncAttachment();
-      void detail(it).then((d) => {
-        const last = d?.notes?.at(-1)?.id;
-        if (!last || chosen !== project || attachedTask !== initialTask) return;
-        attachedTask = issueTask(it, glProject, last);
-        if (task.value === initialTask) task.value = attachedTask;
-      }).catch(() => { /* a list result remains usable without a preview */ });
-      setIssues(false);
-    };
-    const load = async () => {
-      const mine = ++seq;
-      rows.classList.add('busy');
-      if (!items.length) rows.replaceChildren(h('p', { class: 'mut small' }, 'Loading issues…'));
-      try {
-        const d = (await api.issues(project, si.value.trim())).data;
-        if (mine !== seq || project !== chosen) return;
-        items = d?.issues ?? []; glProject = d?.projects?.[0]; at = -1;
-        clear(rows);
-        items.forEach((it, i) => rows.append(h('div', { class: 'wk-issue-row' },
-          h('button', { class: 'pitem', type: 'button', onclick: () => chooseIssue(i) }, h('span', { class: 'wk-iid' }, `#${it.iid}`), h('span', { class: 'name' }, it.title),
-            it.mine?.length ? h('span', { class: 'mut small' }, it.mine.includes('assigned') ? 'assigned to me' : 'mention') : null),
-          h('button', { class: 'icon wk-issue-preview', type: 'button', title: 'Description and comments', 'aria-label': `Preview issue #${it.iid}`, onclick: () => preview(it) }, h('i', { class: 'fi fi-file', 'aria-hidden': 'true' })))));
-        if (!items.length) rows.append(h('p', { class: 'mut small' }, si.value.trim() ? 'No matching issue.' : 'No open issues.'));
-        note.textContent = phoneShell() ? '' : kbd('↑↓ select · ⏎ choose', 'Ctrl');   // no arrow keys on a phone
-      } catch (e) {
-        if (mine !== seq || project !== chosen) return;
-        if (e instanceof ApiError && missingIssueTracker(e.status, e.message)) {
-          unmapped.add(project);
-          rows.replaceChildren(h('p', { class: 'mut small' }, 'No issue tracker linked to this project.'));
-        } else rows.replaceChildren(h('p', { class: 'bad' }, String(e instanceof Error ? e.message : e)));
-      } finally { if (mine === seq) rows.classList.remove('busy'); }
-    };
-    si.addEventListener('input', () => {
-      clearTimeout(typing);
-      // an issue URL of another project: its project, with the URL as the search there
-      const ref = parseForgeUrl(si.value, on('github'));
-      const other = ref ? refSwitch(ref, projects, project, picked) : '';
-      if (other) { issueSearch = si.value; chooseProject(other, true); openIssues(); issueSearch = ''; return; }
-      typing = window.setTimeout(() => void load(), 300);
-    });
-    si.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault(); if (!items.length) return;
-        at = Math.max(0, Math.min(items.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)));
-        mark(); rows.querySelectorAll('.pitem')[at]?.scrollIntoView({ block: 'nearest' });
-      } else if (e.key === 'Enter') { e.preventDefault(); chooseIssue(Math.max(0, at)); }
-    });
-    void load(); si.focus();
+    const list = issueList({ project, search: issueSearch, phone: phoneShell(), current: () => project === chosen,
+      unmapped: () => unmapped.add(project),
+      over: (heading, body) => modalOver(heading, body, button('Back', closeModal)),
+      moved: (text) => {
+        // an issue URL of another project: its project, with the URL as the search there
+        const ref = parseForgeUrl(text, on('github'));
+        const other = ref ? refSwitch(ref, projects, project, picked) : '';
+        if (!other) return false;
+        issueSearch = text; chooseProject(other, true); openIssues(); issueSearch = '';
+        return true;
+      },
+      choose: (it, glProject, detail) => {
+        const replaceTask = !task.value.trim() || task.value === attachedTask || !!parseForgeUrl(task.value, on('github'));
+        attachedTask = issueTask(it, glProject);
+        attachedTitle = title = `#${it.iid} ${it.title}`.slice(0, 200);
+        const initialTask = attachedTask;
+        if (replaceTask) task.value = attachedTask;
+        refTitle = false; refUrl = ''; ++refSeq;
+        resumeId = glProject ? resumableFor(glProject, it.iid)?.id ?? '' : '';
+        syncAttachment();
+        void detail().then((d) => {
+          const last = d?.notes?.at(-1)?.id;
+          if (!last || chosen !== project || attachedTask !== initialTask) return;
+          attachedTask = issueTask(it, glProject, last);
+          if (task.value === initialTask) task.value = attachedTask;
+        }).catch(() => { /* a list result remains usable without a preview */ });
+        setIssues(false);
+      } });
+    issueSearch = '';
+    issueBox.replaceChildren(...list.nodes);
+    list.focus();
   }
   function launch(): void {
     opts.load(chosen);
@@ -5849,11 +5974,20 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
     projects = state.projects.filter(p => p.exists && refHost(p.key) === targetId);
     hostLoading = false; syncHost(); draw();
   }
-  hostButton.addEventListener('click', () => openMenu(hostButton, [
-    { label: 'This computer', icon: 'fi-laptop', hint: hostHint(''), on: !targetId, run: () => void chooseHost('') }, null,
-    ...[...hosts.values()].filter(row => !!row.host.id).map(row => ({ label: row.host.label, icon: row.online ? 'fi-host-online' : 'fi-host-offline', on: targetId === row.host.id, hint: hostHint(row.host.id), run: () => void chooseHost(row.host.id) })), null,
-    { label: 'Manage servers…', icon: 'fi-settings', run: () => { closeModal(); setView('settings'); settings.show('servers'); } },
-  ], { label: 'Session host', className: 'wk-host-menu' }));
+  // Closing the project list recentres the dialog. Keep the host button under the pointer until click.
+  hostButton.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || popover.classList.contains('hidden')) return;
+    e.stopPropagation();
+    e.preventDefault();
+  });
+  hostButton.addEventListener('click', () => {
+    takeTyped(); closeProjects(false);
+    openMenu(hostButton, [
+      { label: 'This computer', icon: 'fi-laptop', hint: hostHint(''), on: !targetId, run: () => void chooseHost('') }, null,
+      ...[...hosts.values()].filter(row => !!row.host.id).map(row => ({ label: row.host.label, icon: row.online ? 'fi-host-online' : 'fi-host-offline', on: targetId === row.host.id, hint: hostHint(row.host.id), run: () => void chooseHost(row.host.id) })), null,
+      { label: 'Manage servers…', icon: 'fi-settings', run: () => { closeModal(); setView('settings'); settings.show('servers'); } },
+    ], { label: 'Session host', className: 'wk-host-menu' });
+  });
   const hasServers = [...hosts.keys()].some(id => !!id);
   const hostRow = hasServers ? h('div', { class: 'wk-host-row' }, h('div', { class: 'wk-host-field' }, h('span', { class: 'wk-label' }, 'Host'), hostButton), h('div', { class: 'wk-runtime-field' }, h('span', { class: 'wk-label' }, 'Sandbox'), opts.runtimeEl)) : null;
   if (!hasServers) opts.el.querySelector('.so-line')!.prepend(opts.runtimeEl);
@@ -5873,7 +6007,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
   };
   const footer = h('div', { class: 'row wk-foot' }, opts.rememberEl, busy, h('span', { class: 'grow' }), button('Cancel', close), startButton);
   footer.addEventListener('keydown', formKeys);
-  opts.seg.addEventListener('click', draw);
+  opts.seg.addEventListener('click', () => draw());
   content.addEventListener('host-state-changed', () => { if (!hostLoading) { syncHost(); draw(); } });
   draw();
   if (prefill) syncRef();
@@ -5883,7 +6017,7 @@ function sessionPane(fromIssue: boolean, prefill: Prefill | undefined, pick: str
 
 /** 9.146: the New worktree From branch - searchable like the project picker. Its popover is fixed over the
  *  dialog (below the button, above it when there is no room), so opening it never scrolls the form. */
-function branchPicker(changed: () => void): { el: HTMLElement; value(): string; set(branches: { name: string; remote: boolean }[], current: string): void; unavailable(text: string): void } {
+function branchPicker(changed: () => void): { el: HTMLElement; value(): string; set(branches: { name: string; remote: boolean }[], current: string, preferred?: string): void; unavailable(text: string): void } {
   let items: { name: string; remote: boolean }[] = [];
   let value = '';
   let current = '';
@@ -5970,14 +6104,21 @@ function branchPicker(changed: () => void): { el: HTMLElement; value(): string; 
   return {
     el,
     value: () => value,
-    set(branches, cur) { items = branches; current = cur; value = branches.some(b => b.name === cur) ? cur : branches[0]?.name || ''; button.disabled = !branches.length; show(); },
+    set(branches, cur, preferred = '') {
+      items = branches; current = cur;
+      value = preferred ? branches.some(b => b.name === preferred) ? preferred : ''
+        : branches.some(b => b.name === cur) ? cur : branches[0]?.name || '';
+      button.disabled = !branches.length;
+      show();
+      if (preferred && !value) label.textContent = 'Branch unavailable. Choose another';
+    },
     unavailable(text) { button.disabled = true; value = ''; label.textContent = markBidi(text); button.title = markBidi(text); close(false); },
   };
 }
 
 /** S4: where a new session works - the main checkout, one of the project's worktrees, or a new worktree
  *  (`<project>/.claude/worktrees/<name>`, on a new branch of the same name) */
-function whereBox(changed: () => void = () => {}, source: () => string = () => ''): { el: HTMLElement; load(project: string, checkout?: string): void; plan(project: string): { project: string; worktree?: QueuedWorktree }; key(project: string, phase?: (p: LaunchPhase) => void): Promise<string>; main(): boolean; canStart(): boolean; suggest(): void } {
+function whereBox(changed: () => void = () => {}, source: () => string = () => ''): { el: HTMLElement; load(project: string, checkout?: string, refresh?: boolean): void; plan(project: string): { project: string; worktree?: QueuedWorktree }; key(project: string, phase?: (p: LaunchPhase) => void): Promise<string>; main(): boolean; canStart(): boolean; suggest(): void } {
   // S4: Main checkout, Existing worktree (its picker), New worktree (name + hint). F02: one segment row, the
   // picker / name below it, the branch a new worktree starts from on the right
   const radio = (v: string) => h('input', { type: 'radio', name: 'where', value: v }) as HTMLInputElement;
@@ -6023,6 +6164,7 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
   let of = '';
   let initialCheckout = '';
   let info: GitBranches | null = null;
+  let refreshing = false;
   let seq = 0;
   const taken = (n: string) => !!(worktreeNameProblem(n, info?.worktrees ?? []) || branchNameProblem(`feat/${n}`, info?.local.map((b) => b.name) ?? []));
   const suggest = () => { if (info && !edited) name.value = worktreeSuggestion(source(), taken); };
@@ -6054,6 +6196,7 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
   function plan(project: string): { project: string; worktree?: QueuedWorktree } {
     if (project !== of) return { project };
     if (!info) return { project: initialCheckout };
+    if (rNew.checked && !from.value()) throw new Error('Choose a base branch');
     if (rMain.checked) return { project };
     if (rOld.checked) return { project: sel.value || project };
     const n = name.value.trim();
@@ -6065,20 +6208,29 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
   return {
     el,
     plan,
-    load(project, checkout = project) {
-      if (project === of && checkout === initialCheckout) return;
+    load(project, checkout = project, refresh = false) {
+      const same = project === of && checkout === initialCheckout;
+      if (same && !refresh) return;
       of = project;
       initialCheckout = checkout;
-      info = null;
+      if (!same) info = null;
+      refreshing = !!info;
       el.classList.remove('hidden');
       const worktree = checkout !== project ? checkout : '';
-      idle(project ? 'Loading branches…' : 'Choose a project first', worktree);
-      from.unavailable(project ? 'Checking branches…' : 'Choose a project first');
-      noCommits.classList.add('hidden');
+      if (!info) {
+        idle(project ? 'Loading branches…' : 'Choose a project first', worktree);
+        from.unavailable(project ? 'Checking branches…' : 'Choose a project first');
+        noCommits.classList.add('hidden');
+      }
       const mine = ++seq;
       if (!project) return;
       void api.gitBranches(project).then((r) => {
-        if (mine !== seq || !r.data) return;
+        if (mine !== seq) return;
+        if (!r.data) throw new Error('Branches unavailable');
+        // A refresh may finish after another selection in the still-open picker.
+        const previous = info ? { create: rNew.checked, existing: rOld.checked ? sel.value : '',
+          branch: from.value() } : null;
+        refreshing = false;
         info = r.data;
         clear(sel);
         const wts = info.worktrees.filter((w) => !w.main && w.key);
@@ -6091,20 +6243,33 @@ function whereBox(changed: () => void = () => {}, source: () => string = () => '
         cOld.classList.toggle('off', rOld.disabled);
         rMain.checked = initialCheckout === project;
         rOld.checked = initialCheckout !== project;
-        if (rOld.checked) sel.value = initialCheckout;
+        if (previous?.create) rNew.checked = true;
+        else if (previous?.existing) {
+          if (![...sel.options].some(w => w.value === previous.existing)) sel.append(checkoutOption(previous.existing));
+          rOld.disabled = false;
+          cOld.classList.remove('off');
+          rOld.checked = true;
+        } else if (previous) rMain.checked = true;
+        if (rOld.checked) sel.value = previous?.existing || initialCheckout;
         const cur = info.current;
         from.set([...(cur && info.local.some(b => b.name === cur) ? [{ name: cur, remote: false }] : []), ...info.local.filter((b) => b.name !== cur).map((b) => ({ name: b.name, remote: false })),
-          ...info.remote.map((b) => ({ name: b.name, remote: true }))], cur);
-        name.value = ''; edited = false;
+          ...info.remote.map((b) => ({ name: b.name, remote: true }))], cur, previous?.branch);
+        if (!previous) { name.value = ''; edited = false; }
         suggest();
         el.classList.remove('off');
         sync();
-      }).catch(() => { if (mine === seq) idle('Branches unavailable', worktree); });
+      }).catch(() => {
+        if (mine !== seq) return;
+        refreshing = false;
+        if (!info) idle('Branches unavailable', worktree);
+        else toast('Branches could not be refreshed. Keeping your selection.');
+        changed();
+      });
       changed();
     },
     /** F02: the session will share the main checkout (no worktree picked) */
     main: () => !info || rMain.checked,
-    canStart: () => !rNew.checked || !!info && !!(info.local.length || info.remote.length),
+    canStart: () => !refreshing && (!rNew.checked || !!info && !!from.value()),
     suggest() { suggest(); sync(); },
     async key(project, phase = () => {}) {
       const p = plan(project);
@@ -6210,6 +6375,7 @@ const toastLayoutObserver = new ResizeObserver(scheduleToastPosition);
 toastLayoutObserver.observe(main);
 toastLayoutObserver.observe(composer.el);
 toastLayoutObserver.observe(headEl);
+toastLayoutObserver.observe(linesView.field);
 window.addEventListener('resize', scheduleToastPosition);
 
 /** Resize observers only schedule: layout writes during their delivery can cause a resize loop. */
@@ -6228,7 +6394,8 @@ function syncToastPosition(): void {
   const box = document.getElementById('toasts');
   const m = main.getBoundingClientRect();
   if (pending) {
-    const c = composer.el.getBoundingClientRect(), header = headEl.getBoundingClientRect();
+    // the field you write into: a session's, or the lead's beside a line
+    const own = composer.el.getBoundingClientRect(), c = own.height > 0 ? own : linesView.field.getBoundingClientRect(), header = headEl.getBoundingClientRect();
     main.style.setProperty('--pending-bottom', `${c.height > 0 ? Math.max(0, m.bottom - c.top) : 0}px`);
     main.style.setProperty('--pending-top', `${Math.max(0, header.bottom - m.top)}px`);
   }
@@ -6245,6 +6412,7 @@ function syncToastPosition(): void {
   const p = pending?.getBoundingClientRect();
   const inline = !!p && p.height > 0 && p.width > 0;
   document.body.classList.toggle('pending-inline', inline);
+  main.style.setProperty('--pending-room', `${inline ? Math.ceil(p!.height) + 24 : 0}px`);   // the lead's view scrolls its field above the card
   if (!box) return;
   if (!inline) {
     for (const name of ['left', 'bottom', 'width', 'height']) box.style.removeProperty('--toast-inline-' + name);
@@ -6313,12 +6481,12 @@ function desktopPermission(p: string = 'Notification' in window ? Notification.p
 function openNotices(anchor?: HTMLElement | null): void {
   closeNotices?.(false);
   const bell = (): HTMLElement | null => anchor?.isConnected ? anchor : actbar.querySelector<HTMLElement>('button[aria-label="Recent alerts"]');
-  const at = bell();
   const list = notices.list();
   const unread = notices.unread;
   const close = (focusBack = true): void => {
     notices.dismiss(list.map((n) => n.id));
     pop.remove();
+    window.removeEventListener('resize', place);
     window.removeEventListener('storage', storage);
     document.removeEventListener('mousedown', outside, true);
     closeNotices = null;
@@ -6371,12 +6539,17 @@ function openNotices(anchor?: HTMLElement | null): void {
       h('span', { class: 'grow' }), h('span', { class: 'nt-keep', title: `the last ${NOTICE_MAX}, in this browser` }, 'Kept 24 h')));
   pop.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } });
   document.body.append(pop);
-  const r = at?.getBoundingClientRect();
-  const pos = placeMenu(r ? { left: r.right + 6, top: r.bottom - 4, right: r.right + 6, bottom: r.bottom - 4 } : { x: 60, y: 60 },
-    pop.offsetWidth, pop.offsetHeight, window.innerWidth, window.innerHeight);
-  pop.style.left = `${r ? Math.min(r.right + 6, window.innerWidth - pop.offsetWidth - 4) : pos.left}px`;
-  pop.style.top = `${pos.top}px`;
-  pop.style.height = `${pop.getBoundingClientRect().height}px`;
+  function place(): void {
+    pop.style.height = '';
+    const r = bell()?.getBoundingClientRect();
+    const pos = placeMenu(r ? { left: r.right + 6, top: r.bottom - 4, right: r.right + 6, bottom: r.bottom - 4 } : { x: 60, y: 60 },
+      pop.offsetWidth, pop.offsetHeight, window.innerWidth, window.innerHeight);
+    pop.style.left = `${r ? Math.min(r.right + 6, window.innerWidth - pop.offsetWidth - 4) : pos.left}px`;
+    pop.style.top = `${pos.top}px`;
+    pop.style.height = `${pop.getBoundingClientRect().height}px`;
+  }
+  place();
+  window.addEventListener('resize', place);
   window.addEventListener('storage', storage);
   document.addEventListener('mousedown', outside, true);
   notices.markRead();
@@ -6525,7 +6698,7 @@ function globalKeys(e: KeyboardEvent): void {
     if (document.activeElement?.closest('#pending') || !focusPending()) nextWaiting();
     e.preventDefault();
   } else if (e.key === 'b') {
-    toggleStrip();
+    if (view === 'lines' && !phoneShell()) linesView.toggleList(); else toggleStrip();
     e.preventDefault();
   } else if (e.key.toLowerCase() === 'e' && e.shiftKey && view === 'files') {   // ⌘⇧E with the keyboard outside Files (after a tab click)
     files.focusTree();
@@ -7081,6 +7254,9 @@ function gridSlot(shown: number): HTMLElement | null {
 }
 let slotFresh = false;
 
+/** the sessions a picker offers, grouped as the overview has them */
+const sessionPicks = (list: Session[]) => pickGroups(list, on('lines') ? localState.lines?.items ?? [] : [], new Set(queue.needs().map((x) => x.session).filter(Boolean)));
+
 /** F14: what "+ Add pane" offers - one list as in Beside ▾: sessions, host shells, the active session's Files /
  *  HTTP / Database, more Database panes; typing filters */
 function addPaneEntries(): MenuEntry[] {
@@ -7094,10 +7270,12 @@ function addPaneEntries(): MenuEntry[] {
   const ic = (name: string) => h('i', { class: `fi fi-${name}`, 'aria-hidden': 'true' });   // 9.120: line icons, as Beside ▾
   const shell = () => ic('term');
   const gp = gridProject();
+  const picks = sessionPicks(rest);
+  const group = (g: PickGroup): MenuEntry[] => [{ group: showBidi(g.title) }, ...g.rows.map(({ session: x, name, note }): MenuItem => ({ id: x.id,
+    label: h('span', { class: 'ap-row' }, dot(x), ' ', markBidi(name), note ? h('span', { class: 'mut' }, ` — ${markBidi(note)}`) : null),
+    search: [g.title, name, note, x.title].join(' '), title: LABEL[x.state] ?? x.state, run: () => dispatch({ t: 'add', id: x.id }) }))];
   return [
-    { group: 'Sessions' },
-    ...rest.map((x): MenuItem => ({ id: x.id, label: h('span', { class: 'ap-row' }, dot(x), ' ', markBidi(x.kind === 'advisor' ? 'Global agent' : x.title),
-      h('span', { class: 'mut' }, ` — ${LABEL[x.state] ?? x.state}`)), search: x.kind === 'advisor' ? 'Global agent' : x.title, run: () => dispatch({ t: 'add', id: x.id }) })),
+    ...picks.filter((g) => g.title !== 'Leads').flatMap(group),
     { label: '+ New session…', run: () => newSessionDialog() },
     hosts ? { group: 'Host shells' } : false,
     ...(hosts ?? []).map((x): MenuItem => ({ id: x.id, label: h('span', { class: 'ap-row' }, shell(), ' ', markBidi(`Host shell · ${x.title}`)), search: `host shell ${x.title}`,
@@ -7111,6 +7289,7 @@ function addPaneEntries(): MenuEntry[] {
     on('db') ? { group: 'Database' } : false,
     on('db') ? { label: h('span', { class: 'ap-row' }, ic('db'), '+ Database pane'), search: 'database pane', title: 'a Database pane with its own connection, picked in the pane', hint: `${dbs} of ${GRID_DB_MAX}`,
       disabled: dbs >= GRID_DB_MAX ? `${GRID_DB_MAX} Database panes at most` : false, run: addDbPane } : false,
+    ...picks.filter((g) => g.title === 'Leads').flatMap(group),
   ];
 }
 
@@ -7158,7 +7337,7 @@ function gridChooser(fromSingle = false): void {
     sessions = state.sessions.filter((x) => !x.hidden && (x.state !== 'exited' || chosen.includes(x.id)));
     show.disabled = chosen.length === 0;
     clear(list);
-    const item = (id: string, name: string, note: string, max: boolean, path = false) => {
+    const item = (id: string, name: string | HTMLElement, note: string, max: boolean, path = false) => {
       const cb = h('input', { type: 'checkbox' }) as HTMLInputElement;
       cb.checked = chosen.includes(id);
       cb.disabled = !cb.checked && (chosen.length >= GRID_MAX || max);
@@ -7173,8 +7352,11 @@ function gridChooser(fromSingle = false): void {
       return h('label', { class: 'pitem' }, h('span', { class: 'name' }, cb, ' ', name),
         h('span', { class: path ? 'mut' : 'mut gstate', title: path ? note : undefined }, note));
     };
-    list.append(h('div', { class: 'mut small sgroup' }, 'Sessions'),
-      ...(sessions.length ? sessions.map((x) => item(x.id, x.kind === 'advisor' ? 'Global agent' : x.title, LABEL[x.state] ?? x.state, false)) : [h('p', { class: 'mut small' }, 'No session')]));
+    const groups = sessionPicks(sessions);
+    const section = (g: PickGroup) => [h('div', { class: 'mut small sgroup' }, showBidi(g.title)), ...g.rows.map(({ session: x, name, note }) =>
+      item(x.id, h('span', {}, showBidi(name), note ? h('span', { class: 'mut' }, ` — ${showBidi(note)}`) : null), LABEL[x.state] ?? x.state, false))];
+    if (!sessions.length) list.append(h('div', { class: 'mut small sgroup' }, 'Sessions'), h('p', { class: 'mut small' }, 'No session'));
+    list.append(...groups.filter((g) => g.title !== 'Leads').flatMap(section));
     if (hosts) {
       // D5: running shells (and chosen ones), the ended rest folded away
       const { live: up, ended } = splitHosts(hosts, chosen);
@@ -7204,6 +7386,7 @@ function gridChooser(fromSingle = false): void {
         list.querySelector<HTMLInputElement>(`input[data-id="${next}"]`)?.focus();
       } }, h('span', { class: 'grid-db-add-icon', 'aria-hidden': 'true' }, '+'), ' Add database panel'));
     }
+    list.append(...groups.filter((g) => g.title === 'Leads').flatMap(section));
   };
   let version = JSON.stringify(state.sessions.map(x => [x.id, x.state, x.title, x.hidden]));
   list.addEventListener('session-state-changed', () => {
@@ -7401,7 +7584,7 @@ function shortcuts(): void {
 
 function commands(): Command[] {
   const cmds: Command[] = [];
-  // F18: Sessions · Actions · Go to · Ended; a row without a group is an action
+  // F18: Sessions · Actions · Go to · Leads · Ended; a row without a group is an action
   const goTo: Command[] = [];
   const go = (c: Command) => goTo.push({ ...c, group: 'Go to' });
   // what you do most first: switch (the ones that wait for you on top), then views and actions; the ended sessions last
@@ -7423,15 +7606,15 @@ function commands(): Command[] {
     const row: Command = { label: name, icon: dot(s), hint: [LABEL[s.state] ?? s.state, s.branch].filter(Boolean).join(' · '), search: history, run: () => select(s.id), sub,
       ...(hasTerminal(s) && s.id !== active && on('grid') ? { beside: () => splitWith(s.id) } : {}) };
     if (intr) cmds.push({ ...row, group: 'Sessions', hint: ['interrupted · ' + wasWord(s.interrupted!.was), s.branch].filter(Boolean).join(' · '), search: history + ' interrupted restart' });
-    else if (['exited', 'error'].includes(s.state)) ended.push({ ...row, group: 'Ended', folded: true }); else cmds.push({ ...row, group: 'Sessions' });
+    else if (['exited', 'error'].includes(s.state)) ended.push({ ...row, group: 'Ended', folded: true }); else cmds.push({ ...row, group: s.kind === 'lead' ? 'Leads' : 'Sessions' });
   }
-  if (!mobileLimited()) cmds.push({ label: 'Server settings…', hint: 'SSH connections', run: () => { setView('settings'); settings.show('servers'); } });
+  if (!mobileLimited() && !localMvp()) cmds.push({ label: 'Server settings…', hint: 'SSH connections', run: () => { setView('settings'); settings.show('servers'); } });
   if (!state.sessions.some((s) => s.kind === 'advisor' && LIVE.has(s.state))) {
     cmds.push({ label: 'Start the Global agent', run: () => void start('advisor', '', ''), module: 'agent' });
   }
   cmds.push({ label: 'Resume conversation…', hint: 'search saved Claude and Codex conversations in all projects; resume or fork', run: () => showResume() });
   cmds.push({ label: 'New session…', hint: 'with a task', run: () => newSessionDialog() });
-  if (!rebuildState().by) cmds.push(rebuildArmed()   // while a start builds the image: nothing to arm or cancel
+  if (!localMvp() && !rebuildState().by) cmds.push(rebuildArmed()   // while a start builds the image: nothing to arm or cancel
     ? { label: 'Cancel the pending image rebuild', hint: 'the next start keeps the current image', run: () => void setRebuild(false) }
     : { label: 'Rebuild sandbox image at the next start', hint: 'a new agent CLI and apt packages, several minutes', run: () => void setRebuild(true) });
   // A1: the inbox and "from an issue" follow the forge modules (GitLab or GitHub), like the rail - not gitlab alone
@@ -7490,7 +7673,7 @@ function commands(): Command[] {
   go({ label: 'Piper audit', hint: 'audit.log', run: () => setView('audit') });
   go({ label: 'Token usage', hint: 'per day and project', run: () => setView('usage'), module: 'usage' });
   go({ label: 'Lines', hint: 'tasks in fixed steps with gates', run: () => setView('lines'), module: 'lines' });
-  if (on('lines')) cmds.push({ label: 'Lines: start a line', hint: 'from a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
+  if (on('lines')) cmds.push({ label: 'Lines: start a line', hint: 'from an issue or a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
   go({ label: 'Timesheet', hint: 'time by issue and day', run: () => setView('timesheet'), module: 'timesheet' });
   {   // Notes (module notes); the phone has the same screen (board 07)
     go({ label: 'Notes', hint: 'your own notes and stashed files on this computer', run: () => setView('notes'), module: 'notes' });
@@ -7501,7 +7684,7 @@ function commands(): Command[] {
     if (folder && notes.status()?.state === 'ok' && canReveal()) cmds.push({ label: 'Notes: reveal folder', hint: revealLabel(), run: () => revealPath(folder, toast), module: 'notes' });
   }
   if (!mobileLimited()) go({ label: 'Settings', hint: '⌘, · features, GitLab, projects, isolation', run: () => setView('settings') });
-  if (!mobileLimited()) go({ label: 'Setup: installation check & features', hint: 'what this machine needs, which modules you see', run: () => setView('setup') });
+  if (!mobileLimited() && !localMvp()) go({ label: 'Setup: installation check & features', hint: 'what this machine needs, which modules you see', run: () => setView('setup') });
   const cur = session(active);
   if (cur?.kind === 'project') {
     go({ label: 'Git window', hint: `${rawProjectKey(cur.project)} · branches, worktrees, the log`, run: () => git.gitWindow(cur.project) });
@@ -7517,8 +7700,9 @@ function commands(): Command[] {
   if (dash && state.stack_up !== false) go({ label: 'Open the stacks dashboard', hint: dash, run: () => window.open(dash, 'dev-stacks', 'noopener'), module: 'stack' });
   // D12: no "New session in <project>" rows - New session… picks the project
   const sessions = cmds.filter((c) => c.group === 'Sessions');
-  const actions = cmds.filter((c) => c.group !== 'Sessions').map((c) => ({ ...c, group: 'Actions' }));
-  return keepOn([...sessions, ...actions, ...goTo, ...ended], on);
+  const leads = cmds.filter((c) => c.group === 'Leads');
+  const actions = cmds.filter((c) => c.group !== 'Sessions' && c.group !== 'Leads').map((c) => ({ ...c, group: 'Actions' }));
+  return keepOn([...sessions, ...actions, ...goTo, ...leads, ...ended], on);
 }
 
 function palette(): void {

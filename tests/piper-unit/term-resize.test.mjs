@@ -57,11 +57,11 @@ globalThis.WebSocket = FakeSocket;
 const moduleUrl = new URL('../../piper/web/dist/term.js', import.meta.url);
 const source = readFileSync(moduleUrl, 'utf8').replace(/from '([^']+)'/g, (_match, specifier) =>
   `from '${specifier.startsWith('@xterm/') ? 'data:text/javascript;base64,' + Buffer.from(renderer).toString('base64') : new URL(specifier, moduleUrl).href}'`);
-const { TermView, TERM_FLAGS, terminalFontSize } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n//# sourceURL=' + moduleUrl.href).toString('base64'));
+const { TermView, TERM_FLAGS, terminalFontSize, textDots } = await import('data:text/javascript;base64,' + Buffer.from(source + '\n//# sourceURL=' + moduleUrl.href).toString('base64'));
 
 /** a connected view that has fitted the PTY to its pane (124x47) */
 function connected(info = {}) {
-  const view = new TermView('s1', '/project', { onRefused() {}, onExit() {}, onConnection() {}, onImage: async () => '' });
+  const view = new TermView('s1', '/project', { onRefused() {}, onExit() {}, onConnection() {}, onFile: async () => '' });
   view.connect();
   const ws = FakeSocket.last;
   ws.onopen();
@@ -176,6 +176,72 @@ test('a path wrapped inside a CLI column joins its column cells, not the neighbo
   assert.equal(refs.at(-1).path, expected);
   assert.deepEqual(view.fileLinks(4).map(l => l.text), ['src/a.md'], 'ordinary single-row output is unchanged');
   view.dispose();
+});
+
+test('attachments listed under each other are one link per row, also with names of the same length', () => {
+  // reported: four "[image] path (143KB)" rows with equally long names opened one path glued from all four
+  const open = (lines, cols = 100) => {
+    const refs = [];
+    const view = new TermView('attachment-rows', '/project', {onRefused() {}, onReference: ref => refs.push(ref.path)});
+    view.term.cols = cols;
+    view.term.buffer = {active:{getLine: row => lines[row] === undefined ? undefined : {
+      isWrapped: false, length: cols, translateToString: () => lines[row],
+      getCell: x => ({getChars: () => lines[row][x] || '', getWidth: () => 1}),
+    }}};
+    const out = lines.map((_, i) => {
+      refs.length = 0;
+      for (const link of view.fileLinks(i + 1)) link.activate({});
+      return [...refs];
+    });
+    view.dispose();
+    return out;
+  };
+  for (const dir of ['~/www/acme/shop/development/png/', '/Users/u/acme/shop/png/', 'development/png/']) {
+    const names = ['b-final.png', 'b-gates.png', 'a-final.png', 'c-final.png'].map(name => dir + name);
+    const sizes = ['(143KB)', '(131.6KB)', '(135.4 KB)', '(97.5KB)'];
+    assert.deepEqual(open([...names.map((name, i) => `  › [image] ${name} ${sizes[i]}`), '  ⎿  Allowed by auto mode']),
+      [...names.map(name => [name]), []], dir);
+  }
+  assert.deepEqual(open([' src/aa.ts | 12 ++', ' src/bb.ts |  3 +', ' README.md |  1 +']),
+    [['src/aa.ts'], ['src/bb.ts'], ['README.md']], 'aligned output of another tool');
+  // two wrapped attachments, three rows each: the full middle and last rows end at the column's edge too
+  const wrapped = (a, b, c) => [`  ›      ${a} (15`, `  [image]${b} 2.9`, `         ${c} KB)`];
+  const one = ['development/pan', 'el/transparent-', 'idle-m-1280.png'], two = ['development/pan', 'el/transparent-', 'busy-m-1280.png'];
+  assert.deepEqual(open([...wrapped(...one), ...wrapped(...two)]),
+    [...one.map(() => [one.join('')]), ...two.map(() => [two.join('')])], 'a wrapped path ends where its size ends');
+
+  // reported in a narrower pane (rows as shown): each column wraps on its own, the size after its leading space
+  const dir = '~/www/acme/shop/documentation/samples/design-draft/png/';
+  const cut = (text, width) => text.match(new RegExp(`.{1,${width}}`, 'g'));
+  const wrappedLabel = ['  ›       ', '  [image] '];
+  const layout = (name, size, width, sizeWidth, head = wrappedLabel) => {
+    const path = cut(dir + name, width);
+    const right = size.length + 1 <= sizeWidth ? [' ' + size] : size.length <= sizeWidth ? ['', size] : cut(' ' + size, sizeWidth);
+    return Array.from({ length: Math.max(path.length, right.length, 2) }, (_, i) =>
+      ((head[i] ?? '').padEnd(head[0].length) + (path[i] ?? '').padEnd(width) + (right[i] ?? '')).trimEnd());
+  };
+  assert.deepEqual(layout('b-gates.png', '(131.6KB)', 54, 8), [
+    '  ›       ~/www/acme/shop/documentation/samples/design-draft/png (131.6K', '  [image] /b-gates.png'.padEnd(64) + 'B)']);
+  const reported = [['b-final.png', '(143KB)', 55, 7], ['b-gates.png', '(131.6KB)', 54, 8], ['a-final.png', '(135.4KB)', 54, 8], ['c-final.png', '(97.5KB)', 55, 7]];
+  const expect = rows => rows.flatMap(([name, ...rest]) => layout(name, ...rest).map((row, i) => i < cut(dir + name, rest[1]).length ? [dir + name] : []));
+  assert.deepEqual(open([...reported.flatMap(r => layout(...r)), '  ⎿  Allowed by auto mode']), [...expect(reported), []]);
+  // reported next: the label's column lost its space, the path starts right after "[image]"
+  const glued = ['  › [image]'];
+  assert.deepEqual(layout('b-gates.png', '(176.3KB)', 57, 9, glued), [
+    '  › [image]~/www/acme/shop/documentation/samples/design-draft/png/b-', '           gates.png'.padEnd(68) + '(176.3KB)']);
+  assert.deepEqual(open([`  › [image]${dir}b-gates.png (131.6KB)`, `  › [image]${dir}a-final.png (135.4KB)`, '  ⎿  Allowed by auto mode']),
+    [[dir + 'b-gates.png'], [dir + 'a-final.png'], []], 'a whole path right after its label');
+  // an overlay of the CLI between the path and its size
+  const covered = layout('c-final.png', '(97.5KB)', 55, 7);
+  covered[1] = covered[1].slice(0, 30) + ' Jump to bottom (click) ↓ '.padEnd(35) + covered[1].slice(65);
+  assert.deepEqual(open(covered), [[dir + 'c-final.png'], [dir + 'c-final.png']]);
+  // every pair of column widths, down to a phone's
+  // and every shape of the label's column: whole, without its space, its last cell under the path, cut in two or three
+  for (const head of [['  › [image] '], glued, ['  › [image'], wrappedLabel, ['  ›      ', '  [image]'], ['  ›     ', '  [image', '  ]']])
+  for (let width = 14; width < (dir + 'b-final.png').length; width++) for (let sizeWidth = 4; sizeWidth <= 10; sizeWidth++) {
+    const rows = [['b-final.png', '(143KB)', width, sizeWidth, head], ['b-gates.png', '(131.6KB)', width, sizeWidth, head]];
+    assert.deepEqual(open([...rows.flatMap(r => layout(...r)), '  ⎿  Allowed by auto mode']), [...expect(rows), []], `${head[0]} | ${width} | ${sizeWidth}`);
+  }
 });
 
 test('prose rows above a wrapped path are not a path column', () => {
@@ -313,6 +379,7 @@ test('back to a visible tab or from the bfcache reclaims too; in sync it sends n
 test('the focused window answers a foreign resize once, then yields (two focused devices cannot ping-pong)', () => {
   doc.focused = true;
   const { view, ws } = connected();
+  win.dispatchEvent(new Event('keydown'));   // the user is at this one
   ws.server({ t: 'size', c: 80, r: 38 });
   flush();
   assert.deepEqual(ws.resizes(), ['124x47']);
@@ -325,6 +392,36 @@ test('the focused window answers a foreign resize once, then yields (two focused
   win.dispatchEvent(new Event('focus'));   // the user comes back here: it is this window's again
   flush();
   assert.deepEqual(ws.resizes(), ['124x47', '124x47']);
+  view.dispose();
+});
+
+test('a window just opened answers the older one that takes the size back', () => {
+  assert.match(readFileSync(new URL('../../piper/web/src/term.ts', import.meta.url), 'utf8'), /let usedAt = Date\.now\(\);/, 'no tap needed first');
+});
+
+test('a focused window nobody is at leaves the size to the phone, also over a reconnect; a tap takes it back', () => {
+  doc.focused = true;
+  const { view, ws } = connected();
+  const real = Date.now;
+  Date.now = () => real() + 60_000;   // nobody touched this window for a minute
+  try {
+    ws.server({ t: 'size', c: 46, r: 38 });
+    flush();
+    view.refit();
+    flush();
+    assert.deepEqual(ws.resizes(), [], 'the phone keeps its width');
+    assert.equal(view.term.cols, 46, 'and this window draws at it');
+    ws.server({ t: 'hello', info: { cols: 46, rows: 38, tty: 0 } });   // Piper restarted
+    flush();
+    assert.deepEqual(ws.resizes(), [], 'no window takes the size by reconnecting');
+    win.dispatchEvent(new Event('pointerdown'));
+    flush();
+    assert.deepEqual(ws.resizes(), ['124x47'], 'back at this window');
+    ws.server({ t: 'size', c: 124, r: 47 });
+    win.dispatchEvent(new Event('pointerdown'));
+    flush();
+    assert.deepEqual(ws.resizes(), ['124x47'], 'in sync a click sends nothing');
+  } finally { Date.now = real; }
   view.dispose();
 });
 
@@ -443,7 +540,7 @@ test('terminal URLs follow live host policy for OSC 8 and report failure without
   window.open = (...args) => opened.push(args);
   globalThis.fetch = async (path, init) => { calls.push([path, JSON.parse(init.body)]); return new Response('{"ok":true}'); };
   TERM_FLAGS.hostLinks = false;
-  const view = new TermView('links', '/project', { onRefused: msg => errors.push(msg), onImage: async () => '' });
+  const view = new TermView('links', '/project', { onRefused: msg => errors.push(msg), onFile: async () => '' });
   try {
     const click = uri => view.term.options.linkHandler.activate({}, uri);
     click('https://example.test/first');
@@ -627,4 +724,14 @@ test('a queued foreign geometry event cannot resize a respawned emulator',()=>{
     assert.equal(view.term.cols,124,'old epoch queued geometry must be discarded');
     assert.equal(view.lastSize,'');
   }finally{delete globalThis.WRITES;view.dispose();flush()}
+});
+
+test('on iOS the bullet is drawn as text: same number of bytes, everything else as it came', async () => {
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const text = '\u23fa Done \u23f5 \u2500 \u23fa', bytes = enc.encode(text);
+  assert.equal(textDots(bytes, false), bytes);
+  const out = textDots(bytes, true);
+  assert.equal(dec.decode(out), '\u25cf Done \u23f5 \u2500 \u25cf');
+  assert.deepEqual([out.length, dec.decode(bytes)], [bytes.length, text]);   // the message itself is not touched
+  assert.deepEqual([...textDots(bytes.slice(0, 2), true)], [0xe2, 0x8f]);   // cut in the middle
 });

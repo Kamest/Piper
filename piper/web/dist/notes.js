@@ -1,3 +1,4 @@
+import { POLL_MS } from './filedoc.js';
 // Notes (module `notes`): one folder of the user's own files on this computer - not a project, not a session's.
 // The view lists the folder on the left (the main note pinned, the rest newest first), edits a file in a hosted
 // Files editor (`externalOnly`) and has a capture bar for a quick line. Agents reach the folder only through an
@@ -6,7 +7,7 @@ import { ApiError, call } from './api.js';
 import { appMod, kbd } from './clipkeys.js';
 import { clear, fi, h } from './dom.js';
 import { markBidi } from './text.js';
-import { createFiles } from './files.js';
+import { createFiles, externalId } from './files.js';
 import { nativeFiles } from './nativefiles.js';
 /** who else sees the notes (decision 2026-11-12: agents by card only) - first run, phone and help say the same */
 export const ACCESS_TEXT = 'A session sees them only after you allow it on a card';
@@ -153,6 +154,7 @@ export function createNotes(deps) {
     let names = null;
     let searchTimer = 0;
     let loading = null;
+    let retryRead = '';
     let shownKey = '';
     const capture = h('textarea', { class: 'nt-cap-in', rows: '1', placeholder: 'Add a line to notes.md…', 'aria-label': 'Add a line to the main note' });
     const capStamp = h('span', { class: 'nt-cap-stamp mut' });
@@ -232,6 +234,7 @@ export function createNotes(deps) {
         filter.dispatchEvent(new Event('input'));
     } });
     const rowsEl = h('div', { class: 'nt-rows', role: 'list' });
+    const noteRows = new Map();
     const footEl = h('div', { class: 'nt-foot' });
     const listEl = h('aside', { class: 'nt-list' }, h('div', { class: 'nt-tools' }, h('button', { onclick: () => deps.quick('file') }, fi('new'), 'New file'), h('button', { onclick: () => void pasteAsFile() }, fi('copy'), 'Paste as file')), filter, rowsEl, footEl);
     const body = h('div', { class: 'nt-body' }, listEl, files.el);
@@ -254,7 +257,12 @@ export function createNotes(deps) {
             phoneFile = name;
             draw();
         } // phone: the note is its own screen
-        void files.openExternal(status.key, name, line).then(drawList);
+        void files.openExternal(status.key, name, line).then(syncSelection);
+    }
+    // A read can finish between pointerdown and pointerup on another row. Keep the buttons in place.
+    function syncSelection() {
+        const active = files.activeId();
+        noteRows.forEach((button, id) => button.classList.toggle('on', id === active));
     }
     /** phone: ‹ from a note back to the list (a pending edit saves first, like leaving Files) */
     function closePhoneFile() {
@@ -267,11 +275,13 @@ export function createNotes(deps) {
             const k = noteKind(f.name);
             return h('button', { class: 'nt-ph-row' + (f.main ? ' main' : ''), role: 'listitem', onclick: () => openNote(f.name) }, fi(f.main ? 'notes' : k.icon, 'nt-ph-ic'), h('span', { class: 'nt-ph-text' }, h('span', { class: 'nt-name' }, f.name), h('span', { class: 'nt-ph-sub' }, f.main ? (f.last || 'Your main note') : `${k.label} · ${sizeText(f.size)}`)), h('span', { class: 'nt-time' }, relTime(f.mtime, now)));
         }
-        const id = status?.key ? `${status.key}//${f.name}` : '';
-        const on = id && files.activeId() === id;
-        return h('button', { class: 'nt-row' + (on ? ' on' : '') + (f.main ? ' main' : ''), role: 'listitem', title: f.name, onclick: () => openNote(f.name) }, h('span', { class: 'nt-name' }, f.name), f.main ? fi('pin', 'nt-pin') : null, h('span', { class: 'nt-time mut small' }, relTime(f.mtime, now)));
+        const button = h('button', { class: 'nt-row' + (f.main ? ' main' : ''), role: 'listitem', title: f.name, onclick: () => openNote(f.name) }, h('span', { class: 'nt-name' }, f.name), f.main ? fi('pin', 'nt-pin') : null, h('span', { class: 'nt-time mut small' }, relTime(f.mtime, now)));
+        if (status?.key)
+            noteRows.set(externalId(status.key, f.name), button);
+        return button;
     }
     function drawList() {
+        noteRows.clear();
         clear(rowsEl);
         const s = status;
         if (!s || s.state !== 'ok')
@@ -290,6 +300,7 @@ export function createNotes(deps) {
             rowsEl.append(h('div', { class: 'nt-none mut small' }, q.trim() ? 'Nothing matches.' : 'No notes yet.'));
         if (s.truncated)
             rowsEl.append(h('div', { class: 'nt-none mut small' }, 'Only the newest files are listed.'));
+        syncSelection();
     }
     function drawFoot() {
         clear(footEl);
@@ -366,7 +377,7 @@ export function createNotes(deps) {
             return;
         }
         if (s.state === 'denied') {
-            el.append(h('div', { class: 'nt-first' }, h('div', { class: 'nt-first-card' }, h('h2', {}, 'Notes'), deniedBox(s, () => void load(), () => void deps.setDir(s.fallback).then(load)))));
+            el.append(h('div', { class: 'nt-first' }, h('div', { class: 'nt-first-card' }, h('h2', {}, 'Notes'), deniedBox(s, () => void load(), () => void deps.setDir(s.fallback).then(() => load())))));
             return;
         }
         if (s.state === 'refused') {
@@ -379,14 +390,21 @@ export function createNotes(deps) {
             files.show(s.key);
             shownKey = s.key;
             if (!files.activeId())
-                void files.openExternal(s.key, s.main, 0).then(drawList);
+                void files.openExternal(s.key, s.main, 0).then(syncSelection);
         }
         drawList();
     }
-    async function load() {
-        if (loading)
-            return loading;
+    async function load(quiet = false) {
+        if (loading) {
+            if (quiet)
+                return;
+            // The pending listing may predate a write that just completed.
+            await loading;
+            if (loading)
+                return loading;
+        }
         loading = (async () => {
+            const was = status;
             try {
                 status = await notesApi.status();
                 error = '';
@@ -397,12 +415,33 @@ export function createNotes(deps) {
                     status = d;
                 else {
                     error = e instanceof Error ? e.message : String(e);
+                    if (quiet)
+                        return;
                 }
             }
-            draw();
+            if (was?.state === 'ok' && status?.state === 'ok' && was.key === status.key) {
+                const id = files.activeId();
+                const now = status.files.find(f => id === `${status.key}//${f.name}`);
+                const old = now && was.files.find(f => f.name === now.name);
+                if (now && (retryRead === id || !old || old.mtime !== now.mtime || old.size !== now.size)) {
+                    // A successful listing does not mean the editor received these bytes.
+                    retryRead = await files.refreshExternal(id) ? '' : id;
+                }
+                if (quiet) {
+                    if (JSON.stringify(was.files) !== JSON.stringify(status.files))
+                        drawList();
+                    return;
+                }
+            }
+            if (!quiet || was?.state !== status?.state || was?.key !== status?.key)
+                draw();
         })().finally(() => { loading = null; });
         return loading;
     }
+    window.setInterval(() => {
+        if (!document.hidden && el.isConnected && el.getClientRects().length && status?.state === 'ok')
+            void load(true);
+    }, POLL_MS);
     /** before a write to the main note: the editor's pending autosave goes first (its text must not overwrite the line) */
     async function beforeWrite() {
         if (status?.key && files.activeId() === `${status.key}//${status.main}`)

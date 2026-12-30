@@ -168,12 +168,22 @@ test('cancel hidden consent, an ordinary error and a detached HEAD never submit 
 });
 
 test('Send now only clears input, Show card reveals its session and progress has five steps', async () => {
-  const h = harness(session({ transfer: transfer({ phase: 'waiting_send' }) })); const writes = [];
-  globalThis.fetch = async (path, init) => { writes.push([path, init.method]); return new Response('{"ok":true}'); };
+  const h = harness(session({ transfer: transfer({ phase: 'waiting_send' }), input_run:'run-1', input_hold:'prompt-1' })); const writes = [];
+  globalThis.fetch = async (path, init) => { writes.push([path, init.method, JSON.parse(init.body)]); return new Response('{"ok":true}'); };
   let bar = h.ui.bar(h.s);
   assert.equal(elements([bar]).filter(n => n.tagName === 'li').length, 5);
-  button([bar], 'Send now').click(); await tick();
-  assert.deepEqual(writes, [['/api/sessions/local/input-clear', 'POST']]);
+  const send = button([bar], 'Send now');
+  try {
+    for (const sid of ['other', h.s.id]) {
+      document.activeElement = { matches: selector => selector === '.xterm-helper-textarea', closest: () => ({dataset: {sid}}) };
+      const down = new Event('pointerdown', { cancelable: true });
+      send.dispatchEvent(down);
+      assert.equal(down.defaultPrevented, sid === h.s.id);
+    }
+    assert.deepEqual(writes, [], 'pressing down never confirms or sends');
+  } finally { delete document.activeElement; }
+  send.click(); await tick();
+  assert.deepEqual(writes, [['/api/sessions/local/input-clear', 'POST', {run:'run-1',hold:'prompt-1'}]]);
   h.s.transfer.phase = 'blocked_on_card'; bar = h.ui.bar(h.s);
   button([bar], 'Show card').click(); assert.deepEqual(h.cards, ['local']);
   h.s.transfer = transfer({ phase: 'committed', at: { stopped: 1, committed: 2 } });
@@ -272,6 +282,61 @@ test('a moved Composer target disables Send, preserves the draft and refuses key
   send.dispatchEvent(new Event('click')); await tick();
   assert.equal(ta.value, 'Keep this draft'); assert.deepEqual(sent, []);
   assert.match(errors[0], /Locked here/);
+});
+
+test('To all binds the draft run and the exact set of live recipients until confirmation', async () => {
+  const { createComposer } = await import('../../piper/web/dist/composer.js');
+  window.setInterval = () => 1;
+  const sent = [], prompts = [], errors = [];
+  const runs = { a: 'a1', b: 'b1', c: 'c1' };
+  let others = ['b'];
+  const composer = createComposer({
+    current: () => 'a', title: id => id, others: () => others.map(id => ({ id, title: id })),
+    run: id => runs[id], live: () => true,
+    sendTo: async (...args) => { sent.push(args); return true; },
+    confirm: (title, text, accept) => prompts.push({ title, accept }), toast: message => errors.push(message),
+  });
+  composer.put('Check both');
+  const ta = elements([composer.el]).find(n => n.tagName === 'textarea');
+  const ask = () => { button([composer.el], 'To all…').click(); return prompts.shift(); };
+  for (const change of [['b', 'c'], [], ['c']]) {
+    others = ['b'];
+    const pending = ask();
+    others = change; pending.accept(); await tick();
+    assert.deepEqual(sent, []);
+    assert.equal(ta.value, 'Check both');
+    assert.match(errors.pop(), /recipients changed/);
+  }
+  others = ['b'];
+  runs.a = 'a2';
+  const rebind = ask();
+  assert.match(rebind.title, /new run/);
+  rebind.accept();
+  const pending = prompts.shift();
+  assert.match(pending.title, /2 sessions/);
+  runs.b = 'b2'; pending.accept(); await tick();
+  assert.deepEqual(sent, []);
+  ask().accept(); await tick();
+  assert.deepEqual(sent, [['a', 'Check both', 'a2'], ['b', 'Check both', 'b2']]);
+  assert.equal(ta.value, '');
+});
+
+test('To all preserves a partial send and never writes to a session hidden during delivery', async () => {
+  const { createComposer } = await import('../../piper/web/dist/composer.js');
+  window.setInterval = () => 1;
+  const sent = [], errors = [];
+  let visible = true;
+  const composer = createComposer({
+    current: () => 'a', title: id => id, others: () => visible ? [{ id: 'b', title: 'Review' }] : [],
+    run: id => id, live: () => true, confirm: (_title, _text, accept) => accept(),
+    sendTo: async id => { sent.push(id); visible = false; return true; },
+    toast: message => errors.push(message),
+  });
+  composer.put('Keep the draft');
+  button([composer.el], 'To all…').click(); await tick();
+  assert.deepEqual(sent, ['a']);
+  assert.match(errors.pop(), /Review/);
+  assert.equal(elements([composer.el]).find(n => n.tagName === 'textarea').value, 'Keep the draft');
 });
 
 test('the header menu reads the current session: a kept header must not offer a stale move or switch', () => {

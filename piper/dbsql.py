@@ -515,6 +515,10 @@ def called(sql: str, engine: str = "mysql") -> set[str]:
     for i, (k, t) in enumerate(toks[:-1]):
         if k in ("word", "ident") and toks[i + 1][0] == "(":
             q = i >= 2 and toks[i - 1] == ("op", ".") and toks[i - 2][0] in ("word", "ident")
+            # PostgreSQL reserves bare IN. Quoted and schema-qualified functions
+            # and any calls inside the predicate still go through the full gate.
+            if engine == "postgres" and not q and k == "word" and t.upper() == "IN":
+                continue
             out.add(("%s.%s" % (toks[i - 2][1], t) if q else t).lower())
     return out
 

@@ -85,7 +85,19 @@ class SQLite(W.Driver):
         if what == "columns":
             return [[r[1], r[2], "NO" if r[3] else "YES", "PRI" if r[5] else "", r[4], "", ""]
                     for r in conn.execute("PRAGMA table_info(%s)" % W.quote(name, "postgres"))]
-        if what in ("fks", "refs", "indexes"):
+        if what in ("fks", "refs"):
+            children = [name] if what == "fks" else [row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            keys = []
+            for child in children:
+                for fk, _, parent, col, ref, *_ in conn.execute("PRAGMA foreign_key_list(%s)" % W.quote(child, "postgres")):
+                    label = f"{child}_fk_{fk}"
+                    if what == "fks":
+                        keys.append([label, col, "main", parent, ref])
+                    elif parent == name:
+                        keys.append(["main", child, col, ref, label])
+            return keys
+        if what == "indexes":
             return []
         if what == "ddl":
             r = conn.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()

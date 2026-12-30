@@ -29,6 +29,9 @@ class LineLapTest(RunBase):
         super().setUp()
         self.other = self.root + "-colleague"      # somebody else's clone: what happens on the server meanwhile
         self.addCleanup(shutil.rmtree, self.other, True)
+        forge = mock.patch.object(self.m, "issue_head", side_effect=lambda key, iid, gl="": {"gl": gl, "title": ISSUE["title"], "web_url": ISSUE["web_url"]})
+        forge.start()                              # a picked issue is read on the host
+        self.addCleanup(forge.stop)
 
     # ---------------------------------------------------------------- helpers
     def colleague(self, branch, name, text="theirs\n", new=False):
@@ -117,10 +120,55 @@ class LineLapTest(RunBase):
         with self.assertRaises(lines.LineError):
             lines.check_project({"target": "--upload-pack=x"})
         common.write_json(lines.CONFIG_FILE, {"projects": [KEY], "project": {KEY: {"target": "gone"}}})
-        rid = self.issue_line(issue=dict(ISSUE, iid=13))
+        self.issue_line(code=409, issue=dict(ISSUE, iid=13))
+        with mock.patch.object(self.m, "_line_target_check"):     # the branch went away after the start's own check
+            rid = self.issue_line(issue=dict(ISSUE, iid=13))
         r = self.settle(rid)
         self.assertEqual(r["status"], "stalled")
         self.assertIn("gone", r["stalled"])                       # never silently another branch
+
+    def test_a_target_the_server_does_not_have_is_refused_at_the_start(self):
+        self.enroll()
+        ask = {"project": KEY, "issue": ISSUE, "setup": {"target": "staging"}}
+        code, _h, body = post("/api/lines", ask, token=self.gui)
+        self.assertEqual((code, b"staging chosen for this line is not on the server" in body, lines.load_runs()), (409, True, []), body)
+        self.enroll(project={"target": "release"})
+        code, _h, body = post("/api/lines", {"project": KEY, "issue": ISSUE}, token=self.gui)
+        self.assertEqual((code, b"release of this project's Lines settings is not on the server" in body), (409, True), body)
+        self.colleague("staging", "s.txt", new=True)               # made on the server since: the check asks it
+        code, _h, body = post("/api/lines", ask, token=self.gui)
+        self.assertEqual(code, 200, body)
+        os.rename(self.remote, self.remote + ".away")
+        self.addCleanup(shutil.rmtree, self.remote + ".away", True)
+        code, _h, body = post("/api/lines", {"project": KEY, "text": "x", "setup": {"target": "other"}}, token=self.gui)
+        self.assertEqual((code, b"the server did not answer" in body), (409, True), body)
+
+    def test_the_target_of_a_line_that_did_not_start_can_be_corrected(self):
+        self.enroll(project={"deploy": "test"})
+        self.colleague("staging", "s.txt", new=True)
+        self.colleague("test", "t.txt", new=True)
+        rid = self.issue_line()
+        url = "/api/lines/%s/setup" % rid
+        run = lines.load_run(rid)
+        run.update(status="stalled", setup={"target": "gone"}, stalled="the target branch gone chosen for this line is not on the server")
+        lines.save_run(run)
+        code, _h, body = post(url, {"setup": {"target": "nowhere"}}, token=self.gui)
+        self.assertEqual((code, lines.load_run(rid)["setup"]), (409, {"target": "gone"}), body)
+        self.assertEqual(post(url, {"setup": {"target": "test"}}, token=self.gui)[0], 200)
+        self.assertNotIn("deploy_to", lines.load_run(rid))         # its merge request goes there already
+        self.assertEqual(post(url, {"setup": {"target": ""}}, token=self.gui)[0], 200)
+        run = lines.load_run(rid)
+        self.assertEqual((run["setup"], run["deploy_to"]), ({}, "test"))   # the project's again
+        self.assertEqual(post(url, {"setup": {"target": "staging"}}, token=self.gui)[0], 200)
+        self.assertEqual(post("/api/lines/%s/resume" % rid, {}, token=self.gui)[0], 200)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"]), ("active", "intake"), r)
+        self.assertIn("Starts from origin/staging", self.start_rows(r))
+        run = lines.load_run(rid)
+        run["status"] = "stalled"
+        lines.save_run(run)
+        code, _h, body = post(url, {"setup": {"target": "test"}}, token=self.gui)
+        self.assertEqual((code, b"already works from its target branch" in body), (409, True), body)
 
     def test_a_server_that_does_not_answer_is_said_at_the_first_gate(self):
         self.enroll()

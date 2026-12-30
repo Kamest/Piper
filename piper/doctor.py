@@ -135,9 +135,25 @@ def check_hole_settings() -> dict:
     return row("hole-settings", "fail", True, "~/.hole/settings.json", "Your hole config; Piper derives the sessions' one from it.")
 
 
+def _is_podman(binary: str) -> bool:
+    # A Docker-compatible CLI may be a symlink to Podman.
+    return any(os.path.basename(p) in ("podman", "podman-remote") for p in (binary, os.path.realpath(binary)))
+
+
 def check_docker() -> dict:
     db = os.environ.get("PIPER_DOCKER_BIN", "docker")
-    if not _which(db):
+    path = _which(db)
+    if _is_podman(path or db):
+        if not path:
+            return row("docker", "fail", False, "Podman not found", "Piper is configured to use Podman.",
+                       "check the Podman program and the service PATH")
+        rc, out = _run([path, "info", "--format", "{{.Version.Version}}"], 10)
+        version = VERSION_RX.match(out)
+        if rc != 0 or not version:
+            return row("docker", "fail", False, "Podman is unavailable", "Could not read the Podman engine version.",
+                       "check that podman info works for the account running Piper")
+        return row("docker", "fail", True, "Podman " + version.group(0), "Hole uses Podman for its containers.")
+    if not path:
         return row("docker", "fail", False, "docker not found", "hole runs every sandbox as a Docker container.",
                    "install Docker Desktop (or another engine) and make sure docker is on piperd's PATH")
     rc, out = _run([db, "info", "--format", "{{.ServerVersion}}"], 10)
@@ -193,10 +209,18 @@ def check_deep_mounts(wait: float = 3.0, legacy: bool = False) -> dict:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if rc != 0:
+        if _is_podman(_which(db) or db):
+            return row("deep-mounts", "warn", False, "Mount test did not run",
+                       "Podman could not run the directory check.",
+                       "check that Podman can run the test image %s" % DEEP_IMAGE)
         return row("deep-mounts", "warn", False, "Mount test did not run", out[-300:],
                    "check that Docker runs and can pull %s" % DEEP_IMAGE)
     leak = "secret" in out.split()
     kind = "host-bind" if legacy else "tmpfs"
+    if leak and _is_podman(_which(db) or db):
+        return row("deep-mounts", "fail", False, "Excluded directories become visible (K18)",
+                   "The Podman %s mount exposed the test file." % kind,
+                   "keep sensitive projects closed until the Podman mount test and Hole isolation checks both pass")
     return row("deep-mounts", "fail", not leak,
                "Excluded directories stay hidden (mount test)" if not leak else "Excluded directories become visible (K18)",
                "A %s directory mask still hid its content after %ds." % (kind, int(wait)) if not leak else

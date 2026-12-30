@@ -426,7 +426,9 @@ class GitWindowTest(unittest.TestCase):
         gitops.commit(self.root, "feat: A and B", ["src/B.java"], amend=True)   # the unreviewed path (D14: message-only amend)
         self.assertEqual(git(self.root, "log", "-1", "--format=%s|%an|%P").strip(), "feat: A and B|Orig|" + first)
         self.assertEqual(git(self.root, "show", "--name-only", "--format=", "HEAD").split(), ["src/A.java", "src/B.java"])
-        self.m.git_commit(s.id, "feat: message only", [], amend=True)
+        pin = self.m.review_files(s.id, "head")
+        self.m.git_commit(s.id, "feat: message only", [],
+                          {"review": pin["id"], "head": pin["head"], "versions": {}}, amend=True)
         self.assertEqual(git(self.root, "log", "-1", "--format=%s|%P").strip(), "feat: message only|" + first)
         with self.assertRaisesRegex(ValueError, "the GUI's"):
             self.m.git_commit(s.id, "x", ["src/A.java"], agent=True, amend=True)

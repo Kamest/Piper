@@ -576,8 +576,18 @@ class Workbench97Test(unittest.TestCase):
                 self.assertEqual(common.safe_read(root, "code.txt"), b"reviewed\n")
                 cli("click", '[aria-label="Close review"]')
 
+                # Files → Diff can open before Git status. Hold only that independent
+                # request so the pinned review must resolve the requested untracked path.
+                cli("eval", """(async()=>{
+                    const {api}=await import('/piper/dist/api.js');
+                    const git=api.git, held=new Promise(resolve=>window.releaseGitStatus=resolve);
+                    api.git=async id=>{api.git=git;const reply=await git(id);await held;return reply};
+                    return true;
+                })()""")
                 mount(unborn)
                 review(unborn, "first.txt")
+                self.assertIn("first version", cli("eval", 'document.querySelector(".review-merge").innerText'))
+                cli("eval", "releaseGitStatus();true")
                 cli("eval", '(()=>{const pick=document.querySelector(".review-file input[type=checkbox]");if(!pick.checked)pick.click();return true})()')
                 cli("fill", '[aria-label="Review commit message"]', "First reviewed commit")
                 ready(r'document.querySelector(".review-footer button.primary")?.disabled===false')
@@ -736,11 +746,98 @@ class Workbench97Test(unittest.TestCase):
         self.assertIn("amended", result["commit"])
         self.assertEqual(git(root, "rev-parse", "HEAD~1"), parent)
         self.assertEqual(git(root, "show", "HEAD:code.txt"), "reviewed\n")
-        self.m.git_commit(session.id, "message only", [], None, amend=True)   # nothing to review
+        with self.assertRaisesRegex(ValueError, "review"):
+            self.m.git_commit(session.id, "message only", [], None, amend=True)
+        self.m.git_commit(session.id, "message only", [], self._reviewed(self.m.review_files(session.id, "head"), []), amend=True)
         self.assertEqual((git(root, "log", "-1", "--format=%s"), git(root, "rev-parse", "HEAD~1")), ("message only\n", parent))
         with mock.patch.object(gitops, "check_amend", side_effect=gitops.GitError("HEAD is already pushed")):
             with self.assertRaisesRegex(gitops.GitError, "pushed"):
                 self.m.git_commit(session.id, "x", ["code.txt"], reviewed, amend=True)
+
+    def test_review_target_includes_symbolic_branch_for_staged_checked_and_amend(self):
+        root, session = self._review_fixture()
+        git(root, "add", "code.txt")
+        for scope, amend in (("index", False), ("head", False), ("head", True)):
+            with self.subTest(scope=scope, amend=amend):
+                review = self.m.review_files(session.id, scope)
+                paths = [] if amend else ["code.txt"]
+                git(root, "switch", "-qc", "alternate-" + scope + str(amend))
+                before = git(root, "show-ref"), git(root, "ls-files", "-s")
+                self.assertTrue(self.m.review_check(session.id, review["id"])["head_changed"])
+                with self.assertRaisesRegex((ValueError, gitops.GitError), "HEAD|branch"):
+                    self.m.git_commit(session.id, "wrong target", paths, self._reviewed(review, paths), amend=amend)
+                self.assertEqual((git(root, "show-ref"), git(root, "ls-files", "-s")), before)
+
+    def test_review_target_refuses_indirect_branch_redirection(self):
+        root, session = self._review_fixture()
+        git(root, "branch", "unrelated")
+        review = self.m.review_files(session.id, "head")
+        # A ref can itself point at another ref without changing HEAD's immediate name or object.
+        git(root, "symbolic-ref", "refs/heads/main", "refs/heads/unrelated")
+        before = git(root, "show-ref"), git(root, "ls-files", "-s")
+        with self.assertRaisesRegex((ValueError, gitops.GitError), "HEAD|branch"):
+            self.m.git_commit(session.id, "old branch", ["code.txt"], self._reviewed(review, ["code.txt"]))
+        self.assertEqual((git(root, "show-ref"), git(root, "ls-files", "-s")), before)
+
+    def test_review_undo_refuses_same_tip_branch_switch(self):
+        root, session = self._review_fixture()
+        review = self.m.review_files(session.id, "head")
+        sha = next(row["work_sha"] for row in review["files"] if row["path"] == "code.txt")
+        written = self.m.review_write(session.id, review["id"], "code.txt", "applied", sha)
+        git(root, "switch", "-qc", "alternate")
+        with self.assertRaisesRegex((ValueError, gitops.GitError), "HEAD|branch"):
+            self.m.review_write(session.id, review["id"], "code.txt", "undo", written["sha"])
+        with open(os.path.join(root, "code.txt")) as f:
+            self.assertEqual(f.read(), "applied")
+
+    def test_review_target_changed_at_ref_transaction(self):
+        root, session = self._review_fixture()
+        review = self.m.review_files(session.id, "head")
+        git(root, "branch", "other")
+        before = git(root, "show-ref"), git(root, "ls-files", "-s")
+        original = gitops._git
+        def switch(top, *args, **kwargs):
+            if args[0] == "update-ref":
+                git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+            return original(top, *args, **kwargs)
+        with mock.patch.object(gitops, "_git", side_effect=switch):
+            with self.assertRaisesRegex(gitops.GitError, "HEAD|branch"):
+                self.m.git_commit(session.id, "racing", ["code.txt"], self._reviewed(review, ["code.txt"]))
+        self.assertEqual(git(root, "branch", "--show-current").strip(), "other")
+        self.assertEqual((git(root, "show-ref"), git(root, "ls-files", "-s")), before)
+        self.assertFalse(os.path.exists(os.path.join(root, ".git", "index.lock")))
+
+    def test_review_detects_an_index_flag_change_without_snapshotting_the_index_as_a_file(self):
+        root, session = self._review_fixture()
+        selection = gitops.selection_versions
+        def change(*args):
+            result = selection(*args)
+            git(root, "update-index", "--skip-worktree", "other.txt")
+            return result
+        with mock.patch.object(gitops, "_snapshot_blob", wraps=gitops._snapshot_blob) as blob:
+            with mock.patch.object(gitops, "selection_versions", side_effect=change):
+                with self.assertRaisesRegex(gitops.GitError, "index changed"):
+                    self.m.review_files(session.id)
+            self.assertNotIn((os.path.join(root, ".git"), "index"), [c.args[:2] for c in blob.call_args_list])
+        self.assertEqual(git(root, "ls-files", "-v", "other.txt").strip(), "S other.txt")
+
+    def test_review_target_preserves_external_stage_and_lock(self):
+        root, session = self._review_fixture()
+        review = self.m.review_files(session.id, "head")
+        write(root, "code.txt", "independent staging\n")
+        git(root, "add", "code.txt")
+        write(root, "code.txt", "reviewed\n")
+        with self.assertRaisesRegex((ValueError, gitops.GitError), "index|staging"):
+            self.m.git_commit(session.id, "stale", ["code.txt"], self._reviewed(review, ["code.txt"]))
+        self.assertEqual(git(root, "show", ":code.txt"), "independent staging\n")
+        git(root, "add", "code.txt")
+        review = self.m.review_files(session.id, "index")
+        write(root, ".git/index.lock", "busy")
+        with self.assertRaisesRegex(gitops.GitError, "index|locked"):
+            self.m.git_commit(session.id, "busy", ["code.txt"], self._reviewed(review, ["code.txt"]))
+        self.assertEqual(git(root, "rev-parse", "HEAD").strip(), review["head"])
+        with open(os.path.join(root, ".git/index.lock")) as f:
+            self.assertEqual(f.read(), "busy")
 
     def test_reviewed_commit_refuses_head_race_without_touching_real_index(self):
         root, session = self._review_fixture()
@@ -903,6 +1000,20 @@ class Workbench97Test(unittest.TestCase):
         with open(os.path.join(root, "code.txt")) as f:
             self.assertEqual(f.read(), "later unstaged edit\n")
 
+    def test_checked_commit_does_not_discard_a_distinct_staged_version(self):
+        root, session = self._review_fixture()
+        write(root, "code.txt", "only in the index\n")
+        git(root, "add", "code.txt")
+        write(root, "code.txt", "selected work tree\n")
+        write(root, "other.txt", "selected second file\n")
+        review = self.m.review_files(session.id, "head")
+        paths = ["code.txt", "other.txt"]
+        self.m.git_commit(session.id, "selected work tree", paths, self._reviewed(review, paths))
+        self.assertEqual(git(root, "show", "HEAD:code.txt"), "selected work tree\n")
+        self.assertEqual(git(root, "show", ":code.txt"), "only in the index\n")
+        self.assertEqual(git(root, "show", ":other.txt"), "selected second file\n")
+        self.assertEqual(git(root, "diff", "--cached", "--name-only"), "code.txt\n")
+
     def test_staged_commit_preserves_concurrent_new_staging(self):
         root, session = self._review_fixture()
         git(root, "add", "code.txt")
@@ -932,6 +1043,40 @@ class Workbench97Test(unittest.TestCase):
             self.assertEqual(f.read(), "unstaged text\n")
         with self.assertRaisesRegex(ValueError, "index or HEAD changed"):
             self.m.review_unstage(session.id, review["id"], "code.txt")
+
+    def test_head_review_never_overwrites_an_intervening_index_only_change(self):
+        root, session = self._review_fixture()
+        write(root, "new.txt", "reviewed worktree\n")
+        review = self.m.review_files(session.id, "head")
+        write(root, "new.txt", "independent staged bytes\n")
+        git(root, "add", "new.txt")
+        write(root, "new.txt", "reviewed worktree\n")
+        with self.assertRaisesRegex((ValueError, gitops.GitError), "changed"):
+            self.m.review_stage(session.id, review["id"], "new.txt")
+        self.assertEqual(git(root, "show", ":new.txt"), "independent staged bytes\n")
+
+    def test_review_checks_the_index_inside_the_publication_lock(self):
+        root, session = self._review_fixture()
+        for unstage in (True, False):
+            with self.subTest(unstage=unstage):
+                write(root, "code.txt", "reviewed\n")
+                if unstage:
+                    git(root, "add", "code.txt")
+                review = self.m.review_files(session.id, "index" if unstage else "unstaged")
+                update = gitops.stage_versions
+
+                def concurrent(*args, **kwargs):
+                    write(root, "code.txt", external)
+                    git(root, "add", "code.txt")
+                    write(root, "code.txt", "reviewed\n")
+                    return update(*args, **kwargs)
+
+                external = "external stage %s\n" % unstage
+                method = self.m.review_unstage if unstage else self.m.review_stage
+                with mock.patch.object(gitops, "stage_versions", concurrent):
+                    with self.assertRaisesRegex((ValueError, gitops.GitError), "changed"):
+                        method(session.id, review["id"], "code.txt")
+                self.assertEqual(git(root, "show", ":code.txt"), external)
 
     def test_stage_deletion_and_unstage_added_file(self):
         root, session = self._review_fixture()
@@ -1305,7 +1450,7 @@ class Workbench97Test(unittest.TestCase):
             send.assert_not_called()
             create.assert_not_called()
 
-    def test_review_dispatch_waiting_keeps_existing_busy_and_response_contract(self):
+    def test_review_dispatch_waiting_requires_confirmed_submission(self):
         _, session = self._review_fixture()
         session.state = "waiting"
         session.subagents = {"native": "reviewer"}
@@ -1314,7 +1459,8 @@ class Workbench97Test(unittest.TestCase):
         body = {"text": "Explain the change.", "target": "current", "edit": False,
                 "items": [{"path": "code.txt", "sha": hashlib.sha256(b"reviewed\n").hexdigest()}]}
         with mock.patch.object(self.m, "send", return_value=False) as send:
-            self.assertEqual(self.m.review_dispatch(session.id, body), {"session": session.id, "sent": True})
+            with self.assertRaisesRegex(ValueError, "terminal"):
+                self.m.review_dispatch(session.id, body)
             send.assert_called_once_with(session.id, body["text"])
 
     def test_review_dispatch_does_not_refuse_other_working_session(self):
@@ -1579,11 +1725,22 @@ class Workbench97Test(unittest.TestCase):
                 cli("open", piperd.gui_url())
                 ready('!!document.querySelector("[aria-label=\\\"Find ended conversations\\\"]")')
                 click('document.querySelector("[aria-label=\\\"Find ended conversations\\\"]")')
+                # The source picker now remembers the last selection. Exercise both scopes.
+                source = "document.querySelector('.resume-source button[aria-pressed=true]').textContent"
+                ready('!!document.querySelector(".resume-source button[aria-pressed=true]")')
+                self.assertEqual(cli("eval", source), "Everywhere")
+                cli("click", ".resume-source button:first-child")
                 ready('document.querySelectorAll(".resume-result").length===4 && !document.querySelector(".resume-status progress")')
-                self.assertEqual(cli("eval", 'document.querySelector(".resume-project").textContent'), "All projects ▾")
-                self.assertTrue(cli("eval", '[...document.querySelectorAll(".resume-title")].some(x=>x.textContent==="Invoice PDF repair")'))
-                self.assertTrue(cli("eval", '[...document.querySelectorAll(".resume-title")].some(x=>x.textContent==="Schema migration")'))
-                self.assertFalse(cli("eval", 'document.querySelector("[aria-label=\\\"Include conversations outside Piper\\\"]").checked'))
+                self.assertEqual(cli("eval", 'document.querySelector(".resume-project .rp-label").textContent'), "All projects")
+                self.assertTrue(cli("eval", """!!document.querySelector('.resume-project[aria-expanded=false] .fi-chev-d[aria-hidden=true]')"""))
+                # The first response can contain unindexed placeholders while the background
+                # indexer is busy but has not reported its first page of progress yet.
+                ready('!document.querySelector(".resume-status .spinner,.resume-status progress")')
+                titles = cli("eval", '[...document.querySelectorAll(".resume-title")].map(x=>x.textContent)')
+                self.assertEqual(len(titles), 4, titles)
+                self.assertIn("Invoice PDF repair", titles)
+                self.assertIn("Schema migration", titles)
+                self.assertEqual(cli("eval", source), "Piper sessions")
                 self.assertTrue(cli("eval", '[...document.querySelectorAll(".resume-result")].some(x=>x.textContent.includes("pdf-branch")&&x.textContent.includes("Created"))'))
                 cli("fill", '[aria-label="Search saved conversations"]', "OldFulltext7319")
                 ready('document.querySelectorAll(".resume-result").length===1 && document.querySelector(".resume-detail mark")?.textContent==="OldFulltext7319"')
@@ -1591,6 +1748,17 @@ class Workbench97Test(unittest.TestCase):
                 self.assertTrue(cli("eval", 'document.querySelector(".resume-detail").scrollHeight>document.querySelector(".resume-detail").clientHeight'))
                 cli("eval", 'document.querySelector(".resume-detail").scrollTop=300;true')
                 self.assertGreater(cli("eval", 'document.querySelector(".resume-detail").scrollTop'), 0)
+                cli("eval", """window.savedFetch=window.fetch;
+                    window.fetch=(u,...args)=>String(u).includes('/api/conversations?')
+                      ? Promise.reject(new Error('offline')) : savedFetch(u,...args);true""")
+                cli("fill", '[aria-label="Search saved conversations"]', "another search")
+                ready('!!document.querySelector(".resume-body.stale")')
+                self.assertTrue(cli("eval", resume + ".disabled && " + fork + ".disabled"))
+                cli("press", "Enter")
+                self.assertFalse(started)
+                cli("eval", "window.fetch=window.savedFetch;true")
+                cli("click", ".resume-status button")
+                ready('!document.querySelector(".resume-body.stale") && !document.querySelector(".resume-result")')
                 cli("fill", '[aria-label="Search saved conversations"]', "")
                 ready('document.querySelectorAll(".resume-result").length===4')
                 click('document.querySelector(".resume-project")')
@@ -1635,9 +1803,9 @@ class Workbench97Test(unittest.TestCase):
                 ready('!!document.querySelector("[aria-label=\\\"Find ended conversations\\\"]")')
                 click('document.querySelector("[aria-label=\\\"Find ended conversations\\\"]")')
                 ready('!!document.querySelector(".resume-results")')
-                self.assertFalse(cli("eval", 'document.querySelector("[aria-label=\\\"Include conversations outside Piper\\\"]").checked'))
-                cli("check", '[aria-label="Include conversations outside Piper"]')
-                ready('!document.querySelector(".resume-status progress") && [...document.querySelectorAll(".resume-title")].some(x=>x.textContent==="Continue local invoice work")')
+                self.assertEqual(cli("eval", source), "Piper sessions")
+                cli("click", ".resume-source button:last-child")
+                ready('!document.querySelector(".resume-status progress") && [...document.querySelectorAll(".resume-title")].some(x=>x.title==="Continue local invoice work" && x.textContent.includes("outside Piper"))')
                 click('[...document.querySelectorAll(".resume-result")].find(x=>x.textContent.includes("Continue local invoice work"))')
                 ready(resume + '.textContent.includes("Import and continue") && !' + resume + '.disabled')
                 self.assertTrue(cli("eval", 'document.querySelector(".resume-detail").textContent.includes("local-pdf")'))
@@ -1662,7 +1830,7 @@ class Workbench97Test(unittest.TestCase):
                 self.assertEqual(common.safe_read(imported.claude_src, local_rel), local_bytes)
                 click('document.querySelector("[aria-label=\\\"Find ended conversations\\\"]")')
                 ready('!!document.querySelector(".resume-results")')
-                self.assertFalse(cli("eval", 'document.querySelector("[aria-label=\\\"Include conversations outside Piper\\\"]").checked'))
+                self.assertEqual(cli("eval", source), "Everywhere")
                 cli("set", "viewport", "650", "720")
                 self.assertTrue(cli("eval", 'document.querySelector(".resume-picker").getBoundingClientRect().bottom<=innerHeight'))
                 cli("press", "Escape")
@@ -1697,7 +1865,17 @@ class Workbench97Test(unittest.TestCase):
             self.assertTrue(data["success"], "agent-browser action failed")
             return data.get("data", {}).get("result")
         def ready(code):
-            self.assertTrue(wait(lambda: cli("eval", code) is True, timeout=30), code)
+            if not wait(lambda: cli("eval", code) is True, timeout=30):
+                state = cli("eval", """({
+                    scope: document.querySelector('.review-toolbar select')?.value,
+                    banner: document.querySelector('.review-banner')?.textContent.slice(0,160),
+                    files: document.querySelectorAll('.review-file-name').length,
+                    detail: document.querySelector('.review-detail')?.textContent.slice(0,100),
+                    pane: document.querySelector('.review-merge')?.closest('[role=dialog]')?.getAttribute('aria-label'),
+                    parent: document.querySelector('.review-merge')?.parentElement?.className,
+                    editors: document.querySelectorAll('.review-merge .cm-editor').length
+                })""")
+                self.fail(f"{code}: {state}")
         loaded = 'document.querySelector("[aria-label=\\"Review scope\\"]")?.disabled===false && document.querySelectorAll(".review-merge .cm-editor").length===2'
         target = '[aria-label="Review bench/file299.txt"]'
         with mock.patch.object(piperd, "MANAGER", self.m), mock.patch.object(piperd, "PORT", server.server_port), \
@@ -1707,9 +1885,12 @@ class Workbench97Test(unittest.TestCase):
                 cli("open", piperd.gui_url())
                 cli("set", "viewport", "1440", "1000")
                 ready('!!document.querySelector("button[aria-label=\\"context panel\\"]")')
-                cli("click", 'button[aria-label="context panel"]')
-                ready('!!document.querySelector("button[title=\\"Review the whole session\\"]")')
-                cli("click", 'button[title="Review the whole session"]')
+                if cli("eval", """document.querySelector('button[aria-label="context panel"]').getAttribute('aria-pressed')""") != 'true':
+                    cli("click", 'button[aria-label="context panel"]')
+                # The initial Git status adds its own header controls. Wait for the changed files.
+                ready("!!document.querySelector('#inspector .gitfiles .gf')")
+                ready('!!document.querySelector("button[aria-label=\\"Review the whole session\\"]")')
+                cli("click", 'button[aria-label="Review the whole session"]')
                 ready(loaded)
                 for scope in ("head", "branch", "session"):
                     cli("select", '[aria-label="Review scope"]', scope)
@@ -1781,9 +1962,12 @@ class Workbench97Test(unittest.TestCase):
                 cli("open", piperd.gui_url())
                 cli("set", "viewport", "1440", "1000")
                 ready('!!document.querySelector("button[aria-label=\\"context panel\\"]")')
-                cli("click", 'button[aria-label="context panel"]')
-                ready('!!document.querySelector("button[title=\\"Review the whole session\\"]")')
-                cli("click", 'button[title="Review the whole session"]')
+                if cli("eval", """document.querySelector('button[aria-label="context panel"]').getAttribute('aria-pressed')""") != 'true':
+                    cli("click", 'button[aria-label="context panel"]')
+                # The initial Git status adds its own header controls. Wait for the changed files.
+                ready("!!document.querySelector('#inspector .gitfiles .gf')")
+                ready('!!document.querySelector("button[aria-label=\\"Review the whole session\\"]")')
+                cli("click", 'button[aria-label="Review the whole session"]')
                 ready("document.querySelector('.review-toolbar select')?.disabled===false")
                 cli("select", '[aria-label="Review scope"]', "head")
                 ready(loaded)
@@ -1903,7 +2087,7 @@ class Workbench97Test(unittest.TestCase):
                     self.assertFalse(cli("eval", '!!document.querySelector(".review-task")'))
                     cli("press", "End")
                     cli("click", '[aria-label="Close review"]')
-                    cli("click", 'button[title="Review the whole session"]')
+                    cli("click", 'button[aria-label="Review the whole session"]')
                     ready("document.querySelector('.review-toolbar select')?.disabled===false")
                     cli("select", '[aria-label="Review scope"]', "head")
                     ready(loaded)
@@ -1961,7 +2145,11 @@ class Workbench97Test(unittest.TestCase):
                         self.assertEqual(source.read(), changed.replace("import example.module0.NewClass;\n", "", 1))
                     cli("click", '.review-more-btn')
                     cli("click", 'button[title^="Undo the last"]')
-                    ready('document.querySelector("button[title^=\\\"Undo the last\\\"]")?.disabled===true && document.querySelectorAll(".review-merge .cm-editor").length===2')
+                    # Undo disables itself before the write. Wait for the refreshed comparison
+                    # and the original selection before reading the worktree or measuring the row.
+                    ready(loaded + r' && document.querySelector("button[title^=\"Undo the last\"]")?.disabled===true'
+                          + ' && document.querySelector(".review-file.active .review-file-name")?.getAttribute("aria-label")==='
+                          + json.dumps("Review " + paths[0]))
                     with open(os.path.join(root, paths[0])) as source:
                         self.assertEqual(source.read(), changed)
                     self.assertEqual(git(root, "show", "HEAD:" + paths[0]), original)
@@ -2030,15 +2218,15 @@ class Workbench97Test(unittest.TestCase):
                 diagnostic = evaluate(r'({banner:document.querySelector(".review-banner")?.textContent,alerts:document.getElementById("toasts")?.textContent,code:document.querySelector(".review-code .bad")?.textContent,editor:document.querySelector(".review-note-edit")?.textContent.slice(0,100),file:document.querySelector(".review-detail strong")?.textContent,classes:document.querySelector(".review-merge")?.className})')
                 diagnostic["navigation"] = evaluate(r'({focus:document.activeElement?.outerHTML.slice(0,160),chunk:document.querySelector(".review-merge")?.dataset.activeChunk,marks:document.querySelectorAll(".cm-review-active-chunk").length,working:document.querySelector(".cm-merge-b .cm-content")?.textContent.slice(0,80),rect:document.querySelector(".cm-merge-b")?.getBoundingClientRect().toJSON()})')
                 self.fail("browser UI did not settle: " + str(diagnostic))
-        # F23 (9.87): block operations and the layout toggles sit in ⋯, the actions in "Ask Claude ▾"
+        # Block and layout operations live in More. The action palette is part of the review pane.
         def more_click(selector):
             evaluate(r'(()=>{if(document.querySelector(".review-more").classList.contains("hidden"))document.querySelector(".review-more-btn").click();return true})()')
             cli("click", selector)
-        def ask_open():
-            evaluate(r'(()=>{if(document.querySelector(".review-ask-pop").classList.contains("hidden"))document.querySelector(".review-ask-btn").click();return true})()')
+        def palette_ready():
+            ready("document.querySelector('.reviewpane > .review-palette')?.offsetWidth > 0")
         def click_visible(selector):
             if selector.startswith((".review-palette", ".review-target-controls")):
-                ask_open()
+                palette_ready()
             encoded = json.dumps(selector)
             evaluate('document.querySelector(%s).scrollIntoView({block:"nearest"});true' % encoded)
             ready('(()=>{let b=document.querySelector(%s),r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()' % encoded)
@@ -2046,11 +2234,14 @@ class Workbench97Test(unittest.TestCase):
         try:
             cli("open", piperd.gui_url())
             ready(r'!!document.querySelector("button[aria-label=\"context panel\"]")')
-            evaluate(r'document.querySelector("button[aria-label=\"context panel\"]").click()')
-            ready(r'!!document.querySelector("button[title=\"Review the whole session\"]")')
-            evaluate(r'window.reviewHistoryCalls=0;window.reviewBaseFetch=window.fetch;window.fetch=(u,o)=>{if(String(u).includes("/review/history")){reviewHistoryCalls++;return new Promise(()=>{})}return reviewBaseFetch(u,o)};document.querySelector("button[title=\"Review the whole session\"]").click()')
+            if evaluate("""document.querySelector('button[aria-label="context panel"]').getAttribute('aria-pressed')""") != 'true':
+                cli("click", 'button[aria-label="context panel"]')
+            ready(r'!!document.querySelector("button[aria-label=\"Review the whole session\"]")')
+            evaluate(r'window.reviewHistoryCalls=0;window.reviewBaseFetch=window.fetch;window.fetch=(u,o)=>{if(String(u).includes("/review/history")){reviewHistoryCalls++;return new Promise(()=>{})}return reviewBaseFetch(u,o)};document.querySelector("button[aria-label=\"Review the whole session\"]").click()')
             ready(r'document.querySelectorAll(".review-merge .cm-editor").length === 2')
-            self.assertEqual(evaluate(r'Array.from(document.querySelector("select[aria-label=\"Review scope\"]").options,o=>[o.value,o.textContent])'), [["branch", "Entire branch / MR"], ["head", "Uncommitted changes"], ["session", "This session’s changes"]])
+            self.assertEqual(evaluate(r'Array.from(document.querySelector("select[aria-label=\"Review scope\"]").options,o=>[o.value,o.textContent])'), [["branch", "Entire branch / MR"], ["head", "Uncommitted changes"],
+                ["index", "Git index / staged changes"], ["unstaged", "Unstaged edits / index → files"],
+                ["session", "This session’s changes"]])
             self.assertEqual(evaluate("reviewHistoryCalls"), 0)
             # A slow comparison clears old code, exposes an indeterminate progress bar, then settles.
             evaluate(r'window.reviewDelayFetch=window.fetch;window.fetch=(u,o)=>String(u).includes("/review?")?new Promise(resolve=>setTimeout(()=>resolve(reviewDelayFetch(u,o)),2200)):reviewDelayFetch(u,o)')
@@ -2091,7 +2282,7 @@ class Workbench97Test(unittest.TestCase):
             more_click('button[aria-label="Give working code more space"]')
             more_click('button[aria-label="Toggle review actions"]')
             cli("click", 'button[aria-label="Close review"]')
-            evaluate(r'document.querySelector("button[title=\"Review the whole session\"]").click()')
+            evaluate(r'document.querySelector("button[aria-label=\"Review the whole session\"]").click()')
             ready(r'document.querySelectorAll(".review-merge .cm-editor").length===2')
             self.assertEqual(evaluate(r'document.querySelector("button[aria-label=\"Toggle review actions\"]").getAttribute("aria-expanded")'), "false")
             self.assertTrue(evaluate(r'document.querySelector(".reviewpane").classList.contains("review-working-focus")'))
@@ -2179,7 +2370,7 @@ class Workbench97Test(unittest.TestCase):
             evaluate(r'document.querySelector(".review-task .primary").click()')
             ready(r'!document.querySelector(".review-task")')
             self.assertEqual(sent, [(session.id, prompt + "\nUse the existing timeout helper.")])
-            evaluate(r'document.querySelector("button[title=\"Review the whole session\"]").click()')
+            evaluate(r'document.querySelector("button[aria-label=\"Review the whole session\"]").click()')
             ready(r'document.querySelectorAll(".review-merge .cm-editor").length === 2')
             evaluate(r'document.querySelector("button[aria-label=\"Review code.txt\"]").click()')
             ready(r'document.querySelector(".review-detail strong").textContent === "code.txt" && document.querySelectorAll(".review-merge .cm-editor").length === 2')
@@ -2229,7 +2420,7 @@ class Workbench97Test(unittest.TestCase):
             ready(r'!document.querySelector(".reviewpane") && !!document.querySelector(".files .cm-editor")')
             line = evaluate(r'(async()=>{let cm=await import("cm"),v=cm.EditorView.findFromDOM(document.querySelector(".files .cm-editor"));return v.state.doc.lineAt(v.state.selection.main.head).number})()')
             self.assertEqual(line, 66)
-            evaluate(r'document.querySelector("button[title=\"Review the whole session\"]").click()')
+            evaluate(r'document.querySelector("button[aria-label=\"Review the whole session\"]").click()')
             ready(r'!!document.querySelector("button[aria-label=\"Review long.txt\"]")')
             evaluate(r'document.querySelector("button[aria-label=\"Review long.txt\"]").click()')
             ready(r'document.querySelectorAll(".review-merge .cm-scroller").length === 2')
@@ -2265,7 +2456,7 @@ class Workbench97Test(unittest.TestCase):
             ready(r'document.querySelector(".review-palette strong").textContent==="Working · Selection · 100–102"')
             item_key = json.dumps("piper.review.items." + session.id)
             saved_items = 'JSON.parse(localStorage.getItem(%s)).filter(x=>x.path==="long.txt")' % item_key
-            ask_open()
+            palette_ready()
             evaluate(r'document.querySelector(".review-palette .review-action-menu button").scrollIntoView({block:"center"});true')
             ready(r'(()=>{let b=document.querySelector(".review-palette .review-action-menu button"),r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()')
             click_visible('.review-palette .review-action-menu button:nth-child(1)')
@@ -2349,12 +2540,12 @@ class Workbench97Test(unittest.TestCase):
             self.assertEqual(line, 66)
             # A server without the new config route still shows code; a failed file load has Retry.
             evaluate(r'window.realReviewFetch=window.fetch;window.fetch=(u,o)=>String(u).includes("/review/config")?Promise.resolve(new Response(JSON.stringify({error:"old backend"}),{status:404})):realReviewFetch(u,o)')
-            evaluate(r'document.querySelector("button[title=\"Review the whole session\"]").click()')
+            evaluate(r'document.querySelector("button[aria-label=\"Review the whole session\"]").click()')
             ready(r'document.querySelectorAll(".review-merge .cm-editor").length===2')
             self.assertIn("Review actions unavailable", evaluate(r'document.querySelector(".review-banner").textContent'))
             cli("click", 'button[aria-label="Close review"]')
             evaluate(r'window.fetch=(u,o)=>String(u).includes("/review?")?Promise.resolve(new Response(JSON.stringify({error:"comparison unavailable"}),{status:503})):realReviewFetch(u,o)')
-            evaluate(r'document.querySelector("button[title=\"Review the whole session\"]").click()')
+            evaluate(r'document.querySelector("button[aria-label=\"Review the whole session\"]").click()')
             ready(r'document.querySelector(".review-code [role=alert]")?.textContent.includes("comparison unavailable")')
             evaluate(r'window.fetch=realReviewFetch;document.querySelector(".review-code [role=alert] button").click()')
             ready(r'document.querySelectorAll(".review-merge .cm-editor").length===2')
@@ -2369,7 +2560,7 @@ class Workbench97Test(unittest.TestCase):
             evaluate(r'(()=>{let root=document.querySelector(".reviewpane");for(let i=0;i<3;i++)root.dispatchEvent(new KeyboardEvent("keydown",{key:"F7",shiftKey:true,bubbles:true,cancelable:true}));return true})()')
             ready(r'document.querySelector(".review-detail strong").textContent==="file25.txt" && !!document.querySelector(".review-merge .cm-merge-b .cm-review-active-chunk")')
             # Clear all includes custom text and resolved items, removes cached prompts, stays session-scoped.
-            evaluate(r'window.fetch=reviewBaseFetch;localStorage.setItem("piper.review.items.other-session","[{}]");document.querySelector("button[title=\"Review the whole session\"]").click()')
+            evaluate(r'window.fetch=reviewBaseFetch;localStorage.setItem("piper.review.items.other-session","[{}]");document.querySelector("button[aria-label=\"Review the whole session\"]").click()')
             ready(r'document.querySelectorAll(".review-merge .cm-editor").length===2')
             ready(r'!!document.querySelector(".reviewpane button[aria-label=\"Clear all review items\"]")')
             if evaluate(r'document.querySelector("button[aria-label=\"Toggle review actions\"]").getAttribute("aria-expanded")') == "false":
@@ -2386,9 +2577,9 @@ class Workbench97Test(unittest.TestCase):
             self.assertEqual(evaluate(r'JSON.parse(localStorage.getItem("piper.review.items.%s")).length' % session.id), 0)
             cli("reload")
             ready(r'!!document.querySelector("button[aria-label=\"context panel\"]")')
-            if not evaluate(r'!!document.querySelector("button[title=\"Review the whole session\"]")'):
+            if not evaluate(r'!!document.querySelector("button[aria-label=\"Review the whole session\"]")'):
                 evaluate(r'document.querySelector("button[aria-label=\"context panel\"]").click()')
-            ready(r'!!document.querySelector("button[title=\"Review the whole session\"]")')
+            ready(r'!!document.querySelector("button[aria-label=\"Review the whole session\"]")')
             self.assertFalse(evaluate(r'!!document.querySelector("button[aria-label=\"Clear all review items\"]")'))
         finally:
             subprocess.run(["agent-browser", "--session", browser, "close"], capture_output=True, timeout=20)
@@ -2400,6 +2591,20 @@ class Workbench97Test(unittest.TestCase):
     def _sha(self, rel):
         with open(os.path.join(self.root, rel), "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
+
+    def test_gui_save_never_replaces_read_only_file_in_writable_directory(self):
+        rel = "src/A.java"
+        path = os.path.join(self.root, rel)
+        original = self._sha(rel)
+        inode = os.stat(path).st_ino
+        os.chmod(path, 0o444)
+        self.addCleanup(os.chmod, path, 0o644)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            self.m.fs_write(self.key, rel, "changed", original)
+        self.assertEqual((self._sha(rel), os.stat(path).st_ino), (original, inode))
+        os.chmod(path, 0o644)
+        self.m.fs_write(self.key, rel, "changed", original)
+        self.assertNotEqual(self._sha(rel), original)
 
     def test_write_refuses_non_utf8_source_even_with_matching_sha(self):
         """A04-F03: a stale client cannot overwrite undecodable bytes with U+FFFD."""

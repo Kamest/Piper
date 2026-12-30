@@ -290,7 +290,7 @@ export function createAudit(deps: AuditDeps) {
   let filter = '';
   let events: AuditEvent[] = [];
   let actionsOnly = true;   // D16: the user's actions by default; All shows piperd's housekeeping too (nothing is deleted)
-  const open = new Set<string>();   // F20: rows unfolded to their raw records (key: ts|event|session)
+  const open = new Set<string>();   // F20: rows unfolded to their raw records
   const input = h('input', { type: 'search', placeholder: 'Filter events', autocomplete: 'off' }) as HTMLInputElement;
   input.addEventListener('input', () => { filter = input.value.toLowerCase(); draw(); });
   const title = h('h2', {});
@@ -306,32 +306,50 @@ export function createAudit(deps: AuditDeps) {
   drawMode();
   el.append(h('div', { class: 'bhead' }, title, mode, input, h('button', { class: 'icon', title: 'load again', 'aria-label': 'load again', onclick: () => void load() }, fi('refresh'))), body);
 
+  let request = 0;
+  let loading = false;
+  let failure = '';
   async function load(): Promise<void> {
-    open.clear();
+    const current = ++request;
+    loading = true;
+    failure = '';
+    draw();
     try {
-      events = (await api.audit(session, session ? 500 : 300)).data?.events ?? [];
+      const result = await api.audit(session, session ? 500 : 300);
+      if (current !== request) return;
+      events = result.data?.events ?? [];
     } catch (e) {
-      events = [{ event: 'error', ts: '', detail: String(e instanceof Error ? e.message : e) }];
+      if (current !== request) return;
+      failure = e instanceof Error ? e.message : String(e);
     }
+    loading = false;
     draw();
   }
 
-  function draw(): void {
+  function draw(focusKey?: string): void {
     // the page header names the view (Audit / the session's History tab): no second title here
     title.textContent = '';
     title.classList.add('hidden');
     clear(body);
+    if (loading) body.append(h('p', { class: 'mut', role: 'status' }, 'Loading records…'));
+    if (failure) body.append(h('p', { class: 'warn', role: 'alert' }, 'Could not load audit records. ', failure));
+    let focusRow: HTMLElement | undefined;
     const list = h('div', { class: 'arows', role: 'list' });
     let shown = 0;
     const visible = events.filter((e) => !(actionsOnly && AUDIT_INTERNAL.has(e.event)));
+    const occurrences = new Map<string, number>();
     for (const r of mergeAudit(visible)) {
       const e = r.e;
       const internal = AUDIT_INTERNAL.has(e.event);
       const sentence = auditSentence(e) + (r.confirm ? ` (${confirmWord(r.confirm)})` : '');
+      // Audit timestamps have second precision. Count even filtered rows to keep focus stable.
+      const signature = JSON.stringify([e.ts, e.event, e.session, e.project, sentence]);
+      const occurrence = occurrences.get(signature) ?? 0;
+      occurrences.set(signature, occurrence + 1);
+      const key = signature + occurrence;
       const raw = r.parts.map((p) => `${auditLabel(p.event)} · ${auditDetail(p)}`);
       if (filter && !`${r.parts.map((p) => p.event).join(' ')} ${sentence} ${raw.join(' ')}`.toLowerCase().includes(filter)) continue;
       shown++;
-      const key = `${e.ts}|${e.event}|${e.session ?? ''}`;
       const isOpen = open.has(key);
       const risk = auditRisk(e);
       const answer = r.confirm ?? (e.event === 'confirm' ? e : null);
@@ -353,17 +371,20 @@ export function createAudit(deps: AuditDeps) {
       const toggle = (ev: Event) => {
         if ((ev.target as HTMLElement).closest('button') || String(getSelection() ?? '')) return;   // a session link / selecting text
         if (!open.delete(key)) open.add(key);
-        draw();
+        draw(key);
       };
+      if (focusKey === key) focusRow = row;
       row.addEventListener('click', toggle);
-      row.addEventListener('keydown', (ev: KeyboardEvent) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(ev); } });
+      row.addEventListener('keydown', (ev: KeyboardEvent) => { if (ev.target === row && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); toggle(ev); } });
       list.append(row);
       if (isOpen) {
         // the raw records: every part of the action, every repeat with its time
-        list.append(h('div', { class: 'araw mono small' }, ...r.parts.map((p) => h('div', {}, h('span', { class: 'mut' }, `${p.ts.replace('T', ' ').slice(0, 19)}  `), markBidi(`${auditLabel(p.event)} · ${auditDetail(p)}`)))));
+        list.append(h('div', { class: 'araw mono small' }, ...r.parts.map((p) => h('div', {}, h('span', { class: 'mut' }, `${p.ts.replace('T', ' ')}  `), markBidi(`${auditLabel(p.event)} · ${auditDetail(p)}`)))));
       }
     }
     body.append(list);
+    focusRow?.focus();
+    if (loading || failure) return;
     const empty = auditEmptyLine(events.length, shown);
     // pages polish: an empty list says what to do next - load again, clear the filter, or show the housekeeping too
     if (empty) body.append(h('p', { class: 'mut aempty' }, empty, ' ',
@@ -375,8 +396,9 @@ export function createAudit(deps: AuditDeps) {
   return {
     el,
     show(id = ''): void {
+      if (id !== session) events = [];
       session = id;
-      draw();
+      open.clear();
       void load();
     },
   };

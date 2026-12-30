@@ -688,6 +688,8 @@ class Workbench:
                 st = common.safe_stat(root, rel)
             except FileNotFoundError:
                 raise projectfs.Gone("%s does not exist (the GUI edits existing files only)" % path) from None
+            if not st.st_mode & 0o222:
+                raise projectfs.Unsupported("%s is read-only - change its permissions or use Save as" % path)
             if st.st_size > WRITE_MAX:
                 raise projectfs.TooLarge("%s is larger than 2 MiB" % path)
             cur = common.with_dataless_retry(common.safe_read, root, rel, WRITE_MAX + 1)
@@ -699,7 +701,10 @@ class Workbench:
             data = (body.replace("\n", "\r\n") if eol == "\r\n" else body).encode("utf-8")
             if len(data) > WRITE_MAX:
                 raise projectfs.TooLarge("text larger than 2 MiB")
-            common.safe_write(root, rel, data, mode=st.st_mode & 0o7777, exact_mode=True)
+            try:
+                common.safe_write(root, rel, data, mode=st.st_mode & 0o7777, exact_mode=True, expected=st)
+            except common.NotPinned as exc:
+                raise projectfs.WriteConflict("%s changed during save - reload it" % path) from exc
         audit({"event": "gui-external-write", "root": root, "path": rel, "bytes": len(data)})
         return {"sha": hashlib.sha256(data).hexdigest(), "total_lines": len(projectfs.split_lines(body))}
 
@@ -769,8 +774,7 @@ class Workbench:
                     st = os.stat(sp[-1], dir_fd=sfd, follow_symlinks=False)
                     link = stat.S_ISLNK(st.st_mode)
                     have = self._ops_lstat(dfd, dp[-1])
-                    case_only = have is not None and os.path.samestat(have, st) and sp[:-1] == dp[:-1]
-                    if have is not None and not case_only:
+                    if have is not None and not os.path.samestat(have, st):
                         raise ValueError("%s already exists" % drel)
                     is_dir = stat.S_ISDIR(st.st_mode)
                     if is_dir:
@@ -778,11 +782,8 @@ class Workbench:
                     elif not (stat.S_ISREG(st.st_mode) or link):
                         raise ValueError("%s is not a regular file, directory or symbolic link" % srel)
                     try:
-                        if is_dir or case_only or link:
-                            os.rename(sp[-1], dp[-1], src_dir_fd=sfd, dst_dir_fd=dfd)
-                        else:   # a file: link + unlink never replaces what appeared meanwhile
-                            os.link(sp[-1], dp[-1], src_dir_fd=sfd, dst_dir_fd=dfd, follow_symlinks=False)
-                            os.unlink(sp[-1], dir_fd=sfd)
+                        # The OS distinguishes a change of case from another hard link.
+                        common.rename_exclusive(sfd, sp[-1], dfd, dp[-1])
                     except FileExistsError:
                         raise ValueError("%s already exists" % drel) from None
                 finally:
@@ -861,7 +862,9 @@ class Workbench:
                     if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
                         raise ValueError("the trash entry is not a regular file, directory or symbolic link")
                     try:
-                        os.rename("item", parts[-1], src_dir_fd=tfd, dst_dir_fd=dfd)
+                        common.rename_exclusive(tfd, "item", dfd, parts[-1])
+                    except FileExistsError:
+                        raise ValueError("%s exists again - rename or delete it first" % rel) from None
                     except OSError as e:
                         if e.errno == errno.EXDEV:
                             raise ValueError("the trash is on another volume than %s" % rel) from None
@@ -1285,6 +1288,8 @@ class Workbench:
                 st = common.safe_stat(root, rel)   # lstat: a symlink, a dir or a device is refused
             except FileNotFoundError:
                 raise projectfs.Gone("%s does not exist (the GUI edits existing files only)" % path) from None
+            if not st.st_mode & 0o222:
+                raise projectfs.Unsupported("%s is read-only - change its permissions or use Save as" % path)
             if st.st_size > WRITE_MAX:
                 raise projectfs.TooLarge("%s is larger than 2 MiB" % path)
             cur = common.safe_read(root, rel, WRITE_MAX + 1)
@@ -1299,10 +1304,13 @@ class Workbench:
             if len(data) > WRITE_MAX:
                 raise projectfs.TooLarge("text larger than 2 MiB")
             busy = [s.id for s in self._same_tree(root) if s.state == "working"]
-            if rule(rel):   # no tmp file next to it, no rename over its over-mount; crash-safe by the journal
-                common.overwrite_in_place(root, rel, data, cur, mode=st.st_mode & 0o7777, exact_mode=True)
-            else:
-                common.safe_write(root, rel, data, mode=st.st_mode & 0o7777, exact_mode=True)
+            try:
+                if rule(rel):   # no tmp file next to it, no rename over its over-mount; crash-safe by the journal
+                    common.overwrite_in_place(root, rel, data, cur, mode=st.st_mode & 0o7777, exact_mode=True, expected=st)
+                else:
+                    common.safe_write(root, rel, data, mode=st.st_mode & 0o7777, exact_mode=True, expected=st)
+            except (common.NotPinned, FileNotFoundError) as exc:
+                raise projectfs.WriteConflict("%s changed during save - reload it" % path) from exc
             ver = self._written_version(root, rel, data)
         audit({"event": "gui-write", "project": p["key"], "path": rel, "bytes": len(data), "hidden": bool(rule(rel)),
                "while_working": busy})
@@ -1714,8 +1722,7 @@ class Workbench:
                     st = os.stat(sp[-1], dir_fd=sfd, follow_symlinks=False)
                     link = stat.S_ISLNK(st.st_mode)   # the link itself moves, its target stays (K13)
                     have = self._ops_lstat(dfd, dp[-1])
-                    case_only = have is not None and os.path.samestat(have, st) and sp[:-1] == dp[:-1]
-                    if have is not None and not case_only:
+                    if have is not None and not os.path.samestat(have, st):
                         raise ValueError("%s already exists" % drel)
                     is_dir = stat.S_ISDIR(st.st_mode)
                     pairs = [(srel, drel)]
@@ -1725,11 +1732,8 @@ class Workbench:
                         raise ValueError("%s is not a regular file, directory or symbolic link" % srel)
                     detach = self._ops_detachments(root, pairs)
                     try:
-                        if is_dir or case_only or link:   # link + unlink of a symlink is not portable (macOS follows it)
-                            os.rename(sp[-1], dp[-1], src_dir_fd=sfd, dst_dir_fd=dfd)
-                        else:   # a file: link + unlink never replaces what appeared meanwhile
-                            os.link(sp[-1], dp[-1], src_dir_fd=sfd, dst_dir_fd=dfd, follow_symlinks=False)
-                            os.unlink(sp[-1], dir_fd=sfd)
+                        # The OS distinguishes a change of case from another hard link.
+                        common.rename_exclusive(sfd, sp[-1], dfd, dp[-1])
                     except FileExistsError:
                         raise ValueError("%s already exists" % drel) from None
                     except PermissionError:
@@ -1835,7 +1839,9 @@ class Workbench:
                     elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
                         raise ValueError("the trash entry is not a regular file, directory or symbolic link")
                     try:
-                        os.rename("item", parts[-1], src_dir_fd=tfd, dst_dir_fd=dfd)
+                        common.rename_exclusive(tfd, "item", dfd, parts[-1])
+                    except FileExistsError:
+                        raise ValueError("%s exists again - rename or delete it first" % rel) from None
                     except OSError as e:
                         if e.errno == errno.EXDEV:
                             raise ValueError("the trash is on another volume than %s" % rel) from None
@@ -1919,7 +1925,7 @@ class Workbench:
             finally:
                 os.close(tfd)
             cur = common.safe_read(root, rel, RAW_MAX + 1)
-            common.overwrite_in_place(root, rel, data, cur, mode=st.st_mode & 0o7777, exact_mode=True)
+            common.overwrite_in_place(root, rel, data, cur, mode=st.st_mode & 0o7777, exact_mode=True, expected=st)
         shutil.rmtree(tdir, ignore_errors=True)
         audit({"event": "gui-restore", "project": p["key"], "path": rel, "trash": trash,
                "hidden": bool(self.project_hidden(p)(rel)),
@@ -1994,12 +2000,23 @@ class Workbench:
                 return common.safe_stat(root, rel), common.safe_read(root, rel, WRITE_MAX + 1)
             except FileNotFoundError:
                 return None, None
+        def owner():
+            selected = self.gui_project(p["key"])
+            directory = os.path.realpath(selected["path"])
+            st = os.stat(directory)
+            if directory != root or self.project_hidden(selected)(rel):
+                raise ValueError("the project or file access changed - review the file again")
+            top = self.repo_top(directory)
+            return st.st_dev, st.st_ino, gitops.commit_target(top) if top else None
+
+        run = self._request_run(session)
+        target = owner()
         st, cur = current()
+        if cur is not None and len(cur) > WRITE_MAX:
+            raise ValueError("%s is larger than 2 MiB - cannot preview the complete change" % path)
         if content is None:   # edit_file
             if cur is None:
                 raise ValueError("%s does not exist - use write_file to create it" % path)
-            if len(cur) > WRITE_MAX:
-                raise ValueError("%s is larger than 2 MiB" % path)
             try:
                 text = cur.decode("utf-8")
             except UnicodeDecodeError:
@@ -2025,9 +2042,9 @@ class Workbench:
             if not confirm(self._agent_write_card(session, p["key"], rel, cur, data),
                            {"project": p["key"], "path": rel, "flagged": flagged}):
                 raise ValueError("the user declined the change of %s in %s" % (rel, p["key"]))
-        with self._write_lock:
+        with self._write_lock, self._execution_guard(session, run):
             st2, cur2 = current()
-            if cur2 != cur:
+            if cur2 != cur or common.file_version(st2) != common.file_version(st) or owner() != target:
                 raise ValueError("%s changed while the change waited for approval - read it and try again" % path)
             self._agent_write_busy(session, root)
             for i in range(1, len(parts)):   # write_file: missing directories, created without following links
@@ -2038,7 +2055,8 @@ class Workbench:
                         os.mkdir(parts[i - 1], 0o755, dir_fd=fd)
                     finally:
                         os.close(fd)
-            common.safe_write(root, rel, data, mode=(st2.st_mode & 0o7777) if st2 else 0o644, exact_mode=bool(st2))
+            common.safe_write(root, rel, data, mode=(st2.st_mode & 0o7777) if st2 else 0o644,
+                              exact_mode=bool(st2), expected=st2, create=st2 is None)
         audit({"event": "session-write", "session": session.id, "project": p["key"], "path": rel,
                "bytes": len(data), "created": st2 is None})
         self._files_cache.pop(p["key"], None)
@@ -2054,9 +2072,13 @@ class Workbench:
     def _agent_write_card(session, key: str, rel: str, cur: bytes | None, data: bytes) -> str:
         """The card: what changes, as a unified diff (a new file: all of it), and warnings."""
         import difflib
-        a = [] if cur is None else cur.decode("utf-8", "replace").splitlines(keepends=True)
-        b = data.decode("utf-8", "replace").splitlines(keepends=True)
-        diff = "".join(difflib.unified_diff(a, b, "a/" + rel if cur is not None else "/dev/null", "b/" + rel, n=3))
+        try:
+            a = [] if cur is None else cur.decode("utf-8").splitlines(keepends=True)
+            b = data.decode("utf-8").splitlines(keepends=True)
+        except UnicodeDecodeError:
+            raise ValueError("cannot preview non-UTF-8 content exactly") from None
+        lines = difflib.unified_diff(a, b, "a/" + rel if cur is not None else "/dev/null", "b/" + rel, n=3)
+        diff = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
         warn = []
         if AUTO_RUN & set(rel.split(os.sep)):
             warn.append("⚠ a file the host runs on its own (direnv, IDE, hooks, CI)")
@@ -2064,8 +2086,8 @@ class Workbench:
             warn.append("⚠ build / executable file - it runs when you or another session use it")
         head = "Session %s wants to %s in project %s:\n%s (%d B)" % (
             session.title, "create a file" if cur is None else "change a file", key, rel, len(data))
-        if len(diff) > CARD_DIFF_MAX:
-            diff = diff[:CARD_DIFF_MAX] + "\n… preview truncated (the whole diff has %d characters) - the whole content is written\n" % len(diff)
+        if len(diff) > CARD_DIFF_MAX or "\0" in diff or gitlab.scrub_text(diff) != diff:
+            raise ValueError("the complete diff cannot be previewed safely - review a smaller text change")
         return "\n".join([head, *warn, "", diff])
 
     # ------------------------------------------------------------ git history (9.7 #3 #7)
@@ -3363,7 +3385,14 @@ class Workbench:
                     pairs = []   # existing hidden files are rewritten in place, preserving their mount
                 detach = self._ops_guard(p, root, pairs)
                 self._ops_held(detach)
-                writes.append((row, rel, data))
+                expected = None
+                oid = row["before"]["oid"]
+                if oid is not None:
+                    expected = common.safe_stat(root, rel)
+                    fmt = "sha256" if len(oid) == 64 else "sha1"
+                    if gitops._snapshot_blob(root, rel, None, fmt) != (oid, row["before"]["mode"]):
+                        raise ValueError("Files changed since the preview; open Revert to here again")
+                writes.append((row, rel, data, expected))
             rid = secrets.token_hex(8)
             self._pin_turn(s, before, "undo-" + rid)
             history = {"id": rid, "n": n, "at": time.time(), "before": before, "target": target,
@@ -3373,11 +3402,20 @@ class Workbench:
             s.save()   # even a partial filesystem failure has a durable Undo
             audit({"event": "turn-revert", "session": sid, "turn": n, "undo": rid, "files": paths, "status": "saved"})
             try:
-                for row, rel, data in writes:
+                # Check the whole selection again after preparing durable Undo,
+                # then verify each displaced version at its own publication.
+                for _, rel, _, expected in writes:
+                    try:
+                        current_file = common.safe_stat(root, rel)
+                    except FileNotFoundError:
+                        current_file = None
+                    if common.file_version(current_file) != common.file_version(expected):
+                        raise ValueError("Files changed since the preview; open Revert to here again")
+                for row, rel, data, expected in writes:
                     if self._turn_running(s):
                         raise ValueError("Stop the turn first (Esc)")
                     if data is None:
-                        common.safe_unlink(root, rel)
+                        common.remove_checked(root, rel, expected, hidden=bool(rule(rel)))
                     else:
                         # Create parents without traversing symlinks; no recursive deletion of directories.
                         fd = common._open_dir(root, [])
@@ -3396,10 +3434,10 @@ class Workbench:
                         if rule(rel) and row["before"]["oid"] is not None:
                             old = common.safe_read(root, rel, WRITE_MAX + 1)
                             common.overwrite_in_place(root, rel, data, old, mode=mode, exact_mode=True,
-                                                      pin=self._ops_pin(root, rel))
+                                                      pin=self._ops_pin(root, rel), expected=expected)
                         else:
                             common.safe_write(root, rel, data, mode=mode, exact_mode=True,
-                                              create=row["before"]["oid"] is None,
+                                              create=expected is None, expected=expected,
                                               in_place=bool(rule(rel)),
                                               pin=self._ops_pin(root, rel) if rule(rel) else None)
                 if entry:
@@ -3705,7 +3743,7 @@ class Workbench:
         try:
             data = gzip.compress(json.dumps({"v": 1, "top": review["top"], "objects": review["objects"],
                                              "raw": review["raw"], "versions": review["versions"],
-                                             "working": review["working"], "public": review["public"]},
+                                             "working": review["working"], "staging": review["staging"], "public": review["public"]},
                                             separators=(",", ":")).encode(), 1)
             if len(data) > self.SAVED_MAX:
                 self._drop_saved_review(s)
@@ -3755,7 +3793,7 @@ class Workbench:
                 return True
             self._reviews[public["id"]] = {"session": s.id, "top": saved["top"], "objects": saved["objects"],
                                            "public": public, "raw": saved["raw"], "versions": saved["versions"],
-                                           "working": saved["working"], "index_before": None}
+                                           "working": saved["working"], "staging": saved.get("staging"), "index_before": None}
             while len(self._reviews) > 32:
                 self._reviews.pop(next(iter(self._reviews)))
             self._live_keep(key, {"result": public, "seq": -1, "finished": 0.0})
@@ -3825,9 +3863,9 @@ class Workbench:
                                       t.get("ended") and not t.get("to") for t in turns):
             raise ValueError("Some turn snapshots are unavailable; compare uncommitted changes instead.")
         top, objects = self._turn_top(session), self._snap_objects(session)
-        head = gitops._git(top, "rev-parse", "--verify", "HEAD", ok=(0, 128)).strip()
-        if not gitops._TREE.fullmatch(head):
-            head = ""
+        target = gitops.commit_target(top)
+        starting_index = gitops.index_stamp(top)
+        head = target["head"]
         base = (gitops._git(top, "rev-parse", head + "^{tree}").strip() if head else
                 gitops._git(top, "hash-object", "-w", "-t", "tree", "--stdin", input=b"").strip())
         note = ""
@@ -3906,11 +3944,15 @@ class Workbench:
         if current_project["path"] != project["path"] or self._top(current_project) != top or self._turn_top(session) != top:
             raise gitops.GitError("review repository changed; refresh")
         rid = secrets.token_hex(16)
-        public = {"id": rid, "scope": scope, "head": head, "from": frm, "to": to,
+        staging = gitops.index_entries(top, list(after))
+        gitops.selection_versions(top, files, staging)
+        if gitops.commit_target(top) != target or gitops.index_stamp(top) != starting_index:
+            raise gitops.GitError("Checkout, branch, HEAD or index changed during review; refresh.")
+        public = {"id": rid, "scope": scope, "target": target, "head": head, "from": frm, "to": to,
                   "project": session.project, "root": top, "files": files, "turns": [dict(t) for t in turns], "note": note}
         with self._review_lock:
             self._reviews[rid] = {"session": sid, "top": top, "objects": objects, "public": public, "raw": raw,
-                                  "versions": after, "working": working, "index_before": before if scope == "unstaged" else None}
+                                  "versions": after, "working": working, "staging": staging, "index_before": before if scope == "unstaged" else None}
             while len(self._reviews) > 32:
                 self._reviews.pop(next(iter(self._reviews)))
         return public
@@ -3937,8 +3979,7 @@ class Workbench:
         """Invalidate viewed versions without replacing the comparison or creating snapshots."""
         session, review = self._review(sid, rid)
         top = review["top"]
-        head = gitops._git(top, "rev-parse", "--verify", "HEAD", ok=(0, 128)).strip()
-        head = head if gitops._TREE.fullmatch(head) else ""
+        head_changed = gitops.commit_target(top) != review["public"].get("target")
         changed = []
         versions = review["working"]
         if path:
@@ -3950,7 +3991,7 @@ class Workbench:
         if review["public"]["scope"] == "index":
             current = gitops.snapshot(top, os.path.join(session.dir, "review-staged-check.index"), review["objects"], staged=True)
             actual = gitops.tree_versions(top, current, list(versions), review["objects"])
-            return {"head_changed": head != review["public"]["head"],
+            return {"head_changed": head_changed,
                     "changed": [p for p in versions if actual[p] != review["versions"][p]]}
         if review["public"]["scope"] == "unstaged":
             current = gitops.snapshot(top, os.path.join(session.dir, "review-unstaged-check.index"), review["objects"], staged=True)
@@ -3973,7 +4014,7 @@ class Workbench:
         current_project = self.gui_project(session.project)
         if current_project["path"] != project["path"] or self._top(current_project) != top or self._turn_top(session) != top:
             raise gitops.GitError("review repository changed; refresh")
-        return {"head_changed": head != review["public"]["head"], "changed": changed}
+        return {"head_changed": head_changed, "changed": changed}
 
     def review_stage(self, sid: str, rid: str, path: str) -> dict:
         """Add the exact reviewed bytes to Git; unrelated index entries remain intact."""
@@ -3997,9 +4038,11 @@ class Workbench:
             if current.get("oid") != version["oid"] or current["mode"] != review["working"][path]["mode"]:
                 raise ValueError("working file differs from the pinned comparison; refresh")
             if row.get("orig") and not index_stage:
-                gitops.stage_versions(review["top"], {p: review["versions"][p] for p in names}, review["objects"])
+                gitops.stage_versions(review["top"], {p: review["versions"][p] for p in names}, review["objects"],
+                                      review["staging"], review["public"]["target"])
             else:
-                gitops.stage_reviewed(review["top"], path, version, review["objects"])
+                gitops.stage_reviewed(review["top"], path, version, review["objects"],
+                                      review["staging"], review["public"]["target"])
         audit({"event": "review-stage", "session": sid, "path": path})
         return {"staged": path}
 
@@ -4017,7 +4060,7 @@ class Workbench:
             if check["head_changed"] or set(paths) & set(check["changed"]):
                 raise ValueError("index or HEAD changed since review; refresh")
             versions = gitops.tree_versions(review["top"], review["public"]["from"], paths, review["objects"])
-            gitops.stage_versions(review["top"], versions, review["objects"])
+            gitops.stage_versions(review["top"], versions, review["objects"], review["staging"], review["public"]["target"])
         audit({"event": "review-unstage", "session": sid, "path": path})
         self.bump()
         return {"unstaged": path}
@@ -4025,6 +4068,8 @@ class Workbench:
     def review_write(self, sid: str, rid: str, path: str, text: str | None, sha: str | None) -> dict:
         """Replace exact bytes or restore an added/deleted file; every apply and Undo checks content or absence."""
         session, review = self._review(sid, rid)
+        if gitops.commit_target(review["top"]) != review["public"].get("target"):
+            raise ValueError("Checkout, branch or HEAD changed since review; refresh before applying or undoing.")
         row = next((r for r in review["public"]["files"] if r["path"] == path), None)
         if not row or row["withheld"]:
             raise projectfs.FsError("file is not visible in this review")
@@ -4089,7 +4134,8 @@ class Workbench:
                 text = "These files are in the worktree %s/%s/.\n\n%s" % (
                     projects.WORKTREES.replace(os.sep, "/"), session.tree, text)
             if target == "current":
-                self.send(real, text)
+                if self.send(real, text) is False:
+                    raise ValueError("Submission unconfirmed. Check the terminal before sending again.")
                 return {"session": real, "sent": True}
             child = self.create(session.project, text, "Review: " + session.title[:150],
                                 parent=real, agent=session.agent, opts=session.opts)
@@ -4144,7 +4190,8 @@ class Workbench:
                 raise ValueError("selected file versions changed since review; refresh")
             return gitops.commit_reviewed(top, message, public["head"], requested, review["objects"],
                                           os.path.join(session.dir, "review-commit-" + public["id"] + ".index"), amend=amend,
-                                          keep_index=public["scope"] == "index")
+                                          keep_index=public["scope"] == "index", target=public["target"],
+                                          staging={p: review["staging"][p] for p in files})
 
     # ------------------------------------------------------------ diagnostics (9.7 #9)
     def diagnostics(self, sid: str) -> dict:

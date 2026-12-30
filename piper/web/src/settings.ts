@@ -625,11 +625,13 @@ export function createSettings(deps: SettingsDeps) {
       loadErr = '';
       const before = new Map(sections.map((s) => [s.id, s] as const));
       sections = (r.json.sections as SettingsSection[]) ?? [];
-      const sessionsAt = sections.findIndex(s => s.id === 'new_sessions');
-      sections.splice(sessionsAt < 0 ? sections.findIndex(s => s.group === 'sessions') + 1 : sessionsAt + 1, 0, { id: 'servers', title: 'Servers', group: 'sessions', help: 'Start sessions on your own servers over SSH. They appear in the same queue as the sessions on this computer.', fields: [], actions: [], rev: '', error: '' } as SettingsSection);
-      sections.splice(sections.findIndex(s => s.id === 'servers') + 1, 0, { id: 'mobile', title: 'Mobile access', group: 'sessions', help: 'Use Piper from your phone. Each paired phone has full access to Piper on this computer.', fields: [], actions: [], rev: '', error: '' } as SettingsSection);
-      const projectsAt = sections.findIndex(s => s.id === 'projects');
-      sections.splice(projectsAt < 0 ? sections.filter(s => (s.group ?? 'general') === 'general').length : projectsAt + 1, 0, { id: 'extensions', title: 'Extensions', group: 'general', help: 'Checkouts on this computer that add features to Piper. A loaded extension runs its code on this computer, outside the sandbox. Load only what you know. Loading or turning one off restarts Piper; sessions keep running.', fields: [], actions: [], rev: '', error: '' } as SettingsSection);
+      if (!deps.features?.()?.local_mvp) {
+        const sessionsAt = sections.findIndex(s => s.id === 'new_sessions');
+        sections.splice(sessionsAt < 0 ? sections.findIndex(s => s.group === 'sessions') + 1 : sessionsAt + 1, 0, { id: 'servers', title: 'Servers', group: 'sessions', help: 'Start sessions on your own servers over SSH. They appear in the same queue as the sessions on this computer.', fields: [], actions: [], rev: '', error: '' } as SettingsSection);
+        sections.splice(sections.findIndex(s => s.id === 'servers') + 1, 0, { id: 'mobile', title: 'Mobile access', group: 'sessions', help: 'Use Piper from your phone. Each paired phone has full access to Piper on this computer.', fields: [], actions: [], rev: '', error: '' } as SettingsSection);
+        const projectsAt = sections.findIndex(s => s.id === 'projects');
+        sections.splice(projectsAt < 0 ? sections.filter(s => (s.group ?? 'general') === 'general').length : projectsAt + 1, 0, { id: 'extensions', title: 'Extensions', group: 'general', help: 'Checkouts on this computer that add features to Piper. A loaded extension runs its code on this computer, outside the sandbox. Load only what you know. Loading or turning one off restarts Piper; sessions keep running.', fields: [], actions: [], rev: '', error: '' } as SettingsSection);
+      }
       groups = (r.json.groups as [string, string][]) ?? [];
       for (const s of sections) {
         const old = before.get(s.id);
@@ -1240,11 +1242,14 @@ export function createSettings(deps: SettingsDeps) {
     const cell = (i: SecItem, approval: boolean) => {
       const changed = (v[i.id] === true) !== (was[i.id] === true);
       const { help, tag } = secTag(i.help ?? '');
+      const description = !i.required ? help : i.kind === 'db_read_prod'
+        ? 'Each production database read needs its own card.'
+        : 'This approval cannot be disabled globally. Your profile may limit or block the action.';
       const code = (mobile = false) => h('span', { class: 'mono sc-kind-code' + (mobile ? ' sc-mobile-code' : '') }, ...marked(i.kind ?? '', q));
       return row([...marked(approval ? secKindLabel(i) : i.label, q),
         ...(!approval && tag ? [h('span', { class: 'mono sc-tag' }, tag)] : []),
         ...(i.required ? [h('span', { class: 'sc-required' }, fi('lock'), 'Required')] : [])],
-        [...marked(i.required ? 'Always asks. You can allow it for one session on the approval card.' : help, q)],
+        [...marked(description, q)],
         [h('div', { class: 'sc-switchline' }, sw([i], i.required ? 'Required approval for ' + i.label : i.label), approval && i.kind ? code() : null)],
         { class: 'st-field sc-option' + (approval ? ' sc-kind' : '') + (v[i.id] ? ' on' : '') + (changed ? ' modified' : '') + (secFocus === i.id ? ' focus' : ''), 'data-sec': i.id },
         [...(approval && i.kind ? [code(true)] : []),
@@ -1605,6 +1610,7 @@ export function createSettings(deps: SettingsDeps) {
         h('span', { class: 'st-sdot', 'aria-hidden': 'true' }), h('span', { class: 'st-scount grow' }),
         h('button', { class: 'ghost st-undo', disabled: true, onclick: () => { reset(s); notes.delete(s.id); draw(); } }, 'Discard'),
         h('button', { class: 'primary st-save', disabled: true, title: 'Save this section (⌘S)', onclick: () => void save(s) }, 'Save changes', h('kbd', {}, '⌘S'))) : null);
+    if (hits?.size === 0) box.replaceChildren(h('p', { class: 'mut' }, `Nothing matches “${query.trim()}”.`));
     el.append(h('div', { class: 'st-layout' + (phone ? (phoneOpen ? ' st-ph-detail' : ' st-ph-master') : '') }, nav, box));
     box.scrollTop = top;
     navList.scrollTop = navTop;

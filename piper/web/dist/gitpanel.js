@@ -344,7 +344,7 @@ export function indexItems(files, tree, folded, group) {
     }
     return out;
 }
-const REFRESH_MS = 15000;
+const REFRESH_MS = 10000;
 const CI_MS = 60000;
 /** Scoped header help: one visible card for hover and keyboard focus, outside normal flow. */
 export function commitHeaderTooltips(head) {
@@ -442,6 +442,8 @@ export function createGitPanel(deps) {
         indexMode = machineStorage(localStorage).getItem('piper.git.source') === 'index';
     }
     catch { /* private browser */ }
+    const stagedPaths = (s) => new Set(indexGroups(s.status?.files ?? []).staged.map(f => f.path));
+    const commitSelection = (s) => indexMode ? stagedPaths(s) : s.selected;
     const commitScope = () => indexMode ? 'index' : 'head';
     let junkOpen = false;
     let foreignOpen = false;
@@ -456,7 +458,15 @@ export function createGitPanel(deps) {
     let current = '';
     // persistent parts: redrawn on their own data, re-attached by draw()
     const msg = h('textarea', { rows: 3, placeholder: 'commit message (project convention, e.g. feat(#123): …)' });
-    msg.addEventListener('input', () => { of(current).message = msg.value; drawFoot(); });
+    msg.addEventListener('input', () => {
+        const s = of(current);
+        if (!msg.value && !s.amend)
+            delete s.intent;
+        else
+            s.intent ??= s.status;
+        s.message = msg.value;
+        drawFoot();
+    });
     msg.addEventListener('keydown', (event) => {
         if (sourceClick(event) && event.key === 'Enter') {
             event.preventDefault();
@@ -472,7 +482,7 @@ export function createGitPanel(deps) {
     function startCommit(push) {
         const id = current;
         const s = of(id);
-        if (busy || ((!s.selected.size && !s.amend) || !s.message.trim()))
+        if (busy || ((!commitSelection(s).size && !s.amend) || !s.message.trim()))
             return;
         s.pushAfter = push;
         void commit();
@@ -483,11 +493,11 @@ export function createGitPanel(deps) {
         const blocked = st ? amendBlock(st) : 'Amend off: no status yet.';
         toggleMenu(moreBtn, () => [
             { label: s.amend ? 'Amend' : 'Commit', keys: '⌘⏎', disabled: commitBtn.disabled && 'check files and write a message', run: () => startCommit(false) },
-            { label: s.amend ? 'Amend & Push…' : 'Commit & Push…', disabled: commitPushBtn.disabled && 'check files and write a message on a branch', run: () => startCommit(true) },
+            deps.localOnly?.() ? null : { label: s.amend ? 'Amend & Push…' : 'Commit & Push…', disabled: commitPushBtn.disabled && 'check files and write a message on a branch', run: () => startCommit(true) },
             { label: 'Amend last commit', on: s.amend, disabled: !s.amend && blocked ? blocked.replace(/^Amend off: /, '') : false,
                 title: 'replace the last commit (HEAD) with this message and the checked files', run: () => void toggleAmend(!s.amend) },
             null,
-            { label: 'Review before commit…', keys: '⌘D', disabled: !s.selected.size && 'check files first', run: () => void showReview(current, commitScope()) },
+            { label: 'Review before commit…', keys: '⌘D', disabled: !commitSelection(s).size && 'check files first', run: () => void showReview(current, commitScope()) },
         ], { label: 'commit actions' });
     }
     const genBtn = h('button', { class: 'mini', title: 'draft the message from the checked files\' diff (claude -p on this Mac, Haiku, no tools; files hidden from Claude are never sent)', onclick: () => void generate() }, h('i', { class: 'fi fi-sparkles' }), h('span', {}, 'Generate'));
@@ -704,33 +714,47 @@ export function createGitPanel(deps) {
             return [];
         }
     }
-    async function stageFile(id, path) {
-        try {
-            const review = (await api.reviewFiles(id, 'head')).data;
-            if (!review)
-                throw new Error('Review unavailable');
-            await api.reviewStage(id, review.id, path);
-            await refresh(id);
-            deps.toast('Added to Git; no commit created.');
-        }
-        catch (error) {
-            deps.toast(errText(error));
-        }
-    }
-    async function changeIndex(id, paths, unstage) {
+    async function changeIndex(id, paths, unstage, shown, notify = false) {
         if (busy)
             return;
         busy = true;
         try {
+            const selected = unstage ? paths : stagePaths(shown.files, paths);
             const review = (await api.reviewFiles(id, unstage ? 'index' : 'unstaged')).data;
             if (!review)
                 throw new Error('Review unavailable');
-            for (const path of unstage ? paths : stagePaths(of(id).status?.files ?? [], paths)) {
+            const versions = (files) => {
+                const map = new Map();
+                for (const f of files) {
+                    map.set(f.path, unstage ? f.index_version : f.work_version);
+                    if (f.orig)
+                        map.set(f.orig, unstage ? f.orig_index_version : f.orig_work_version);
+                }
+                return map;
+            };
+            // A review can pair a delete and an add as a rename. Match by actual path
+            // and include the source when Unstage will change both sides.
+            const before = versions(shown.files), after = versions(review.files);
+            const affected = new Set(selected);
+            if (unstage)
+                for (const path of selected) {
+                    const orig = review.files.find(f => f.path === path)?.orig;
+                    if (orig !== shown.files.find(f => f.path === path)?.orig)
+                        throw new Error('Rename changed. Refresh Git and review again.');
+                    if (orig)
+                        affected.add(orig);
+                }
+            if (!sameTarget(shown.target, review) || [...affected].some(p => !before.get(p) || before.get(p) !== after.get(p))) {
+                throw new Error('Checkout, branch or selected files changed. Refresh Git and review again.');
+            }
+            for (const path of selected) {
                 if (unstage)
                     await api.reviewUnstage(id, review.id, path);
                 else
                     await api.reviewStage(id, review.id, path);
             }
+            if (notify)
+                deps.toast('Added to Git; no commit created.');
         }
         catch (error) {
             deps.toast(errText(error));
@@ -768,21 +792,33 @@ export function createGitPanel(deps) {
         return st ? projectRel(path, st.root, deps.projectPath(id)) : path;
     };
     const errText = (e) => String(e instanceof Error ? e.message : e);
+    // The state ETag does not cover an external git add or a write to an already staged file.
+    // Keep the visible index current even when no session state has changed.
+    window.setInterval(() => {
+        if (!current || document.hidden || !sec.body.getClientRects().length)
+            return;
+        const s = of(current);
+        if (!s.loading && Date.now() - s.fetched >= REFRESH_MS)
+            void refresh(current);
+    }, 2500);
     async function refresh(id = current) {
         const s = of(id);
+        const request = s.request = (s.request ?? 0) + 1;
         s.loading = true;
         if (id === current)
             drawHead();
         const turns = loadTurns(id);
         try {
             const r = await api.git(id);
+            if (request !== s.request)
+                return;
             const prev = s.status;
             s.status = r.data;
             s.error = '';
             // keep the user's choices; new files start checked unless the policy marks them or they are OS junk
             const known = new Set(prev?.files.map((f) => f.path) ?? []);
             for (const f of s.status?.files ?? [])
-                if (!known.has(f.path) && !f.sensitive && !isJunk(f.path) && f.x !== '?')
+                if (!s.intent && !known.has(f.path) && !f.sensitive && !isJunk(f.path) && f.x !== '?')
                     s.selected.add(f.path);
             const now = new Set(s.status?.files.map((f) => f.path) ?? []);
             for (const p of [...s.selected])
@@ -790,6 +826,8 @@ export function createGitPanel(deps) {
                     s.selected.delete(p);
         }
         catch (e) {
+            if (request !== s.request)
+                return;
             s.error = errText(e);
         }
         s.loading = false;
@@ -955,7 +993,7 @@ export function createGitPanel(deps) {
         void showReview(id, commitScope(), 0, path);
     }
     // ---- full pinned comparison; Viewed belongs to versions, never just a file name
-    async function showReview(id, initialScope = 'session', _initialTurn = 0, initialPath = '') {
+    async function showReview(id, initialScope = 'session', _initialTurn = 0, initialPath = '', requested) {
         const state = of(id);
         let data = null;
         let scope = initialScope === 'turn' ? 'session' : initialScope;
@@ -981,8 +1019,9 @@ export function createGitPanel(deps) {
         const accepted = state.accepted;
         let acceptedUndo = null;
         let undoKind = null;
-        // commit A: one selection - the review ticks the panel's files (the Changes panel and the review agree)
-        const selected = state.selected;
+        // Reviewing the index can narrow the staged set without editing the panel's checkboxes.
+        const staged = stagedPaths(state);
+        let selected = scope === 'index' ? staged : state.selected;
         const stale = new Set();
         const expanded = new Set(['Changes']);
         const layout = { fullscreen: false, files: true, actions: false, working: true, tree: false };
@@ -1202,6 +1241,7 @@ export function createGitPanel(deps) {
             if (!['session', 'head', 'branch', 'index', 'unstaged'].includes(value))
                 return;
             scope = value;
+            selected = scope === 'index' ? staged : state.selected;
             describeScope();
             path = '';
             void refreshReview();
@@ -1939,14 +1979,11 @@ export function createGitPanel(deps) {
                 reviewing = true;
                 drawControls();
                 try {
-                    const result = await api.commit(id, state.message, Object.keys(plan.versions), { review: pinned.id, head: pinned.head, versions: plan.versions }, state.amend);
-                    state.message = '';
-                    commitMessage.value = '';
-                    state.amend = false;
-                    state.amendFilled = '';
-                    state.genNote = '';
-                    state.genHeld = false;
-                    selected.clear();
+                    const message = state.message;
+                    if (!sameTarget(state.status?.target, pinned))
+                        throw new Error('Checkout, branch or HEAD changed. Refresh Git and review again.');
+                    const result = await api.commit(id, message, Object.keys(plan.versions), { review: pinned.id, head: pinned.head, versions: plan.versions }, state.amend);
+                    finishCommit(state, message, selected, Object.keys(plan.versions));
                     close(); // commit A: the commit is done - the review gives way (Push… is in the toast)
                     await refresh(id);
                     committed(id, result.data, push);
@@ -2135,9 +2172,12 @@ export function createGitPanel(deps) {
                         state.viewed.delete(key);
                 }
                 const known = new Set(data.files.map((file) => file.path));
-                for (const key of selected)
-                    if (!known.has(key))
-                        selected.delete(key);
+                // A narrower comparison cannot uncheck files outside it. Status refresh prunes removed paths.
+                if (scope === 'index')
+                    for (const key of staged)
+                        if (!known.has(key))
+                            staged.delete(key);
+                const explicitFile = first && requested;
                 if (first) {
                     if (!state.status)
                         for (const p of reviewPreselect(data.files, null))
@@ -2148,7 +2188,17 @@ export function createGitPanel(deps) {
                 pinnedLine = markBidi(`Pinned ${data.from.slice(0, 8)} → ${data.to.slice(0, 8)} · ${data.files.length} files`);
                 describeScope();
                 banner.textContent = markBidi(config.status === 'rejected' ? 'Review actions unavailable: ' + errText(config.reason) + '. Restart Piper and refresh the page.' : data.note || '');
-                path = data.files.some((file) => file.path === path && !file.withheld) ? path : ordered().find((file) => reviewGroup(file) === 'Changes')?.path ?? '';
+                // Files → Diff can precede status or race its refresh. Resolve the
+                // exact project-relative name from the comparison we are about to show.
+                if (explicitFile) {
+                    path = data.files.find((file) => !file.withheld && result.root &&
+                        projectRel(file.path, result.root, explicitFile.project) === explicitFile.rel)?.path ?? '';
+                    if (!path)
+                        banner.textContent = markBidi(`No visible comparison for ${explicitFile.rel} in this scope.`);
+                }
+                else {
+                    path = data.files.some((file) => file.path === path && !file.withheld) ? path : ordered().find((file) => reviewGroup(file) === 'Changes')?.path ?? '';
+                }
                 if (path) {
                     loadingPhase = 'Loading first file';
                     unfoldGroup(reviewGroup(currentFile()));
@@ -2194,6 +2244,8 @@ export function createGitPanel(deps) {
     async function toggleAmend(on) {
         const id = current;
         const s = of(id);
+        if (on)
+            s.intent ??= s.status;
         s.amend = on;
         if (!on) {
             s.message = amendOffMessage(s.message, s.amendFilled);
@@ -2220,14 +2272,17 @@ export function createGitPanel(deps) {
     async function generate() {
         const id = current;
         const s = of(id);
-        const files = [...s.selected];
+        const files = [...commitSelection(s)];
+        const source = indexMode, message = s.message;
         if (!files.length || s.generating)
             return;
         s.generating = true;
         draw();
         try {
             const r = (await api.gitMessage(id, files, indexMode)).data;
-            if (r?.message) {
+            const live = commitSelection(s);
+            if (r?.message && source === indexMode && s.message === message && live.size === files.length && files.every(p => live.has(p))) {
+                s.intent ??= s.status;
                 s.message = r.message;
                 s.genNote = generatedNote(files.length - r.withheld.length, r.withheld, r.truncated);
                 s.genHeld = r.withheld.length > 0;
@@ -2262,10 +2317,29 @@ export function createGitPanel(deps) {
             return [];
         }
     }
+    function finishCommit(s, message, selection, files) {
+        // The user may already be preparing the next commit while this one runs.
+        if (s.message === message) {
+            delete s.intent;
+            s.message = '';
+            s.genNote = '';
+            s.genHeld = false;
+        }
+        s.amend = false;
+        s.amendFilled = '';
+        for (const path of files)
+            selection.delete(path);
+    }
+    function sameTarget(target, review) {
+        return !!target && target.checkout === review.target?.checkout && target.ref === review.target.ref &&
+            target.head === review.head && target.head === review.target.head;
+    }
     async function commitNow() {
         const id = current;
         const s = of(id);
-        let files = indexMode && s.status ? indexGroups(s.status.files).staged.map(f => f.path) : [...s.selected];
+        const scope = commitScope(), message = s.message, amend = s.amend, target = s.status?.target;
+        const intent = s.intent ?? s.status;
+        let files = [...commitSelection(s)];
         const push = s.pushAfter;
         s.pushAfter = false;
         s.commitError = '';
@@ -2273,16 +2347,35 @@ export function createGitPanel(deps) {
         let reviewed;
         let r;
         try {
-            // commit A: pin the checked files at the click - piperd commits exactly these blobs or refuses (a message-only amend has none)
-            if (files.length) {
-                const review = (await api.reviewFiles(id, commitScope())).data;
+            // Also pin a message-only amend. A new review must never silently retarget the displayed selection.
+            if (files.length || amend) {
+                const review = (await api.reviewFiles(id, scope)).data;
                 if (!review)
                     throw new Error('the comparison is unavailable');
+                if (!target || !sameTarget(target, review) || !sameTarget(s.status?.target, review)) {
+                    throw new Error('Checkout, branch or HEAD changed. Review the current target before committing.');
+                }
+                const live = commitSelection(s);
+                if (id !== current || commitScope() !== scope || s.message !== message || s.amend !== amend ||
+                    live.size !== files.length || files.some(path => !live.has(path)) ||
+                    (scope === 'index' && review.files.some(file => !live.has(file.path)))) {
+                    throw new Error('The commit selection changed. Review the files and commit again.');
+                }
                 const plan = commitPlan(files, review, s.viewed);
                 const off = [...plan.missing, ...plan.blocked];
                 if (off.length) {
                     deps.toast(`${off.map((p) => p.slice(p.lastIndexOf('/') + 1)).join(', ')} changed since you checked ${off.length === 1 ? 'it' : 'them'} - look at the list and commit again.`);
                     await refresh(id);
+                    return;
+                }
+                const version = scope === 'index' ? 'index_version' : 'work_version';
+                const before = new Map(intent?.files.map(row => [row.path, row]));
+                const changed = review.files.find(row => live.has(row.path) &&
+                    (row[version] !== before.get(row.path)?.[version] || row.orig !== before.get(row.path)?.orig));
+                const recheck = plan.unviewed.find(path => s.viewed.has(path));
+                if (!sameTarget(intent?.target, review) || changed || recheck) {
+                    deps.toast('The commit target or selected content changed. Review it before committing.');
+                    void showReview(id, scope, 0, changed?.path ?? recheck);
                     return;
                 }
                 if (plan.unviewed.length && deps.requireReview?.()) { // Settings → Git: Require Review before a commit
@@ -2307,12 +2400,7 @@ export function createGitPanel(deps) {
             await refresh(id);
             return;
         }
-        s.message = '';
-        s.amend = false;
-        s.amendFilled = '';
-        s.genNote = '';
-        s.genHeld = false;
-        s.selected.clear();
+        finishCommit(s, message, s.selected, scope === 'index' ? [] : files);
         await refresh(id);
         committed(id, r.data, push);
     }
@@ -2325,7 +2413,7 @@ export function createGitPanel(deps) {
             confirmPush(id);
             return;
         }
-        deps.toast(text, st && canPush(st) ? { label: 'Push…', run: () => confirmPush(id) } : undefined);
+        deps.toast(text, !deps.localOnly?.() && st && canPush(st) ? { label: 'Push…', run: () => confirmPush(id) } : undefined);
     }
     /** S5: the Push dialog shows what goes out (commits, files, diffs) and what looks wrong before it */
     /** W11: a dialog's opener over the open dialog - the first call adds the layer, its re-renders replace it */
@@ -2335,7 +2423,8 @@ export function createGitPanel(deps) {
     /** the Git window of a project (the history icon, the palette) */
     function gitWindow(project) {
         openGitWindow({
-            toast: deps.toast, modal: deps.modal, closeModal: deps.closeModal, push: (done) => confirmPush(current, done),
+            toast: deps.toast, modal: deps.modal, closeModal: deps.closeModal, localOnly: !!deps.localOnly?.(),
+            ...(!deps.localOnly?.() ? { push: (done) => confirmPush(current, done) } : {}),
             history: (p, path) => openHistory({ toast: deps.toast, modal: over(), closeModal: deps.closeModal,
                 ...(deps.openFile ? { openFile: (pj, f, line) => { deps.closeAllModals?.(); deps.openFile(pj, f, line); } } : {}) }, p, path),
             ...(deps.openFile ? { openFile: deps.openFile } : {}),
@@ -2344,6 +2433,8 @@ export function createGitPanel(deps) {
         }, project);
     }
     function confirmPush(id = current, done) {
+        if (deps.localOnly?.())
+            return;
         const project = projectOf(id);
         const ci = ciState.get(project)?.ci ?? null;
         const gh = !!ci?.github;
@@ -2409,7 +2500,7 @@ export function createGitPanel(deps) {
         const offer = canOfferMr(s.status, ci) && ((deps.gitlab?.(current) ?? true) || !!ci?.github);
         const gh = !!ci?.github;
         // commit A: Create MR… is primary only when it is the state's next step (nothing checked, nothing to push)
-        const mrPrimary = !!s.status && primaryAction(s.status, !!s.selected.size || s.amend, offer) === 'mr';
+        const mrPrimary = !!s.status && primaryAction(s.status, !!commitSelection(s).size || s.amend, offer) === 'mr';
         const sig = JSON.stringify([current, ci?.pipeline?.status, ci?.pipeline?.web_url, ci?.mr?.iid, ci?.mr?.state, offer, mrPrimary, gh]);
         if (sig === ciSig)
             return;
@@ -2535,7 +2626,7 @@ export function createGitPanel(deps) {
     function pullControl(id) {
         const st = of(id).status;
         const project = projectOf(id);
-        if (!project || !st?.upstream)
+        if (deps.localOnly?.() || !project || !st?.upstream)
             return null;
         const stamp = `${st.upstream}:${st.ahead}:${st.behind}:${st.operation ?? ''}:${st.conflicts?.join(',') ?? ''}`;
         let cached = pullRows.get(id);
@@ -2578,14 +2669,15 @@ export function createGitPanel(deps) {
         const st = s.status;
         if (!st)
             return;
-        const picked = !!s.selected.size || s.amend;
-        const hint = commitHint(s.selected.size, s.message, s.amend);
-        if (indexMode && !s.selected.size && !s.amend)
+        const count = commitSelection(s).size;
+        const picked = !!count || s.amend;
+        const hint = commitHint(count, s.message, s.amend);
+        if (indexMode && !count && !s.amend)
             hint.text = 'Stage files to commit';
         // a phone has no ⌘⏎: the hint goes, its words (what Commit lacks) stay (session F)
         footCount.textContent = deps.phone?.() && hint.text === '⌘⏎' ? '' : markBidi(hint.text);
         footCount.className = `small grow ${hint.warn ? 'warn' : 'mut'}`;
-        commitBtn.textContent = markBidi(indexMode ? `${s.amend ? 'Amend' : 'Commit'} staged (${s.selected.size})` : commitLabel(s.selected.size, s.amend));
+        commitBtn.textContent = markBidi(indexMode ? `${s.amend ? 'Amend' : 'Commit'} staged (${count})` : commitLabel(count, s.amend));
         commitBtn.disabled = !picked || !s.message.trim();
         commitBtn.classList.toggle('primary', primaryAction(st, picked, false) === 'commit');
         moreBtn.classList.toggle('primary', commitBtn.classList.contains('primary'));
@@ -2601,7 +2693,7 @@ export function createGitPanel(deps) {
         drawTurn();
         const body = sec.body;
         clear(body);
-        const st = s.status;
+        const st = s.status, rendered = current;
         const wt = current.includes('~') ? current.slice(current.indexOf('~') + 1) : '';
         const sync = st ? `${st.ahead ? ' ↑' + st.ahead : ''}${st.behind ? ' ↓' + st.behind : ''}` : '';
         // the header: Commit <branch> ↑1 (S2); the upstream in the tooltip
@@ -2628,8 +2720,6 @@ export function createGitPanel(deps) {
             body.append(h('p', { class: 'mut' }, 'loading…'));
             return;
         }
-        if (indexMode)
-            s.selected = new Set(indexGroups(st.files).staged.map(f => f.path));
         const others = deps.sharedWith?.(current) ?? [];
         // open when there is something to commit, push or send; the header carries the rest
         drawCi();
@@ -2641,7 +2731,6 @@ export function createGitPanel(deps) {
             body.append(h('p', { class: 'warn small' }, `The working tree is shared with ${others.join(', ')}: the list holds everyone's changes. Commit only the files of this work.`));
         body.append(commitSourceControl(indexMode, (index) => {
             indexMode = index;
-            s.selected = new Set(indexGroups(st.files).staged.map(f => f.path));
             try {
                 machineStorage(localStorage).setItem('piper.git.source', indexMode ? 'index' : 'checked');
             }
@@ -2663,9 +2752,9 @@ export function createGitPanel(deps) {
                                 foldedDirs.delete(key); draw(); } }, h('i', { class: 'fi fi-dir' }), h('span', {}, showBidi(shortDir(item.dir)))));
                     }
                     const f = item.file;
-                    return h('li', { class: 'index-file' + (item.inTree ? ' in' : '') }, markEl(changeMark(f.x + f.y)), fileButton(f.path, f.orig ? `${f.orig} → ${f.path}` : f.path, fileAction(current, f.path, () => void showReview(current, unstage ? 'index' : 'unstaged', 0, f.path)), true, !item.inTree, f.orig), f.x !== ' ' && f.x !== '?' && f.y !== ' ' ? h('span', { class: 'chip small' }, 'partly') : null, f.sensitive ? hiddenMark() : null, h('button', { class: 'mini', disabled: busy, onclick: () => void changeIndex(current, [f.path], unstage) }, unstage ? 'Unstage' : 'Stage'));
+                    return h('li', { class: 'index-file' + (item.inTree ? ' in' : '') }, markEl(changeMark(f.x + f.y)), fileButton(f.path, f.orig ? `${f.orig} → ${f.path}` : f.path, fileAction(current, f.path, () => void showReview(current, unstage ? 'index' : 'unstaged', 0, f.path)), true, !item.inTree, f.orig), f.x !== ' ' && f.x !== '?' && f.y !== ' ' ? h('span', { class: 'chip small' }, 'partly') : null, f.sensitive ? hiddenMark() : null, h('button', { class: 'mini', disabled: busy, onclick: () => void changeIndex(rendered, [f.path], unstage, st) }, unstage ? 'Unstage' : 'Stage'));
                 });
-                body.append(h('div', { class: 'vgroup' }, h('div', { class: 'row left index-head' }, h('strong', { class: 'grow' }, `${name} · ${files.length}`), h('button', { class: 'mini', disabled: !safe.length || busy, title: 'Files hidden from agents are staged one by one', onclick: () => void changeIndex(current, safe, unstage) }, unstage ? 'Unstage all' : 'Stage all')), h('ul', { class: 'gitfiles vcs index-files' + (tree ? ' tree' : '') }, ...items)));
+                body.append(h('div', { class: 'vgroup' }, h('div', { class: 'row left index-head' }, h('strong', { class: 'grow' }, `${name} · ${files.length}`), h('button', { class: 'mini', disabled: !safe.length || busy, title: 'Files hidden from agents are staged one by one', onclick: () => void changeIndex(rendered, safe, unstage, st) }, unstage ? 'Unstage all' : 'Stage all')), h('ul', { class: 'gitfiles vcs index-files' + (tree ? ' tree' : '') }, ...items)));
             }
         }
         const [kept, junk] = splitJunk(indexMode ? [] : st.files);
@@ -2678,13 +2767,13 @@ export function createGitPanel(deps) {
             const untracked = f.x === '?';
             const cb = h('input', { type: 'checkbox' });
             cb.checked = s.selected.has(f.path);
-            cb.addEventListener('change', () => { if (cb.checked)
+            cb.addEventListener('change', () => { s.intent ??= s.status; if (cb.checked)
                 s.selected.add(f.path);
             else
                 s.selected.delete(f.path); draw(); });
             const m = changeMark(f.x + f.y);
             const lines = f.add === undefined ? '' : f.add === null ? 'bin' : stat(f.add, f.del ?? 0);
-            return h('li', { class: `${f.sensitive ? 'sensitive' : ''} ch-${m.cls}${cb.checked ? '' : ' off'}${inTree ? ' in' : ''}` }, cb, markEl(m), fileButton(f.path, `${mine.has(f.path) ? 'this session · ' : ''}${m.word} · ${f.orig ? f.orig + ' → ' : ''}${f.path}${f.sensitive ? ' - ' + HIDDEN_TITLE + ' - check that it belongs in the commit' : ''} - show diff${isMac(navigator.platform) ? ' · ⌘+click opens Files' : ' · Ctrl+click opens Files'}`, fileAction(current, f.path, () => showDiff(f.path)), true, !inTree, f.orig), h('span', { class: 'gstat' }, lines), f.sensitive ? hiddenMark() : h('span'), untracked ? h('button', { class: 'mini', title: 'Stage these reviewed bytes in Git', onclick: () => void stageFile(current, f.path) }, '+ Git') : null, rowActions(current, f.path, m.letter !== 'D', !untracked, () => showDiff(f.path)));
+            return h('li', { class: `${f.sensitive ? 'sensitive' : ''} ch-${m.cls}${cb.checked ? '' : ' off'}${inTree ? ' in' : ''}` }, cb, markEl(m), fileButton(f.path, `${mine.has(f.path) ? 'this session · ' : ''}${m.word} · ${f.orig ? f.orig + ' → ' : ''}${f.path}${f.sensitive ? ' - ' + HIDDEN_TITLE + ' - check that it belongs in the commit' : ''} - show diff${isMac(navigator.platform) ? ' · ⌘+click opens Files' : ' · Ctrl+click opens Files'}`, fileAction(current, f.path, () => showDiff(f.path)), true, !inTree, f.orig), h('span', { class: 'gstat' }, lines), f.sensitive ? hiddenMark() : h('span'), untracked ? h('button', { class: 'mini', title: 'Stage these reviewed bytes in Git', onclick: () => void changeIndex(rendered, [f.path], false, st, true) }, '+ Git') : null, rowActions(current, f.path, m.letter !== 'D', !untracked, () => showDiff(f.path)));
         };
         // a box over files: files the isolation policy marks are only ever ticked one by one
         const pickBox = (files, what) => {
@@ -2694,7 +2783,7 @@ export function createGitPanel(deps) {
             box.indeterminate = p.indeterminate;
             box.disabled = p.disabled;
             box.addEventListener('click', (e) => e.stopPropagation()); // the box ticks, a summary folds
-            box.addEventListener('change', () => { for (const x of p.bulk)
+            box.addEventListener('change', () => { s.intent ??= s.status; for (const x of p.bulk)
                 if (box.checked)
                     s.selected.add(x);
                 else
@@ -2739,7 +2828,7 @@ export function createGitPanel(deps) {
             box.addEventListener('toggle', () => { junkOpen = box.open; });
             body.append(box);
         }
-        const toPush = canPush(st) ? (st.ahead ? `${st.ahead} ${st.ahead === 1 ? 'commit' : 'commits'} to push` : 'Branch not on the remote yet') : '';
+        const toPush = !deps.localOnly?.() && canPush(st) ? (st.ahead ? `${st.ahead} ${st.ahead === 1 ? 'commit' : 'commits'} to push` : 'Branch not on the remote yet') : '';
         if (st.files.length || s.amend) {
             if (msg.value !== s.message)
                 msg.value = s.message;
@@ -2749,14 +2838,15 @@ export function createGitPanel(deps) {
                 s.message = amendOffMessage(s.message, s.amendFilled);
                 s.amendFilled = '';
             }
-            genBtn.disabled = s.generating || !s.selected.size;
+            const selected = commitSelection(s);
+            genBtn.disabled = s.generating || !selected.size;
             genBtn.lastElementChild.textContent = s.generating ? 'Generating…' : 'Generate';
             drawFoot();
             // commit A: Review stays one click away - the line says how many checked files nobody viewed
-            const unviewed = [...s.selected].filter((p) => !s.viewed.has(p)).length;
+            const unviewed = [...selected].filter((p) => !s.viewed.has(p)).length;
             const strict = !!deps.requireReview?.();
             const headHash = st.log[0]?.split(' ')[0] ?? '';
-            body.append(h('div', { class: 'gmsg' }, h('div', { class: 'row left msghead' }, h('span', { class: 'grow' }), genBtn), msg, h('p', { class: s.genHeld ? 'small gennote held' : 'mut small gennote', hidden: !s.genNote }, s.genHeld ? hiddenMark() : null, s.genNote), s.amend ? h('p', { class: 'small amendline' }, h('span', { class: 'grow' }, `Amending ${headHash || 'HEAD'} - the commit replaces it`), h('button', { class: 'link', onclick: () => void toggleAmend(false) }, 'Cancel')) : null, unviewed ? h('p', { class: `small unviewed${strict ? ' warn' : ' mut'}` }, h('span', {}, strict ? `Review required: ${unviewed} of ${s.selected.size} not viewed · ` : `${unviewed} of ${s.selected.size} not viewed · `), h('button', { class: 'link', title: 'Review the checked files before the commit · ⌘D', onclick: () => void showReview(current, commitScope()) }, 'Review')) : null, deps.phone?.() && s.commitError ? commitErrorStrip(s) : null, h('div', { class: 'row left gfoot' }, footCount, deps.phone?.() ? commitPushBtn : null, h('span', { class: 'split' }, commitBtn, moreBtn)), toPush ? h('div', { class: 'row left gfoot gpush' }, h('span', { class: 'small mut grow' }, toPush), h('button', { class: primaryAction(st, !!s.selected.size || s.amend, false) === 'push' ? 'primary' : '', onclick: () => confirmPush() }, 'Push…')) : null));
+            body.append(h('div', { class: 'gmsg' }, deps.localOnly?.() ? null : h('div', { class: 'row left msghead' }, h('span', { class: 'grow' }), genBtn), msg, h('p', { class: s.genHeld ? 'small gennote held' : 'mut small gennote', hidden: !s.genNote }, s.genHeld ? hiddenMark() : null, s.genNote), s.amend ? h('p', { class: 'small amendline' }, h('span', { class: 'grow' }, `Amending ${headHash || 'HEAD'} - the commit replaces it`), h('button', { class: 'link', onclick: () => void toggleAmend(false) }, 'Cancel')) : null, unviewed ? h('p', { class: `small unviewed${strict ? ' warn' : ' mut'}` }, h('span', {}, strict ? `Review required: ${unviewed} of ${selected.size} not viewed · ` : `${unviewed} of ${selected.size} not viewed · `), h('button', { class: 'link', title: 'Review the checked files before the commit · ⌘D', onclick: () => void showReview(current, commitScope()) }, 'Review')) : null, deps.phone?.() && s.commitError ? commitErrorStrip(s) : null, h('div', { class: 'row left gfoot' }, footCount, !deps.localOnly?.() && deps.phone?.() ? commitPushBtn : null, h('span', { class: 'split' }, commitBtn, moreBtn)), toPush ? h('div', { class: 'row left gfoot gpush' }, h('span', { class: 'small mut grow' }, toPush), h('button', { class: primaryAction(st, !!selected.size || s.amend, false) === 'push' ? 'primary' : '', onclick: () => confirmPush() }, 'Push…')) : null));
             if (typing) {
                 msg.focus({ preventScroll: true });
                 msg.setSelectionRange(caret[0], caret[1]);
@@ -2781,8 +2871,8 @@ export function createGitPanel(deps) {
         stageOf(id, path) {
             const status = of(id).status;
             const file = status?.files.find(f => rel(id, f.path) === path);
-            if (file)
-                void stageFile(id, file.path);
+            if (file && status)
+                void changeIndex(id, [file.path], false, status, true);
             else
                 deps.toast('Refresh Changes before adding this file to Git.');
         },
@@ -2850,12 +2940,7 @@ export function createGitPanel(deps) {
         },
         /** the diff of a project-relative path (from the file browser) */
         diffOf(id, rel) {
-            const st = state.get(id)?.status;
-            const f = st?.files.find((x) => projectRel(x.path, st.root, deps.projectPath(id)) === rel);
-            if (f)
-                showDiff(f.path, id);
-            else
-                void showReview(id, 'head', 0);
+            void showReview(id, commitScope(), 0, '', { project: deps.projectPath(id), rel });
         },
         /** the session's files changed (a turn, a Files edit): fetch status and turns again now - the file browser's
          *  Changed scope and marks read this status even while the context panel is closed */
@@ -2872,7 +2957,7 @@ export function createGitPanel(deps) {
             if (!s.loading && Date.now() - s.fetched > REFRESH_MS)
                 void refresh(id);
         },
-        /** switch to a session; fetches on first show and when the data is older than 15 s (CI: 60 s) */
+        /** switch to a session; fetches on first show and when the data is older than 10 s (CI: 60 s) */
         show(id) {
             if (id !== current) {
                 current = id;

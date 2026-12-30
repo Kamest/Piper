@@ -93,6 +93,30 @@ test('extension discovery never writes bytecode beside a module in the applicati
 });
 
 
+test('desktop setup recognizes an installed Hole and still offers to install a missing one', async () => {
+  // The actual "hole help" commands in 2.5.0 and 2.9.0 include "version".
+  // Both binaries reject the GNU-style --version option with exit code 1.
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    for (const present of [true, false]) {
+      const probes = [];
+      const run = async (command, args) => {
+        const wsl = command === 'wsl.exe';
+        if (wsl ? args.at(-1).includes("'hole'") : command === 'hole') {
+          probes.push(wsl ? args.at(-1) : [command, ...args]);
+          if (!present) throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
+          const valid = wsl ? args.at(-1).endsWith("'hole' 'version'") : args.length === 1 && args[0] === 'version';
+          return { code: valid ? 0 : 1, stdout: valid ? 'hole 2.5.0\n' : '' };
+        }
+        return { code: 0, stdout: args.join(' ').includes('--json') ? '[]' : '' };
+      };
+      const { rows } = await checkComputer({ platform, distro: 'Ubuntu', run,
+        python: 'python3', extfind: '/test/extfind.py', installDir: '/test/piper' });
+      assert.equal(probes.length, 1, platform);
+      assert.equal(rows.find(row => row.id === 'hole').status, present ? 'ok' : 'install', platform);
+    }
+  }
+});
+
 test('desktop startup timeout counts slow probes inside the thirty second budget', async () => {
   const { service } = require('../../desktop/src/lib/service.cjs');
   let elapsed = 0, probes = 0;

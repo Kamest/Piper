@@ -353,6 +353,36 @@ class OldServiceCases:
         self.assertTrue(os.path.isfile(self.service_file("piperd")))
         self.assertNotIn("run 'piper install-service'", r.stderr)   # the same run does exactly that
 
+    def test_service_installs_the_requested_hole_safeguards_only(self):
+        # README, "Keeping CLI approvals in Hole" and "Local MVP evaluation".
+        r = self.run_sh("install-service", PIPER_HOLE_CLI_APPROVALS="1", PIPER_LOCAL_MVP="1",
+                        PIPER_UNRELATED="not-for-the-service")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, env = self.new_service()
+        self.assertEqual((env.get("PIPER_HOLE_CLI_APPROVALS"), env.get("PIPER_LOCAL_MVP")), ("1", "1"))
+        self.assertNotIn("PIPER_UNRELATED", env)
+
+    def test_service_reinstall_keeps_the_hole_safeguards_until_explicitly_changed(self):
+        self.old_service("piperd", {"PIPER_HOLE_CLI_APPROVALS": "1", "PIPER_LOCAL_MVP": "1",
+                                    "PIPER_UNRELATED": "stale"})
+        for overrides, expected in (({}, ("1", "1")), ({"PIPER_HOLE_CLI_APPROVALS": "0"}, ("0", "1"))):
+            r = self.run_sh("install-service", **overrides)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            _, env = self.new_service()
+            self.assertEqual((env.get("PIPER_HOLE_CLI_APPROVALS"), env.get("PIPER_LOCAL_MVP")), expected)
+            self.assertNotIn("PIPER_UNRELATED", env)
+
+    def test_invalid_hole_safeguard_does_not_replace_the_service(self):
+        path = self.old_service("piperd", {"PIPER_HOLE_CLI_APPROVALS": "1", "PIPER_LOCAL_MVP": "1"})
+        with open(path, "rb") as f:
+            before = f.read()
+        for name in ("PIPER_HOLE_CLI_APPROVALS", "PIPER_LOCAL_MVP"):
+            r = self.run_sh("install-service", **{name: "yes"})
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(name, r.stderr)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), before)
+
     def test_b1_a_declined_checkout_extension_still_replaces_its_old_running_service(self):
         co, ext = self.checkout()
         r = self.run_sh("extensions", "decline", ext, checkout=co)

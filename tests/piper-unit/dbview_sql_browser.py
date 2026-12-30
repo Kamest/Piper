@@ -140,6 +140,14 @@ try:
     run('SELECT * FROM scope_probe;');wait('document.body.innerText.includes("main-before")')
     check(not js('!!document.querySelector(".db-tx")'),'a plain SELECT in read-write mode leaves no transaction to commit or roll back')
     run("UPDATE scope_probe SET label=label WHERE id=1");wait('!!document.querySelector(".db-tx")')
+    run("SELECT hex(zeroblob(524289)) AS oversized")
+    wait('document.body.innerText.includes("oversized")')
+    button('Export')
+    check(js('document.body.innerText.includes("incomplete values")'),
+          'a truncated transaction cell explains why export is unavailable')
+    check(not js('[...document.querySelectorAll("[data-menu-id]")].some(e=>e.dataset.menuId.startsWith("Copy as "))'),
+          'no partial CSV or JSON is offered')
+    ab('press','Escape')
     check(js('document.querySelector(".db-schsel").disabled'),'Own TX schema picker locked')
     check(js('document.querySelector(`button[aria-label="Refresh metadata"]`).disabled'),'metadata refresh is disabled during an open transaction')
     check('main' in js('document.querySelector(".db-tx-s").textContent'),'Own TX banner shows actual main scope');screen('db-sql-schema-locked.png')

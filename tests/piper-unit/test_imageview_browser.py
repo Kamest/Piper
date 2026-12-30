@@ -54,7 +54,8 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.enterContext(mock.patch.object(piperd, 'PORT', self.server.server_port))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close); self.addCleanup(self.server.shutdown)
-        self.browser = 'image-viewer-' + str(os.getpid())
+        # A previous test's browser may still be shutting down in this same Python process.
+        self.browser = 'image-viewer-' + self.source.id
         self.downloads = Path(os.environ['TEST_SANDBOX_WORK'], 'downloads-' + self.source.id)
         self.downloads.mkdir()
         self.addCleanup(self.cli, 'close')
@@ -102,7 +103,7 @@ class ImageViewBrowserTest(unittest.TestCase):
           if(!imageLink)throw Error('No recognized image reference');%s;return true})()''' % (json.dumps(path+'\r\nUnsent terminal draft'), json.dumps(path), '' if pointer else 'imageLink.activate({})'))
         if pointer:
             x, y = self.cli('eval', '(()=>{const r=imageTerm.host.querySelector(".xterm-screen").getBoundingClientRect();return [r.x+r.width/imageTerm.term.cols*4.5,r.y+r.height/imageTerm.term.rows*.5]})()')
-            self.cli('mouse', 'move', '0', '0'); self.cli('mouse', 'move', str(x), str(y))
+            self.cli('mouse', 'move', '0', '0'); self.cli('mouse', 'move', str(round(x)), str(round(y)))
             self.ready('!!imageTerm.host.querySelector(".xterm-cursor-pointer") || imageTerm.term.element.classList.contains("xterm-cursor-pointer")')
             self.cli('mouse', 'down'); self.cli('mouse', 'up')
         if image:
@@ -187,6 +188,7 @@ class ImageViewBrowserTest(unittest.TestCase):
         # Recent alerts (phase 6): the whole screen above the bar
         self.cli('eval', 'document.querySelector("#actbar [aria-label=\\"Recent alerts\\"]").click();true')
         self.ready('!!document.querySelector("#notices")')
+        self.ready('!document.querySelector("#notices").getAnimations().length')
         alerts = self.cli('eval', '(()=>{const r=document.querySelector("#notices").getBoundingClientRect();return [Math.round(r.left),Math.round(r.right),Math.round(r.bottom)<=Math.round(document.querySelector("#actbar").getBoundingClientRect().top),r.top>=0]})()')
         self.assertEqual(alerts, [0, 390, True, True])
         self.screenshot('phone-alerts')
@@ -268,17 +270,29 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.cli('eval', 'document.querySelector(".ph-latest").click();true')
         self.ready('!document.querySelector(".ph-latest") && imageTerm.term.buffer.active.viewportY===imageTerm.term.buffer.active.baseY')
         # P5a Send now: the waiting input as a strip right above the dock
-        sent = []
-        self.enterContext(mock.patch.object(self.manager, 'input_clear', side_effect=lambda sid: sent.append(sid)))
-        self.cli('eval', 'imageTerm.freeze(false);true')
-        pending = [True]
-        self.enterContext(mock.patch.object(self.manager, 'input_pending', side_effect=lambda s: pending[0]))
-        self.manager.auto_type_ok(self.source)
-        self.ready('!!document.querySelector(".ph-hold")')
+        clear = self.enterContext(mock.patch.object(self.manager, 'input_clear', wraps=self.manager.input_clear))
+        self.cli('eval', '''(()=>{imageTerm.freeze(false);
+          const observer=new MutationObserver(()=>{
+            if(!document.querySelector('.ph-hold'))return;
+            observer.disconnect();
+            requestAnimationFrame(()=>{
+              const r=document.querySelector('.ph-hold').getBoundingClientRect();
+              window.p5FirstFrame=Math.round(imageTerm.host.querySelector('.xterm-screen').getBoundingClientRect().bottom-r.top);
+            });
+          });
+          observer.observe(document.body,{childList:true,subtree:true});return true})()''')
+        # The isolated sleep process starts locked, just like test_ptyhost's input fixture.
+        self.assertTrue(self.manager.pty.call("unlock", id=self.source.id)["ok"])
+        self.assertTrue(self.manager.pty.call("input", id=self.source.id, data=base64.b64encode(b"x").decode())["ok"])
+        self.assertFalse(self.manager.auto_type_ok(self.source))
+        shown = next(s for s in self.manager.list() if s['id'] == self.source.id)
+        self.assertTrue(shown['input_run'] and shown['input_hold'])
+        self.ready('!!document.querySelector(".ph-hold") && Number.isFinite(window.p5FirstFrame)')
         strip = self.cli('eval', '''(()=>{const r=document.querySelector(".ph-hold").getBoundingClientRect(),d=document.querySelector(".termkeys.dock").getBoundingClientRect(),
           b=document.querySelector(".ph-hold button").getBoundingClientRect(),x=imageTerm.host.querySelector(".xterm-screen").getBoundingClientRect();
           return {over:Math.round(x.bottom-r.top),gap:Math.round(d.top-r.bottom),w:[Math.round(r.left),Math.round(r.right)],
           btn:Math.round(b.height),text:document.querySelector(".ph-hold-text").textContent}})()''')
+        self.assertLessEqual(self.cli('eval', 'window.p5FirstFrame'), 0, 'the prompt must be visible when Send now appears')
         self.assertEqual(strip['gap'], 0, 'the strip sits right above the dock')
         self.assertLessEqual(strip['over'], 0, 'the terminal fits above the strip, its last line is not covered')
         self.assertEqual(strip['w'], [0, 390])
@@ -287,12 +301,10 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.screenshot('phone-terminal-send-now')
         self.cli('eval', 'document.querySelector(".ph-hold button").click();true')
         self.ready('true')
-        for _ in range(50):
-            if sent: break
-            time.sleep(.1)
-        self.assertEqual(sent, [self.source.id])
-        pending[0] = False; self.manager.auto_type_ok(self.source)
         self.ready('!document.querySelector(".ph-hold")')
+        clear.assert_called_once_with(self.source.id, shown['input_run'], shown['input_hold'])
+        self.assertGreater(self.source.clear_at, 0)
+        self.assertTrue(self.manager.auto_type_ok(self.source))
         # P5b path:line: a bottom sheet under the path instead of the desktop popup at the tap
         self.cli('eval', '''(async()=>{const t=imageTerm.term;t.reset();await new Promise(done=>t.write("see README.md:1\\r\\n",done));
           imageTerm.fileLinks(1).find(l=>l.text.startsWith("README.md")).activate(new MouseEvent("click",{clientX:60,clientY:200}));return true})()''')
@@ -347,6 +359,15 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.assertEqual(detail['small'], 0)
         self.assertFalse(detail['stop'] or detail['keysToggle'])
         self.screenshot('phone-session-terminal')
+        # Rotating the same session twice must restore Back without waiting for a state update.
+        self.cli('set', 'viewport', '820', '844')
+        self.ready('!document.body.classList.contains("phone-shell")')
+        self.assertTrue(self.cli('eval', '!!document.querySelector(".head.detail:not(.phone-head) .tab")'))
+        self.cli('set', 'viewport', '390', '844')
+        self.ready('document.body.classList.contains("phone-detail")')
+        self.assertTrue(self.cli('eval', 'document.querySelector(".phone-head .ph-back")?.getClientRects().length === 1'))
+        self.assertTrue(self.cli('eval', 'imageTerm.el.isConnected && !!document.querySelector(".termkeys.dock:not([hidden])")'))
+        self.screenshot('phone-session-rotated-back')
         # typing (board 3): a 44 pt header with Done; Done puts the keyboard away
         self.cli('eval', 'imageTerm.term.focus();true')
         self.ready('getComputedStyle(document.querySelector(".phone-head .ph-done")).display!=="none"')
@@ -434,10 +455,23 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.assertEqual(initial['bar'], [259, 44])
         self.assertEqual(initial['zoom'], '23%')
         self.screenshot('image-mobile-fit')
-        self.cli('eval', 'window.imageViewportHeight=document.documentElement.style.getPropertyValue("--mobile-viewport-height");document.documentElement.style.setProperty("--mobile-viewport-height","450px");true')
+        # installMobileViewport remeasures on delayed focus events. Read both rectangles in
+        # one frame before it restores the real height, then exercise a real resize too.
+        height, bottom = self.cli('eval', '''(()=>{
+          const style=document.documentElement.style, key='--mobile-viewport-height', original=style.getPropertyValue(key);
+          try {
+            style.setProperty(key,'450px');
+            return [document.querySelector('.imageview').getBoundingClientRect().height,
+                    document.querySelector('.imageview-tools').getBoundingClientRect().bottom];
+          } finally {style.setProperty(key,original)}
+        })()''')
+        self.assertEqual(height, 450)
+        self.assertLessEqual(bottom, 450)
+        self.cli('set', 'viewport', '390', '450')
         self.ready('document.querySelector(".imageview").getBoundingClientRect().height===450')
         self.assertTrue(self.cli('eval', 'document.querySelector(".imageview-tools").getBoundingClientRect().bottom<=450'))
-        self.cli('eval', 'document.documentElement.style.setProperty("--mobile-viewport-height",imageViewportHeight);true')
+        self.screenshot('image-mobile-short')
+        self.cli('set', 'viewport', '390', '844')
         self.ready('document.querySelector(".imageview").getBoundingClientRect().height===844')
         saved = self.cli('eval', '''(()=>{const original=HTMLAnchorElement.prototype.click;let saved;
           HTMLAnchorElement.prototype.click=function(){saved={same:this.href===document.querySelector('.imageview-surface img').src,name:this.download}};
@@ -489,6 +523,8 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.cli('click', '.fimg img'); self.image_ready()
         self.cli('set', 'viewport', '1024', '800')
         self.ready('document.querySelector(".imageview-head").getBoundingClientRect().height===48')
+        # The CSS header changes before the viewer's ResizeObserver fits the image to the new surface.
+        self.cli('eval', 'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
         self.assertAlmostEqual(self.cli('eval', 'document.querySelector(".imageview-surface img").getBoundingClientRect().height'), 668)
         self.screenshot('image-desktop-fit')
         self.cli('set', 'viewport', '320', '568')
@@ -552,6 +588,7 @@ class ImageViewBrowserTest(unittest.TestCase):
           return {box:[Math.round(m.left),Math.round(m.right),Math.round(m.top),Math.round(m.bottom)],wide:document.querySelector(".workdlg").scrollWidth,
             small:%s(".workdlg button:not(.link), .workdlg input:not([type=checkbox]):not([type=radio]), .workdlg select"),
             zoom:[...document.querySelectorAll(".workdlg input:not([type=checkbox]):not([type=radio]), .workdlg textarea")].filter(e=>e.checkVisibility()&&parseFloat(getComputedStyle(e).fontSize)<16).map(e=>e.id||e.className)}})()''' % small
+        self.ready('!document.querySelector(".modal:has(.workdlg)").getAnimations().length')
         new = self.cli('eval', measure)
         self.assertEqual(new['box'], [0, 390, 0, 844], 'New session fills the screen')
         self.assertLessEqual(new['wide'], 390)
@@ -603,6 +640,7 @@ class ImageViewBrowserTest(unittest.TestCase):
         # R3: the filters are a bottom sheet with 44 pt controls; a set filter is counted on the button
         self.cli('eval', 'document.querySelector(".workdlg .rp-ph-filters-btn").click();true')
         self.ready('document.querySelector(".workdlg .rp-ph-sheet")?.checkVisibility()')
+        self.ready('!document.querySelector(".modal:has(.workdlg)").getAnimations().length')
         sheet = self.cli('eval', '''(()=>{const s=document.querySelector(".workdlg .rp-ph-sheet"),b=s.getBoundingClientRect();
           return {bottom:Math.round(b.bottom),small:[...s.querySelectorAll("button:not(.link), select")].filter(e=>e.checkVisibility()&&e.getBoundingClientRect().height<44).map(e=>e.className||e.textContent)}})()''')
         self.assertEqual(sheet, {'bottom': 844, 'small': []})
@@ -637,6 +675,7 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.open_path(str(designs), image=False)
         # board 7: Files is a screen pushed over the session (‹ back to it), not a segment tab
         self.ready('document.querySelector("header.ph-pushed .ph-view")?.textContent==="Files" && !document.querySelector("header .ph-seg")')
+        self.ready('''!!document.querySelector('.tnode.file[data-nav="designs/one.png"]')''')
         shown = self.cli('eval', '''(()=>({panes:document.querySelectorAll(".filespane").length,
           row:[...document.querySelectorAll(".tnode.file")].find(e=>e.dataset.nav==="designs/one.png")?.checkVisibility()}))()''')
         self.assertEqual(shown, {'panes': 0, 'row': True})
@@ -879,10 +918,46 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.cli('eval', '[...document.querySelectorAll(".fe-keys button")].find(b=>b.getAttribute("aria-label")==="Caret left").click();[...document.querySelectorAll(".fe-keys button")].find(b=>b.textContent==="tab").click();true')
         self.ready('/^\\s+\\{export/.test(document.querySelector(".fcode .cm-line").textContent)')
 
+    def test_phone_editor_key_uses_the_caret_visible_before_selectionchange(self):
+        # A native range change is visible immediately. CodeMirror hears selectionchange later.
+        original = "keep every character in this line"
+        Path(self.root, 'draft.txt').write_text(original)
+        self.tab('Files')
+        row = '.files .tnode.file[data-nav="draft.txt"]'
+        self.ready('!!document.querySelector(%s)' % json.dumps(row))
+        self.cli('click', row)
+        self.ready('!!document.querySelector(".fcode .cm-line")')
+        self.cli('click', '.fcode .cm-line')
+        self.ready('document.querySelector(".fe-keys")?.checkVisibility()')
+        self.cli('press', 'Shift+ArrowLeft')
+        self.ready('getSelection().toString().length===1')
+
+        def select_and_press(start, end, key):
+            return self.cli('eval', '''(()=>{const line=document.querySelector(".fcode .cm-line");
+              const point=offset=>{
+                const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT);
+                for(let n=walker.nextNode();n;n=walker.nextNode()){
+                  if(offset<=n.length)return [n,offset];
+                  offset-=n.length;
+                }
+                throw Error("selection outside the line");
+              };
+              getSelection().setBaseAndExtent(...point(%d),...point(%d));
+              const button=[...document.querySelectorAll(".fe-keys button")].find(b=>b.textContent===%s);
+              button.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true}));
+              button.click();return document.querySelector(".fcode .cm-line").textContent})()''' % (start, end, json.dumps(key)))
+
+        self.assertEqual(select_and_press(0, 0, "{"), "{" + original)
+        self.assertEqual(select_and_press(5, 1, "}"), "{}" + original[4:])
+        self.assertEqual(Path(self.root, 'draft.txt').read_text(), original)
+        self.screenshot('phone-editor-selection')
+
     def test_phone_sticky_ctrl_editor_changes_pill_and_no_desktop_key_hints(self):
         # session D: the dock had no ctrl (^R, ^A… only from a hardware keyboard), a changed file looked unchanged in the
         # phone editor (board 8: tinted rows + Show changes · N lines) and the file search showed ⌘P / ↑↓ / ⌘⇧F hints
-        self.cli('eval', '''(()=>{document.activeElement?.blur();window.ctrlSent=[];imageTerm.ws={readyState:WebSocket.OPEN,send(m){ctrlSent.push(JSON.parse(m))},
+        self.cli('eval', '''(()=>{document.activeElement?.blur();window.ctrlSent=[];
+          // This fixture stubs connect() above. Model the hello of a ready, versioned PTY too.
+          imageTerm.inputReady=true;imageTerm.inputEpoch='fixture';imageTerm.ws={readyState:WebSocket.OPEN,send(m){ctrlSent.push(JSON.parse(m))},
           close(){},addEventListener(){},removeEventListener(){}};imageTerm.setInputState(true,true,'Image source');return true})()''')
         self.ready('!!document.querySelector(".termkeys.dock:not([hidden]) button[data-key=Ctrl]")')
         dock = self.cli('eval', '''(()=>{const b=[...document.querySelectorAll(".termkeys.dock button")].filter(x=>x.checkVisibility()).sort((a,c)=>a.getBoundingClientRect().left-c.getBoundingClientRect().left);
@@ -1066,7 +1141,8 @@ class ImageViewBrowserTest(unittest.TestCase):
             self.cli('eval', 'document.querySelector("#actbar [aria-label=Sessions]").click();true')
         small = '''(sel=>[...document.querySelectorAll(sel)].filter(b=>b.checkVisibility()&&b.getBoundingClientRect().height<44).map(b=>b.getAttribute('aria-label')||b.textContent))'''
         self.cli('eval', 'document.querySelector("#actbar [aria-label=\'Recent alerts\']").click();true')
-        self.ready('!!document.querySelector("#notices")')
+        # pi-pop scales the alert panel until the opening animation finishes.
+        self.ready('document.querySelector("#notices")?.getAnimations().length===0')
         alerts = self.cli('eval', '''(()=>{const r=document.querySelector("#notices").getBoundingClientRect(),bar=document.querySelector("#actbar").getBoundingClientRect();
           return {box:[r.left,r.right,Math.round(r.top),Math.round(r.bottom)],bar:Math.round(bar.top),small:%s("#notices button")}})()''' % small)
         self.assertEqual(alerts['box'], [0, 390, 0, alerts['bar']], 'Alerts fill the screen above the tab bar')

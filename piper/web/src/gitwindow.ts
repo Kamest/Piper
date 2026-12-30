@@ -26,6 +26,7 @@ export interface GitWindowDeps {
   /** the push confirmation of the session the window was opened from, over the window (absent = no Push
    *  button); `done` after the push - the window reloads its branches and log */
   push?(done: () => void): void;
+  localOnly?: boolean;
   /** a live session in a worktree */
   openSession?(id: string): void;
   /** the new-session dialog for a project key (a worktree is `<base>@<name>`) */
@@ -191,8 +192,8 @@ export function openGitWindow(deps: GitWindowDeps, project: string): void {
   const branchChip = h('span', { class: 'gw-branch' });
   const pushBtn = deps.push ? h('button', { class: 'mini gw-push', title: 'push the session\'s branch (asks first)', onclick: () => deps.push!(() => { if (win.isConnected) { void loadBranches(); void loadRows(); } }) }, 'Push') : null;
   const toolbar = h('div', { class: 'gw-tools' }, title, where, branchChip, h('span', { class: 'grow' }),
-    h('button', { class: 'mini ghost gw-act', title: 'git fetch --all --prune', onclick: () => remote('fetch') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Fetch'),
-    h('button', { class: 'mini ghost gw-act', title: 'Fetch and pull with fast-forward only; running sessions do not block this action', onclick: () => remote('pull') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Pull'),
+    deps.localOnly ? null : h('button', { class: 'mini ghost gw-act', title: 'git fetch --all --prune', onclick: () => remote('fetch') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Fetch'),
+    deps.localOnly ? null : h('button', { class: 'mini ghost gw-act', title: 'Fetch and pull with fast-forward only; running sessions do not block this action', onclick: () => remote('pull') }, h('span', { class: 'gw-arr', 'aria-hidden': 'true' }, '↓'), 'Pull'),
     pushBtn,
     h('button', { class: 'mini', title: 'close (Esc)', 'aria-label': 'close', onclick: deps.closeModal }, fi('x', 'gi')));
 
@@ -225,16 +226,22 @@ export function openGitWindow(deps: GitWindowDeps, project: string): void {
   deps.modal('Git', win);
 
   // ---- branches + worktrees
+  let branchRequest = 0;
   async function loadBranches(): Promise<void> {
+    const current = ++branchRequest;
+    const pending = h('p', { class: 'mut small', role: 'status' }, h('span', { class: 'spinner' }), ' Loading branches…');
+    blist.prepend(pending);
     try {
-      info = (await api.gitBranches(project)).data;
+      const result = await api.gitBranches(project);
+      if (current !== branchRequest) return;
+      info = result.data;
+      drawBranches();
+      drawRefSelect();
     } catch (e) {
+      if (current !== branchRequest) return;
       clear(blist);
       blist.append(h('p', { class: 'bad small' }, errText(e)));
-      return;
-    }
-    drawBranches();
-    drawRefSelect();
+    } finally { pending.remove(); }
   }
 
   function drawBranches(): void {

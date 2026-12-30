@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import tarfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -212,6 +213,78 @@ class TransferTest(unittest.TestCase):
         self.assertFalse(meta["handoff_file"])
         self.assertIn(transfer.MANUAL_NOTE, transfer.task(meta, "/drop/handoff.md"))
         self.assertNotIn(transfer.MANUAL_NOTE, transfer.task(dict(meta, manual_stop=False), "/drop/handoff.md"))
+
+    def test_push_cannot_follow_a_branch_switch_during_approval(self):
+        s, root, bare = self.session("mv-other-branch", state="ready")
+        git(root, "commit", "--allow-empty", "-qm", "approved")
+        remote = git(bare, "show-ref")
+        def changed(*args, **kwargs):
+            git(root, "switch", "-qc", "other")
+            return True
+        self.m.ask.side_effect = changed
+        with self.assertRaisesRegex((ValueError, gitops.GitError), "changed"):
+            self.m.push_with_card(s, root)
+        self.assertEqual(git(bare, "show-ref"), remote)
+
+    def test_stop_during_approved_push_preparation_prevents_the_lfs_process(self):
+        s, root, bare = self.session("mv-stop-lfs", state="ready")
+        git(root, "commit", "--allow-empty", "-qm", "approved")
+        remote = git(bare, "show-ref")
+        s.request_run = "original"
+        popen = subprocess.Popen
+        launches = []
+        def locate(*args, **kwargs):
+            s.cancel = True
+            return "git-lfs"
+        def observe(cmd, *args, **kwargs):
+            if "push" in cmd:
+                launches.append(cmd)
+                raise OSError("test refuses any transport")
+            return popen(cmd, *args, **kwargs)
+        with mock.patch.object(gitops, "FAIL_CLOSED", True), mock.patch.object(gitops, "_lfs_repo", return_value=True), \
+                mock.patch.object(gitops.shutil, "which", locate), mock.patch.object(subprocess, "Popen", observe):
+            with self.assertRaisesRegex(ValueError, "cancel"):
+                self.m.push_with_card(s, root)
+        self.assertTrue(s.cancel)
+        self.assertEqual(launches, [])
+        self.assertEqual(git(bare, "show-ref"), remote)
+
+    def test_move_card_uses_the_prepared_tip_when_a_fetch_finishes_while_reviewing(self):
+        s, root, bare = self.session("mv-push-proof", state="ready")
+        with open(os.path.join(root, "README.md"), "a") as f:
+            f.write("17 units\n")
+        git(root, "commit", "-qam", "Adjust units")
+        previous = git(bare, "show-ref")
+        self.m.ask.return_value = False
+        with self.assertRaisesRegex(ValueError, "declined"):
+            self.m.push_with_card(s, root)
+        kind, owner, summary, payload = self.m.ask.call_args.args
+        git(root, "update-ref", "refs/remotes/origin/feature/move", "HEAD")
+        with mock.patch.object(self.m, "_push_evidence_forge", return_value={}):
+            proof = self.m._card_evidence(kind, owner, payload, summary)
+        self.assertIn("+17 units", proof.get("diff", ""))
+        self.assertEqual(git(bare, "show-ref"), previous)
+
+    def test_move_has_a_real_push_card_after_the_source_process_ended(self):
+        s, root, bare = self.session("mv-user-owned", state="exited")
+        with open(os.path.join(root, "README.md"), "a") as f:
+            f.write("work\n")
+        self.m.move(s.id, "srv")
+        with mock.patch.object(self.m, "ask", sessions.Manager.ask.__get__(self.m)), \
+                mock.patch.dict(self.m.policy, ask=["git_push"]):
+            run = threading.Thread(target=self.run_until, args=(s, lambda: s.transfer["status"] != "running"), daemon=True)
+            run.start()
+            for _ in range(250):
+                if not run.is_alive() or self.m.pending_list():
+                    break
+                time.sleep(.02)
+            cards = self.m.pending_list()
+            self.assertEqual([x["kind"] for x in cards], ["git_push"], s.transfer)
+            self.m.decide(cards[0]["id"], True)
+            run.join(10)
+            self.assertFalse(run.is_alive())
+        self.assertTrue(s.transfer.get("pushed"), s.transfer)
+        self.assertEqual(git(bare, "rev-parse", "feature/move"), git(root, "rev-parse", "HEAD"))
 
     def test_a_declined_push_card_stops_the_move_without_replaying(self):
         s, root, bare = self.session("mv-declined", state="exited")

@@ -816,6 +816,7 @@ class WorkerProc:
         self.last = time.time()
         self.ident: dict = {}
         self.busy = 0
+        self._retiring = False   # after a hard timeout, let unrelated in-flight calls finish
         self.owners: dict = {}            # request id -> who asked (a session id, "gui") - db_cancel stops only its own
         self.started: dict = {}           # request id -> (op, since) - the GUI's list of running statements (L7)
         self.request_tags: dict = {}      # request id -> GUI console, independent of cached result ownership
@@ -828,6 +829,8 @@ class WorkerProc:
                 try:
                     msg = json.loads(line)
                 except ValueError:
+                    continue
+                if "event" in msg:   # a failed interrupt is not the final result of the SQL statement
                     continue
                 w = self.waiters.get(str(msg.get("id")))
                 if w is not None:
@@ -845,10 +848,13 @@ class WorkerProc:
 
     def call(self, op: str, timeout: float, owner: str = "", request_tag: str = "", **kw) -> dict:
         bounded_evidence = kw.pop("_evidence", False)
-        cancel_event = kw.pop("_cancel_event", None)
+        record = kw.pop("_cancel_record", None)
+        cancel_event = record["event"] if record is not None else None
         rid = secrets.token_hex(8)
         ev = threading.Event()
         with self.lock:
+            if self._retiring:
+                raise DbError("an earlier request timed out - the worker is closing, retry after outstanding calls finish")
             if cancel_event is not None and cancel_event.is_set():
                 error = DbError("cancelled before SQL execution")
                 error.code = "cancelled"
@@ -865,6 +871,8 @@ class WorkerProc:
                     error = DbError("cancelled before SQL execution")
                     error.code = "cancelled"
                     raise error
+                if record is not None:
+                    record["sent"] = True
                 self.p.stdin.write(json.dumps(dict(kw, id=rid, op=op), ensure_ascii=False) + "\n")
                 self.p.stdin.flush()
             if not ev.wait(timeout):
@@ -873,17 +881,22 @@ class WorkerProc:
                     raise DbError("evidence timed out")
                 try:   # the worker's own timer should have fired; ask once more, then give up on it
                     with self.lock:
-                        self.p.stdin.write(json.dumps({"id": "x" + rid, "op": "cancel"}) + "\n")
+                        self.p.stdin.write(json.dumps({"id": "x" + rid, "op": "cancel", "ids": [rid]}) + "\n")
                         self.p.stdin.flush()
                 except OSError:
                     pass
                 if not ev.wait(10):
-                    self.kill()
-                    raise DbError("the database did not answer in %d s - the worker was stopped%s" % (
-                        timeout, "; the outcome of the write is UNKNOWN, verify the data" if op == "execute" else ""))
+                    with self.lock:
+                        self._retiring = True
+                    unknown = op in ("execute", "tx_exec", "tx_commit")
+                    raise DbError("the database did not answer in %d s - the worker is closing%s" % (
+                        timeout, "; the outcome of the write is UNKNOWN, verify the data" if unknown else ""))
             msg = self.waiters[rid][1]
+        except DbError:   # a local cancellation is not a broken pipe (DbError is a ValueError)
+            raise
         except (OSError, ValueError) as e:
-            self.kill()
+            with self.lock:
+                self._retiring = True
             raise DbError("the DB worker failed: %s" % e) from None
         finally:
             with self.lock:
@@ -892,6 +905,9 @@ class WorkerProc:
                 self.started.pop(rid, None)
                 self.request_tags.pop(rid, None)
                 self.busy -= 1
+                close = self._retiring and not self.busy
+            if close:
+                self.kill()
             self.last = time.time()
         if not msg.get("ok"):
             code = str(msg.get("code") or "")
@@ -901,21 +917,29 @@ class WorkerProc:
         return msg.get("result") or {}
 
     def cancel(self, owner: str | None = None, ops: tuple | None = None, request_tag: str = "") -> int:
-        """KILL QUERY for the running requests of `owner` (all when None) - of these `ops` only when
-        given; how many."""
+        """Only requests still cancellable when the worker receives the command count."""
+        cid = "c" + secrets.token_hex(8)
+        ack = [threading.Event(), None]
+        failure = "cancellation was not acknowledged - check the original statement's result"
         with self.lock:
             ids = [r for r, o in self.owners.items() if (owner is None or o == owner)
                    and (ops is None or (self.started.get(r) or ("",))[0] in ops)
                    and (not request_tag or self.request_tags.get(r) == request_tag)]
-        if not ids:
-            return 0
+            if not ids:
+                return 0
+            self.waiters[cid] = ack
         try:
             with self.lock:
-                self.p.stdin.write(json.dumps({"id": "c" + secrets.token_hex(4), "op": "cancel", "ids": ids}) + "\n")
+                self.p.stdin.write(json.dumps({"id": cid, "op": "cancel", "ids": ids}) + "\n")
                 self.p.stdin.flush()
-        except OSError:
-            pass
-        return len(ids)
+            if not ack[0].wait(5) or not ack[1].get("ok"):
+                raise DbError(failure)
+            return ack[1]["result"]["cancelled"]
+        except (OSError, ValueError):
+            raise DbError(failure) from None
+        finally:
+            with self.lock:
+                self.waiters.pop(cid, None)
 
     def kill(self) -> None:
         try:
@@ -976,9 +1000,9 @@ class DbTools:
         if not request_tag:
             yield
             return
-        record = {"event": threading.Event(), "worker": None}
-        key = (connection, session, request_tag)
         token = secrets.token_hex(8)
+        record = {"event": threading.Event(), "worker": None, "token": token, "sent": False}
+        key = (connection, session, request_tag)
         previous = getattr(self._db_gui_request_local, "record", None)
         with self._db_gui_request_lock:
             self._db_gui_requests[token] = (key, record)
@@ -1003,7 +1027,8 @@ class DbTools:
         if record is not None:
             with self._db_gui_request_lock:
                 record["worker"] = worker
-            kwargs["_cancel_event"] = record["event"]
+            kwargs["_cancel_record"] = record
+            kwargs["request_tag"] = record["token"]   # different sessions can use the same console name
         return worker.call(op, timeout, **kwargs)
 
     # ------------------------------------------------------------ settings and files
@@ -2535,8 +2560,8 @@ class DbTools:
                 raise DbError("a value in this write is a TRUNCATED cell from a query result - fetch the full value "
                               "with db_cell first; nothing ran")
             st["kind"] = dbsql.kind(st["sql"], eng)
-            if "expect_rowcount" in st and dbsql.main_keyword(dbsql.tokens(st["sql"], eng)) != "UPDATE":
-                raise DbError("a grid rowcount expectation is only valid for UPDATE")
+            if "expect_rowcount" in st and dbsql.main_keyword(dbsql.tokens(st["sql"], eng)) not in ("UPDATE", "DELETE"):
+                raise DbError("a grid rowcount expectation is only valid for UPDATE or DELETE")
         return stmts
 
     def _db_card_no_dry_run(self, c: dict, stmts: list[dict]) -> list[str]:
@@ -2723,8 +2748,11 @@ class DbTools:
             return None
         pk = [r[0] for r in cols if r[3] == "PRI"]
         # LIMIT on its own line: a trailing `-- comment` of the WHERE must not swallow it
-        return {"select": "SELECT * FROM %s WHERE %s\nLIMIT 20" % (ref, where), "table": ref, "pk_names": pk,
-                "pk": [dbsql.quote_ident(k, eng) for k in pk], "update": m.group(1).upper() == "UPDATE"}
+        select = "SELECT * FROM %s WHERE %s" % (ref, where)
+        keys = [dbsql.quote_ident(k, eng) for k in pk]
+        return {"select": select + "\nLIMIT 20", "table": ref, "pk_names": pk, "pk": keys,
+                "target": select + ("\nORDER BY " + ", ".join(keys) if keys else ""),
+                "update": m.group(1).upper() == "UPDATE"}
 
     def _db_card_data(self, c: dict, stmts: list[dict], preview: dict | None, why_not: list[str],
                       explain_types: list[str], origin: str) -> dict:
@@ -2903,7 +2931,7 @@ class DbTools:
             return evidence.db_write(c, card, any(st["kind"] == "ddl" for st in stmts))
         job = evidence.Job(collect)
         facts = job.initial()
-        # A late result is view-only; only a completed pre-approval preview supplies drift expectations.
+        # Freeze the initial card. The evidence job can still complete while the user is reading it.
         ready = dict(prepared) if job.done.is_set() else {}
         preview = ready.get("preview")
         why_not = ready.get("why_not", ["Could not check: timed out"])
@@ -2914,10 +2942,11 @@ class DbTools:
         how = approve(lines, preview, card) if approve else "gui"
         card.pop("_evidence_job", None)
         self._db_last_card = card
-        return self._db_commit(c, stmts, schema, timeout_s, origin, owner, session, preview, how, card)
+        # A preview that populated the open card must protect the write too.
+        return self._db_commit(c, stmts, schema, timeout_s, origin, owner, session, preview or prepared.get("preview"), how, card)
 
     def _db_commit(self, c, stmts, schema, timeout_s, origin, owner, session, preview, how, card) -> dict:
-        """Run the approved statements; a preview's rowcounts are the drift expectation."""
+        """Bind the commit to the actual records behind a preview, including rows outside its sample."""
         cfg = self.db_config()
         tol = cfg["drift_dev"] if c["cls"] == "dev" else 0
         expect = [r.get("rowcount") for r in preview["results"]] if preview else None
@@ -2927,9 +2956,11 @@ class DbTools:
         w = self._db_worker(c, origin, session)
         if origin == "mcp":
             self._db_require_agent_prod_write(c, recheck=True)
+            self._check_request()
         res = w.call("execute", timeout_s + 15, owner=owner, statements=[{"sql": s["sql"], "params": s.get("params"),
                      **({"expect_rowcount": s["expect_rowcount"]} if "expect_rowcount" in s else {})} for s in stmts],
-                     schema=schema, preview=False, timeout_s=timeout_s, expect=expect, tolerance=tol, max_rows=20)
+                     schema=schema, preview=False, timeout_s=timeout_s, expect=expect, tolerance=tol, max_rows=20,
+                     expected_target=(preview or {}).get("target"))
         self._db_meta_invalidate(c["name"])
         res["approved"] = how
         res["preview"] = preview
@@ -3169,6 +3200,8 @@ class DbTools:
                                    "table_scope": sorted({tab for st in stmts for tab in (dbsql.tables(st["sql"], eng) or [])}),
                                    "sha": sha[:16], "card": evidence.public_db_card(dict(card or {}, reason=reason)),
                                    "_evidence_job": (card or {}).get("_evidence_job"),
+                                   "_preview_pending": (card or {}).get("evidence", {}).get("state") == "checking",
+                                   "_target_version": ((preview or {}).get("target") or {}).get("version"),
                                    **({"personal_rows": personal[:6], "_force_approval": True} if personal else {})},
                                   always="" if personal else always)
                 if not ok:
@@ -4046,11 +4079,14 @@ class DbTools:
                            if name == connection and context == session and tag == request_tag]
                 for record in records:
                     record["event"].set()
-                workers = {record["worker"] for record in records if record["worker"] is not None}
-            if records:
-                for worker in workers:
-                    worker.cancel(owner, request_tag=request_tag)
-                return {"cancelled": len(records)}
+            cancelled = 0
+            for record in records:
+                worker = record["worker"]
+                if worker is not None:
+                    cancelled += worker.cancel(owner, request_tag=record["token"])
+                if not record["sent"]:   # setting the event already prevented dispatch
+                    cancelled += 1
+            return {"cancelled": cancelled}
         with self._db_lock:
             workers = [w for k2, w in self._db_workers.items() if k2[0] == connection]
         ops = None if owner == "gui" else self.SESSION_CANCEL_OPS
