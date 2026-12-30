@@ -321,6 +321,9 @@ test('F17 cardModel: commit, git run, http, settings, a generic kind; PROD for p
   const pinned = cardModel({ kind: 'git_commit', summary: 'Commit on branch main (1 file)\n\nFix', payload: { preview: '+fixed' } });
   assert.equal(pinned.risk.word, 'LOW');
   assert.match(pinned.context, /pinned diff/);
+  const unseen = cardModel({ kind: 'git_commit', summary: '⚠ possible secrets are masked below (a.txt)\nCommit on branch main (1 file)\n\nFix', payload: { preview: '+x', unseen: true } });
+  assert.deepEqual([unseen.fact, unseen.risk.word, unseen.warns.length], ['Fix', 'MEDIUM', 1]);
+  assert.match(unseen.context, /not shown/);
   const g = cardModel({ kind: 'git_run', summary: 'git reset --hard', payload: { args: ['reset', '--hard'], warnings: ['discards changes'] } });
   assert.equal(g.fact, 'git reset --hard');
   assert.equal(g.context, 'discards changes');

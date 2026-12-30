@@ -588,13 +588,15 @@ def prepare_paths(top: str, target: dict, files: list[str], objects: str, force=
             raise GitError("Selected paths changed or include an unreviewed directory; refresh git_status.")
         versions = tree_versions(top, tree, paths, objects, env=env)
         patch, more = _git_head(top, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv",
-                                "--no-renames", "--binary", *([head] if head else []), "--",
-                                limit=128 << 10, session=True, env=env)
-        if more or "\ufffd" in patch or not patch.strip():
-            raise GitError("Exact diff unavailable or too large for the approval card; review smaller changes.")
+                                "--no-renames", "--binary", "--full-index", *([head] if head else []), "--",
+                                limit=COMMIT_DIFF_MAX, session=True, env=env)
+        if more or not patch.strip():
+            raise GitError("Exact diff unavailable or larger than %d MB; commit smaller changes." % (COMMIT_DIFF_MAX >> 20))
+        # `versions` bind the exact blobs; `patch` is what the card can show of them
+        patch, unshown = card_patches(sorted(_patch_set(patch)))
         if commit_target(top) != target or staging != index_entries(top, paths):
             raise GitError("Checkout, HEAD or index changed while preparing the commit; review again.")
-        return {"target": target, "versions": versions, "staging": staging, "patch": patch}
+        return {"target": target, "versions": versions, "staging": staging, "patch": patch, "unshown": unshown}
 
 
 def index_stamp(top: str) -> tuple | None:
@@ -4558,14 +4560,39 @@ def repo_state(top: str) -> str:
     return ""
 
 
+COMMIT_DIFF_MAX = 16 << 20   # what binds a commit to its approval
+CARD_DIFF_MAX = 128 << 10    # what its card shows
+
+
+def card_patches(patches) -> tuple[str, list[str]]:
+    """The patches as a card shows them, and the files whose content it leaves out: too large for the card or not
+    UTF-8. Such a file keeps its header, mode and full object ids - they identify the content the approval covers."""
+    out, unshown, left = [], [], CARD_DIFF_MAX
+    for patch in patches:
+        size = len(patch.encode())
+        if size <= left and "\ufffd" not in patch:
+            left -= size
+            out.append(patch)
+            continue
+        header, _, body = patch.partition("\n")
+        unshown.append(_commit_path(header))
+        meta = []
+        for line in body.split("\n"):
+            if not re.fullmatch(r"(?:(?:old|new|new file|deleted file) mode [0-7]{6}|index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]{6})?)", line):
+                break
+            meta.append(line)
+        out.append("\n".join([header, *meta, "Not shown here (%d KB): verify locally before allowing.\n" % max(1, size >> 10)]))
+    return "".join(out), unshown
+
+
 def _commit_diff(top, *revisions, paths=(), env=None):
     # Full object ids bind the actual bytes even for a binary file or a text diff with filters.
     patch, more = _git_head(top, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
                             "--binary", "--full-index", "--no-relative", "--submodule=short",
                             "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/", *revisions,
-                            "--", *paths, session=True, env=env, limit=128 << 10)
-    if more or "\ufffd" in patch:
-        raise GitError("Exact commit preview unavailable; review smaller changes.")
+                            "--", *paths, session=True, env=env, limit=COMMIT_DIFF_MAX)
+    if more:
+        raise GitError("The commit's diff is larger than %d MB; commit smaller changes." % (COMMIT_DIFF_MAX >> 20))
     return patch
 
 
@@ -4599,17 +4626,18 @@ def _commit_path(header):
     return paths[0]
 
 
-def commit_preview(top: str, approved: dict, hidden) -> tuple[str, list[str]]:
-    """Render only the selected patches. Never send a hidden hunk, even one the text masker would miss."""
+def commit_preview(top: str, approved: dict, hidden) -> tuple[str, list[str], list[str]]:
+    """Render only the selected patches: (text, hidden files, files too large to show). Never send a hidden hunk, even
+    one the text masker would miss."""
     target = approved["target"]
     lines = ["Commit target: %s @ %s" % (target["ref"] or "(detached)", target["head"] or "(unborn)"),
              "Selected changes"]
-    protected = []
+    protected, visible = [], []
     for patch in sorted(approved["selected"]):
         header, _, body = patch.partition("\n")
         name = _commit_path(header)
         if name not in approved["protected"]:
-            lines.append(patch)
+            visible.append(patch)
             continue
         protected.append(json.dumps(name, ensure_ascii=False))
         # A Git-generated header is safe to show. Allow only version and mode
@@ -4629,13 +4657,16 @@ def commit_preview(top: str, approved: dict, hidden) -> tuple[str, list[str]]:
             else:
                 raise GitError("Cannot identify a hidden file version; review locally in Git.")
         lines.append("Hidden content: verify locally before allowing.")
+    shown, unshown = card_patches(visible)
+    if shown:
+        lines.append(shown)
     if not approved["selected"]:
         lines.append("(none)")
     for ref, oid in approved["refs"].values():
         lines.append("Commit metadata from %s @ %s" % (ref, oid))
     for name, (_, text) in approved["sources"].items():
         lines.append("\nCommit input " + name + "\n" + text)
-    return "\n".join(lines), protected
+    return "\n".join(lines), protected, unshown
 
 
 def commit_inputs(top: str, target: dict, args: list[str], hidden) -> dict:

@@ -964,6 +964,22 @@ class Session:
                 self.storage_dirty = False
 
 
+def _unseen_warnings(preview: str, message: str, unshown: list[str]) -> list[str]:
+    """What a commit's card cannot show the human in full; any of it makes the commit wait for their Allow."""
+    masked = [gitops._commit_path(p.partition("\n")[0]) for p in sorted(gitops._patch_set(preview))
+              if p.startswith("diff --git ") and gitlab.scrub_text(p) != p]
+    if not masked and gitlab.scrub_text(preview) != preview:
+        masked = ["its inputs"]
+    if gitlab.scrub_text(message) != message:
+        masked.append("the commit message")
+
+    def names(items):
+        shown = [n if n.isprintable() else json.dumps(n) for n in items[:3]]   # a name never adds a line to the card
+        return ", ".join(shown) + (" and %d more" % (len(items) - 3) if len(items) > 3 else "")
+    return (["possible secrets are masked below (%s) - verify locally before allowing" % names(masked)] if masked else []) + (
+        ["content too large or not text is not shown (%s) - verify locally before allowing" % names(unshown)] if unshown else [])
+
+
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, lead.Lead, prodcheck.ProdCheck, timesheet.Timesheet,
               feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
@@ -6329,7 +6345,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         run = self._request_run(s)
         target = gitops.commit_target(top)
         native = gitops.commit_inputs(top, target, argv, hidden) if gitops._sub(argv)[0] == "commit" else None
-        preview, protected = gitops.commit_preview(top, native, hidden) if native is not None else ("", [])
+        preview, protected, unshown = gitops.commit_preview(top, native, hidden) if native is not None else ("", [], [])
         staging = gitops.staging_inputs(top, argv, hidden)
         self._refuse_protected_push(top, argv)
         push = gitops.raw_push_inputs(top, argv) if gitops._sub(argv)[0] in ("push", "send-pack") else None
@@ -6380,6 +6396,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             first, stages = self._hidden_reasons(top, argv, hidden, why, keep,
                                                 took=staging["paths"] if staging else None)
             warns = first + warns
+        unseen = _unseen_warnings(preview, shlex.join(display_argv), unshown) if native is not None else []
+        warns = unseen + warns
         if protected:
             # The dry run only sees worktree writes. A staged change (or a
             # pathspec file) can select a hidden blob without touching it.
@@ -6430,9 +6448,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     lines.append("%s · index %s · working %s %s" % (
                         json.dumps(path, ensure_ascii=False), staging["staged"][path] or "(absent)", mode, oid))
                 preview = "\n".join(lines)
-            summary += "\n\n" + preview
-            if gitlab.scrub_text(summary) != summary:
-                raise ValueError("Exact commit preview unavailable because content needs masking.")
+            summary = gitlab.scrub_text(summary + "\n\n" + preview)
             label = "%s @ %s" % (target["ref"] or "(detached)", target["head"] or "(unborn)")
             detail = ("%d selected changes" % count if native is not None else "Staging") + (
                 " · %d hidden, verify locally using the versions in Details" % sensitive if sensitive else "")
@@ -6442,7 +6458,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if targeted and gitops._sub(argv)[0] == "push":
             ask_kind = "git_push"
         safety_card = targeted and (bool(why) or gitops._W_CODE in warns or gitops._W_OUTSIDE in warns)
-        must_card = stages or safety_card or moved_guard or targeted and not self.auto_ok(ask_kind)
+        must_card = stages or safety_card or moved_guard or bool(unseen) or targeted and not self.auto_ok(ask_kind)
         reason = (git_safety_why(moved=True) if moved_guard else
                   git_safety_why(hidden=True) if hidden_check and self.policy.get("danger_cards") is not False else
                   git_safety_why() if safety_card else None)
@@ -9599,14 +9615,15 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 files = list(files)
                 pin = gitops.prepare_paths(top, target, files, self._snap_objects(view))
                 branch = target["ref"].removeprefix("refs/heads/") or "(detached)"
-                summary = "Commit on branch %s (%d files)\n\n%s\n\n%s" % (branch, len(files), msg, "\n".join(files))
+                unseen = _unseen_warnings(pin["patch"], msg, pin["unshown"])   # the card masks its text itself (evidence.clean)
+                summary = "\n".join(["⚠ " + w for w in unseen] + [
+                    "Commit on branch %s (%d files)\n\n%s\n\n%s" % (branch, len(files), msg, "\n".join(files))])
                 label = "%s · %s" % (target["head"][:12] or "initial commit",
                                      "worktree " + view.tree if view is not s else "main checkout")
-                summary += "\n\n" + label
-                if gitlab.scrub_text(pin["patch"]) != pin["patch"] or gitlab.scrub_text(summary) != summary:
-                    raise ValueError("Exact preview unavailable because content needs masking. Review locally in Git.")
-                payload = {"files": list(files), "preview": pin["patch"], "branch": branch,
+                summary = gitlab.scrub_text(summary + "\n\n" + label)
+                payload = {"files": list(files), "preview": gitlab.scrub_text(pin["patch"]), "branch": branch,
                            "evidence": evidence.box("Reviewed changes", [{"text": label}]),
+                           **({"_force_approval": True, "unseen": True} if unseen else {}),
                            **({"worktree": view.tree} if view is not s else {})}
                 if not self.ask(tool, s, summary, payload):
                     raise ValueError("the user declined the commit or the session ended")

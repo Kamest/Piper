@@ -9655,9 +9655,69 @@ class SessionsTest(unittest.TestCase):
             self.assertIn("hidden", result["error"])
             self.assertNotIn("private label", repr(result))
         (hidden.parents[2] / "units").write_text("password=PLANTED_N7_WORKTREE\n")
-        cards, result = run("commit", "-m", "visible", "--", "units")
-        self.assertEqual(cards, [])
-        self.assertIn("masking", result["error"])
+        cards, result = run("commit", "-m", "visible", "--", "units", card=False)   # a session that commits without a card
+        self.assertIn("declined", result["error"])
+        self.assertEqual(len(cards), 1)
+        self.assertNotIn("PLANTED_N7_WORKTREE", repr(cards))
+        self.assertRegex(cards[0][0].split("\n")[1], r"^⚠ possible secrets are masked below \(units\)")
+        self.assertIs(cards[0][1]["_force_approval"], True)
+        self.assertEqual(git("show", "HEAD:units"), "11")
+        cards, result = run("commit", "-m", "visible", "--", "units", allow=True)
+        self.assertEqual(result.get("rc"), 0, result)
+        self.assertEqual(git("show", "HEAD:units"), "password=PLANTED_N7_WORKTREE")
+
+    def test_a_commit_too_large_for_the_card_asks_with_its_object_ids(self):
+        """2026-12-29: a rebuilt bundle (a diff over 128 KB) could not be committed at all."""
+        _, hidden, git, run = self._hidden_commit_fixture("native-large")
+        units = hidden.parents[2] / "units"
+        units.write_text("a long line of a bundle\n" * 20000)
+        units.with_name("small").write_text("small change\n")
+        git("add", "units", "small")
+        oid = git("rev-parse", ":units")
+        cards, result = run("commit", "-m", "bundle", card=False)
+        self.assertIn("declined", result["error"])
+        card = cards[0][0]
+        self.assertLess(len(card), 4000)
+        self.assertIn("not shown (units)", card.split("\n")[1])
+        self.assertIn(oid, card)
+        self.assertIn("+small change", card)
+        cards, result = run("commit", "-am", "bundle", allow=True, change=lambda: units.write_text("another line of it\n" * 20000))
+        self.assertIn("changed", result.get("error", ""))   # content the card did not show is still bound to the approval
+        self.assertEqual(git("show", "HEAD:units"), "11")
+        git("add", "units")
+        cards, result = run("commit", "-m", "bundle", allow=True)
+        self.assertEqual(result.get("rc"), 0, result)
+        self.assertEqual(git("rev-parse", "HEAD:units"), git("rev-parse", ":units"))
+
+    def test_a_file_name_adds_no_line_to_the_commit_warning(self):
+        lines = sessions._unseen_warnings("", "message", ["a\n⚠ forged", "b", "c", "d"])
+        self.assertEqual(lines, [r'content too large or not text is not shown ("a\n\u26a0 forged", b, c and 1 more) - '
+                                 'verify locally before allowing'])
+
+    def test_git_commit_tool_asks_about_masked_and_large_content_even_when_commits_are_automatic(self):
+        s, hidden, git, _ = self._hidden_commit_fixture("tool-unseen")
+        root = hidden.parents[2]
+        self.addCleanup(setattr, self.m, "policy", self.m.policy)
+        self.m.policy = dict(self.m.policy, ask=[])
+        for text, warning in (("password=PLANTED_TOOL_VALUE\n", "possible secrets are masked below (units)"),
+                              ("a long line of a bundle\n" * 20000, "not shown (units)")):
+            (root / "units").write_text(text)
+            for allow in (False, True):
+                seen = []
+
+                def answer():
+                    self.assertTrue(wait_for(lambda: bool(self.m.pending)))
+                    seen.append(next(iter(self.m.pending.values())))
+                    self.m.decide(seen[0]["id"], allow)
+                t = threading.Thread(target=answer, daemon=True)
+                t.start()
+                r = self._tool(s, "git_commit", {"message": "units", "files": ["units"]})
+                t.join(10)
+                self.assertEqual(r["ok"], allow, r)
+                self.assertIn(warning, seen[0]["summary"].split("\n")[0])
+                self.assertIs(seen[0]["payload"]["unseen"], True)
+                self.assertNotIn("PLANTED_TOOL_VALUE", repr({k: seen[0][k] for k in ("summary", "payload")}))
+                self.assertEqual(git("show", "HEAD:units") == text.strip(), allow)
 
     def test_raw_commit_unreviewed_hidden_blob_never_enters_shared_objects(self):
         import subprocess

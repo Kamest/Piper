@@ -6,6 +6,12 @@ running sessions survive it.
 
 ## Unreleased
 
+- **A session's commit with a possible secret or a large diff asks you instead of being refused.** Since the commit card
+  shows the exact content, a diff with something the masking hides or over 128 KB could not be committed at all. Now the
+  card names the files, masks the values, shows a large file by its object ids only and always waits for your Allow;
+  a change after the card still stops the commit. Verified by `test_sessions.py` and `decision.test.mjs`.
+- **A production check that reports right after Piper's restart keeps its report.** It was refused until Piper's first
+  tick 20 seconds later. Verified by `test_prodcheck.py`.
 - **ptyhost changed** (optional: the fix works with the running one too). **"Terminal input may be missing" no longer
   appears when nothing is missing.** It covered the terminal after a reload or a restart whenever your last key was not
   Enter (a digit in a dialog, erased text, a draft), although every key had arrived, and also when only a focus or mouse

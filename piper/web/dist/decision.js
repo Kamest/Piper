@@ -103,7 +103,7 @@ export function cardModel(p, danger = '') {
     }
     else if (p.kind === 'git_commit' && (m = /^Commit on branch (\S+) \((\d+) files?\)/.exec(plain[0] ?? ''))) {
         fact = plain[1] ?? 'git commit';
-        context = `branch ${m[1]} · ${m[2]} file${m[2] === '1' ? '' : 's'} · ${pl.preview ? 'pinned diff in Details' : 'unverified content'}`;
+        context = `branch ${m[1]} · ${m[2]} file${m[2] === '1' ? '' : 's'} · ${pl.unseen === true ? 'part of the diff is not shown' : pl.preview ? 'pinned diff in Details' : 'unverified content'}`;
     }
     else if ((p.kind === 'git_run' || p.kind === 'git_run_project') && Array.isArray(pl.args)) {
         fact = 'git ' + pl.args.map(String).join(' ');
@@ -208,7 +208,7 @@ export function cardModel(p, danger = '') {
     }
     const prod = productionHttp || /prod/.test(p.kind) || /\bPROD\b/.test(danger);
     const risk = danger ? { word: prod ? 'PROD' : 'HIGH', level: 'high' }
-        : LOW.has(p.kind) && (p.kind !== 'git_commit' || !!pl.preview) ? { word: 'LOW', level: 'low' } : { word: 'MEDIUM', level: 'medium' };
+        : LOW.has(p.kind) && (p.kind !== 'git_commit' || !!pl.preview && pl.unseen !== true) ? { word: 'LOW', level: 'low' } : { word: 'MEDIUM', level: 'medium' };
     const why = p.why?.label ? (p.why.group ? `Security › ${p.why.group} › ${p.why.label.replace(/\s*\([^)]*\)\s*$/, '')}` : p.why.label) : null;
     const runtime = p.kind === 'http_auth_signin' || p.kind === 'http_cert_passphrase' || p.kind === 'http_runtime_file' || p.kind === 'http_runtime_code';
     const short = str(read?.action) ||
