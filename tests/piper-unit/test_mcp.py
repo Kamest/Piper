@@ -56,6 +56,12 @@ class McpTest(unittest.TestCase):
         self.assertIn("spawn_session", {t["name"] for t in r[0]["result"]["tools"]})
         self.assertFalse({"propose_session", "delegate_session"} & {t["name"] for t in r[0]["result"]["tools"]})
 
+    def test_local_mvp_lists_local_git_only_even_with_extraneous_flags(self):
+        response = self.run_mcp("local-mvp", [{"jsonrpc":"2.0","id":1,"method":"tools/list"}],
+                                extra=["--github", "--notes", "--host-run"])
+        self.assertEqual({tool["name"] for tool in response[0]["result"]["tools"]},
+                         {"git_status", "git_diff", "git_log", "git_commit", "piper_session"})
+
     def test_notes_tools_only_with_the_module_flag_in_a_project_session(self):
         # phase 4: --notes (sessioncfg.notes_flag: the module on); no delete tool; a card-long wait (CONFIRMED)
         lst = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}

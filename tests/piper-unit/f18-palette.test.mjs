@@ -16,13 +16,13 @@ test('session actions in the palette follow each target host when the active hos
   const start = built.indexOf('function commands() {') + 'function commands() {'.length;
   const body = built.slice(start, built.indexOf("cmds.push({ label: 'Server settings", start));
   const run = new Function('state', 'active', 'sshOnly', 'helpers',
-    'const {NEEDS_YOU,rawProjectKey,canStop,switchTarget,on,remoteAgents,agentName,continueLabel,dot,LABEL,hasTerminal,mobileLimited}=helpers;'
+    'const {NEEDS_YOU,rawProjectKey,canStop,switchTarget,on,remoteAgents,agentName,continueLabel,dot,LABEL,hasTerminal,mobileLimited,localMvp}=helpers;'
     + body + ';return [...cmds,...ended];');
   const remote = scoped('ssh', 'session', 'same');
   const sessions = [{ id:'local', title:'Local', project:'repo', state:'exited', claude_session:'native' },
     { id:remote, title:'Remote', project:scoped('ssh','project','repo'), state:'exited', claude_session:'native' }];
   const helpers = { NEEDS_YOU:[],rawProjectKey:s=>s,canStop:()=>false,switchTarget:()=> 'codex',on:()=>true,
-    remoteAgents:()=>({}),agentName:s=>s,continueLabel:()=> 'Resume',dot:()=>'',LABEL:{},hasTerminal:()=>false,mobileLimited:()=>false };
+    remoteAgents:()=>({}),agentName:s=>s,continueLabel:()=> 'Resume',dot:()=>'',LABEL:{},hasTerminal:()=>false,mobileLimited:()=>false,localMvp:()=>false };
   hosts.set('ssh', { host:{id:'ssh',mode:'ssh'}, online:true });
   try {
     for (const active of ['local', remote]) {
@@ -57,7 +57,7 @@ test('F18: groups - the four Queue rows are one with ›, views under Go to (Key
   assert.match(cmds, /go\(\{ label: 'Queue', hint: 'fold \/ focus',[^\n]*sub: qsub \}\);/);
   for (const l of ["'Keyboard shortcuts'", "'Settings'", "'Piper audit'", "'Database'", "'Recent alerts'", "'Git window'"]) assert.match(cmds, new RegExp(`go\\(\\{ label: ${l}`), l);
   assert.match(cmds, /\(c\.act === 'focus' \? go : /, 'the inbox under Go to, Refresh / automation are actions');
-  assert.match(cmds, /const actions = cmds\.filter\(\(c\) => c\.group !== 'Sessions'\)\.map\(\(c\) => \(\{ \.\.\.c, group: 'Actions' \}\)\);/);
+  assert.match(cmds, /const actions = cmds\.filter\(\(c\) => c\.group !== 'Sessions' && c\.group !== 'Leads'\)\.map\(\(c\) => \(\{ \.\.\.c, group: 'Actions' \}\)\);/);
   assert.match(cmds, /ended\.push\(\{ \.\.\.row, group: 'Ended', folded: true \}\)/, 'Z: the Ended group stays (9.136: folded)');
 });
 

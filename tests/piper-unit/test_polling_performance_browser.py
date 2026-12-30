@@ -381,7 +381,7 @@ class PollingPerformanceBrowserTest(unittest.TestCase):
             TERM_FLAGS.armEnter=true;
             for(let i=0;i<20;i++){
               const view=new TermView('lifecycle-'+i,'/fixture',{
-                onRefused(){},onExit(){},onConnection(){},onImage:async()=>''});
+                onRefused(){},onExit(){},onConnection(){},onFile:async()=>''});
               view.connect=()=>{}; // lifecycle of the actual renderer; no live terminal socket
               view.armCopy=()=>{lateCopies++};
               view.mount(host);

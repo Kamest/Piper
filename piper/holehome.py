@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -345,6 +346,45 @@ def generate(personal: dict, real_home: str, project_path: str | None, rules: di
     adv.pop("extends", None)
     out["profiles"] = out_profiles
     return out, changes
+
+
+def check_cli_agent(agent: str, effective: dict) -> tuple[str, ...]:
+    """Only the native CLI executable is delegated to the custom Hole entry.
+
+    The registry is host configuration under the protected ~/.hole tree. Keep
+    script, network and CLI options out of it. Never fall back to a built-in
+    command on validation failure: those commands disable CLI approvals.
+    """
+    name = "piper-" + agent
+    base = ".hole/agents/" + name
+    if name in (effective.get("agents") or {}):
+        raise ValueError("Remove the Hole settings override for " + name)
+    try:
+        if set(common.safe_listdir(common.REAL_HOME, base)) != {"command.json", "allow.txt"}:
+            raise ValueError("Unexpected files")
+        # A writable parent also permits replacing the reviewed entry. The
+        # safe directory walk and single-link reads reject aliases.
+        for rel in (".hole", ".hole/agents", base, base + "/command.json", base + "/allow.txt"):
+            st = os.lstat(os.path.join(common.REAL_HOME, rel))
+            if st.st_uid != os.getuid() or st.st_mode & 0o022:
+                raise ValueError("Shared write access")
+        if common.safe_read(common.REAL_HOME, base + "/allow.txt", 1, single_link=True):
+            raise ValueError("Additional domains")
+        raw = common.safe_read(common.REAL_HOME, base + "/command.json", 1025, single_link=True)
+        if len(raw) > 1024:
+            raise ValueError("Command too long")
+        command = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError("CLI approvals require only command.json and an empty allow.txt in ~/" + base +
+                         ". Only the owner may write the files and directories under ~/.hole.") from e
+    if agent == "claude" and command == ["claude"]:
+        return tuple(command)
+    if agent == "codex" and isinstance(command, list) and len(command) == 2 and isinstance(command[0], str):
+        # Hole installs Codex under a pinned nvm Node. The two paths must agree.
+        if re.fullmatch(r"\$HOME/\.nvm/versions/node/v[0-9]+\.[0-9]+\.[0-9]+/bin/node", command[0]) and \
+                command[1] == command[0][:-4] + "codex":
+            return tuple(command)
+    raise ValueError("Unexpected CLI command in ~/" + base + "/command.json")
 
 
 def link_agents(src: str, dst: str) -> list[str]:

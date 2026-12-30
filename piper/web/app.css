@@ -1167,8 +1167,8 @@ pre.idea-info { max-height: 60vh; overflow: auto; background: var(--well); paddi
 .sbs { overflow: auto; flex: 1; min-height: 0; font-size: calc(12px * var(--ui-scale, 1)); line-height: 1.5; }
 .sbs-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); }
 .sbs-row .no { text-align: right; padding-right: 8px; color: var(--faint); user-select: none; }
-.sbs-row .no.go { cursor: pointer; } .sbs-row .no.go:hover { color: var(--link); }
-.sbs-row .cell { white-space: pre; overflow: hidden; text-overflow: ellipsis; padding-right: 8px; }
+.sbs-row .no.go { cursor: pointer; border: 0; border-radius: 0; padding: 0 8px 0 0; background: transparent; } .sbs-row .no.go:hover { color: var(--link); }
+.sbs-row .cell { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; padding-right: 8px; }
 .sbs-row .cell.del, .sbs-row .no.del { background: var(--bad-bg); }
 .sbs-row .cell.add, .sbs-row .no.add { background: var(--ok-bg); }
 .sbs-row .cell.void { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--tile) 6px 7px); }
@@ -1424,7 +1424,7 @@ select.ibx-cand { font: inherit; font-size: calc(11.5px * var(--ui-scale, 1)); c
 .modal:has(.rules) .rules { max-height: 46vh; overflow-y: auto; padding-right: 2px; }
 .rule-events { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12.5px * var(--ui-scale, 1)); }
 .rule-events label { display: inline-flex; align-items: center; gap: 2px; cursor: pointer; }
-label.switch { display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--ui-scale, 1)); cursor: pointer; }
+label.switch { position: relative; display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--ui-scale, 1)); cursor: pointer; }
 label.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 label.switch .track { width: 28px; height: 16px; border-radius: 8px; background: var(--line); position: relative; transition: background .15s; }
 label.switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg); transition: transform .15s; }
@@ -4774,7 +4774,7 @@ button.tnode:focus-visible { outline-color: var(--link); }
 .prod-view > .inbox.prod { background: none; border: 0; padding: 0; }
 /* Settings: the label's centre on the control's (28 px), read-only values and switches too; a long option never widens the section */
 .settings .st-ctl > .st-env { padding-top: 4px; line-height: 20px; }
-.settings .st-ctl > label.switch { position: relative; margin-top: 6px; }
+.settings .st-ctl > label.switch { margin-top: 6px; }
 .settings .st-sec select { max-width: 100%; text-overflow: ellipsis; }
 /* Projects: the path column takes its share and ellipsizes (its tooltip has the whole path) - no sideways scroll at 1024 */
 .settings .st-ptable .st-path { width: 30%; max-width: 0; }
@@ -5475,7 +5475,7 @@ body:has(> #update-banner):has(> #winbar.native) > #app { order: 1; height: auto
 body:has(> #core-update-banner):has(> #winbar.native) > #core-update-banner { order: 0; }
 body:has(> #core-update-banner):has(> #winbar.native) > #app { order: 1; height: auto; flex: 1 1 auto; min-height: 0; }
 .workspace-bar-inner { display:flex; align-items:center; gap:4px; padding:0 8px; width:100%; min-width:0; }
-.workspace-tabs { display:flex; align-items:center; gap:4px; overflow:hidden; min-width:0; }
+.workspace-tabs { display:flex; align-items:center; gap:4px; overflow:auto hidden; scrollbar-width:none; min-width:0; }
 #winbar button { -webkit-app-region:no-drag; height:26px; flex:none; }
 #winbar .workspace-tab { -webkit-app-region:no-drag; }
 .workspace-tab { display:flex; align-items:center; gap:7px; min-width:120px; max-width:220px; padding:0 10px; background:transparent; border:1px solid transparent; border-radius:6px; color:var(--mut); }
@@ -5817,7 +5817,7 @@ button.tk-opt.on { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg
 .ln-main > .head { flex: none; }
 .ln-detail { display: flex; flex-direction: column; gap: var(--s3); padding: var(--s4); max-width: 860px; flex: 1; min-height: 0; overflow-y: auto; }
 .ln-rail { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.ln-step { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 10px; align-items: center; padding: 4px 0; }
+.ln-step { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) fit-content(60%); column-gap: 10px; align-items: center; padding: 4px 0; }
 .ln-step::before { content: ""; position: absolute; left: 8.5px; top: 0; bottom: 0; width: 1px; background: var(--line); }
 .ln-rail > .ln-step:first-child::before { top: 50%; }
 .ln-rail > .ln-step:last-child::before { bottom: 50%; }
@@ -5832,7 +5832,72 @@ button.tk-opt.on { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg
 .ln-step.next > .ln-name { font-weight: 600; }
 .ln-step.bad > .ln-meta { color: var(--bad); }
 .ln-step.next > .ln-meta { color: var(--warn); }
-.ln-name { min-width: 0; text-align: left; }
+.ln-step > .ln-name { min-width: 0; text-align: left; overflow-wrap: break-word; }
+/* the head of a line: read first, so its text is the size of a text and no wider than a text reads */
+.ln-list .ln-pills { flex-wrap: wrap; }
+.ln-list .ln-pills > .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.ln-list .fbar { grid-column: 2 / -1; margin-top: 5px; }
+.ln-list .fbar li { height: 3px; }
+.ln-detail > * { flex: none; margin: 0; }
+.ln-flow { display: flex; flex-direction: column; gap: 6px; }
+.ln-flownames { display: flex; gap: 3px; color: var(--mut); font-size: var(--t-xs); }
+.ln-flownames > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ln-flownames > .next { color: var(--warn); font-weight: 600; }
+.ln-flownames > .bad { color: var(--bad); font-weight: 600; }
+.ln-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+.ln-facts > div { background: var(--card); padding: 8px 12px; min-width: 0; }
+.ln-facts dt { color: var(--mut); font-size: var(--t-xs); }
+.ln-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.ln-fold > summary { cursor: pointer; color: var(--mut); }
+.ln-fold[open] > summary { margin-bottom: 8px; }
+.ln-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ln-chat > .feed-scroll { padding: 0 16px 12px; }
+.ln-chat > .feed-compose { flex: none; }
+.ln-chat .feed-input { width: 100%; }
+.ln-try .mdv > :first-child { margin-top: 0; }
+.ln-try .mdv > :last-child { margin-bottom: 0; }
+.ln-try > p { margin: 8px 0 0; }
+.ln-msg textarea { width: 100%; margin-top: 6px; }
+.ln-msg .pbtns { margin-top: 8px; padding: 0; border: 0; }
+.ln-msgtext { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln-detail .pe-row > button.link { padding: 0; }
+.ln-chatchecks .pe-row { flex-wrap: nowrap; }
+.ln-chatchecks .pe-chip { flex: none; }
+.ln-chatchecks { margin-top: 6px; }
+.ln-arm { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--warn); color: var(--fg); }
+.ln-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.ln-acts > .grow, .ln-state > .grow, .ln-q > :first-child { flex: 1; min-width: 0; }
+/* the conversation with the lead: your question is a heading, the answer is text; only what waits for you is a card */
+.ln-qa { padding: 16px 0; border-top: 1px solid var(--line); }
+.ln-qa:first-child, .ln-qa.needs + .ln-qa { border-top: 0; }
+.ln-qa.needs { margin: 4px 0 8px; padding: 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: var(--r-lg); background: var(--card); }
+.ln-qa.note .mdv { color: var(--mut); }
+.ln-qa .mdv { max-width: none; }
+.ln-qa .mdv > :last-child, .ln-qa .mdv > .mdv:last-child > :last-child { margin-bottom: 0; }
+.ln-q { display: flex; gap: 12px; align-items: baseline; }
+.ln-q > b { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln-q + .mdv, .ln-state { margin-top: 8px; }
+.ln-when { flex: none; white-space: nowrap; }
+.ln-tags { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin-bottom: 4px; }
+.ln-tags > .pe-chip { padding: 0; }
+.ln-chat .feed-compose .ln-acts > button { margin-left: auto; }
+.ln-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--mut); }
+.ln-state > .spinner, .ln-state > .dot { flex: none; }
+.ln-state > .grow { flex-basis: 180px; }
+.ln-hint { margin-top: 6px; }
+.ln-chat .feed-compose > .row > button { flex: none; }
+.ln-chat .mdv td, .ln-chat .mdv th { overflow-wrap: break-word; }
+.ln-chat .mdv.clamp { max-height: 22em; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent); mask-image: linear-gradient(to bottom, #000 80%, transparent); }
+.ln-send { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--line); }
+.ln-send .row { margin-top: 6px; justify-content: flex-start; }
+.ln-send .feed-msg-who > button { white-space: nowrap; }
+.ln-chat.ld-needs { flex: none; }
+.ld-talk { flex: none; max-height: 60vh; overflow: auto; }
+.ln-chat button.link { padding: 0; }
+.ln-stand > p { margin: 0; max-width: 78ch; line-height: 1.5; overflow-wrap: anywhere; }
+/* a narrow rail (a session next to it): what happened goes under the step's name, never between its letters */
+.ln-rail { container: lnrail / inline-size; }
+@container lnrail (max-width: 620px) { .ln-step:not(.todo) > .ln-meta { grid-column: 2 / -1; text-align: left; } }
 button.ln-name { justify-self: start; }
 .ln-meta { color: var(--mut); font-size: var(--t-sm); text-align: right; }
 .ln-step > .pending { grid-column: 2 / -1; margin: 8px var(--s2) 6px 0; }
@@ -5840,16 +5905,124 @@ button.ln-name { justify-self: start; }
 .ln-loop { margin: 4px 0; padding: 2px 0; border-radius: var(--r-md); background: var(--well); }
 .ln-loop > .prop-h { margin: 4px 0 2px 28px; color: var(--warn); }
 .ln-loop .ln-mark { background: var(--well); }
+/* a gate's card: three lines, what is wrong, the details folded, and the answers in sight however long the card is */
+.ln-gate .phead strong { white-space: normal; }
+.ln-gate button.link { padding: 0; }
+.ln-three { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: var(--t-sm); }
+.ln-three > dt { color: var(--mut); }
+.ln-three > dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.ln-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.ln-addnote { align-self: flex-start; }
+.ln-gate .ln-gatetext { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pending .pbtns.ln-foot { position: sticky; bottom: calc(-1 * var(--s4)); margin: 2px -14px -12px; padding: 10px 14px 12px; background: var(--card); border-top: 1px solid var(--line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+.ln-checks { display: flex; flex-direction: column; }
+.ln-check { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 10px; align-items: baseline; padding: 9px 0; border-top: 1px solid var(--line); }
+.ln-check > input { margin: 0; align-self: center; }
+.ln-check > .mut { grid-column: 2; font-size: var(--t-sm); overflow-wrap: anywhere; }
+.ln-closing, .ln-fields { display: flex; flex-direction: column; gap: 8px; }
+.ln-fields label { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 8px; align-items: center; color: var(--mut); font-size: var(--t-sm); }
+.ln-fields details label { grid-template-columns: minmax(0, 1fr); }
+.ln-fields :is(input, textarea) { width: 100%; }
+@media (max-width: 560px) {
+  .ln-three { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .ln-three > dd { margin-bottom: 6px; }
+  .ln-foot kbd { display: none; }
+  .pending .pbtns.ln-foot > .grow { display: none; }
+  .pending .pbtns.ln-foot > button:not(.link) { flex: 1 1 0; min-height: 40px; }
+  .pending .pbtns.ln-foot > .link { flex: 1 1 100%; text-align: left; }
+}
 .ln-gate label.pctx { display: flex; flex-direction: column; gap: 4px; }
-.ln-gate .ln-text > pre, .ln-more > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* the list folds to a strip, a session of the line opens next to it: half and half, with the grid's splitter between */
+.ln-strip { display: none; }
+.ln-view.folded { grid-template-columns: 48px minmax(0, 1fr); }
+.ln-view.with-session { grid-template-columns: 340px minmax(0, var(--ln-a, 1fr)) 0 minmax(0, var(--ln-b, 1fr)); }
+.ln-view.folded.with-session { grid-template-columns: 48px minmax(0, var(--ln-a, 1fr)) 0 minmax(0, var(--ln-b, 1fr)); }
+.ln-view.folded > .ln-list { display: none; }
+.ln-view.folded > .ln-strip { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0; overflow-y: auto; background: var(--card); border-right: 1px solid var(--line); }
+.ln-strip > button { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; }
+.ln-strip > button.on { background: var(--tile); }
+.ln-split { position: relative; width: 14px; margin-left: -7px; }
+.ln-session { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); }
+.ln-sbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); }
+.ln-sbar > .seg { min-width: 0; overflow-x: auto; }
+.ln-sbar > button { flex: none; }
+.ln-sbody { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.ln-sbody > .term { border-radius: 0; }
+.ln-name[aria-current] { font-weight: 600; }
+/* the brief at G1: summary, questions with the recommended answer, the rest folded */
+.ln-brief { display: flex; flex-direction: column; gap: var(--s3); color: var(--fg); }
+.ln-brief .mdv { font-size: var(--t-md); line-height: 1.55; }
+.ln-part > h3 { margin: 0 0 6px; font-size: var(--t-md); }
+.ln-part > p { margin: 0 0 8px; }
+details.ln-part { border-top: 1px solid var(--line); padding-top: 10px; }
+details.ln-part > summary { cursor: pointer; font-weight: 600; }
+details.ln-part[open] > summary { margin-bottom: 8px; }
+.ln-qs { margin: 0; padding: 0 0 0 24px; display: flex; flex-direction: column; gap: 14px; }
+.ln-q::marker { color: var(--mut); font-weight: 600; }
+.ln-ask .mdv { font-weight: 600; }
+.ln-ask .mdv p, .ln-rec .mdv p { margin: 0; }
+.ln-rec { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+.ln-rec > .chip { flex: none; margin: 0; }
+.ln-qmore { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 4px; }
+.ln-qmore > .mdv { flex: 1 1 100%; }
+.ln-qmore > button.link { padding: 0; }
+.ln-brief + * { margin-top: var(--s3); }
+.ln-why > summary { cursor: pointer; color: var(--mut); font-size: var(--t-sm); }
+.ln-why[open] { flex: 1 1 100%; }
+.ln-more > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .audit.ln-tl .atime { min-width: 5ch; }
+/* Lead (module `lead`): a project's lead in the queue with the work under it; its view uses the line's rail */
+.q-linefold { flex: none; }
+.ld-kids { margin-left: 20px; border-left: 1px solid var(--line); }
+.ld-lead .qi-title { white-space: nowrap; }
+.ld-say { width: 100%; }
+.ld-words { width: 100%; field-sizing: content; min-height: 3lh; max-height: 40vh; overflow: auto; }
+body.pending-inline .ld-view > .ln-detail { padding-bottom: var(--pending-room, 0px); }
+.ld-acts .atext button.link { padding: 0; }
+.ld-acts .atext p { margin: 4px 0 0; white-space: pre-wrap; }
+.ld-view { height: 100%; }
+.ld-view .phead { align-items: baseline; }
+.ld-view .phead strong { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .ld-view .phead { flex-wrap: wrap; row-gap: 2px; }
+  .ld-view .phead strong { flex: 1 1 calc(100% - 24px); }
+  .ld-view .phead .mut { padding-left: 14px; }
+}
 @media (max-width: 900px) {
   .ln-view { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; overflow-y: auto; }   /* one scrolling column: the list, then the line */
   .ln-list { border-right: 0; border-bottom: 1px solid var(--line); }
   .ln-list .q-wrap { height: auto; }
   .ln-detail { padding: var(--s3); overflow-y: visible; }
+  .pending .pbtns.ln-foot { bottom: 0; }
+  .ld-view { min-height: 0; }
+  .ld-view > .ln-detail { overflow-y: auto; }   /* the lead's view is one column already: it scrolls itself, above the phone's tab bar */
+  .ln-view.with-session, .ln-view.folded.with-session { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); align-content: stretch; }   /* the session alone; its × goes back */
+  .ln-view.with-session > :is(.ln-main, .ln-list, .ln-split) { display: none; }
+  .ln-view.folded:not(.with-session) { grid-template-columns: minmax(0, 1fr); }
+  .ln-view.folded:not(.with-session) > .ln-list { display: block; }
+  .ln-view.folded > .ln-strip, .ln-list .q-collapse { display: none; }
+  .ln-session { border-left: 0; }
   .ln-step { grid-template-columns: 18px minmax(0, 1fr); }
   .ln-meta { grid-column: 2; text-align: left; }
   .ln-step > .pending { grid-column: 1 / -1; margin-left: var(--s2); }
   .audit.ln-tl { padding: 8px 6px; }
 }
+/* Lines › a project's settings: .settings clips its content, so the long form scrolls itself and its buttons stay in sight */
+.settings.ln-project { display: block; overflow-y: auto; }
+.ln-project .sc-switchline { display: flex; align-items: center; gap: 10px; }
+.ln-project > .ln-save { position: sticky; bottom: 0; padding-top: 12px; background: var(--card); border-top: 1px solid var(--line); }
+/* Lines › Start a line: New session's controls; the empty view and Projects list each project's way in */
+.ln-start .ln-sandbox { margin: 0; }
+.ln-start .ln-sandbox > .wk-label { margin-bottom: 8px; }
+.ln-start .ln-branch:not(:has(select)) { display: none; }
+.ln-start .wk-project-field > select, .ln-start .wk-agent-field > select { width: 100%; height: 32px; }
+.ln-start .hidden { display: none; }
+.ln-ways { display: flex; flex-direction: column; width: 100%; text-align: left; }
+.ln-way { display: flex; align-items: center; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.ln-way:first-child { border-top: 0; }
+.ln-way > .grow { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .ln-start .wk-project-row { flex-direction: column; } .ln-way { flex-wrap: wrap; } .ln-way > .grow { flex-basis: 100%; } }
+.ln-start .wk-form > div:empty { display: none; }
+/* the lines have no tabs to give way to: on a phone their chips take a line of their own */
+@container dh (max-width: 800px) { .ln-main > .head.detail.one .dh-chips { display: flex; flex-wrap: wrap; flex: 1 1 100%; } }
+.ln-next { align-items: center; gap: 8px; }

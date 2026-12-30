@@ -90,7 +90,10 @@ export function createComposer(deps) {
     let bound = ''; // the session a draft is written for: switching the view does not retarget it
     let pinned = false; // Reply r: bound to that session even while empty, until sent / closed / it ends
     let compact = false;
-    let stash = null; // the draft for another session a reply put aside
+    let revision = 0;
+    let run;
+    let inFlight;
+    let stash = []; // nested replies retain each draft and its original recipient
     let sending = false;
     let queue = [];
     const sentAt = new Map();
@@ -102,17 +105,21 @@ export function createComposer(deps) {
     catch { /* no queue */ }
     try {
         const d = JSON.parse(draftStore()?.getItem(DRAFT_KEY) ?? 'null');
-        if (d?.text) {
+        if (d && typeof d.text === 'string') {
+            if (Array.isArray(d.stash))
+                stash = d.stash.filter(x => x && typeof x.text === 'string' && typeof x.to === 'string');
             ta.value = d.text;
             bound = d.to ?? '';
+            run = d.run;
+            pinned = d.pinned === true;
             el.classList.remove('hidden');
         }
     }
     catch { /* no draft */ }
     const keepDraft = () => {
         try {
-            if (ta.value.trim())
-                draftStore()?.setItem(DRAFT_KEY, JSON.stringify({ text: ta.value, to: bound }));
+            if (ta.value || stash.length)
+                draftStore()?.setItem(DRAFT_KEY, JSON.stringify({ text: ta.value, to: bound, run, pinned, stash }));
             else
                 draftStore()?.removeItem(DRAFT_KEY);
         }
@@ -122,15 +129,17 @@ export function createComposer(deps) {
     function sync() {
         const cur = deps.current();
         if (pinned && deps.live && !deps.live(bound))
-            pinned = false;
+            unpin();
         if (!pinned && (!bound || !ta.value.trim()))
             bound = cur;
+        if (!ta.value.trim())
+            run = deps.run?.(bound);
         target.textContent = markBidi(`To ${deps.title(bound)}${pinned && bound !== cur ? ' (reply)' : bound !== cur ? ' (not the shown session)' : ''}`);
         target.classList.toggle('warn', bound !== cur && !pinned);
         target.classList.toggle('pin', pinned);
         ta.placeholder = markBidi(kbd(composerHint(deps.title(bound), compact, !!deps.busy?.(bound)), 'Ctrl'));
         const why = deps.blocked?.(bound) || '';
-        sendBtn.disabled = sending || !!why;
+        sendBtn.disabled = sending || !!why || !ta.value.trim();
         sendBtn.title = markBidi(why || kbd(sendHint(compact ? 'chat' : 'doc'), 'Ctrl'));
         keepDraft();
         drawQueue();
@@ -139,24 +148,46 @@ export function createComposer(deps) {
     const qEl = h('div', { class: 'cqueue', role: 'list', 'aria-label': 'Queued messages' });
     function keepQueue() {
         try {
+            const storage = draftStore();
+            if (!storage)
+                return false;
             if (queue.length)
-                draftStore()?.setItem(QUEUE_KEY, JSON.stringify(queue));
+                storage.setItem(QUEUE_KEY, JSON.stringify(queue));
             else
-                draftStore()?.removeItem(QUEUE_KEY);
+                storage.removeItem(QUEUE_KEY);
+            return true;
         }
-        catch { /* private window: the queue lives until the tab closes */ }
+        catch {
+            return false;
+        }
     }
     function drawQueue() {
         clear(qEl);
         for (const x of queue.filter((y) => y.to === (bound || deps.current()))) {
-            qEl.append(h('div', { class: `cq-card${x.failed ? ' failed' : ''}`, role: 'listitem' }, h('span', { class: 'cq-label' }, x.failed ? 'Not sent' : 'Queued'), h('span', { class: 'cq-text', title: x.failed ? markBidi(x.failed) : 'sent when the turn ends' }, markBidi(cutText(x.text.replace(/\s+/g, ' '), 200))), x.failed ? h('button', { class: 'ghost small', onclick: () => { delete x.failed; keepQueue(); drawQueue(); } }, 'Retry') : null, h('button', { class: 'ghost small', title: 'back into the field', onclick: () => {
+            qEl.append(h('div', { class: `cq-card${x.failed ? ' failed' : ''}`, role: 'listitem' }, h('span', { class: 'cq-label' }, x === inFlight ? 'Sending…' : x.failed ? 'Check terminal' : 'Queued'), h('span', { class: 'cq-text', title: x.failed ? markBidi(x.failed) : 'sent when the turn ends' }, markBidi(cutText(x.text.replace(/\s+/g, ' '), 200))), x.failed && x !== inFlight ? h('button', { class: 'ghost small', onclick: () => {
+                    const selected = deps.run?.(x.to);
+                    deps.confirm(`Retry to ${deps.title(x.to)}?`, `${x.failed}\nCheck the terminal first.\n\n${x.text}`, () => {
+                        if (!x.failed || x === inFlight || selected !== deps.run?.(x.to))
+                            return;
+                        x.run = selected;
+                        delete x.failed;
+                        keepQueue();
+                        drawQueue();
+                    });
+                } }, 'Retry') : null, h('button', { class: 'ghost small', disabled: x === inFlight, title: 'back into the field', onclick: () => {
+                    if (x === inFlight)
+                        return;
+                    if (!ta.value.trim())
+                        run = x.run;
                     const t = takeQueued(queue, x.id);
                     queue = t.q;
                     keepQueue();
                     ta.value = ta.value.trim() ? `${t.text}\n${ta.value}` : t.text;
                     sync();
                     ta.focus();
-                } }, 'Edit'), h('button', { class: 'icon small', 'aria-label': 'Delete the queued message', title: 'delete', onclick: () => {
+                } }, 'Edit'), h('button', { class: 'icon small', disabled: x === inFlight, 'aria-label': 'Delete the queued message', title: 'delete', onclick: () => {
+                    if (x === inFlight)
+                        return;
                     queue = takeQueued(queue, x.id).q;
                     keepQueue();
                     drawQueue();
@@ -175,27 +206,43 @@ export function createComposer(deps) {
                     x.failed = why;
                 else if (deps.live && !deps.live(x.to))
                     x.failed = 'the session ended';
+                else if (deps.run && (!x.run || x.run !== deps.run(x.to)))
+                    x.failed = 'the target session changed';
             }
         const x = nextReady(queue, (id) => !!deps.busy?.(id), (id) => Date.now() - (sentAt.get(id) ?? 0) < QUEUE_COOL);
         if (x) {
+            // A reload between submission and receipt must restore an uncertain
+            // item, never a new ready-to-send copy. Persist this before the request.
+            x.failed = 'Delivery unconfirmed. Check the terminal before retrying.';
+            if (!keepQueue()) {
+                x.failed = 'Queue storage unavailable. Check the saved queue before retrying.';
+                deps.toast(x.failed);
+                drawQueue();
+                return;
+            }
             sending = true;
+            inFlight = x;
+            sync();
             try {
-                if (await deps.sendTo(x.to, x.text)) {
+                if (await deps.sendTo(x.to, x.text, x.run)) {
                     queue = queue.filter((y) => y.id !== x.id);
                     sentAt.set(x.to, Date.now());
                 }
-                else
-                    x.failed = 'not sent - Retry';
+            }
+            catch {
+                deps.toast(x.failed);
             }
             finally {
                 sending = false;
+                inFlight = undefined;
+                sync();
             }
         }
         keepQueue();
         drawQueue();
     }
     window.setInterval(() => void deliver(), QUEUE_TICK);
-    ta.addEventListener('input', sync);
+    ta.addEventListener('input', () => { revision++; sync(); });
     const templates = () => load(TPL_KEY, DEFAULT_TEMPLATES);
     const fillTemplates = () => {
         clear(tpl);
@@ -210,8 +257,26 @@ export function createComposer(deps) {
         sync();
         ta.focus();
     });
+    /** A draft still belongs to the original run, including when sent to a group. */
+    function sameRun(to, selected, retry) {
+        if (!deps.run || (selected && run === selected))
+            return true;
+        if (!selected) {
+            deps.toast('The session is unavailable. Your draft was kept.');
+            return false;
+        }
+        const raw = ta.value, rev = revision;
+        deps.confirm(`Send to the new run of ${deps.title(to)}?`, raw.trim(), () => {
+            if (sending || rev !== revision || raw !== ta.value || to !== bound || selected !== deps.run?.(to))
+                return;
+            run = selected;
+            retry();
+        });
+        return false;
+    }
     async function send() {
-        const text = ta.value.trim();
+        const raw = ta.value, rev = revision;
+        const text = raw.trim();
         if (!text || sending)
             return; // a second ⌘⏎ while the first is on its way
         const why = deps.blocked?.(bound || deps.current());
@@ -220,18 +285,27 @@ export function createComposer(deps) {
             sync();
             return;
         }
+        const to = bound || deps.current();
+        const selected = deps.run?.(to);
+        if (!sameRun(to, selected, send))
+            return;
         sending = true;
         sendBtn.disabled = true;
-        const to = bound || deps.current();
         const busy = !!deps.busy?.(to);
         try {
             if (busy) { // F05: held as a card until the turn ends (Edit / ✕ while it waits)
                 queue = enqueue(queue, to, text);
-                keepQueue();
+                queue[queue.length - 1].run = selected;
+                if (!keepQueue()) {
+                    queue.pop();
+                    return deps.toast('Queue storage unavailable. Your draft was kept.');
+                }
             }
-            if (busy || await deps.sendTo(to, text)) {
+            if (busy || await deps.sendTo(to, text, selected)) {
                 hist = pushHistory(hist, text);
                 save(HIST_KEY, hist);
+                if (rev !== revision || ta.value !== raw || bound !== to || run !== selected)
+                    return;
                 hpos = -1;
                 draft = '';
                 ta.value = '';
@@ -239,8 +313,10 @@ export function createComposer(deps) {
                     deps.toast(busy ? `Queued for ${deps.title(to)} - sent when the turn ends` : `Sent to ${deps.title(to)}`);
                 if (pinned)
                     close(); // a reply from the queue is done
-                else
+                else {
+                    unpin();
                     sync();
+                }
             }
         }
         finally {
@@ -277,27 +353,56 @@ export function createComposer(deps) {
         deps.toast(`Template "${name}" saved`);
     };
     const toAll = () => {
-        const text = ta.value.trim();
+        const raw = ta.value, text = raw.trim(), rev = revision;
         const to = bound || deps.current();
-        const why = deps.blocked?.(to);
-        if (why)
-            return deps.toast(why);
-        const others = deps.others(to);
-        if (!text)
+        if (!text || sending)
             return;
-        if (!others.length)
+        if (!sameRun(to, deps.run?.(to), toAll))
+            return;
+        const group = () => [{ id: to, title: deps.title(to) }, ...deps.others(to)];
+        const recipients = group().map((o) => ({ ...o, run: deps.run?.(o.id) }));
+        if (recipients.length === 1)
             return deps.toast('There is no other live session');
-        deps.confirm(`Send to ${others.length + 1} sessions?`, `${others.map((o) => o.title).join(', ')} + ${deps.title(to)}:\n\n${text.slice(0, 800)}`, () => {
+        const changed = () => {
+            const current = new Map(group().map((o) => [o.id, o.title]));
+            return current.size !== recipients.length || recipients.some((o) => current.get(o.id) !== o.title || deps.live?.(o.id) === false || deps.blocked?.(o.id) ||
+                deps.run && (!o.run || o.run !== deps.run(o.id)));
+        };
+        if (changed())
+            return deps.toast('A session is unavailable. Your draft was kept.');
+        deps.confirm(`Send to ${recipients.length} sessions?`, `${recipients.map((o) => o.title).join(', ')}\n\n${text}`, () => {
+            if (sending || rev !== revision || raw !== ta.value || to !== bound || changed()) {
+                return deps.toast('The draft or recipients changed. Review before sending.');
+            }
             void (async () => {
-                let ok = await deps.sendTo(to, text) ? 1 : 0;
-                for (const o of others)
-                    if (await deps.sendTo(o.id, text))
-                        ok++;
-                deps.toast(`Sent to ${ok} ${ok === 1 ? 'session' : 'sessions'}`);
-                hist = pushHistory(hist, text);
-                save(HIST_KEY, hist);
-                ta.value = '';
-                sync();
+                sending = true;
+                const uncertain = [];
+                try {
+                    for (const [i, o] of recipients.entries()) {
+                        // A previous delivery may have awaited a remote receipt.
+                        if (i && changed()) {
+                            uncertain.push(...recipients.slice(i).map((r) => r.title));
+                            break;
+                        }
+                        try {
+                            if (await deps.sendTo(o.id, text, o.run))
+                                continue;
+                        }
+                        catch { /* keep the original */ }
+                        uncertain.push(o.title);
+                    }
+                    if (uncertain.length)
+                        return deps.toast(`Check delivery to ${uncertain.join(', ')}. Retry individually.`);
+                    deps.toast(`Sent to ${recipients.length} sessions`);
+                    hist = pushHistory(hist, text);
+                    save(HIST_KEY, hist);
+                    if (rev === revision && raw === ta.value && bound === to)
+                        ta.value = '';
+                }
+                finally {
+                    sending = false;
+                    sync();
+                }
             })();
         });
     };
@@ -308,15 +413,15 @@ export function createComposer(deps) {
     /** the reply is over: a draft it put aside is back (closed, with its own target) */
     function unpin() {
         pinned = false;
-        if (stash && !ta.value.trim()) {
-            ta.value = stash.text;
-            bound = stash.to;
+        // An unsent reply remains active. Its predecessor remains a bound draft,
+        // never a targetless history entry.
+        if (!ta.value && stash.length) {
+            const previous = stash.pop();
+            ta.value = previous.text;
+            bound = previous.to;
+            run = previous.run;
         }
-        else if (stash) { // an unsent reply stays the draft: the one put aside is in the history (⌥↑)
-            hist = pushHistory(hist, stash.text);
-            save(HIST_KEY, hist);
-        }
-        stash = null;
+        keepDraft();
     }
     function setCompact(on) {
         compact = on;
@@ -355,10 +460,15 @@ export function createComposer(deps) {
         },
         /** D7: Reply r in the queue - collapsed, pinned to `id`, the keyboard in it */
         replyTo(id) {
-            if (bound !== id && ta.value.trim()) { // a draft for another session is not this reply: it comes back afterwards
-                stash = { to: bound, text: ta.value };
-                ta.value = '';
+            if (bound !== id) {
+                const at = stash.findIndex(x => x.to === id);
+                const previous = at < 0 ? undefined : stash.splice(at, 1)[0];
+                if (ta.value)
+                    stash.push({ to: bound, text: ta.value, run });
+                ta.value = previous?.text ?? '';
+                run = previous?.run;
                 draft = '';
+                revision++;
             }
             bound = id;
             pinned = true;
@@ -371,8 +481,10 @@ export function createComposer(deps) {
         /** prepend text (review notes etc.) and open */
         put(text) {
             unpin();
-            if (!ta.value.trim())
+            if (!ta.value.trim()) {
                 bound = deps.current();
+                run = deps.run?.(bound);
+            }
             ta.value = ta.value ? `${text}\n${ta.value}` : text;
             el.classList.remove('hidden');
             sync();

@@ -251,7 +251,7 @@ test('Overview opens the queue; clicking its active icon folds it to the session
 test('D12: the palette - one row per session with its actions behind →, Ended last, Git window, no "New session in"', () => {
   assert.doesNotMatch(main.slice(main.indexOf('function commands()'), main.indexOf('function palette()')), /New session in \$\{/);
   assert.match(main, /ended\.push\(\{ \.\.\.row, group: 'Ended', folded: true \}\)/);
-  assert.match(main, /keepOn\(\[\.\.\.sessions, \.\.\.actions, \.\.\.goTo, \.\.\.ended\], on\)/, 'F18: Sessions · Actions · Go to · Ended');
+  assert.match(main, /keepOn\(\[\.\.\.sessions, \.\.\.actions, \.\.\.goTo, \.\.\.leads, \.\.\.ended\], on\)/, 'F18: Sessions · Actions · Go to · Leads · Ended');
   assert.match(main, /label: 'Git window', hint: .*git\.gitWindow\(cur\.project\)/);
   assert.doesNotMatch(main, /'Git: repository history'/);
   const gp = src('gitpanel.ts');
@@ -418,9 +418,12 @@ test('D7: one Composer - the Conversation reply bar and the queue reply box are 
   assert.match(main, /if \(view === 'convo'\) composerDismissed = true;/);
   assert.match(main, /row\('pen', 'Composer', '⌘E', composer\.open\(\), live && \(view === 'term' \|\| view === 'convo'\) \? '' :/, 'F03: in Beside ▾');
   // a pinned reply never retargets, lets go when its session ends, and puts an unrelated draft back afterwards
-  assert.match(comp, /if \(pinned && deps\.live && !deps\.live\(bound\)\) pinned = false;/);
+  assert.match(comp, /if \(pinned && deps\.live && !deps\.live\(bound\)\) unpin\(\);/);
+  assert.match(comp, /function unpin\(\): void \{\s*pinned = false;/);
   assert.match(comp, /if \(!pinned && \(!bound \|\| !ta\.value\.trim\(\)\)\) bound = cur;/);
-  assert.match(comp, /stash = \{ to: bound, text: ta\.value \};/);
+  assert.match(comp, /stash\.push\(\{ to: bound, text: ta\.value, run \}\);/);
+  assert.match(comp, /previous = stash\.pop\(\)!;\s*ta.value = previous\.text;\s*bound = previous\.to;\s*run = previous\.run;/);
+  assert.match(comp, /JSON\.stringify\(\{ text: ta\.value, to: bound, run, pinned, stash \}\)/);
   assert.match(comp, /e\.stopPropagation\(\);   \/\/ the global Esc/);
   assert.match(src('../app.css'), /\.composer\.compact \.cfull, \.composer\.compact select \{ display: none; \}/);
   assert.match(src('../app.css'), /grid-template-areas: "target size" "text text" "keys send"/, 'the composer layout');

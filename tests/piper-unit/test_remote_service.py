@@ -766,7 +766,18 @@ class RemoteServiceTest(unittest.TestCase):
                 result=real_run(argv,**kw)
                 self.assertEqual(result.returncode,0,result.stderr.decode())
                 return result
-            env=dict(os.environ,HOME=str(home),PIPER_REAL_HOME=str(home),PATH='/usr/bin:/bin')
+            # Only replace the SSH transport. The provider must verify the live
+            # request through the real peer, HTTP authentication and daemon.
+            transport = home / 'transport'
+            transport.mkdir()
+            peer = transport / 'ssh'
+            peer.write_text('#!' + sys.executable + '\nimport sys\nfrom pathlib import Path\n'
+                            'assert sys.argv[-2] == "fixture.invalid"\n'
+                            'sys.path.insert(0, %r)\nimport remotepeer\n' % common.PIPER_DIR +
+                            'remotepeer.APP=Path(%r)\nremotepeer.STATE=Path(%r)\nremotepeer.PORT=%d\n'
+                            'remotepeer.main()\n' % (str(app), str(state), port))
+            peer.chmod(0o700)
+            env=dict(os.environ,HOME=str(home),PIPER_REAL_HOME=str(home),PATH=str(transport)+':/usr/bin:/bin')
             for key in ('PIPER_CLAUDE_BIN', 'PIPER_CODEX_BIN'):
                 env.pop(key, None)
             processes=[]
@@ -803,6 +814,7 @@ class RemoteServiceTest(unittest.TestCase):
                 runner = ast.parse((app / 'current/serve.py').read_text())
                 service_env = ast.literal_eval(runner.body[1].value.args[0])
                 self.assertIn(str(binary), service_env['PATH'].split(':'))
+                self.assertEqual(real_which('ssh', path=service_env['PATH']), str(peer))
                 try:
                     p,st=start()
                     self.assertEqual(st['default_runtime'],'direct')
@@ -903,6 +915,9 @@ class RemoteServiceTest(unittest.TestCase):
         (project/'http-client.env.json').write_text(json.dumps({'test':{'host':'http://127.0.0.1:9'}}))
         (project/'http-client.private.env.json').write_text(json.dumps({'test':{'token':'PLANTED_PROVIDER_SECRET'}}))
         grant=dict(id='a'*32,token='test-capability-placeholder',enabled=True,environment='fixture',remote_project='server/repo',local_project='repo')
+        common.write_json(str(state/'environments.json'), {'environments': [
+            dict(id='fixture', label='Fixture', host='fixture.invalid', project_path=str(project.parent),
+                 mode='service', identity=remotepeer.peer_identity())]})
         path=state/'provider-grants.json'
         path.write_text(json.dumps({'grants':[grant]})); path.chmod(0o600)
         config=state/'sessions'/sid/'local-provider.json'

@@ -38,9 +38,10 @@ def validate(value: str | None) -> str:
     return value
 
 
-def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) -> tuple[list[str], dict]:
+def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None, options: list[str] | None = None) -> tuple[list[str], dict]:
     """Build a direct CLI launch without disabling its native approval/sandbox settings.
-    `add_dirs`: further directories the agent may work in (an All projects session's roots outside its cwd)."""
+    `add_dirs`: further directories the agent may work in (an All projects session's roots outside its cwd).
+    `options`: more Claude options; they must stand before `--`, after it they would be the task's text."""
     binary = os.environ.get("PIPER_%s_BIN" % s.agent.upper(), s.agent)
     found = shutil.which(binary)
     if not found:
@@ -51,6 +52,12 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) ->
         raise ValueError("Hole start options do not apply to direct sessions")
     sessioncfg.build_box(s.box, common.REAL_HOME, s.box, role, guard_git=True,
                          tracks=role == "session" and tracks.enabled(s.project))
+    # A new CLI owns this mailbox. Unlike daemon reattachment, a retry must
+    # never dispatch requests that the previous process left in its outbox.
+    outbox = s.names["mailbox"] + "/out"
+    for name in common.safe_listdir(s.box, outbox):
+        if name.endswith(".json") and not name.startswith("."):
+            common.safe_unlink(s.box, outbox + "/" + name)
     mcp_path = os.path.join(s.box, "piper", "mcp.json")
     mcp_doc = common.read_json(mcp_path, {})
     mcp_doc["mcpServers"]["piper"]["command"] = sys.executable
@@ -80,6 +87,7 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None) ->
                 "--settings", settings_path, "--append-system-prompt", instructions]
         for d in add_dirs or []:
             argv += ["--add-dir=" + d]   # the joined form: --add-dir takes several values and must not swallow the next one
+        argv += options or []
         if s.model:
             argv += ["--model", s.model]
         if s.resume:

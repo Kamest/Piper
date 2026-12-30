@@ -140,6 +140,22 @@ class WaitingTest(unittest.TestCase):
         self.assertEqual((s.state, s.idle), ('attention', False))
         self.assertTrue(detector.changed(mobilepush.snapshot(self.m)))
 
+    def test_a_finished_turn_looked_at_is_seen_until_the_next_one(self):
+        s = self.session('claude')
+        seen = lambda: next(x['seen'] for x in mobilepush.snapshot(self.m)['sessions'] if x['id'] == s.id)
+        self.hooks(s, {'ev': 'Stop'})
+        self.assertFalse(seen())
+        self.m.saw(s.id, s.since)
+        self.assertTrue(seen())
+        self.m.saw(s.id, s.since + 1000)   # a state still to come cannot be seen
+        self.hooks(s, {'ev': 'UserPromptSubmit'})
+        s.since += 1
+        self.hooks(s, {'ev': 'Stop'})
+        s.since += 2
+        self.assertFalse(seen())
+        for bad in (None, True, 'x', float('nan')):
+            with self.assertRaises(ValueError): self.m.saw(s.id, bad)
+
     def test_informational_notifications_preserve_activity_and_permission(self):
         for kind in ('auth_success', 'agent_completed'):
             for state, idle in (('working', False), ('waiting', True), ('attention', False)):

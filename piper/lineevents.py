@@ -235,7 +235,7 @@ class LineEvents:
                     return False
                 node = "intake" if run.get("at") == "G1" or over and p["kind"] == "issue" else "fix"
                 if gate is not None:   # what waits is asked again after the work the proposal brings
-                    gate.update(decided=now, decision="return", note_chars=0)
+                    gate.update(decided=now, decision="return", note_chars=0, proposal=pid)
                 if over:
                     come = {"kind": p["kind"], "at": now, "text": p["text"], "url": p.get("url") or "", "event": body}
                     if p["kind"] == "issue":

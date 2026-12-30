@@ -87,6 +87,8 @@ import sys
 
 API = 2                    # the newest extension API; every one in APIS still loads
 APIS = (1, 2)
+# Process boundary, evaluated before extension discovery and policy loading.
+LOCAL_MVP = os.environ.get("PIPER_LOCAL_MVP") == "1"
 ENV = "PIPER_EXTENSIONS"
 LOADED: list = []          # the extension modules, in load order
 DIRS: list[str] = []       # their directories (realpath)
@@ -107,7 +109,7 @@ def _dirs() -> list[str]:
 def _selected() -> list[str]:
     """The directories to load: the override, else the trusted compatible ones with an unchanged origin."""
     global SOURCE
-    if os.environ.get("PIPER_NO_EXTENSIONS") == "1":
+    if LOCAL_MVP or os.environ.get("PIPER_NO_EXTENSIONS") == "1":
         SOURCE = "off"
         return []
     if ENV in os.environ:

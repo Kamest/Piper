@@ -31,7 +31,9 @@ class ExternalRootsTest(unittest.TestCase):
         _env.register(cls.pkey, cls.proot)
 
     def setUp(self):
-        temp = tempfile.mkdtemp(dir=os.environ["TEST_SANDBOX_WORK"])
+        # A sibling of the disposable project home, within the OS sandbox's
+        # writable temp directory (Docker /work/tmp, not its parent).
+        temp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, temp, True)
         self.root = os.path.realpath(temp)
         self.key = workbench.EXTERNAL_PREFIX + self.root
@@ -56,6 +58,61 @@ class ExternalRootsTest(unittest.TestCase):
         return [e for e in common.audit_tail(400) if e.get("event") == name]
 
     # ------------------------------------------------------------ the root's operations
+    def test_read_only_external_file_cannot_be_replaced_by_save(self):
+        rel = "docs/notes.md"
+        path = os.path.join(self.root, rel)
+        original = self.get(rel)
+        inode = os.stat(path).st_ino
+        os.chmod(path, 0o444)
+        self.addCleanup(os.chmod, path, 0o644)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            self.m.ext_write(self.key, rel, "changed", sha(original))
+        self.assertEqual((self.get(rel), os.stat(path).st_ino), (original, inode))
+
+    def test_restore_preserves_a_file_created_after_the_last_check(self):
+        trash = self.m.ext_delete(self.key, "docs/notes.md")["trash"]
+        original = self.m._ops_lstat
+        def intervene(dfd, name):
+            st = original(dfd, name)
+            if st is None and name == "notes.md":
+                self.put("docs/notes.md", b"external")
+            return st
+        with mock.patch.object(self.m, "_ops_lstat", intervene), self.assertRaisesRegex(ValueError, "exists"):
+            self.m.ext_restore(self.key, trash)
+        self.assertEqual(self.get("docs/notes.md"), b"external")
+        self.assertTrue(Path(workbench.TRASH_DIR, trash, "item").is_file())
+
+    def test_rename_distinguishes_case_changes_from_an_occupied_hardlink(self):
+        for root, key, folder, rename in ((self.root, self.key, "docs", self.m.ext_rename),
+                                         (self.proot, self.pkey, "inbox", self.m.fs_rename)):
+            directory = Path(root, folder)
+            for late in (False, True):
+                with self.subTest(operation=rename.__name__, late=late):
+                    source = directory / ("a%d.txt" % late)
+                    dest = directory / ("b%d.txt" % late)
+                    source.write_bytes(b"16")
+                    os.link(source, dest)
+                    original = self.m._ops_lstat
+
+                    def intervene(dfd, name):
+                        info = original(dfd, name)
+                        if late and name == dest.name:
+                            other = directory / "other"
+                            other.write_bytes(b"91")
+                            other.replace(dest)
+                        return info
+
+                    with mock.patch.object(self.m, "_ops_lstat", intervene), \
+                            self.assertRaisesRegex(ValueError, "already exists"):
+                        rename(key, folder + "/" + source.name, folder + "/" + dest.name)
+                    self.assertEqual(source.read_bytes(), b"16")
+                    self.assertEqual(dest.read_bytes(), b"91" if late else b"16")
+            (directory / "case.txt").write_bytes(b"17")
+            rename(key, folder + "/case.txt", folder + "/Case.txt")
+            self.assertIn("Case.txt", os.listdir(directory))
+            self.assertNotIn("case.txt", os.listdir(directory))
+            self.assertEqual((directory / "Case.txt").read_bytes(), b"17")
+
     def test_list_read_write_create_rename_delete_restore(self):
         m, key = self.m, self.key
         top = m.ext_fs(key, "list", {})

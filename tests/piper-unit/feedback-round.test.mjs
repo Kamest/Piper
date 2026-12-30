@@ -83,16 +83,17 @@ test('production table Submit asks for confirmation even when the connection is 
   for (const enabled of [true, false]) {
     const calls = [], modals = [];
     const submit = new Function('connection', 'calls', 'modals', 'h', `
+      let active; const tab=()=>active, commitEdit=t=>{active=t;return true;}, drawBody=()=>{};
       const curConn=()=>connection, pendingCount=()=>1, pendingStatements=()=>[{sql:'UPDATE customer SET name=? WHERE id=?',params:['Changed',1]}];
       const bodyEl={contains:()=>false}, saving=new Set(), pendingSaves=new Map(), operationId=()=> 'test-op', session='', pj=()=> 'grp/demo';
       const deps={toast(){},closeModal(){},modal:(title,...nodes)=>modals.push({title,nodes})};
-      const dbApi={execute:async body=>{calls.push(body);return {data:{rowcount:[1]}}}}, loadTable=async()=>{};
+      const dbApi={execute:async body=>{calls.push(body);return {data:{committed:true,rowcount:[1]}}}}, loadTable=async()=>{};
       const rowsText=String, errText=String, classBadge=()=>document.createElement('span'), showStatement=s=>s.sql, focusGrid=()=>{}, draw=()=>{};
       ${code}
       return submit;
     `)({class:'prod',name:'private-prod',def:{agent_enabled:enabled}}, calls, modals,
       (tag, attrs, ...children) => { const el = new El(tag); Object.entries(attrs ?? {}).forEach(([key,value]) => typeof value === 'function' ? el.listeners[key.slice(2)]=value : el.attrs[key]=value); el.append(...children); return el; });
-    await submit({id:'table',conn:'private-prod',schema:'main',edits:new Map(),deleted:new Set(),inserted:[],sel:null,rows:[]});
+    await submit({id:'table',conn:'private-prod',res:{},generation:1,schema:'main',edits:new Map(),deleted:new Set(),inserted:[],sel:null,rows:[]});
     assert.equal(calls.length, 0, 'Submit must wait for the human confirmation');
     assert.equal(modals[0]?.title, 'Change PRODUCTION data?');
     const buttons = modals[0].nodes.at(-1).children;
@@ -106,20 +107,26 @@ test('Stage requests index-to-working review so MM reverted to HEAD and AD delet
   const source = readFileSync(new URL('../../piper/web/dist/gitpanel.js', import.meta.url), 'utf8');
   const code = source.slice(source.indexOf('async function changeIndex('), source.indexOf('function openSource(', source.indexOf('async function changeIndex(')));
   const scopes = [], staged = [];
-  const files = [{ path:'renamed.txt',orig:'old.txt',x:' ',y:'R',sensitive:false }];
-  const change = new Function('scopes', 'staged', 'stagePaths', 'files', `
+  const files = [{ path:'renamed.txt',orig:'old.txt',x:' ',y:'R',sensitive:false,work_version:'new',orig_work_version:'old' },
+    {path:'reverted.txt',work_version:'reverted'}, {path:'deleted-new.txt',work_version:'deleted'}];
+  const target = {checkout:'checkout',ref:'refs/heads/main',head:'head'};
+  const same = source.slice(source.indexOf('function sameTarget('),source.indexOf('async function commitNow('));
+  const change = new Function('scopes', 'staged', 'stagePaths', 'files', 'target', `
     let busy=false;
-    const api={reviewFiles:async(id,scope)=>{scopes.push(scope);return {data:{id:'pinned'}}},reviewStage:async(...args)=>staged.push(args),reviewUnstage:async()=>{}};
+    ${same}
+    const api={reviewFiles:async(id,scope)=>{scopes.push(scope);return {data:{id:'pinned',files,target,head:target.head}}},reviewStage:async(...args)=>staged.push(args),reviewUnstage:async()=>{}};
     const deps={toast:e=>{throw new Error(e)}},errText=String,refresh=async()=>{};
-    const of=()=>({status:{files}});
     ${code}
-    return changeIndex;
-  `)(scopes, staged, stagePaths, files);
+    return (id,paths,unstage,shown={files,target})=>changeIndex(id,paths,unstage,shown);
+  `)(scopes, staged, stagePaths, files, target);
   await change('session', ['reverted.txt', 'deleted-new.txt'], false);
   assert.deepEqual(scopes, ['unstaged']);
   assert.deepEqual(staged, [['session','pinned','reverted.txt'], ['session','pinned','deleted-new.txt']]);
   await change('session', ['renamed.txt'], false);
   assert.deepEqual(staged.slice(2), [['session','pinned','old.txt'], ['session','pinned','renamed.txt']]);
+  await assert.rejects(change('session',['renamed.txt'],false,{files:[{...files[0],orig_work_version:'stale'}],target}), /changed/);
+  await assert.rejects(change('session',['reverted.txt'],false,{files,target:{...target,ref:'refs/heads/other'}}), /changed/);
+  assert.equal(staged.length,4);
 });
 
 test('Shared consoles inherit the schema of the transaction that actually opened', () => {
@@ -174,10 +181,11 @@ test('a running console cannot close before its transaction handle arrives', () 
   const source = readFileSync(new URL('../../piper/web/dist/dbview.js', import.meta.url), 'utf8');
   const start = source.indexOf('function closeTab(');
   const code = source.slice(start, source.indexOf('// ---------------------------------------------------------------- table data', start));
-  const row = {id:'q1',kind:'console',running:true,tx:null}, notices = [];
+  const dirty = source.slice(source.indexOf('const dirty = (t)'), source.indexOf('const unsaved = (t)'));
+  const row = {id:'q1',kind:'console',running:true,tx:null,text:''}, notices = [];
   const run = new Function('row','notices', `
     let tabs=[row],activeTab=row.id;const connTabs=()=>tabs,draw=()=>{},deps={toast:m=>notices.push(m)};
-    ${code};closeTab(row.id);return tabs;
+    ${dirty};${code};closeTab(row.id);return tabs;
   `);
   assert.deepEqual(run(row,notices), [row]);
   assert.match(notices[0], /running|finish/i);
@@ -191,7 +199,7 @@ test('a failed first RW statement still exposes and remembers the worker transac
   const row = {id:'q1',conn:'db',mode:'rw',schema:'b',text:'INVALID SQL',caret:0,running:false,tx:null,results:[]};
   const remembered = [], ops = [];
   const run = new Function('row','remembered','ops','sqlStatements', `
-    const shared=()=>false,joined=()=>[row],bodyEl={querySelector:()=>null},statementAt=text=>({sql:text}),curConn=()=>({class:'dev'}),draw=()=>{};
+    const tab=()=>row,shared=()=>false,joined=()=>[row],bodyEl={querySelector:()=>null},statementAt=text=>({sql:text}),curConn=()=>({class:'dev'}),draw=()=>{};
     const session='owner-a',viewTx='view-a-',pj=()=> 'project-a',txId=()=> 'tx-a',pageSize=()=>500,errText=String;
     const pendingEnds=new Map(), syncTx=()=>{},forgetTx=()=>{},rememberTx=x=>remembered.push(x),loadHistory=async()=>{};
     const dbApi={tx:async body=>{ops.push(body.op);if(body.op==='exec')throw new Error('SQL failed - transaction still open');return {data:{tx_open:true,since:123,schema:'a'}}}};

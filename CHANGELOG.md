@@ -6,6 +6,465 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Leads no longer crowd the overview and the pane pickers.** Led projects had a row for every project with a lead, also
+  the idle ones, and a led session that waited stood there twice. Led work now stands once among the other sessions with
+  the mark "led" or the lead's recommendation; a lead has a row only while it needs you, and one line counts them all
+  (Open leads). "+ Add pane" and "Choose panes…" list first what waits for you, then your sessions with their project,
+  the steps of a line under its name, and the leads last; ⌘K has the leads in a group of their own near the end.
+  Verified by `lead.test.mjs`.
+- **A paused lead says so beside Send.** In the chat beside a line Send was grey without a reason once you typed; the
+  line above it now says that the lead is paused and resumes it. Verified by `lead.test.mjs`.
+- **The conversation with the lead is a thread.** Your question is a heading and the answer is text over the whole width;
+  only what waits for your word is a card. One Send with a choice of who answers (Ask the lead / Have it checked, which
+  was Check it yourself), chosen anew for every question; a running check can be stopped there.
+- **An answer of the lead shows at once.** While nothing else changed in Piper, `/api/state` stayed the same (304) and the
+  chat beside a line went on saying that the answer is awaited. Verified by `test_lead.py`.
+- **Verify asks first.** It stood right beside Show less, and one click started a session without a sandbox. Now a second
+  click starts it (Start the check); Try again of such a check too. `<details>` in an answer of the lead is a fold, not
+  text. Verified by `lead.test.mjs`.
+- **A session's commit with a possible secret or a large diff asks you instead of being refused.** Since the commit card
+  shows the exact content, a diff with something the masking hides or over 128 KB could not be committed at all. Now the
+  card names the files, masks the values, shows a large file by its object ids only and always waits for your Allow;
+  a change after the card still stops the commit. Verified by `test_sessions.py` and `decision.test.mjs`.
+- **A production check that reports right after Piper's restart keeps its report.** It was refused until Piper's first
+  tick 20 seconds later. Verified by `test_prodcheck.py`.
+- **ptyhost changed** (optional: the fix works with the running one too). **"Terminal input may be missing" no longer
+  appears when nothing is missing.** It covered the terminal after a reload or a restart whenever your last key was not
+  Enter (a digit in a dialog, erased text, a draft), although every key had arrived, and also when only a focus or mouse
+  report of the terminal was lost. It now asks only about keys whose delivery is not confirmed. Verified by
+  `test_ptyhost.py`, `test_piperd.py`, `term-redraw.test.mjs` and with the ptyhost v11 source.
+- **A recommendation of the lead has two answers: Send and Dismiss.** Its words stand in a field on the card, so you can
+  change them before they go; the lead then sees what you sent instead. The name on the card opens the session. The score
+  follows by itself: sent counts for the lead, dismissed against it, finished work you close counts for it, and closing the
+  card of a question counts neither way.
+- **The lead changes its own proposals when you say so.** It now sees its open recommendations with their words and rewrites
+  them on the same card instead of telling you what to type; a click on the older card sends nothing. Newer words prepared for a
+  line's session take the place of older unsent ones, also when you wrote about the whole project. When your message says to send them, Piper sends them to a
+  session in a sandbox and shows the exact words under your message; to a session without one they wait for your click. The push,
+  the merge request and the merge stay on the line's card.
+- **A finished line shows what came after it.** Commits made on its branch after its last push stand under the summary, with
+  what is not in the test branch, not pushed or not committed. "Review these changes" has another agent review only those
+  commits; findings go through the same decisions as in the line, and nothing is pushed without the push gate.
+- **Lines read more plainly.** The inner numbers of the gates (G1 to G8) are gone from the lines, the lead's view and the
+  settings, which now name the gate. The timeline is folded inside the steps instead of a second list beside them. An
+  approval card no longer covers the field where you write to the lead.
+- **iPhone: the bullet of Claude's messages is a plain dot**, not a colour emoji.
+- **Ask the lead's opinion of any session.** A session's menu has "Ask the lead's opinion…", also when the lead does not
+  lead it: the lead reads that one session and answers in its view, with the exact words for the session when it should be
+  told something. Asking sends the session nothing and does not put it under the lead.
+- **The lead's score says what came of its advice.** The chip in its view counts how often a followed "go on" held up: the
+  line came to its end and the work did not come back (returned later, or a red pipeline; the last such advice answers for
+  it). Your agreement moved to its tooltip and stands on the chip only until some line shows a result.
+- **The lead words the merge request.** At the push and at the merge request it writes the title and the description (and another target when you name
+  one). They stand in the fields of the card, never over what you changed there, and go only with your click.
+  Verified by `test_lead.py`, `lines.test.mjs` and `lead.test.mjs`.
+- **Lines: a gate says in three lines what is different, what the lead advises and what happens next.** Everything else on
+  the card is folded; what is wrong (not built, not fixed, over a limit, a check that did not answer) never is. The answers
+  stay in sight while a long card scrolls, Stop and Take over moved under "⋯". The text the lead prepared for the agent
+  stands on the card, can be edited and goes only with the answer that sends the work back; a Return without a text opens
+  the note first.
+- **Lines: one card finishes the line.** At the push you can agree at once to the merge request (title, target and
+  description editable there) and to the merge into the test branch; "Only push" asks at each step as before. The agreement
+  holds for the shown commit and target only: a red pipeline or one that was not seen, a conflict, another commit on the
+  branch, here or on the server, or a failed step stops the line and asks, and the whole agreement is gone. The branch on the server is compared and the pipeline asked again
+  before each act; one that runs once more is waited for,
+  while a conflict or a failed step is shown at once. A first red pipeline then asks at L3 as well, and only you answer it. No level, setting
+  or lead can give it, and a repository without a pipeline says that nothing checks the push. Lines open at a gate from an
+  older version go on as they did.
+- **Lead: "Done without you" lists what it did today by itself**, with the text it wrote and what it left to you and why,
+  under what waits for you and above the conversation. The acts of older records are listed too.
+  Verified: `test_linedeploy.py` (FinishTogetherTest), `test_lead.py`, `lines.test.mjs`, `lineover.test.mjs`, `lead.test.mjs`.
+- **A line can be steered at any moment, by you and through the lead.** "Skip step" leaves out the step a line stands at,
+  also while its agent works or never got its task: the analysis, the implementation once something is committed, the
+  build, the review, a fix, or waiting for the pipeline. The gates before the push and the merge request say "Skipped on
+  this line - NOT DONE". A working step can start anew. The push, the merge request and the merge are never skipped.
+  Tell the lead in its chat "skip the review", "let it run again", "go on", "send it back" or "stop it" and it does so
+  (`lead_line`); only your own open message covers that, never an agent's text, and what goes out stays your click.
+  `lead_read` shows the session of the running step with any agent: its state, whether its task arrived, its question,
+  its turns and the end of its terminal. A step that stands still is told to you at once.
+- **A task that never reached the agent does not hold a line.** After 30 seconds the step starts once more in a new
+  session; if that fails too, or somebody typed there, the line says it and waits for you. Verified by
+  `test_linerun.py` and `test_lead.py`.
+- **Nothing is typed into Codex's "Update available".** Piper took that screen for the empty prompt: the task or message
+  was lost and its Enter picked "Update now". It now waits as at the trust dialog and says that the terminal asks.
+  Verified by `test_directruntime.py` with the frame of codex-cli 0.179.0.
+- **Your message wakes a lead whose session ended.** After a failed or ended session the lead waits up to 30 minutes
+  before it starts another; what you write to it now starts one at once. Verified by `test_lead.py`, by the new section
+  `LINES-LEAD` of `tests/piper-e2e/run.py` (a line led from the chat, also over an older ptyhost with
+  `PIPER_E2E_PTYHOST`) and by a line played with the real Claude Code and Codex over ptyhost v9.
+- **Sessions get their task again while an older ptyhost runs.** ptyhost outlives Piper's updates, and one from before
+  v10 knows no input versions. Piper refused to type into every session there: a new Codex session sat at an empty
+  prompt, the lead did not hear you, `host_run` and "Send now" failed, and after each restart every terminal was covered
+  by "Terminal input may be missing". With such a host Piper again goes by your last key, as before the update; a draft
+  in the prompt still stops it, and only input that really did not leave is asked about. Verified by `test_input.py`,
+  `test_hostrun.py`, `term-redraw.test.mjs` and with the ptyhost v9 source.
+- **Lines: step 3 builds what the branch changed, and a small fix no longer runs the suite over and over.** The step
+  reads the changed files: a change that lies wholly in Node projects below the root (the topmost directory with a
+  `package.json`) gets the host's isolated build of them, everything else the project's command, and a change in both the
+  command and then the build, also where Piper runs the command itself; up to three Node projects, the others are named
+  as not built. A `package.json` in the root changes nothing: the project's
+  command stays its proof. A project with nothing to build says so in one sentence without asking Docker, and Return at
+  a gate where nothing was built is refused, also as the lead's recommendation, instead of sending the agent to fix
+  nothing. The implementation
+  step is told to run the tests of what it changes while it works and the module's suite once at the end, and not to
+  run the old code again to prove that a failure is old; a fix runs the tests of what it changes. Measured on a line
+  whose one-file fix took 58 minutes, 45 of them in repeated suite runs. Verified by `test_linerun.py`, `test_lead.py` and `lines.test.mjs`.
+- **Lead: powers per project.** A project's lead can be let to act without your click, one switch per kind of act, all
+  off by default: send the next step inside the assignment, return unfinished work, let the agent fix a failed build,
+  findings or a red pipeline, tell a session to hand over, start a work session (Lines › the project's settings › Lead,
+  `POST /api/lead/powers`, the GUI token only; no session can read or propose it). Piper then does what your click would,
+  behind the same checks, also in a session without a sandbox: it never clears text in a prompt, never answers a question
+  in a terminal, and decides only gates that may be switched off - the brief, the push, the merge request and the merge
+  stay yours. After two returns or fixes in a row, or eight steps without you, the next one waits for you; switched off it
+  holds at once. What it did stands in the conversation ("Done without you"), on the line's timeline ("continued by the
+  lead"), in the audit (`lead-act`) and outside the score. The new tool `lead_start` starts a session only in a sandbox.
+  A running lead is replaced by one with the new tools at its next wake-up. Verified: `test_lead.py` (PowerSwitchTest,
+  PowerLineTest), `lead.test.mjs`.
+- **Lines: Piper runs and measures the project's build command itself.** In a line without a sandbox (Direct) the
+  project's "Build and test command" is run by piperd in the line's worktree, not by the agent: the exit code, the time
+  and the commit are Piper's own, the environment holds no secret of Piper or the forge, and a command that could not
+  start counts as not run; G3 says when the worktree held changes not committed yet. Whether Piper runs it is decided by
+  where the line's sessions really ran, all of them: a Hole line of a Direct project, or a line switched to Direct on
+  its way, keeps it in the sandbox. Such a green build lets G3 be passed at L2 and L3; a red one always asks. In Hole the command
+  stays in the agent's sandbox and its result stays "reported by the agent". `/api/lines/export` lists every build of a
+  line (`builds`: measured by piper, host or agent, exit, seconds, commit) so lines can be compared. The help of the
+  levels and gates in the project dialog now says what the code does: L2 and L3 pass these gates without the switches,
+  and a gate switched off is passed at L1 too. Verified: `test_linerun.py` (LineCommandTest), `lines.test.mjs`.
+- **Phone notifications wait 30 seconds.** A phone got one the moment any session finished a turn or asked, also while you
+  sat at the computer. Now it hears only of what is still open after 30 seconds: not of a card or a question answered by
+  then, a session that works again, or a finished turn you opened on any device (`POST /api/sessions/<id>/seen`, sent on
+  real input with the session on screen; a window left open does not count). The mobile bridge needs a restart too.
+  Verified by `test_mobilepush.py`, `test_waiting.py`, `test_piperd.py` and `mm.test.mjs`.
+- **Lead: a choice it leaves to you comes with the words for the session.** A recommendation "your decision" for a
+  finished turn now carries the exact words the session gets when you take the lead's choice ("Agree and send"); the
+  tool refuses one without them, and a handover without them too. The lead no longer calls work finished while the
+  session's last message asks you something or leaves items open: what the agent can do itself is "continue", the rest is
+  your decision. A card with nothing to send says so, its Agree is "Agree, send nothing" and "Open the session" leads.
+  Before, an Agree on such a card sent nothing and the session waited for good. Verified by `test_lead.py` and
+  `lead.test.mjs`.
+- **Lead: a question Codex asks is judged too.** Codex asks while its turn goes on, so its session stays "working"; the
+  lead looked for questions only in a session that waits and never heard of them. Verified by `test_lead.py`.
+- **Lead: a session that took the work over is led too.** When a led session hands its work to a new session, the new one
+  goes under the project's lead by itself; taken out by you it stays out. A recommended handover says on its card that
+  sending it starts a new session ("Agree and hand over"), and a session that handed its work over is not recommended
+  for a handover again. A recommendation for a question the agent asks in its terminal opens that session ("Answer in
+  the session") instead of an Agree that sent nothing.
+- Lead confirms an empty prompt only for the message, session run and input
+  version the user reviewed. Tests cover new input, changed text and waiting
+  tasks. A terminal with two windows now counts only accepted keystrokes
+  when deciding which window controls the size.
+- Doctor checks the configured Podman engine using its own version field.
+  Tests cover a Docker symlink to Podman, an unavailable engine and a visible
+  file under a directory mask, which still fails the isolation check.
+- The guide links to the desktop downloads in the README. A regression test
+  checks that the guide does not pin a separate release.
+- Hole startup no longer leaves the keyboard on hold when a CLI asks for
+  terminal attributes, cursor position or focus reports during isolation
+  checks. Tests cover focus changes before and after startup, the first
+  keystroke, pasted text and recovery after refused user input.
+- Notes keeps the file list in place when a note finishes opening. A browser
+  test checks that clicking another note still works if the main note loads
+  between pressing and releasing the mouse button.
+- The project page now builds its download links from the same published
+  release as the desktop updater. A missing installer stops the page build.
+  Tests cover stale links, incomplete uploads and mismatched asset URLs.
+- Hole settings checks reject incomplete files and only carry a blank
+  file's approval over to the exact repair. Add excludes and domain changes
+  preserve other writers' saves, including new files and Git ignore rules.
+  Tests cover concurrent edits, replaced approval targets, the 1 MiB limit
+  and permission retention.
+- File saves validate the full destination under the selected folder and
+  reject absolute paths, empty names and directory aliases before opening it.
+  Git checks the checkout root and sets the process working directory
+  separately from arguments. Tests cover ambiguous names, similarly named
+  sibling directories, spaces and an executable search path with relative entries.
+- Approval cards require an explicit boolean decision and expire under the
+  same lock that accepts a decision. Tested local and forwarded requests,
+  denials, duplicate fields and late replies.
+- Remote delegation remembers an early Stop and checks receipts against
+  the approved target. Tested reordered requests, conflicting receipts,
+  summary-only results and cancellation during worktree preparation.
+  Terminal submissions and approved stops stay bound to the reviewed run.
+- Composer keeps the draft if the confirmed group changes. It stops sending
+  to the remaining sessions after a change during delivery. Verified with
+  client tests and a headless browser reading three test terminals.
+- Local service installation retains explicit Hole CLI approvals and the
+  local MVP profile across reinstalls. Protected Hole sessions carry CLI
+  approvals through forks, switches and local child sessions. Verified
+  generated launchd and systemd configurations, profile permissions and
+  changes to the launcher during preparation.
+- Clicking Send now keeps the matching terminal focused so a focus report
+  cannot invalidate the confirmation. Verified the desktop and phone controls
+  with a live test PTY and the transfer action in the client tests.
+- Interactive Hole sessions can retain CLI permission prompts with
+  `PIPER_HOLE_CLI_APPROVALS=1` and private, executable-only agent entries.
+  Verified both launch commands, rejection of modified entries, persistence
+  across reload and Hole 2.9.0 settings resolution for both names.
+- Piper waits for a competing Hole CLI profile to attach before starting
+  a different agent image. This prevents Hole's image cleanup from removing
+  the other tag during startup. Tested cancellation while queued, profile
+  changes while waiting and overlapping sessions after attachment.
+- Desktop setup checks an existing Hole installation with `hole version`.
+  Verified the command on 2.5.0 and 2.9.0, the setup row with 2.9.0 in a
+  headless browser, and the missing-tool case in the setup tests.
+- The client revision now follows imported modules, styles and the web shell.
+  Static file validators use the served bytes. Verified that replacing a module
+  with a different one of the same size and timestamp invalidates cached copies
+  and that a change during the read cannot publish a mixed revision.
+- Security settings now explain that each production database read needs its
+  own approval. Verified the four required approval descriptions and the
+  one-time read decisions in a headless browser.
+- The local MVP first-session instructions now match the Hole-only selector.
+  Verified the guidance against the available controls in a headless browser.
+- macOS test cleanup now runs inside the test's Seatbelt profile. It can stop
+  detached helpers while leaving other runs and host processes that read test
+  files alone. Verified with a host reader, concurrent sandboxes, interrupts
+  and helpers that ignore termination. The sandbox self-test checks the reader.
+- Reviewed saves check the file displaced by the atomic exchange. A writer still
+  holding that file can prevent its removal, including during rollback and Undo.
+  On macOS the kernel can confirm a sole read-only open without a process scan.
+  Tests cover an independent writer, an event observer and the save-to-symbol lookup time.
+  Revert checks each reviewed version, and restore refuses a newly occupied destination. In-place writes
+  preserve bytes added after creation or truncation and flag mixed content for inspection.
+  Recovery keeps both journal versions across an interrupted move and does not replay
+  a detected conflict. It saves ambiguous prefixes privately before resuming.
+  Hidden saves, restore and Undo check the original file under a temporary
+  permissions guard with a Linux write lease or a macOS open-file check.
+  Linux keeps ordinary writers out even if the lease expires. A lease break
+  interrupts the process doing the truncate if an owner restores write access.
+  Recovery checks the protected mode and ACL and leaves uncertain changes for inspection
+  in the private recovery directory. Verified with a blocked writer, lease
+  revocation while the writer was stopped, a competing owner changing and
+  restoring permissions, changed ACLs and a second empty save after process death.
+  A competing open file can block a save. In-place writes remain non-atomic.
+  On macOS, changing file mode alone no longer reopens the write window. Recovery
+  identifies temporary ACL entries after a crash and preserves unrelated rules.
+  If a writer defeats the guard, Piper warns on detecting the write. That
+  external version may already be lost. Files keeps
+  the warning when refreshing from disk and requires confirmation before overwrite.
+  Verified with macOS and Linux filesystem regressions, independent writers,
+  process interruption, a masked file in Docker and headless browser checks of
+  conflicts, undo and rename.
+- Case-only renames refuse an occupied hard link or a newly replaced destination
+  in both project and external folders. A busy reader during crash recovery
+  defers permission repair and prevents replay. A temporary owner-write grant is
+  journaled before use. Verified with hard links, interrupted writes, concurrent
+  permission changes and refreshed conflict views in the browser.
+- A conflict while filling a reserved mailbox reply no longer leaves a completed
+  read in the queue. Fresh empty reservations need no permission change or truncation.
+  Verified with interrupted, completed and conflicted replies on macOS and Linux.
+- Git push cards compare the requested source against the prepared tracking refs.
+  With hooks disabled, LFS refuses matching pushes that could upload objects
+  from unpublished branches. Explicit HEAD is retained alongside wildcard refs.
+  Verified with local repositories and intercepted transport calls.
+  Stop also guards LFS launch. Dry runs skip uploads. Staging accepts Git line-ending
+  conversion while checking the reviewed bytes and attributes. A pending SQL preview
+  without a row version cannot grant a later write. Replayed prompt events no longer
+  acknowledge a later Enter. An uncertain host shell start retains its slot through
+  manager restart. Verified with temporary repositories, SQLite, terminal tests and
+  the browser's push approval card.
+- **ptyhost changed**. PTY writes have process-specific receipts. A disconnect with uncertain
+  input holds submission until the user checks the prompt. Composer preserves later edits
+  and records in-flight messages before sending. Interrupted sends need a manual check.
+  Replies keep the earlier draft and recipient through reload. Send now checks the
+  session run and the input hold the user saw. On phones the terminal fits above the
+  Send now strip from its first frame. Queued messages wait behind manual input.
+  Phone editor keys use the visible selection even if the selection event is still pending.
+  A host shell exiting while another opens no longer blocks PTY replies. Verified with
+  browser caret tests and concurrent shell exit and subscription tests.
+- PTY host v11 reports the preceding Enter. A delayed hook cannot release a
+  second, unconfirmed Enter. Ambiguous submissions and hosts without those
+  boundaries require Send now. Shell reservations survive a lost spawn reply
+  and another disconnect before cleanup. Verified with a delayed hook and
+  independent shell processes in isolated PTYs.
+- Reviewed commits pin the checkout, symbolic branch, HEAD, selected content and index state.
+  A concurrent checkout or stale review requires a new decision. Checked-file commits preserve
+  a distinct partially staged version. The Git approval card shows the prepared change.
+  Native Git approvals show only the selected changes. Hidden files require a separate
+  decision with their exact Git versions and no private text. Staging and committing use
+  private objects until the result is checked. A changed hidden input expires an add or
+  stash approval. Pull checks the run and checkout again after fetching. Push uses the
+  reviewed ref versions and destination settings, including non-current sources.
+  Verified with the N-I13 Git matrix and browser approval scenarios.
+  Opening a diff from Files resolves the selected path even while Git status is loading.
+- Stop, exit and retry retire outstanding requests. File approvals compare the reviewed version
+  before saving. A concurrent creation or replacement requires a fresh review. Phone editor
+  keys use the visible caret or selection even before the selection event arrives. Laptop providers
+  require matching versions on both ends to check the originating request. Host commands check
+  the approved process and working directory and never retry automatically on missing output.
+- Database exports identify the loaded page and column scope. Repeated JSON field names use
+  positional columns and rows. An incomplete value blocks copying the affected data.
+  SQL drafts survive refresh and navigation with a discard check. Pagination follows the
+  last complete row even at the byte limit. Reviewed updates and deletes check the full
+  matching row set again before writing. A delayed cancellation can no longer interrupt
+  the next user of the same connection. Cancellation before COMMIT rolls the change back.
+  Once COMMIT starts, the worker no longer reports a successful cancellation. Console
+  cancellation stays within the selected session, even with matching tab names. A read
+  timeout lets unrelated writes finish. Verified with the worker and manager suites.
+- Added an opt-in local evaluation profile (`PIPER_LOCAL_MVP=1`). The daemon enforces the
+  supported operations at the web and agent interfaces. A state poll in this profile skips Lines.
+  Both this profile and `piper attach` omit GitHub mappings and recorded origins from repository links.
+  HTTP tests cover these boundaries and normal repository links.
+- Regression checks include real Git repositories, concurrent approval decisions, interrupted
+  terminal input, file conflicts and browser exports from a disposable PostgreSQL database.
+
+- Two manual timesheet entries submitted before the first reply keep distinct IDs. Audit handles
+  separate actions in the same second. Approval paging reaches terminal questions alongside requests.
+- Notes retries an interrupted read even when the file listing is unchanged. An unsuccessful command
+  without diagnostics no longer clears the previous build's errors.
+- Grid writes compare original Oracle dates and timestamps with explicit formats and simple
+  PostgreSQL arrays as JSON. Unsafe array and time zone conversions require the SQL console.
+- Rotating a phone restores the session header and Back button without waiting for another session event.
+  When the relay bridge returns 503 during a burst, the phone retries only its read-only state poll
+  once on the same connection. Cancellation still stops the poll and writes are never replayed.
+- Returning from session commands restores the palette filter, selection and caret. New session keeps
+  the selected checkout while refreshing branches and opens the host picker on the first click.
+- Timesheet keeps unfinished edits during refresh and assigns a new row ID to work begun after a save.
+  Production and Timesheet show pending updates and ignore superseded replies. Audit shows the UTC
+  offset so two events at the same local time can be distinguished.
+- Database previews label partial samples. Live Oracle tests verified the approval explanation, the
+  unchanged rows before approval, the committed change and the result of replaying the same request.
+- Jumping from a diff within the open file keeps the editor attached so the caret stays on the target line.
+  Browser tests check the editor selection after the jump and disk contents after a move.
+- Files keeps the selected line and column, refreshes images and search results after disk changes, and
+  shows read-only permissions on open. Notes follows external edits. Diagnostics clears resolved errors
+  on a clean build and supports keyboard navigation. Turn comparisons wrap long lines.
+- Direct session links and browser history return to the requested view. Audit rows retain keyboard focus.
+  The startup screen distinguishes a disconnected service from an empty queue.
+- Database history keeps its results after a failed refresh. EXPLAIN supports subsequent pages and failed
+  table descriptions report a failure. HTTP history ignores superseded selections.
+- Git refreshes the visible index after external changes. Delivered review notes disappear from cached
+  comparisons. Detached workspaces wait for the Electron window to close before returning.
+- Headless browser checks cover the above interactions. Linux Electron tests and an Agent Browser
+  workspace round trip under Xvfb verified the desktop change.
+
+- Database grid writes preserve large integer keys through the worker, browser and SQL parameters. Reloads
+  ignore superseded results and follow the selected primary key and column. Submit protects the pending batch
+  until acknowledged. A delete checks the original row and rolls back the batch on a conflict.
+- Keyboard decisions stay with the focused approval in Queue, Feed and floating cards. Notes requires fresh
+  approval for a different folder. HTTP input and code cards show the SHA-256 of the approved bytes while
+  previews remain scrubbed.
+- Files keeps edits typed during a disk reload, checks the disk version on confirmed overwrites and reports
+  read-only files on both manual save and autosave. Git keeps checked files separate from the staged selection.
+- Verified adjacent BIGINT keys in SQLite, MySQL and PostgreSQL. Browser regressions cover delayed responses,
+  competing approval cards, filesystem conflicts and a Git repository with different checked and staged paths.
+
+- **Lines: the overview of a line answers what one looks for.** The summary, six phases (a step that failed stays red also
+  when you went on), the open gate in plain words, then issue, branch, merge request, pipeline, build and test environment as
+  the line recorded them, with "not checked" where nothing was. Steps, brief and timeline are folded, rare actions are under
+  ⋯, and a row of the list carries the same phases. A failed build, a pipeline or review findings go back to the agent with
+  one click; a note is optional there.
+- **Lines: every line says how to try the change by hand.** The implementation and each fix write `.piper-line/try.md`:
+  numbered steps, where to open it, what to click, what to see, what has to run first - or why it cannot be tried. The line
+  keeps it, shows it at its end, and the project's new Test environment address (`test_url`) stands beside it.
+- **Lines: after you tried it, the message for the issue.** A finished line from an issue asks what you saw
+  (`POST /api/lines/<id>/tried`). When it works, the lead drafts the comment and you read, change and send it in the comment
+  dialog; without a lead you write it there. When it does not, the line goes on with your words. Nothing is sent by itself.
+- **Lead: a chat beside each line.** A question about a line, open or finished, is answered next to it (`POST /api/lead/ask`,
+  the tool `lead_answer`); one the lead left unanswered is asked once more and then said to be lost, and a lead that rests
+  says why. A led line that ended gets a last summary with a list of what is to be tried on the test environment; what
+  nobody wrote down stands as not checked.
+- **Lead: a partner that speaks first.** The lead watches every open line of its project by itself, and a finished one until you
+  close it, also one that ended earlier when you go on in its sessions. Piper counts the signals without a model: a finished step, a second fix round, a compaction, a step without a sign of
+  life for 15 minutes, a check that reported, and your turns in a line's sessions after its end (after 3, then every 5). What comes
+  within two minutes is one message (`lead_tell`): what happened, what the lead thinks, what it proposes - or nothing. One that needs
+  you is marked in the chat, the list and Needs you; Mattermost hears only that the lead asks. What you say is a conversation: every
+  message is answered, also one about the whole project (the lead's own view shows it all together), and what you settled is not
+  raised again. The words it prepares for the line's session go there only by your click (`POST /api/lead/send`). Upgrade: a message
+  that waited for the lead at the moment of the restart is not kept.
+- **Lead: it answers before it hands over.** `lead_delegate` takes `say`: what the lead sees in the record and what the session is to
+  find out, shown at once instead of a bare "Handed to a session". Asked why the work goes in circles, it judges that itself first.
+  A line's second review is named Review 2 among its tabs. A check's report is kept whole (it was cut at 4000 characters, which took
+  the next steps at its end) and the chat shows answers as Markdown, a long one folded.
+- **Lead: it hands over what has to be looked at.** `lead_delegate` starts a session of the line for a question you asked, and
+  its report is the answer. "Check it yourself" starts a Claude session without a sandbox for that one question. Only the GUI
+  token does it (`POST /api/lead/check`), it is refused under Strict security, and it shows as a tab beside the line. A
+  running lead with the older tools is replaced before it hears anything new.
+- **Lead: it tells you what came of the words you sent.** After "Send to the session" nothing followed until five more turns. Now
+  the lead speaks as soon as the session is done with it, asks something or ends, and the chat shows that state under the sent text.
+- **Lead: "Verify this answer" under an answer.** It was "Check it yourself" and sent only your question again, so the session did
+  not know what to verify. It now gets the lead's answer too (`about` of `POST /api/lead/check`), quoted as claims to check and
+  never as orders, and reports whether it holds. Your unsent text in the field stays when you click under a message.
+- **Lines: a gate's buttons do what they say.** "Go on without fixing" at review findings and "Go on with the red pipeline" started
+  the fix all the same. They now go on (decision `skip`) and the push and merge request gates say what was left. "Let the agent fix
+  it" counts as a round. The lead's recommendation there is scored by what the decision does, not by its name.
+- **Lines: a build that could not start is not a failed one.** A missing Docker image or engine reads "did not run", with "Set the
+  test command…" (the settings propose one from the project's files) and "Run it again". The gate still asks.
+- **Lines: an open gate is announced once**, as is a stalled step and the lead's question: in the app, by mobile push and in
+  Mattermost, with the line's title and what is to be decided.
+- **Lines: ⌘⏎ gives a gate's main answer** (your note, when you wrote one), and after it "Next" leads to the line that waits longest.
+- **Models: the lead runs on `fable`, a line's implementation on `opus`** where nothing else is set (it was `opus` and the agent's own
+  default). Both are aliases, so a new session gets the newest version. A model you set yourself stays.
+- **Lines has its button on the left rail** with the number of lines that wait, as long as the module is on. It was only in All tools,
+  so with no line open nothing of it was visible. Unpin it there and it stays away.
+- **Lines: closing a finished line can end its sessions too**; a session beside its line has Stop. The project buttons above the list wrap
+  instead of running over the line.
+- **Lead: what it proposes is announced**, once, in the window, on the phone and in Mattermost: a recommendation for a session and the words
+  it prepared for one. Before, only gates, stalled steps and its questions about a line were.
+- **Lines: the steps the lead writes stand on the card "How to try it by hand"**, not only in the conversation. When the session finds what they
+  lack (addresses, counts), the lead writes them anew; "Ask for them anew" asks for it.
+- **Lead: a restart of piperd no longer throws away a waiting recommendation** as "outdated"; one lost that way comes back.
+- **Lead: a text typed and deleted again no longer blocks "Agree and send".** Piper sees that keys were pressed in the session, not whether
+  text is left. The card says so and offers "It is empty, send"; a dialog or a running turn still refuses.
+- **Lead on a phone: its view scrolls.** A long recommendation ran over the tab bar and there was no way out. Its buttons say what they do:
+  "Agree and send" and "Agree, send nothing".
+- **Lines on a phone: a tapped line comes into view.** It opened below the list, out of sight.
+- **Terminal: the size belongs to the device you are at.** A computer window left in the foreground took the terminal's width back from
+  a phone, which then showed lines cut off on the right. A window nobody touched for 30 s follows the other device, also when all
+  reconnect after a restart; a tap, a click or a key takes the size back.
+  piperd refuses a resize of a window nobody uses while another holds the size, so a window still open from before an update cannot
+  take it either.
+- **Terminal: any file can be dragged onto a session** (or copied in the file manager and pasted), not only an image. It
+  is stored in the session's own directory, not in the project, and its path lands at the prompt without Enter; several
+  files go at once. The file keeps its name and extension (`…/piper-drop/1a2b3c4d-report.xlsx`). The terminal shows that it
+  takes the file. A resumed session keeps the files it was given. A folder is refused with a hint. Up to 50 MiB (an image, and a session on a server: 10 MiB). In Piper
+  Desktop a file of the session's own checkout is not copied, its path is typed. `POST /api/sessions/<id>/drop` takes `?name=`.
+- **Terminal: selecting with the mouse copies in Codex too**, and in a host shell. Codex runs without the alternate screen
+  and leaves the mouse to the terminal, so its selection never sent the OSC 52 that Claude Code copies with. The release
+  now copies the terminal's own selection, also when it ends outside the pane. Both verified by `gui.py --clipboard-only`
+  (a real pointer, clipboard and file drag in Chromium), `term-copy.test.mjs`, `test_drop_any_file_keeps_its_name`.
+- Terminal links: attachments the agent lists under each other (`[image] path (143KB)`) open one by one. Names of the
+  same length were taken for one path wrapped over several rows, so a click said that the glued path does not exist.
+  In a narrow pane, where the path and its size wrap each in its own column, both rows open the whole path.
+- **Lines: the brief at the first gate reads in the order of the decision.** The Summary, then the questions for the human,
+  each with its recommended answer in front and the reasons folded, then Requirements, files, verification and notes under
+  their headings with counts. It was raw text in a box 200 px high. Answer differently starts the reply in the note that
+  Return sends. A question without a recommendation says that it needs an answer, a brief longer than the card says it is
+  cut, and one written with other headings is shown whole. The intake step is told to write it so, and the implementation
+  that Continue accepted the recommended answers.
+- **Lines: a session opens next to its line.** A step's name and the header's Session show the session's own terminal beside
+  the rail, half and half, with a splitter as in the grid (double-click evens it). The list of lines stays and folds to a
+  strip like the session queue (its button, ⌘B). The line's other sessions are one click away, Open on its own leads to the
+  whole session view. On a phone the session opens on its own.
+- **Lines: a line starts with where it stands.** The lead writes one paragraph of three to five sentences with every
+  recommendation (`lead_recommend` takes `summary`): what happened, what is happening now, what is left. Under it stands
+  what moved since. A line without a lead says the same from its record.
+- **Lines: an open line is one row in the session queue.** Its sessions unfold under it, named by their step; they have no
+  rows of their own and a finished turn of theirs is not your turn, unless the agent asks or you took the line over. The
+  line stands where it waits for you, else under its lead, else in Running (`/api/state` `lines.items`).
+- **Lines: a finished line can be closed** (its row's ×, Close in its header, `POST /api/lines/<id>/close`). It leaves the
+  list, its record, branch and sessions stay; "show them" at the end of the list brings it back, and so does its next part.
+- Lines: next to a session the names of the steps stay whole; what happened goes under them.
+- Lead: a record without one of its fields is read with an empty one; it stopped the lead.
+- **Lines: a start that waits or cannot work says so.** A question Hole asks in the terminal before the agent runs (trust
+  this project, an update, a rebuild) puts the line among what waits for you and names the question; it looked like work.
+  A target branch the server does not have is refused in Start a line instead of stalling the first step, the message says
+  whether the line or the project's settings named it, and a line without a worktree yet can have its target corrected.
+  The running step opens its session from the rail and from the header, also before the line has a writer.
+- **Lines: a project's settings can be reached to the end.** The dialog cut its form off at the window's height, so the
+  branches, the models and Save could not be reached. It scrolls now, Save stays in sight and the branches come before the gates.
+- **Lines: Start a line offers what New session does.** The issue comes from the same list (search, `#number`, a pasted
+  address, also of another project with lines), the text next to it is what the human adds, and the agent, the review
+  agent, Hole or Direct, the Hole options and the target branch are chosen for that line, prefilled from the project.
+  The host reads a picked issue itself, so its title and address never come from the browser, and refuses at the start
+  what cannot run (an agent switched off or not installed, Hole options in Direct, Direct under Strict security).
+  A line shows what it works with and lets it be changed between steps (`POST /api/lines/<id>/setup`); another agent or
+  sandbox starts a new writer session. The sandbox and its options are also a project's defaults, and the empty view
+  leads to the first line. Only the GUI token can choose them; an accepted proposal works as its project is set.
+- **Lines: what real lines in Hole and in Direct found.** A step that reports without the file it should leave (the brief,
+  the findings, the build's result) is asked for it once instead of ending with nothing. A Direct session that stops at
+  the CLI's login or trust question says that the line waits for you; it looked like work. The empty view no longer
+  stays at "Loading…".
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and
@@ -134,26 +593,6 @@ running sessions survive it.
   uncommitted files stall the line with the reason. Commits of an earlier part that were never pushed are named at G1
   and stay in what the review and the gates before the push show. A part with nothing to change is closed at G1. News in the issue of
   a finished line is a proposal on that line instead of a second line; a second open line of one issue is refused.
-- Lines: a line of an issue works in a branch named as GitLab names it (`<iid>-<title>`), and every new line starts from
-  the fetched target branch instead of what the project's checkout has now. The target is a project setting
-  (Settings › Lines › the project › "Target branch"). An issue's existing branch is offered when a line is started and
-  never taken silently. A finished line's merge request is watched until it is merged or closed, for 90 days at most.
-  Verified by `test_linelap.py`, `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (78 checks) and on a
-  separate instance with a real agent and a fake forge: a record of the previous version aged by 14 days, with its
-  worktree removed, continued after each state of its merge request; headless screenshots at 1280 and 390 px. Not
-  exercised: a real GitLab or GitHub.
-- Lines: what an ordinary week of issues needs (still off by default, in every preset). **A test branch**: a project may
-  name one (Settings › Lines › the project › "Test branch"); after the merge request a new gate G8, which no level or
-  setting passes, asks whether the forge is to merge the line's branch there too. It merges exactly the commit the gate
-  showed and keeps the branch, so a change request goes on in it; a conflict or a refusal comes back to the gate, and a
-  repository that deletes merged branches is refused. **An issue without a change** is no longer the error "no commit":
-  G2 says that nothing was changed and the line is finished there (or at G1). **An agent's question** in the middle of a
-  step is shown on the line and counted as waiting for you; the line no longer stalls after five minutes of silence,
-  your answer is not taken for work by hand, and the gate after that step always asks. **A target branch nobody set** is
-  said at G1, and when most of the merged merge requests went to another branch the line does not start until it is
-  set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
-  for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
-  `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
 - Tracks, an optional module in development (off by default, in no preset, also for an existing home): with it on, a
   project session gets the tool `track`, except in the projects left out in Settings › Tracks, and records its
   questions for you, with their context, options and what it does meanwhile, and the work they belong to. They are
@@ -184,6 +623,42 @@ running sessions survive it.
   Claude session in Hole: recorded questions and one it only wrote in its reply were answered in the view; the answers
   reached the session idle, between two commands of a running turn and after a restart of piperd, and it closed them. Not
   tried yet: a night of real work, Codex, companion extensions.
+- Lines: a line of an issue works in a branch named as GitLab names it (`<iid>-<title>`), and every new line starts from
+  the fetched target branch instead of what the project's checkout has now. The target is a project setting
+  (Settings › Lines › the project › "Target branch"). An issue's existing branch is offered when a line is started and
+  never taken silently. A finished line's merge request is watched until it is merged or closed, for 90 days at most.
+  Verified by `test_linelap.py`, `lines.test.mjs`, the `LINES` section of `tests/piper-e2e/run.py` (78 checks) and on a
+  separate instance with a real agent and a fake forge: a record of the previous version aged by 14 days, with its
+  worktree removed, continued after each state of its merge request; headless screenshots at 1280 and 390 px. Not
+  exercised: a real GitLab or GitHub.
+- Lines: what an ordinary week of issues needs (still off by default, in every preset). **A test branch**: a project may
+  name one (Settings › Lines › the project › "Test branch"); after the merge request a new gate G8, which no level or
+  setting passes, asks whether the forge is to merge the line's branch there too. It merges exactly the commit the gate
+  showed and keeps the branch, so a change request goes on in it; a conflict or a refusal comes back to the gate, and a
+  repository that deletes merged branches is refused. **An issue without a change** is no longer the error "no commit":
+  G2 says that nothing was changed and the line is finished there (or at G1). **An agent's question** in the middle of a
+  step is shown on the line and counted as waiting for you; the line no longer stalls after five minutes of silence,
+  your answer is not taken for work by hand, and the gate after that step always asks. **A target branch nobody set** is
+  said at G1, and when most of the merged merge requests went to another branch the line does not start until it is
+  set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
+  for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
+  `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+- Lead, an optional module (off by default, in no preset): one lead per project watches the sessions and lines you put
+  under it and recommends what to do when a turn ends, an agent asks or a gate waits. **It only recommends**: nothing
+  is sent, decided or stopped by it, and a gate never waits for it. The queue has the group **Led projects** with the
+  lead and its work beneath; its view shows the open recommendations (Agree, Disagree, Send it), the led work and how
+  often your decision matched, and a gate in Lines shows the recommendation above its evidence. A recommendation is
+  tied to the turn or gate it judged and disappears when that is over. The lead is an ordinary Claude session with
+  three tools (overview, read, recommend) and nothing else: no built-in tools, none of your MCP servers, account
+  connectors, plugins, hooks or CLAUDE.md; it reads the conversation and the Markdown documents of the led work, not
+  the code. It is woken by events only, batched, at most a set number of times a day, and Piper replaces its session
+  after a limit. It takes no session slot and a Quiet window does not wait for it. A session of its own that ends by itself keeps the work, says why and is tried again later. The
+  switch, the projects and the model are set by a human only (`settings.AGENT_DENY`).
+- Sessions: Piper counts how often a Claude conversation was compacted (`compactions`; for Codex it is not known and
+  not shown as 0). Verified, with the lead, by `test_lead.py`, `lead.test.mjs`, `test_feed.py` and on a separate
+  instance with real direct sessions: a question, finished turns and three gates judged, a recommendation sent, a
+  decision scored, headless screenshots at 1280 and 390 px. Not exercised: the lead in a Hole session, its replacement
+  after a real plan limit.
 
 ## 0.1.73 (2026-12-21)
 

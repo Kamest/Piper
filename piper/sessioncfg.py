@@ -700,14 +700,27 @@ def tracks_flag(role: str, on: bool) -> list[str]:
     return ["--tracks"] if role == "session" and on else []
 
 
+DROP_DIR = "piper-drop"   # files the user dropped on the session (sessions.drop)
+
+
+def _carry(prev: str, new: str, name: str) -> None:
+    """Move the real directory `name` of a replaced dir into the new one; anything else there stays behind."""
+    try:
+        if stat.S_ISDIR(os.lstat(os.path.join(prev, name)).st_mode):
+            os.rename(os.path.join(prev, name), os.path.join(new, name))
+    except FileNotFoundError:
+        pass
+
+
 def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea: list | None = None,
           guard_git: bool = True, tracks: bool = False) -> None:
     """Create a FRESH session config dir (on every start, including retry/resume).
 
     The previous dir was mounted read-write into the sandbox, so nothing in it is reused by
     copying into it: it is renamed away, a new dir is built from the template, and only the
-    transcripts (projects/, needed for --resume) and a login are carried over - projects/ by
-    renaming the directory entry (never following it), the login through safe_read.
+    transcripts (projects/, needed for --resume), the files the user handed over (piper-drop/: the
+    conversation names their paths) and a login are carried over - the directories by renaming
+    their entry (never following it), the login through safe_read.
     """
     prev = None
     if os.path.lexists(cfg_dir):
@@ -727,13 +740,8 @@ def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea
             except FileNotFoundError:
                 pass   # replaced meanwhile (a login saved by a running session is written outside the lock)
     if prev is not None:
-        old_projects = os.path.join(prev, "projects")
-        try:
-            st = os.lstat(old_projects)
-            if stat.S_ISDIR(st.st_mode):
-                os.rename(old_projects, os.path.join(cfg_dir, "projects"))
-        except FileNotFoundError:
-            pass
+        for name in ("projects", DROP_DIR):
+            _carry(prev, cfg_dir, name)
         try:
             creds = common.safe_read(prev, ".credentials.json", 64 << 10)
             _write_private(os.path.join(cfg_dir, ".credentials.json"), creds)
@@ -757,17 +765,21 @@ def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea
                     + (GITHUB_MD if role != "prodcheck" and features.on("github") else "") + extra_md)
 
 
-def fresh_dir(path: str) -> None:
+def fresh_dir(path: str, carry: tuple = ()) -> None:
     """Replace a dir that was mounted read-write into a sandbox by a new empty one: the old
-    one is renamed away and removed without following anything planted in it."""
+    one is renamed away and removed without following anything planted in it. `carry` names the
+    directories that move over."""
+    prev = ""
     if os.path.lexists(path):
         prev = "%s.prev-%d" % (path, int(time.time() * 1000))
         os.rename(path, prev)
-        if os.path.islink(prev):
-            os.unlink(prev)
-        else:
-            shutil.rmtree(prev, ignore_errors=True)
     os.makedirs(path, mode=0o700)
+    if prev and os.path.islink(prev):
+        os.unlink(prev)
+    elif prev:
+        for name in carry:
+            _carry(prev, path, name)
+        shutil.rmtree(prev, ignore_errors=True)
 
 
 def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_md: str = "",
@@ -801,6 +813,8 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     os.makedirs(os.path.join(box_dir, "piper-drop"), exist_ok=True)
     # hooks as a standalone settings file too (`claude --settings`), for the host-~/.claude mode
     s = {"hooks": {}, "permissions": {"ask": list(GIT_ASK) if guard_git else []}}
+    if role == "lead":   # --strict-mcp-config does not cover them: the account's mail, calendar, deployments...
+        s["disableClaudeAiConnectors"] = True
     tracks = bool(tracks_flag(role, tracks))
     for ev in EVENTS:
         s["hooks"][ev] = [{"hooks": [{"type": "command", "command": event_hook(ev, box_in, tracks)}]}]

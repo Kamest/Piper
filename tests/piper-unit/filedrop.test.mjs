@@ -3,7 +3,7 @@
 import './_sandbox.mjs';   // only inside the test sandbox
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clashes, collectDropped, DROP_MAX_ENTRIES, dropDir, moveRefused, movedTo } from '../../piper/web/dist/filedrop.js';
+import { checkoutPath, clashes, collectDropped, DROP_MAX_ENTRIES, dropDir, moveRefused, movedTo } from '../../piper/web/dist/filedrop.js';
 
 test('dropDir: a folder row itself, a file row its folder, the empty tree the project root', () => {
   assert.equal(dropDir('src/main', true), 'src/main');
@@ -71,4 +71,11 @@ test('tabDropIndex / moveItem: a tab dropped left of a middle goes before that t
   assert.deepEqual(moveItem(['a', 'b', 'c'], 1, 1), ['a', 'b', 'c']);
   assert.deepEqual(moveItem(['a', 'b', 'c'], 1, 2), ['a', 'b', 'c'], 'before its right neighbour = where it is');
   assert.deepEqual(moveItem(['a', 'b', 'c'], 0, 3), ['b', 'c', 'a']);
+});
+
+test('checkoutPath: a file dragged from the session\'s own checkout keeps its path, anything else is copied', () => {
+  assert.equal(checkoutPath('/work/app/docs/a.xlsx', '/work/app'), '/work/app/docs/a.xlsx');
+  assert.equal(checkoutPath('/work/app-2/a.xlsx', '/work/app'), '');
+  assert.equal(checkoutPath('/work/app/my table.xlsx', '/work/app'), '', 'a blank would split it in the prompt');
+  assert.equal(checkoutPath('', '/work/app'), '');
 });

@@ -20,6 +20,7 @@ function pollHarness(mobile = true) {
     transportRevision: () => revision,
     reportTransportState(ok, owner) { if (mobile && revision === owner) reports.push(ok); return mobile; },
     onTransportReady(fn) { ready = fn; }, refreshRemoteHosts() {}, banner: text => banners.push(text),
+    render: () => connections.push('render'),
     connectionLost: () => connections.push('lost'), connectionRestored: () => connections.push('restored'),
     restarting: () => false, restartAnswered: () => false, restartFailed() {}, extensionRequests() {}, toast() {},   // 9.168
     updateNotice() {}, localState: {},   // 9.171
@@ -57,7 +58,7 @@ test('current mobile failures use mobile status; desktop failures enter the shar
     h.settle().reject(new Error('fixture timeout')); await pending;
     assert.deepEqual(h.reports, mobile ? [false] : []);
     assert.deepEqual(h.banners, [], 'no immediate red banner or raw transport error');
-    assert.deepEqual(h.connections, mobile ? [] : ['lost']);
+    assert.deepEqual(h.connections, mobile ? [] : ['lost', 'render'], 'only desktop redraws the disconnected startup screen');
   }
 });
 
@@ -182,7 +183,7 @@ test('limited backup mode blocks Settings/Setup routes and removes their rail an
   assert.equal(mobileComputers().primary, 'Primary');
   assert.equal(mobileLimited(), true);
   const start = main.indexOf('function viewOn('), end = main.indexOf('/** a feature module', start);
-  const context = { mobileLimited, active: '', localState: {}, sshOnly: () => false, GLOBAL_VIEWS: new Set(), VIEW_MODULE: {}, on: () => true };
+  const context = { mobileLimited, localMvp: () => false, active: '', localState: {}, sshOnly: () => false, GLOBAL_VIEWS: new Set(), VIEW_MODULE: {}, on: () => true };
   vm.runInNewContext(main.slice(start, end), context);
   assert.equal(context.viewOn('settings'), false);
   assert.equal(context.viewOn('setup'), false);
@@ -192,6 +193,10 @@ test('limited backup mode blocks Settings/Setup routes and removes their rail an
   assert.match(main, /if \(!mobileLimited\(\)\)\s*go\(\{ label: 'Settings'/);
   configureMobileComputers({ ...mobileComputers(), limited: false });
   assert.equal(context.viewOn('settings'), true, 'the primary and desktop retain Settings');
+  assert.equal(context.viewOn('setup'), true);
+  context.localMvp = () => true;
+  assert.equal(context.viewOn('setup'), false, 'local evaluation has no setup route');
+  assert.equal(context.viewOn('term'), true);
 });
 
 const mobileSettings = readFileSync(new URL('../../piper/web/dist/mobilesettings.js', import.meta.url), 'utf8');

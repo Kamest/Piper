@@ -179,6 +179,14 @@ class AuditConvoQueueSSHTest(unittest.TestCase):
                 self.assertNotIn("NEVER-REPLAY", delivered)
                 shot("channel-closed")
                 cli("click", ".terminal-channel button")
+                # This legacy peer has no write receipts. Attaching is not a
+                # confirmation of the last command, even when SSH is live again.
+                ready('document.querySelector(".terminal-channel button").textContent.includes("I checked") && auditTerm.inputReady')
+                self.assertEqual(len(peers), 2)
+                cli("eval", "auditTerm.term.input('\\r',true);true")
+                self.assertEqual(delivered, ["BEFORE-DROP"])
+                shot("channel-check-input")
+                cli("click", ".terminal-channel button")
                 ready('document.querySelector(".terminal-channel").classList.contains("hidden")===true')
                 self.assertEqual(len(peers), 2)
                 self.assertNotIn("NEVER-REPLAY", delivered)

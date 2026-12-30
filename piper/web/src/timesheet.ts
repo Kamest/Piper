@@ -147,6 +147,21 @@ export function createTimesheet(deps: TimesheetDeps) {
   let week = '';
   let data: TsReport | null = null;
   let loading = false;
+  let request = 0;
+  const drafts = new Map<string, { id: string; values: string[]; submitted?: boolean }>();
+  function form(key: string, ...fields: (HTMLInputElement | HTMLSelectElement)[]): void {
+    const saved = drafts.get(key);
+    fields.forEach((field, i) => {
+      if (saved) field.value = saved.values[i]!;
+      // The previous draft can be acknowledged while these inputs are still on screen.
+      field.addEventListener('input', () => {
+        const previous = drafts.get(key);
+        drafts.set(key, {
+          id: previous && !previous.submitted ? previous.id : crypto.randomUUID(), values: fields.map(f => f.value),
+        });
+      });
+    });
+  }
   let open = '';   // "day|key" of the expanded cell
 
   mode.addEventListener('change', () => {
@@ -163,30 +178,39 @@ export function createTimesheet(deps: TimesheetDeps) {
 
   async function go(w: string): Promise<void> {
     if (!w) return;
-    week = w;
-    open = '';
-    await load();
+    await load(w);
   }
 
-  async function load(): Promise<void> {
+  async function load(target = week): Promise<void> {
+    const mine = ++request;
     status.textContent = '';
     loading = true;
-    draw();
+    if (data) status.append(h('span', { class: 'spinner' }), ' Loading…');
+    else draw();
     try {
-      data = (await call<TsReport>('GET', `/api/timesheet?week=${encodeURIComponent(week)}`)).data;
+      const report = await call<TsReport>('GET', `/api/timesheet?week=${encodeURIComponent(target)}`);
+      if (mine !== request) return;
+      status.textContent = '';
+      data = report.data;
       if (data) {
+        if (week !== data.week) open = '';
         week = data.week;
       }
     } catch (e) {
+      if (mine !== request) return;
       status.textContent = markBidi(String(e instanceof Error ? e.message : e));
     }
     loading = false;
     draw();
   }
 
-  async function post(op: string, payload: Record<string, unknown>): Promise<void> {
+  async function post(op: string, payload: Record<string, unknown>, key?: string): Promise<void> {
+    const sent = key && drafts.get(key);
+    // Keep retries of this submission idempotent. Editing while it is in flight starts a new row.
+    if (sent && op === 'manual') sent.submitted = true;
     try {
       await call('POST', `/api/timesheet/${op}`, payload);
+      if (key && drafts.get(key) === sent) drafts.delete(key);
       await load();
     } catch (e) {
       deps.toast(String(e instanceof Error ? e.message : e));
@@ -221,7 +245,9 @@ export function createTimesheet(deps: TimesheetDeps) {
   function detail(r: TsRow, day: string, c: TsCell): HTMLElement {
     const min = h('input', { type: 'number', min: '0', max: '1440', step: '5', class: 'num-in', value: String(Math.round(cellMinutes(c))) }) as HTMLInputElement;
     const text = h('input', { type: 'text', value: c.text ?? c.auto_text, placeholder: 'description for the timesheet' }) as HTMLInputElement;
-    const save = () => { const why = cellError(min.value); if (why) return void deps.toast(why); void post('edit', { week, day, key: r.key, minutes: Number(min.value), text: text.value }); };
+    const key = `edit:${day}|${r.key}`;
+    form(key, min, text);
+    const save = () => { const why = cellError(min.value); if (why) return void deps.toast(why); void post('edit', { week, day, key: r.key, minutes: Number(min.value), text: text.value }, key); };
     enterRuns([min, text], save);
     const fmt = (t: number) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
     return h('div', { class: 'ts-detail' },
@@ -231,13 +257,12 @@ export function createTimesheet(deps: TimesheetDeps) {
       h('div', { class: 'row small' }, 'minutes ', min, text,
         h('button', { onclick: save }, 'Save'),
         c.minutes !== undefined || c.text !== undefined
-          ? h('button', { class: 'link', onclick: () => void post('edit', { week, day, key: r.key, minutes: null, text: null }) }, 'Restore computed') : null),
+          ? h('button', { class: 'link', onclick: () => void post('edit', { week, day, key: r.key, minutes: null, text: null }, key) }, 'Restore computed') : null),
       h('p', { class: 'mut small' }, `Computed: ${fmtClock(c.raw_min)} · automatic description: ${c.auto_text || '—'}`));
   }
 
   function manualForm(days: string[]): HTMLElement {
     // A committed response can be lost. Retry this form as the same row; a successful reload creates a new form/id.
-    const id = crypto.randomUUID();
     const day = h('select', {}, ...days.map((d, i) => h('option', { value: d }, `${DAY_NAMES[i]} ${d.slice(5)}`))) as HTMLSelectElement;
     const now = new Date();   // a row added this week is most often for today, not Monday
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -245,10 +270,14 @@ export function createTimesheet(deps: TimesheetDeps) {
     const label = h('input', { type: 'text', placeholder: 'what (a meeting, a call with the client…)' }) as HTMLInputElement;
     const min = h('input', { type: 'number', min: '1', max: '1440', step: '15', value: '30', class: 'num-in' }) as HTMLInputElement;
     const text = h('input', { type: 'text', placeholder: 'description' }) as HTMLInputElement;
+    const key = `manual:${week}`;
+    let id = drafts.get(key)?.id ?? crypto.randomUUID();
+    form(key, day, label, min, text);
     const add = () => {   // piperd takes 1–1440 minutes and a label: say what is missing instead of doing nothing
       const why = manualError(label.value, min.value);
       if (why) return void deps.toast(why);
-      void post('manual', { week, id, day: day.value, label: label.value, minutes: Number(min.value), text: text.value });
+      id = drafts.get(key)?.id ?? id;
+      void post('manual', { week, id, day: day.value, label: label.value, minutes: Number(min.value), text: text.value }, key);
     };
     enterRuns([label, min, text], add);
     return h('div', { class: 'row small' }, day, label, min, 'min', text, h('button', { onclick: add }, 'Add row'));
@@ -256,7 +285,9 @@ export function createTimesheet(deps: TimesheetDeps) {
 
   function assignBox(u: TsReport['unassigned'][number]): HTMLElement {
     const key = h('input', { type: 'text', placeholder: 'group/project#123' }) as HTMLInputElement;
-    const assign = () => { if (key.value.trim()) void post('assign', { session: u.id, key: key.value.trim() }); };
+    const draft = `assign:${u.id}`;
+    form(draft, key);
+    const assign = () => { if (key.value.trim()) void post('assign', { session: u.id, key: key.value.trim() }, draft); };
     enterRuns([key], assign);
     return h('li', { class: 'ts-assign' }, h('span', { class: 'ts-aname' }, u.name, u.project && u.project !== u.name ? h('span', { class: 'mut' }, ` ${u.project}`) : null), key, h('button', { onclick: assign }, 'Assign'));
   }
@@ -319,7 +350,6 @@ export function createTimesheet(deps: TimesheetDeps) {
   return {
     el,
     show(): void {
-      draw();
       void load();
     },
   };

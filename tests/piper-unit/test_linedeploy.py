@@ -40,8 +40,14 @@ class DeployTest(Lap):
         p.start()
         self.addCleanup(p.stop)
         self.refuse, self.targets = None, ["main"] * 9
+        p = mock.patch.object(linerun, "CI_SETTLE_S", 0)
+        p.start()
+        self.addCleanup(p.stop)
 
     # the forge module of the line
+    def latest_pipeline(self, *_a):
+        return None
+
     def merged_targets(self, *_a):
         return self.targets
 
@@ -64,6 +70,47 @@ class DeployTest(Lap):
 
     def texts(self, r):
         return " | ".join(row["text"] for b in r["gate"]["evidence"]["boxes"] for row in b["rows"])
+
+    def test_the_pipeline_shown_is_of_the_commit_that_is_merged(self):
+        rid, _r = self.to_g8()
+        self.decide(rid)
+        self.assertEqual(self.settle(rid)["status"], "done")
+        top = self.top(rid)
+        with open(os.path.join(top, "later.txt"), "w") as f:
+            f.write("x")
+        git(top, "add", "-A", "--", "later.txt")
+        git(top, "commit", "-qm", "Later")
+        git(top, "push", "-q", "origin", "HEAD")
+        head = git(top, "rev-parse", "HEAD").strip()
+
+        def green(run):   # the line's own push
+            next(s for s in reversed(run["steps"]) if s["node"] == "ci")["result"] = {"ok": True, "status": "success"}
+        self.m._line_update(rid, green)
+        with mock.patch.object(self.m, "git_ci", return_value={"pipeline": {"id": 1, "status": "failed", "sha": head}}):
+            self.assertEqual(post("/api/lines/%s/review" % rid, {}, token=self.gui)[0], 200)
+            self.settle(rid)
+            self.agent(rid, handoff={"findings.md": "No findings.\n"})
+            self.assertEqual(self.settle(rid)["gate"]["gate"], "G4")
+            self.decide(rid)
+            r = self.settle(rid)
+        self.assertEqual(r["gate"]["gate"], "G8")
+        self.assertIn("pipeline of the branch: failed", self.texts(r))
+
+    def test_the_test_environment_is_an_address_without_a_login(self):
+        for bad in ("test.example.com", "ftp://test.example.com", "https://user" + "@test.example.com", "https://test.example.com/a b", "javascript:alert(1)"):
+            with self.assertRaises(lines.LineError, msg=bad):
+                lines.check_project({"test_url": bad})
+            self.assertEqual(lines.normalise_project({"test_url": bad})["test_url"], "")
+        self.assertEqual(lines.check_project({"test_url": "https://test.example.com/shop"})["test_url"], "https://test.example.com/shop")
+
+    def test_the_facts_are_those_of_the_current_part(self):
+        run = {"project": KEY, "branch": "b", "part_at": 50, "pushed_head": "new", "deployed": {"to": "test", "sha": "old", "at": 60}, "steps": [
+            {"node": "verify", "started": 10, "result": {"ok": True, "host_verified": True}},
+            {"node": "verify", "started": 55, "result": {"ok": False, "exit": 1}},
+            {"node": "ci", "started": 56, "result": {"ok": True, "skipped": "no pipeline"}}]}
+        f = lines.facts(run)
+        self.assertEqual((f["build"], f["pipeline"]["skipped"], f["test"]["current"]), ({"ok": False, "exit": 1, "by": "agent"}, "no pipeline", False))
+        self.assertNotIn("merge_request", f)
 
     def test_the_branch_goes_into_the_test_branch_only_after_its_own_gate_and_stays(self):
         rid, r = self.to_g8()
@@ -208,6 +255,328 @@ class DeployTest(Lap):
         self.assertEqual([e([], "main", ""), e(["dev", "dev"], "main", ""), e(["dev"] * 3 + ["main"] * 3, "main", ""),
                           e(["test"] * 20 + ["main"], "main", "test")], [""] * 4)
         self.assertEqual(e(["a"] * 2 + ["b"] * 2 + ["main"] * 3, "main", ""), "main 3, a 2, b 2")
+
+
+class FinishTogetherTest(DeployTest):
+    """One card at the push: the push, the merge request and the test branch in one decision of the human's."""
+    ALL = {"then": ["mr", "deploy"], "title": "Export of orders", "target": "main", "description": "By hand."}
+
+    def to_g5(self, workflow=True, **project):
+        self.colleague("test", "test-only.txt", new=True)
+        if workflow:
+            self.colleague("main", ".gitlab-ci.yml", "build: {script: make}\n")
+        self.enroll(dict({"target": "main", "deploy": "test"}, **project))
+        rid = self.issue_line()
+        return rid, self.to_gate(rid, "G5")
+
+    def test_one_decision_pushes_makes_the_merge_request_and_merges_into_the_test_branch(self):
+        rid, r = self.to_g5()
+        then, head = r["gate"]["evidence"]["then"], git(self.top(rid), "rev-parse", "HEAD")
+        self.assertEqual((then["ci"], then["mr"]["draft"]["target"], then["mr"]["refused"], then["deploy"]), (True, "main", "", {"to": "test", "refused": "", "new": then["deploy"]["new"]}))
+        self.assertGreaterEqual(then["deploy"]["new"], 1)
+        self.assertEqual((self.mrs, self.merges), ([], []))
+        self.decide(rid, values=self.ALL)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], self.merges), ("done", [(BRANCH, "test", head)]))
+        self.assertEqual([(m["title"], m["target"], m["description"], m["draft"]) for m in self.mrs], [("Export of orders", "main", "By hand.", True)])
+        self.assertEqual([(g["gate"], g.get("by"), g.get("skipped")) for g in r["gates"][-3:]], [("G5", None, None), ("G7", "agreed", None), ("G8", "agreed", None)])
+        self.assertIsNone(r["agreed"])
+        self.assertIn("and agreed to the merge request, the merge into test", " ".join(t["text"] for t in r["timeline"]))
+        self.assertEqual([(e["gate"], e.get("by")) for e in reversed(common.audit_tail(400)) if e["event"] == "line-gate" and e["line"] == rid][-3:],
+                         [("G5", None), ("G7", "agreed"), ("G8", "agreed")])
+        m = linerun.metrics(lines.load_run(rid))
+        self.assertEqual((m["gates_agreed"], m["decisions"]["continue"]), (2, m["gates_asked"]))
+
+    def test_the_push_alone_and_the_merge_request_alone_ask_for_the_rest(self):
+        rid, _r = self.to_g5()
+        self.decide(rid, values={"then": []})
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["gate"]["ctx"].get("held"), self.mrs), ("G7", None, []))
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        rid = self.issue_line(issue=dict(ISSUE, iid=13))
+        self.to_gate(rid, "G5")
+        self.decide(rid, values={"then": ["mr"]})
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["gate"]["ctx"].get("held"), len(self.mrs), self.merges), ("G8", None, 1, []))
+
+    def test_a_red_pipeline_ends_the_agreement_and_the_fixed_commit_is_asked_about_again(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "failed"}
+        self.decide(rid, values=self.ALL)
+        self.assertEqual((self.settle(rid)["at"], self.mrs), ("G6", []))
+        self.decide(rid, "skip")                                  # "go on without fixing" is no agreement with a red merge
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], self.mrs, self.merges), ("G7", None, [], []))
+
+    def test_a_pipeline_that_was_not_seen_asks(self):
+        for workflow, answer in ((True, {}), (False, {"error": "the forge did not answer"}), (False, {"note": "piperd has no token"})):
+            run = {"agreed": {"head": "a", "ci": workflow, "mr": {}, "deploy": ""}, "pushed_head": "a", "steps": [
+                {"node": "ci", "result": {"ok": True, "status": "", "skipped": answer.get("error") or answer.get("note") or lines.NO_PIPELINE}}]}
+            self.assertIn("pipeline is not green", lines.agreed_why(run, {"gate": "G7", "ctx": {}, "evidence": {"boxes": []}}, "a"), answer)
+        run["steps"][0]["result"]["skipped"] = lines.NO_PIPELINE   # a repository without a pipeline, said on the card
+        self.assertEqual(lines.agreed_why(run, {"gate": "G7", "ctx": {}, "evidence": {"boxes": []}}, "a"), "")
+
+    def test_a_conflict_stops_at_the_test_branch_and_the_merge_request_stays(self):
+        rid, _r = self.to_g5()
+        self.refuse = "merge request !31 cannot be merged: conflict"
+        self.decide(rid, values=self.ALL)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], len(self.mrs), self.merges), ("G8", None, 1, []))
+        self.assertIn("conflict", self.texts(r))
+        self.refuse = None                                        # nothing is tried again by itself
+        self.assertEqual((self.tick(rid, 3)["at"], self.merges), ("G8", []))
+        self.assertTrue(r["gate"]["can_finish"])
+
+    def test_a_commit_after_the_agreement_stops_it_and_what_was_written_stays(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "running"}
+        self.decide(rid, values=self.ALL)
+        for _ in range(6):
+            r = self.tick(rid)
+        self.assertEqual(r["at"], "ci")
+        git(self.top(rid), "commit", "-q", "--allow-empty", "-m", "late")
+        self.ci = {"status": "success"}
+        run = lines.load_run(rid)
+        run["step"]["polled"] = 0
+        lines.save_run(run)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], self.mrs, r["agreed"]), ("G7", [], None))
+        self.assertIn("not at the commit you agreed to", r["gate"]["ctx"]["held"])
+        self.assertEqual(r["mr_draft"]["title"], "Export of orders")
+
+    def test_a_commit_on_the_server_or_another_test_branch_stops_the_merge(self):
+        rid, _r = self.to_g5()
+        run = lines.load_run(rid)
+        run.update(agreed={"head": "a", "ci": False, "mr": None, "deploy": "test"}, pushed_head="a", deploy_to="test",
+                   steps=[{"node": "ci", "result": {"ok": True, "status": "success"}}])
+        g = {"gate": "G8", "ctx": {}, "evidence": {"boxes": [], "deploy": {"head": "a", "to": "test"}}}
+        self.assertEqual(lines.agreed_why(run, g, "a"), "")
+        self.assertIn("the server has another commit", lines.agreed_why(run, dict(g, evidence={"boxes": [], "deploy": {"head": "b", "to": "test"}}), "a"))
+        self.assertIn("another one", lines.agreed_why(dict(run, deploy_to="stage"), g, "a"))
+        self.assertIn("needs a look", lines.agreed_why(run, dict(g, evidence={"boxes": [{"rows": [{"chips": ["REFUSED"]}]}], "deploy": {"head": "a", "to": "test"}}), "a"))
+        self.assertIn("news", lines.agreed_why(dict(run, proposals=[{"id": "p1"}]), g, "a"))
+        self.assertIsNone(lines.agreed_why(dict(run, agreed=None), g, "a"))    # a line of an older version
+
+    def test_only_what_the_card_offered_can_be_agreed_to_and_only_by_the_human(self):
+        rid, r = self.to_g5(level="L3")
+        for bad in ({"then": ["deploy"]}, {"then": ["prod"]}, {"then": "mr"}):
+            self.assertEqual(self.decide(rid, values=bad, code=409)["error"][:4] != "", True)
+        self.assertEqual(self.line(rid)["at"], "G5")
+        with self.assertRaises(lines.LineError):
+            self.m.line_decide(rid, r["gate"]["id"], "continue", values=self.ALL, by="lead")
+        self.assertEqual((self.line(rid)["at"], self.line(rid)["agreed"]), ("G5", None))
+
+    def test_the_merge_request_goes_where_the_card_showed_also_when_the_setting_changed_meanwhile(self):
+        rid, _r = self.to_g5()
+        self.colleague("dev", "dev.txt", new=True)
+        self.ci = {"status": "running"}
+        self.decide(rid, values={"then": ["mr"]})                 # nothing was changed on the card: what it showed counts
+        self.tick(rid, 4)
+        self.enroll({"target": "dev", "deploy": "test"})
+        self.ci = {"status": "success"}
+        run = lines.load_run(rid)
+        run["step"]["polled"] = 0
+        lines.save_run(run)
+        self.assertEqual((self.settle(rid)["at"], [m["target"] for m in self.mrs]), ("G8", ["main"]))
+
+    def test_a_later_part_with_its_merge_request_needs_one_decision_too(self):
+        rid, _r = self.to_g5()
+        self.decide(rid, values=self.ALL)
+        self.settle(rid)
+        self.two_weeks(rid)
+        self.go_on(rid)
+        r = self.to_gate(rid, "G5")
+        then = r["gate"]["evidence"]["then"]
+        self.assertEqual((then["mr"], then["deploy"]["to"], r["mr"]["iid"]), (None, "test", 7))
+        self.decide(rid, values={"then": ["mr", "deploy"]}, code=409)
+        self.decide(rid, values={"then": ["deploy"]})
+        r = self.settle(rid)
+        self.assertEqual((r["status"], len(self.mrs), len(self.merges)), ("done", 1, 2))
+
+    def test_somebody_elses_commit_on_the_server_stops_before_the_merge_request(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "running"}
+        self.decide(rid, values=self.ALL)
+        self.tick(rid, 4)
+        self.colleague(BRANCH, "late.txt")
+        self.ci = {"status": "success"}
+        run = lines.load_run(rid)
+        run["step"]["polled"] = 0
+        lines.save_run(run)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], self.mrs), ("G7", []))
+        self.assertIn("not at the commit you agreed to", r["gate"]["ctx"]["held"])
+
+    def test_a_commit_that_comes_between_the_gate_and_the_merge_request_stops_it(self):
+        rid, _r = self.to_g5()
+        real = self.m._line_do_mr
+
+        def late(run):
+            self.colleague(BRANCH, "late.txt")
+            return real(run)
+        with mock.patch.object(self.m, "_line_do_mr", side_effect=late):
+            self.decide(rid, values=self.ALL)
+            r = self.settle(rid)
+        self.assertEqual((r["at"], self.mrs, r["agreed"], self.merges), ("G7", [], None, []))
+        self.assertIn("not at the commit you agreed to", r["gate"]["ctx"]["error"])
+
+    def test_a_first_red_pipeline_asks_also_at_a_level_that_would_fix_it_by_itself(self):
+        rid, _r = self.to_g5(level="L3")
+        self.ci = {"status": "failed"}
+        self.decide(rid, values=self.ALL)
+        r = self.settle(rid)
+        self.assertEqual((r["status"], r["at"], r["agreed"], r["gate"]["ctx"]["held"]), ("gate", "G6", None, "the pipeline is red"))
+        with self.assertRaises(lines.LineError):
+            self.m.line_decide(rid, r["gate"]["id"], "return", "Fix it", by="lead")
+        self.assertEqual(self.line(rid)["at"], "G6")
+
+    def test_a_pipeline_that_fails_or_runs_again_after_the_step_stops_or_waits(self):
+        rid, _r = self.to_g5()
+        real, states = self.m._line_do_mr, []
+
+        def then_running(run):
+            out = real(run)
+            self.ci = {"status": "running"}
+            return out
+        with mock.patch.object(self.m, "_line_do_mr", side_effect=then_running):
+            self.decide(rid, values=self.ALL)
+            for _ in range(14):
+                r = self.tick(rid)
+                states.append((r["at"], r["gate"]["passing"] if r.get("gate") else None))
+        self.assertEqual((states[-1], self.merges), (("G8", True), []))    # it runs once more: nobody is asked yet, nothing is merged
+        self.ci = {"status": "failed"}
+        run = lines.load_run(rid)
+        run["gates"][-1]["polled"] = 0
+        lines.save_run(run)
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], self.merges), ("G8", None, []))
+        self.assertIn("not green: failed", r["gate"]["ctx"]["held"])
+
+    def test_a_pipeline_defined_elsewhere_or_of_an_older_commit_is_not_no_pipeline(self):
+        rid, r = self.to_g5(workflow=False)
+        self.assertFalse(r["gate"]["evidence"]["then"]["ci"])
+        run, top = lines.load_run(rid), self.top(rid)
+        with mock.patch.object(self, "latest_pipeline", return_value={"id": 1}):
+            self.assertTrue(self.m._line_has_ci(run, top))
+        with mock.patch.object(self, "latest_pipeline", side_effect=OSError("down")):
+            self.assertTrue(self.m._line_has_ci(run, top))
+        with mock.patch.object(self.m, "git_ci", return_value={"pipeline": {"id": 1, "status": "success", "sha": "0" * 40}}):
+            now = self.m._line_ci_now(run)
+        self.assertEqual(now["status"], "")
+        self.assertNotEqual(now["skipped"], lines.NO_PIPELINE)
+        run.update(agreed={"head": "a", "ci": False, "mr": {}, "deploy": ""}, pushed_head="a", steps=[{"node": "ci", "result": {"ok": True, "status": "success"}}])
+        self.assertIn("older commit", lines.agreed_why(run, {"gate": "G7", "ctx": {}, "evidence": {"boxes": []}}, "a", now))
+
+    def test_a_description_the_human_emptied_is_not_put_back(self):
+        rid, r = self.to_g5()
+        self.assertTrue(r["gate"]["evidence"]["then"]["mr"]["draft"]["description"])
+        self.decide(rid, values=dict(self.ALL, description=""))
+        self.settle(rid)
+        self.assertEqual([m["description"] for m in self.mrs], [""])
+
+    def test_a_gate_that_was_agreed_to_does_not_ask_while_the_host_looks(self):
+        run = {"id": "l1", "status": "gate", "agreed": {"mr": {}, "deploy": ""}, "gates": [{"id": "g1", "gate": "G7", "evidence": None}],
+               "steps": [{"node": "ci", "result": {"ok": True, "status": "success"}}]}
+        self.assertTrue(lines.passing(run))
+        self.assertFalse(lines.passing(dict(run, gates=[{"id": "g1", "gate": "G8", "evidence": None}])))
+        self.assertFalse(lines.passing(dict(run, gates=[{"id": "g1", "gate": "G7", "evidence": {}}])))
+        self.assertFalse(lines.passing({k: v for k, v in run.items() if k != "agreed"}))
+        # what cannot hold any more asks at once, whatever the pipeline does meanwhile
+        self.assertFalse(lines.passing(dict(run, gates=[{"id": "g1", "gate": "G7", "evidence": None, "ctx": {"ok": False, "error": "conflict"}}])))
+        self.assertFalse(lines.passing(dict(run, steps=[{"node": "ci", "result": {"ok": True, "status": "", "skipped": "the pipeline still runs after 60 min"}}])))
+
+    def test_a_conflict_is_shown_at_once_also_while_a_pipeline_runs_again(self):
+        rid, _r = self.to_g5()
+        self.refuse = "merge request !31 cannot be merged: conflict"
+        real = self.m._line_do_deploy
+
+        def then_running(run):
+            try:
+                return real(run)
+            finally:
+                self.ci = {"status": "running"}
+        with mock.patch.object(self.m, "_line_do_deploy", side_effect=then_running):
+            self.decide(rid, values=self.ALL)
+            r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], r["gate"].get("passing")), ("G8", None, None))
+        self.assertIn("conflict", r["gate"]["ctx"]["held"])
+
+    def test_the_branch_and_the_pipeline_are_looked_at_right_before_each_write(self):
+        def other_branch(run):   # another pushed branch is open in the worktree now
+            top = self.m._line_top(run)
+            git(top, "switch", "-q", "-c", "other")
+            git(top, "commit", "-q", "--allow-empty", "-m", "other")
+            git(top, "push", "-q", "-u", "origin", "other")
+
+        def red(_run):
+            self.ci = {"status": "failed"}
+
+        def again(_run):
+            self.ci = {"status": "running"}
+        for n, (step, change, at, why) in enumerate((("_line_do_mr", other_branch, "G7", "not on the line's branch"), ("_line_do_mr", red, "G7", "not green: failed"),
+                                                     ("_line_do_deploy", red, "G8", "not green: failed"), ("_line_do_deploy", again, "G8", "runs once more"))):
+            with self.subTest(step + " " + change.__name__):
+                self.ci, self.mrs, self.merges = {"status": "success"}, [], []
+                if n:
+                    rid = self.issue_line(issue=dict(ISSUE, iid=20 + n))
+                    self.to_gate(rid, "G5")
+                else:
+                    rid, _r = self.to_g5()
+                real = getattr(self.m, step)
+
+                def late(run):
+                    change(run)
+                    return real(run)
+                with mock.patch.object(self.m, step, side_effect=late):
+                    self.decide(rid, values=self.ALL)
+                    r = self.settle(rid)
+                self.assertEqual((r["at"], r["agreed"], len(self.mrs), self.merges), (at, None, int(at == "G8"), []))
+                self.assertIn(why, r["gate"]["ctx"]["error"])
+                self.ci = {"status": "success"}
+                self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+
+    def test_a_skipped_pipeline_is_not_a_green_one_and_the_users_order_counts_where_it_asks(self):
+        self.ci = {"status": "running"}
+        rid, _r = self.to_g5()
+        self.decide(rid, values=self.ALL)
+        for _ in range(6):
+            r = self.tick(rid)
+        self.assertEqual((r["at"], bool(r["agreed"])), ("ci", True))
+        self.m.line_skip(rid, "ci")
+        r = self.settle(rid)
+        self.assertEqual((r["at"], r["agreed"], self.mrs, self.merges), ("G7", None, [], []))
+        self.assertIn("not green: skipped by you", r["gate"]["ctx"]["held"])
+        for by, decision in (("lead", "return"), ("order", "continue")):
+            with self.assertRaises(lines.LineError):
+                self.m.line_decide(rid, r["gate"]["id"], decision, "x", by=by)
+        self.assertEqual(self.m.line_decide(rid, r["gate"]["id"], "takeover", by="order")["status"], "paused")
+
+    def test_a_pipeline_that_was_seen_and_is_gone_is_not_known_and_a_new_merge_request_gets_time_to_start_one(self):
+        run = {"agreed": {"head": "a", "ci": False}, "steps": [{"node": "ci", "result": {"ok": True, "status": "success"}}]}
+        self.assertIn("not green", lines.ci_lost(run, {"status": "", "skipped": lines.NO_PIPELINE}))
+        run["steps"][0]["result"] = {"ok": True, "status": "", "skipped": lines.NO_PIPELINE}
+        self.assertEqual(lines.ci_lost(run, {"status": "", "skipped": lines.NO_PIPELINE}), "")
+        rid, _r = self.to_g5()
+        with mock.patch.object(linerun, "CI_SETTLE_S", 3600):
+            self.decide(rid, values=self.ALL)
+            for _ in range(14):
+                r = self.tick(rid)
+            self.assertEqual((r["at"], r["gate"]["passing"], self.merges), ("G8", True, []))
+        self.assertEqual((self.settle(rid)["status"], len(self.merges)), ("done", 1))
+
+    def test_a_stop_and_a_next_part_leave_no_agreement_behind(self):
+        rid, _r = self.to_g5()
+        self.ci = {"status": "running"}
+        self.decide(rid, values=self.ALL)
+        for _ in range(6):
+            self.tick(rid)
+        self.assertEqual(post("/api/lines/%s/stop" % rid, {}, token=self.gui)[0], 200)
+        self.go_on(rid)
+        self.assertNotIn("agreed", lines.load_run(rid))
+
+
+for _n in [n for n in dir(DeployTest) if n.startswith("test_")]:   # they run in their own class
+    setattr(FinishTogetherTest, _n, None)
 
 
 class NoChangeTest(Lap):
@@ -428,7 +797,8 @@ class AskTest(Lap):
         self.assertIn(s.id, self.stopped)                          # a read-only step gets a new session
         r = self.settle(rid)
         self.assertEqual((r["status"], r["at"], len(self.started)), ("active", "intake", 2))
-        self.assertEqual(post("/api/lines/%s/resume" % rid, {}, token=self.gui)[0], 409)   # it works: nothing to run again
+        self.assertEqual(post("/api/lines/%s/resume" % rid, {}, token=self.gui)[0], 200)   # a working step too (the client asks first)
+        self.assertEqual((self.settle(rid)["at"], len(self.started)), ("intake", 3))
 
 
 class MergeTest(unittest.TestCase):

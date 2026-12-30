@@ -247,6 +247,19 @@ class IssueStateTest(unittest.TestCase):
         self.assertGreater(os.path.getmtime(full), old + 200)   # the file itself is new ...
         self.assertTrue(self.m.issue_state_card(s)["stale"])    # ... its Status / Done are not
 
+    def test_facts_refresh_cannot_replace_a_last_moment_edit(self):
+        s = self.session(state="exited")
+        rel = "development/gitlab-7-status.md"
+        self.write(rel, BODY)
+        publish = common.safe_write
+        def race(root, name, data, **kw):
+            if name == rel:
+                self.write(name, "new status")
+            return publish(root, name, data, **kw)
+        with mock.patch.object(common, "safe_write", side_effect=race), self.assertRaises(ValueError):
+            self.m._istate_write(s, self.m.gui_project("istapp"))
+        self.assertEqual(common.safe_read(self.m.gui_project("istapp")["path"], rel), b"new status")
+
     def test_facts_write_and_guard(self):
         s = self.session(state="exited")
         self.assertIsNone(self.m._istate_write(s, self.m.gui_project("istapp")))   # no file, no create
@@ -337,11 +350,13 @@ class IssueStateTest(unittest.TestCase):
         live = self.session(state="waiting", pid=123)
         live.idle = True   # at its prompt after a turn
         typed = []
-        with mock.patch.object(self.m, "type_text", lambda s, t: typed.append((s.id, t))):
+        with mock.patch.object(self.m, "type_text", lambda s, t, *, expected_run: typed.append((s.id, t)) or expected_run == s.request_run):
             with mock.patch.object(self.m, "input_pending", lambda s: 5):   # a half-written prompt
                 with self.assertRaises(ValueError):
                     self.m.issue_state_update(live.id)
             self.assertEqual(typed, [])
+            with mock.patch.object(self.m, "type_text", return_value=False), self.assertRaisesRegex(ValueError, "terminal"):
+                self.m.issue_state_update(live.id)
             r = self.m.issue_state_update(live.id)
             self.assertEqual(r, {"sent": True, "path": "development/gitlab-7-status.md"})
             self.assertIn("development/gitlab-7-status.md", typed[0][1])

@@ -393,21 +393,19 @@ def worktree_path(base: dict, name: str) -> str:
 def worktree_gitdir(base_path: str, wt: str) -> str | None:
     """The git dir of linked worktree `wt` when it is one of base's repository and points back
     (its `.git` file names `<base>/.git/worktrees/<id>`, whose `gitdir` names `wt/.git`); no git runs."""
-    common = os.path.realpath(os.path.join(base_path, ".git"))
+    repo = os.path.realpath(os.path.join(base_path, ".git"))
     dotgit = os.path.join(wt, ".git")
-    if not os.path.isdir(common) or os.path.islink(dotgit) or not os.path.isfile(dotgit):
+    if not os.path.isdir(repo) or os.path.islink(dotgit) or not os.path.isfile(dotgit):
         return None
     try:
-        with open(dotgit, encoding="utf-8") as f:
-            line = f.read(4096).strip()
+        line = common.safe_read(os.path.realpath(wt), ".git", 4096).decode().strip()   # never waits on a pipe put there
         if not line.startswith("gitdir:"):
             return None
         gd = os.path.realpath(os.path.join(wt, line[7:].strip()))
-        if os.path.dirname(gd) != os.path.join(common, "worktrees"):
+        if os.path.dirname(gd) != os.path.join(repo, "worktrees"):
             return None
-        with open(os.path.join(gd, "gitdir"), encoding="utf-8") as f:
-            back = f.read(4096).strip()
-    except (OSError, UnicodeDecodeError):   # a sandbox may write either file
+        back = common.safe_read(gd, "gitdir", 4096).decode().strip()
+    except (OSError, ValueError):   # a sandbox may write either file
         return None
     return gd if os.path.realpath(back) == os.path.realpath(dotgit) else None
 
@@ -440,9 +438,8 @@ def external_worktree(base_path: str, name: str) -> str | None:
         return None
     gd = os.path.join(os.path.realpath(os.path.join(base_path, ".git")), "worktrees", name)
     try:
-        with open(os.path.join(gd, "gitdir"), encoding="utf-8") as f:
-            dotgit = f.read(4096).strip()
-    except (OSError, UnicodeDecodeError):
+        dotgit = common.safe_read(gd, "gitdir", 4096).decode().strip()
+    except (OSError, ValueError):
         return None
     if not os.path.isabs(dotgit) or os.path.basename(dotgit) != ".git":
         return None

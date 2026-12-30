@@ -17,6 +17,7 @@ const renderer = `
       export class WebLinksAddon {} export class SearchAddon {}
     `;
 class Element extends EventTarget {
+  classList = {add() {}, remove() {}, toggle() {}};
   setAttribute(k,v) { this[k]=v; }
   style = {}; select() {} focus() {}
   append() {} remove() {} contains(node) { return node === this; }
@@ -267,4 +268,109 @@ test('clipboard denial uses its own notification instead of reporting refused te
   assert.equal(copyNotices.length, 1);
   assert.match(copyNotices[0][0], /Click Copy to retry/);
   assert.equal(copyNotices[0][1].label, 'Copy');
+});
+
+const mouse = (type, button = 0) => Object.assign(new Event(type), { button });
+
+test('Codex leaves the mouse to xterm: its native selection is copied on release, once and without an armed write', async () => {
+  const { view, calls, notices } = setup();
+  view.host.dispatchEvent(mouse('mousedown'));
+  view.term.selection = 'Codex answer';
+  view.host.dispatchEvent(mouse('mouseup'));
+  await tick();
+  assert.deepEqual(calls, ['Codex answer']);
+  assert.equal(view.pendingCopy, null, 'no OSC 52 is awaited, so nothing can reject later');
+  assert.deepEqual(notices, []);
+});
+
+test('a drag released outside the terminal copies too; a blank selection and other buttons do not', async () => {
+  const { view, calls } = setup();
+  const drag = (text, button = 0) => {
+    view.host.dispatchEvent(mouse('mousedown', button));
+    view.term.selection = text;
+    view.releaseMouse({ button, target: new Element() });
+  };
+  drag('outside'); drag('  \n '); drag('right click', 2);
+  view.releaseMouse({ button: 0, target: new Element() });   // a release without a press here
+  await tick();
+  assert.deepEqual(calls, ['outside']);
+});
+
+test('under a TUI that tracks the mouse an older Option selection is not copied again: its OSC 52 is', async () => {
+  const { view, calls } = setup();
+  view.term.modes = { mouseTrackingMode: 'any' };
+  view.term.selection = 'older';
+  view.host.dispatchEvent(mouse('mousedown'));
+  view.host.dispatchEvent(mouse('mouseup'));
+  view.term.osc(osc('from the TUI'));
+  await tick();
+  assert.deepEqual(calls, ['from the TUI']);
+  view.host.dispatchEvent(mouse('mousedown'));
+  view.term.selection = 'a new Option selection';
+  view.host.dispatchEvent(mouse('mouseup'));
+  await tick();
+  assert.deepEqual(calls, ['from the TUI', 'a new Option selection']);
+});
+
+/** a mounted view whose own element takes the drop / paste, with the paths that reach the prompt */
+function dropSetup(onFile) {
+  globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
+  const { view, notices } = setup();
+  const pasted = [], classes = new Set();
+  Object.assign(view.el, { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), toggle() {} } });
+  view.host.classList = view.el.classList;
+  view.host.querySelector = () => null;
+  view.term.open = () => {}; view.term.paste = (t) => pasted.push(t);
+  view.connect = view.scheduleFit = () => {};
+  view.ev.onFile = onFile ?? (async (f) => '/drop/' + f.name);
+  view.mount(new Element());
+  return { view, notices, pasted, classes };
+}
+const file = (name, type = '') => ({ name, type, size: 1 });
+const transfer = (files, dirs = []) => ({ types: ['Files'], files, items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f,
+  webkitGetAsEntry: () => ({ name: f.name, isDirectory: dirs.includes(f.name) }) })) });
+const send = (view, type, props) => {
+  const e = Object.assign(new Event(type, { cancelable: true }), props);
+  view.el.dispatchEvent(e);
+  return e;
+};
+
+test('files of any type dropped on the terminal: one paste of their paths, no Enter', async () => {
+  const { view, pasted, classes, notices } = dropSetup();
+  assert.ok(send(view, 'dragover', { dataTransfer: transfer([]) }).defaultPrevented);
+  assert.ok(classes.has('droptarget'));
+  const e = send(view, 'drop', { dataTransfer: transfer([file('report.xlsx'), file('shot.png', 'image/png')]) });
+  await tick();
+  assert.ok(e.defaultPrevented);
+  assert.equal(classes.has('droptarget'), false);
+  assert.deepEqual(pasted, ['/drop/report.xlsx /drop/shot.png ']);
+  assert.deepEqual(notices, []);
+});
+
+test('a dropped folder or a failed upload says so, pastes nothing and never lets the browser open the file', async () => {
+  const { view, pasted, notices } = dropSetup(async () => { throw new Error('big.zip is larger than 50 MiB'); });
+  assert.ok(send(view, 'drop', { dataTransfer: transfer([file('reports')], ['reports']) }).defaultPrevented);
+  assert.ok(send(view, 'drop', { dataTransfer: transfer([file('big.zip')]) }).defaultPrevented);
+  await tick();
+  assert.deepEqual(pasted, []);
+  assert.match(notices[0][0], /reports is a folder/);
+  assert.match(notices[1][0], /larger than 50 MiB/);
+});
+
+test('files copied in Finder paste like a drop; text stays with xterm, a picture in two formats goes once', async () => {
+  const { view, pasted } = dropSetup();
+  send(view, 'paste', { clipboardData: transfer([file('a.xlsx'), file('b.csv')]) });
+  await tick();
+  assert.equal(send(view, 'paste', { clipboardData: { files: [], items: [{ kind: 'string', type: 'text/plain' }] } }).defaultPrevented, false);
+  send(view, 'paste', { clipboardData: transfer([file('image.png', 'image/png'), file('image.tiff', 'image/tiff')]) });
+  await tick();
+  assert.deepEqual(pasted, ['/drop/a.xlsx /drop/b.csv ', '/drop/image.png ']);
+});
+
+test('a host shell takes no upload: files copied in Finder still paste as text there', async () => {
+  const { view, pasted, notices } = dropSetup(async () => { throw new Error('not to a host shell'); });
+  view.id = 'host-1';
+  assert.equal(send(view, 'paste', { clipboardData: transfer([file('a.xlsx')]) }).defaultPrevented, false);
+  await tick();
+  assert.deepEqual([pasted, notices], [[], []]);
 });

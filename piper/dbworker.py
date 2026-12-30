@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import datetime
 import decimal
+import hashlib
 import json
 import os
 import re
@@ -39,6 +40,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 COUNT_MS = 500   # the dry run's optional "of M rows" count
 MAX_CELL_FULL = 1 << 20   # a cell kept for db_cell / the GUI; longer is cut here already
@@ -53,6 +55,9 @@ class WorkerError(Exception):
 
 def jsonable(v, limit: int):
     """A driver value -> (json value, cut?)."""
+    # JSON numbers outside this range cannot survive a browser round trip.
+    if isinstance(v, int) and abs(v) >= 1 << 53:
+        return str(v), False
     if v is None or isinstance(v, (bool, int, float)):
         return v, False
     if isinstance(v, decimal.Decimal):
@@ -60,8 +65,12 @@ def jsonable(v, limit: int):
     if isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
         return v.isoformat(sep=" ") if isinstance(v, datetime.datetime) else v.isoformat(), False
     if isinstance(v, datetime.timedelta):
-        s = int(v.total_seconds())
-        return "%s%02d:%02d:%02d" % ("-" if s < 0 else "", abs(s) // 3600, abs(s) % 3600 // 60, abs(s) % 60), False
+        # MySQL TIME(6) can be negative and span several days.
+        delta = abs(v)
+        seconds = delta.days * 86400 + delta.seconds
+        fraction = f".{delta.microseconds:06d}" if delta.microseconds else ""
+        sign = "-" if v.days < 0 else ""
+        return f"{sign}{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}{fraction}", False
     if isinstance(v, (bytes, bytearray, memoryview)):
         b = bytes(v)
         size = max(0, (limit - 2) // 2)
@@ -253,8 +262,10 @@ class MySQL(Driver):
         a = getattr(exc, "args", ())
         return isinstance(exc, (ConnectionError, BrokenPipeError)) or bool(a and a[0] in self.LOST)
 
-    def begin_write(self, conn, schema):
+    def begin_write(self, conn, schema, stable=False):
         cur = conn.cursor()
+        if stable:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         target = schema or self.spec.get("database")
         if target:
             cur.execute("USE " + quote(target, "mysql"))
@@ -403,8 +414,10 @@ class Postgres(Driver):
     def kill(self, ctrl, conn) -> None:
         conn.cancel()
 
-    def begin_write(self, conn, schema):
+    def begin_write(self, conn, schema, stable=False):
         conn.autocommit = False
+        if stable:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         if schema:
             conn.execute("SELECT set_config('search_path', %s, true)", (schema,))
 
@@ -812,13 +825,22 @@ def quote(name: str, engine: str) -> str:
 
 
 # ------------------------------------------------------------------ the worker
+class _Request:
+    """One invocation, from queueing until the connection can safely be reused."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.target = None   # (mode, thread id / conn) only while holding that connection
+        self.sealed = False  # no cancellation once the result is final or COMMIT is submitted
+
+
 class Worker:
     def __init__(self, drivers=None, out=None):
         self.drivers = drivers or DRIVERS
         self.drv: Driver | None = None
         self.conns: dict = {}                # mode -> connection
         self.locks = {"read": threading.Lock(), "write": threading.Lock(), "meta": threading.Lock()}
-        self.running: dict = {}              # request id -> (mode, thread id / conn); (None, None) while preparing
+        self.running: dict[str, _Request] = {}
         self.cancelled: set = set()
         self.timed_out: set = set()          # of `cancelled`: stopped by the time limit, not by a cancel request
         self.executing: set = set()          # request ids inside the driver's execute (a cancel kills these again)
@@ -897,36 +919,60 @@ class Worker:
             except Exception:   # noqa: BLE001
                 pass
 
+    @contextmanager
+    def _operation(self, mode, rid):
+        request = self.running[rid]
+        with self.locks[mode]:
+            try:
+                yield request
+            finally:
+                # A driver interrupt already being sent must finish before the next
+                # request can acquire this connection, including on failure or retry.
+                with request.lock:
+                    request.target = None
+
+    def _seal(self, rid, request):
+        with request.lock:
+            if rid in self.cancelled:
+                raise WorkerError(self._stopped(rid), "cancelled")
+            request.sealed = True
+            request.target = None
+
     def _timer(self, rid: str, timeout_s: float):
-        t = threading.Timer(max(1.0, float(timeout_s)), self._timeout, (rid,))
+        request = self.running[rid]
+        t = threading.Timer(max(1.0, float(timeout_s)), self._timeout, (rid, request, request.target))
         t.daemon = True
         t.start()
         return t
 
-    def _timeout(self, rid: str) -> None:
-        if rid in self.running:
+    def _timeout(self, rid, request, target):
+        with request.lock:
+            if request.target is not target or target is None:
+                return
             self.timed_out.add(rid)
             self.cancelled.add(rid)
-            self._kill(rid)
+        self._kill(rid, request)
 
     def _stopped(self, rid: str) -> str:
         """Why a cancelled statement stopped, for the person (the console's Cancel) and the agent
         (its own cancel or the time limit) alike - no tool names."""
         return "cancelled at the time limit" if rid in self.timed_out else "cancelled"
 
-    def _kill(self, rid: str) -> None:
-        mode, tid = self.running.get(rid, (None, None))
-        if tid is None:
+    def _kill(self, rid, request):
+        target = request.target
+        if target is None or target[1] is None:
             return
         try:
-            if self.drv.engine == "mysql":
-                ctrl = self.drv.connect("control")
-                try:
-                    self.drv.kill(ctrl, tid)
-                finally:
+            # Connecting may take longer than the original statement. Never hold
+            # the request lock across it, and recheck ownership before interrupting.
+            ctrl = self.drv.connect("control") if self.drv.engine == "mysql" else None
+            try:
+                with request.lock:
+                    if request.target is target:
+                        self.drv.kill(ctrl, target[1])
+            finally:
+                if ctrl is not None:
                     ctrl.close()
-            else:
-                self.drv.kill(None, tid)
         except Exception as e:   # noqa: BLE001 - reported on the statement itself
             self.send({"event": "kill-failed", "id": rid, "error": self.scrub(e)})
 
@@ -983,10 +1029,10 @@ class Worker:
         unbuffered = bool(req.get("unbuffered", True))
         if self.drv.engine == "postgres" and not re.match(r"\s*\(*\s*(SELECT|WITH|VALUES|TABLE)\b", sql, re.I):
             unbuffered = False   # DECLARE CURSOR takes only a SELECT / VALUES (SHOW, EXPLAIN: a plain prepared cursor)
-        with self.locks["read"]:
+        with self._operation("read", rid) as request:
             c = self.conn("read")
             self.drv.begin_read(c, req.get("schema"))
-            self.running[rid] = ("read", self.drv.thread_id(c))
+            request.target = ("read", self.drv.thread_id(c))
             t = self._timer(rid, req.get("timeout_s") or 30)
             t0 = time.time()
             cur = None
@@ -996,11 +1042,16 @@ class Worker:
                 cur = self.drv.cursor(c, unbuffered)
                 self._statement(rid, cur, sql, params)
                 cols, rows, cut, more = self._fetch(cur, max_rows, max_cell)
+                t.cancel()
+                elapsed = int((time.time() - t0) * 1000)
+                if rid not in self.cancelled:
+                    if self.drv.engine == "postgres" and any(isinstance(col.get("org"), tuple) for col in cols):
+                        self._pg_origins(c, cols)
+                    if more and self.drv.engine == "mysql":   # stop the remainder instead of draining the socket
+                        self._kill(rid, request)
+                self._seal(rid, request)   # a killed MySQL SLEEP() can return 1 instead of failing
             except Exception as e:   # noqa: BLE001
-                self.drv.end(c)
                 if rid in self.cancelled:
-                    if self.drv.engine == "mssql":   # pytds after a cancel: the stream may be out of step - start clean
-                        self.drop("read")
                     raise WorkerError("%s after %.1f s" % (self._stopped(rid), time.time() - t0), "cancelled")
                 if self.drv.engine == "mssql" and "Lock request time out" in str(e):
                     raise WorkerError("the rows are locked by another open transaction (an uncommitted change - the "
@@ -1008,24 +1059,14 @@ class Worker:
                 raise
             finally:
                 t.cancel()
-            if rid in self.cancelled:   # MySQL: a killed SLEEP() returns 1 instead of failing
+                try:
+                    if cur is not None:
+                        cur.close()
+                except Exception:   # noqa: BLE001 - the killed remainder
+                    pass
                 self.drv.end(c)
-                if self.drv.engine == "mssql":   # the attention reply may still be on the wire
+                if rid in self.cancelled and self.drv.engine == "mssql":   # the attention reply may still be on the wire
                     self.drop("read")
-                raise WorkerError("%s after %.1f s" % (self._stopped(rid), time.time() - t0), "cancelled")
-            elapsed = int((time.time() - t0) * 1000)
-            if self.drv.engine == "postgres" and any(isinstance(c.get("org"), tuple) for c in cols):
-                self._pg_origins(c, cols)
-            if more:   # a big result: stop the server instead of draining it through the socket
-                self.running[rid] = ("read", self.drv.thread_id(c))
-                if self.drv.engine == "mysql":
-                    self._kill(rid)
-            try:
-                if cur is not None:
-                    cur.close()
-            except Exception:   # noqa: BLE001 - the killed remainder
-                pass
-            self.drv.end(c)
             ok = True
             try:
                 ok = self.drv.ro_ok(c)
@@ -1047,14 +1088,14 @@ class Worker:
         finally:
             self.executing.discard(rid)
 
-    def _rekill(self, rid: str) -> None:
+    def _rekill(self, rid: str, request: _Request) -> None:
         """After a Cancel: kill again while the cancelled request is still inside its statement - the first kill
         may have reached the server before the statement started. Ends with the request, at most 10 s."""
         deadline = time.time() + 10
-        while rid in self.running and time.time() < deadline:
+        while self.running.get(rid) is request and time.time() < deadline:
             time.sleep(REKILL_S)
             if rid in self.executing and rid in self.cancelled:
-                self._kill(rid)
+                self._kill(rid, request)
 
     def _exec(self, cur, sql, params):
         if self.drv.engine == "oracle":
@@ -1145,7 +1186,7 @@ class Worker:
             if sp:
                 cur.execute("SAVEPOINT piper_sample")
             self._exec(cur, str(sample["select"]), sample.get("params"))
-            cols, rows, _, more = self._fetch(cur, 20, 300)
+            cols, rows, cut, more = self._fetch(cur, 20, 300)
             total = None
             if sample.get("table"):
                 if sp:
@@ -1173,7 +1214,8 @@ class Worker:
                         cur.execute("RELEASE SAVEPOINT piper_sample_count")
             if sp:
                 cur.execute("RELEASE SAVEPOINT piper_sample")
-            return {"columns": cols, "rows": rows, "more": more, "table_total": total}
+            return {"columns": cols, "rows": rows, "more": more, "table_total": total,
+                    "truncated_cells": [[i, cols[j]["name"]] for i, j in cut]}
         except Exception:   # noqa: BLE001
             if sp:
                 try:
@@ -1193,7 +1235,8 @@ class Worker:
             return None
         names = [x["name"] for x in before["columns"]]
         pki = [names.index(k) for k in sample["pk_names"] if k in names]
-        if len(pki) != len(sample["pk"]):
+        if len(pki) != len(sample["pk"]) or any(name in sample["pk_names"]
+                                                  for _, name in before.get("truncated_cells", [])):
             return None
         keys = [[r[j] for j in pki] for r in before["rows"]]
         if len(pki) == 1:
@@ -1206,15 +1249,41 @@ class Worker:
         try:
             cur = self.drv.cursor(c, False)
             self._exec(cur, "SELECT * FROM %s WHERE %s" % (sample["table"], cond), params)
-            cols, rows, _, _ = self._fetch(cur, 20, 300)
+            cols, rows, cut, _ = self._fetch(cur, 20, 300)
             cur.close()
-            by_key = {tuple(row[j] for j in pki): row for row in rows}
-            ordered = [by_key.get(tuple(key)) for key in keys]
-            if any(row is None for row in ordered):
+            if any(j in pki for _, j in cut):
+                return None
+            by_key = {tuple(row[j] for j in pki): i for i, row in enumerate(rows)}
+            if len(by_key) != len(rows) or any(tuple(key) not in by_key for key in keys):
                 return None  # a changed primary key cannot be paired honestly
-            return {"columns": cols, "rows": ordered}
+            order = [by_key[tuple(key)] for key in keys]
+            return {"columns": cols, "rows": [rows[i] for i in order],
+                    "truncated_cells": [[n, cols[j]["name"]] for n, i in enumerate(order) for r, j in cut if i == r]}
         except Exception:   # noqa: BLE001 - only a courtesy (PostgreSQL: the statement already ran fine)
             return None
+
+    def _target_version(self, c, sql, rid):
+        """Hash complete typed rows in the write transaction, before display limits or masking.
+        PostgreSQL uses one repeatable snapshot. MySQL writes are current reads, so protect
+        both rows and gaps with a locking read at REPEATABLE READ. Never wait for a card here.
+        """
+        cur = self.drv.cursor(c, True)
+        digest = hashlib.sha256()
+        try:
+            self._exec(cur, sql + ("\nFOR UPDATE" if self.drv.engine == "mysql" else ""), None)
+            while True:
+                batch = cur.fetchmany(64)
+                if rid in self.cancelled:
+                    raise WorkerError(self._stopped(rid), "cancelled")
+                if not batch:
+                    break
+                for row in batch:
+                    values = tuple(bytes(v) if isinstance(v, (memoryview, bytearray)) else v for v in row)
+                    digest.update(repr(values).encode("utf-8"))
+                    digest.update(b"\n")
+        finally:
+            cur.close()
+        return digest.hexdigest()
 
     def op_execute(self, req, rid):
         self._need()
@@ -1223,13 +1292,15 @@ class Worker:
         expect = req.get("expect")
         tol = float(req.get("tolerance") or 0)
         results = []
-        with self.locks["write"]:
-            c = self._begin_write(req.get("schema"))
-            self.running[rid] = ("write", self.drv.thread_id(c))
+        sample = req.get("sample") if preview and len(stmts) == 1 else None
+        expected = req.get("expected_target")
+        target = (expected or {}).get("sql") or (sample or {}).get("target")
+        with self._operation("write", rid) as request:
+            c = self._begin_write(req.get("schema"), stable=bool(target))
+            request.target = ("write", self.drv.thread_id(c))
             t = self._timer(rid, req.get("timeout_s") or 30)
             t0 = time.time()
             committed = False
-            sample = req.get("sample") if preview and len(stmts) == 1 else None
             before = after = None
             try:
                 if rid in self.cancelled:
@@ -1239,6 +1310,11 @@ class Worker:
                     self._exec(cur, "SET LOCAL statement_timeout = %s" % max(1, int(float(req.get("timeout_s") or 2) * 1000)), None)
                     self._exec(cur, "SET LOCAL lock_timeout = %s" % max(1, int(float(req.get("timeout_s") or 2) * 1000)), None)
                     cur.close()
+                if target:
+                    version = self._target_version(c, target, rid)
+                    if expected and version != expected["version"]:
+                        raise WorkerError("records changed since the approved preview - rolled back, "
+                                          "nothing changed. Request a new preview and approval.", "drift")
                 if sample:   # the rows the write touches, read inside the same (rolled back) transaction
                     before = self._sample_before(c, sample)
                 for i, st in enumerate(stmts):
@@ -1246,10 +1322,12 @@ class Worker:
                         raise WorkerError(self._stopped(rid), "cancelled")
                     cur = self.drv.cursor(c, False)
                     self._statement(rid, cur, str(st["sql"]), st.get("params"))
-                    r = {"rowcount": cur.rowcount, "lastrowid": getattr(cur, "lastrowid", None)}
+                    r = {"rowcount": cur.rowcount, "lastrowid": jsonable(getattr(cur, "lastrowid", None), MAX_CELL_FULL)[0]}
                     if cur.description is not None:
                         cols, rows, cut, more = self._fetch(cur, int(req.get("max_rows") or 50), 4096)
                         r.update(columns=cols, rows=rows, truncated=more)
+                        if cut:
+                            r["truncated_cells"] = [[i, cols[j]["name"]] for i, j in cut]
                     w = self.drv.warnings(cur)
                     if w:
                         r["warnings"] = w
@@ -1269,10 +1347,10 @@ class Worker:
                                               "rolled back, nothing changed" % (i + 1, r["rowcount"], e), "drift")
                 if sample:
                     after = self._sample_after(c, sample, before)
+                self._seal(rid, request)
                 if preview:
                     self.drv.end(c)
                 else:
-                    self.running[rid] = ("write", self.drv.thread_id(c))
                     try:
                         c.commit()
                         committed = True
@@ -1301,38 +1379,51 @@ class Worker:
             finally:
                 t.cancel()
             out = {"results": results, "committed": committed, "elapsed_ms": int((time.time() - t0) * 1000)}
+            if target and preview:
+                out["target"] = {"sql": target, "version": version}
             if before is not None:
                 out["sample"] = {"before": before, "after": after, "pk_names": (sample or {}).get("pk_names") or []}
             return out
 
-    def _begin_write(self, schema, c=None):
+    def _begin_write(self, schema, c=None, stable=False):
         """The write connection, a transaction begun. Nothing ran yet: a connection found dead here
         (oracledb thin / pytds have no socket to check beforehand) is replaced once."""
         c = c or self.conn("write")
+        options = {"stable": True} if stable and isinstance(self.drv, (MySQL, Postgres)) else {}
         try:
-            self.drv.begin_write(c, schema)
+            self.drv.begin_write(c, schema, **options)
         except Exception as e:   # noqa: BLE001
             if not self._lost(e, "write"):
                 raise
             c = self.conn("write")
-            self.drv.begin_write(c, schema)
+            self.drv.begin_write(c, schema, **options)
         return c
 
     def op_explain(self, req, rid):
+        # GUI pagination asks for offset + page size, then slices the result in dbtools.
+        limit = max(1, min(int(req.get("max_rows") or 500), 100000))
         if not req.get("on_write"):
-            q = dict(req, sql="EXPLAIN " + str(req["sql"]), unbuffered=False, max_rows=500)
+            q = dict(req, sql="EXPLAIN " + str(req["sql"]), unbuffered=False, max_rows=limit)
             return self.op_query(q, rid)
         # MySQL refuses EXPLAIN <DML> in a READ ONLY transaction (1792): the write connection, in a
         # transaction that is always rolled back - EXPLAIN without ANALYZE executes nothing
         self._need()
-        with self.locks["write"]:
+        with self._operation("write", rid) as request:
             c = self.conn("write")
             self.drv.begin_write(c, req.get("schema"))
             try:
+                request.target = ("write", self.drv.thread_id(c))
                 cur = self.drv.cursor(c, False)
-                self._exec(cur, "EXPLAIN " + str(req["sql"]), req.get("params"))
-                cols, rows, cut, more = self._fetch(cur, 500, 4096)
-                cur.close()
+                try:
+                    self._statement(rid, cur, "EXPLAIN " + str(req["sql"]), req.get("params"))
+                    cols, rows, cut, more = self._fetch(cur, limit, 4096)
+                    self._seal(rid, request)
+                finally:
+                    cur.close()
+            except Exception:
+                if rid in self.cancelled:
+                    raise WorkerError(self._stopped(rid), "cancelled") from None
+                raise
             finally:
                 self.drv.end(c)
         return {"columns": cols, "rows": rows, "truncated": more, "cut_cells": cut, "elapsed_ms": 0,
@@ -1367,7 +1458,7 @@ class Worker:
         worker asks the server (in_tx) whether it ended, and why (TX_ENDED)."""
         self._need()
         stmts = req.get("statements") or []
-        with self.locks["write"]:
+        with self._operation("write", rid) as request:
             if self.tx_open and "write" not in self.conns:
                 self.tx_open = False
                 raise WorkerError("the connection dropped - the server rolled the open transaction back", "tx_lost")
@@ -1386,7 +1477,7 @@ class Worker:
             elif (req.get("schema") or None) != self.tx_schema:
                 raise WorkerError("the open transaction uses a different schema - commit or roll back before changing it", "tx_schema")
             self.tx_last_end = None
-            self.running[rid] = ("write", self.drv.thread_id(c))
+            request.target = ("write", self.drv.thread_id(c))
             t = self._timer(rid, req.get("timeout_s") or 120)
             t0 = time.time()
             results = []
@@ -1410,12 +1501,14 @@ class Worker:
                         reschema = False
                     cur = self.drv.cursor(c, False)
                     self._statement(rid, cur, str(st["sql"]), st.get("params"))
-                    r = {"rowcount": cur.rowcount, "lastrowid": getattr(cur, "lastrowid", None)}
+                    r = {"rowcount": cur.rowcount, "lastrowid": jsonable(getattr(cur, "lastrowid", None), MAX_CELL_FULL)[0]}
                     if st.get("plain"):
                         r["plain"] = True   # the client pages it again on this connection (ends what it begins)
                     if cur.description is not None:
                         cols, rows, cut, more = self._fetch(cur, int(req.get("max_rows") or 1000), MAX_CELL_FULL)
                         r.update(columns=cols, rows=rows, truncated=more)
+                        if cut:
+                            r["truncated_cells"] = [[i, cols[j]["name"]] for i, j in cut]
                     w = self.drv.warnings(cur)
                     if w:
                         r["warnings"] = w
@@ -1441,6 +1534,7 @@ class Worker:
                 why = self._tx_follow(c, {}) if stmts else None   # and once at the end: what nothing above saw
                 if why and results:
                     results[-1]["tx_ended"] = ended = why
+                self._seal(rid, request)
             except Exception as e:   # noqa: BLE001
                 if isinstance(e, WorkerError) and e.code == "conflict":
                     self.drv.end(c)
@@ -1596,15 +1690,19 @@ class Worker:
         return out
 
     def op_cancel(self, req, rid):
-        n = 0
         ids = req.get("ids")
-        for other in list(self.running):
+        pending = []
+        for other, request in list(self.running.items()):
             if other != rid and (ids is None or other in ids):   # ids: only the caller's own requests
-                self.cancelled.add(other)
-                self._kill(other)
-                threading.Thread(target=self._rekill, args=(other,), daemon=True, name="piper-db-rekill").start()
-                n += 1
-        return {"cancelled": n}
+                with request.lock:
+                    if self.running.get(other) is request and not request.sealed:
+                        self.cancelled.add(other)
+                        pending.append((other, request))
+        # Mark the whole batch before a slow control connection can stall Cancel.
+        for other, request in pending:
+            self._kill(other, request)
+            threading.Thread(target=self._rekill, args=(other, request), daemon=True, name="piper-db-rekill").start()
+        return {"cancelled": len(pending)}
 
     def op_ping(self, req, rid):
         return {"pong": True, "open": self.drv is not None}
@@ -1612,8 +1710,9 @@ class Worker:
     def handle(self, req: dict) -> dict:
         rid = str(req.get("id") or uuid.uuid4().hex)
         op = str(req.get("op") or "")
+        request = None
         if op in ("query", "explain", "execute", "tx_exec"):
-            self.running.setdefault(rid, (None, None))
+            request = self.running.setdefault(rid, _Request())
         try:
             fn = getattr(self, "op_" + op, None)
             if fn is None:
@@ -1631,9 +1730,11 @@ class Worker:
                     % type(e).__name__ if isinstance(e, (TimeoutError, OSError)) else type(e).__name__
             return {"id": rid, "ok": False, "error": self.scrub(text), "code": code}
         finally:
-            self.running.pop(rid, None)
-            self.cancelled.discard(rid)
-            self.timed_out.discard(rid)
+            if request is not None:
+                with request.lock:
+                    self.cancelled.discard(rid)
+                    self.timed_out.discard(rid)
+                    self.running.pop(rid, None)
             if self.transient_reads and req.get("op") in ("open", "query", "meta", "explain"):
                 with self.locks["read"]:
                     self.drop("read")
@@ -1655,7 +1756,7 @@ class Worker:
                 continue
             if req.get("op") in ("query", "explain", "execute", "tx_exec"):
                 req["id"] = str(req.get("id") or uuid.uuid4().hex)
-                self.running[req["id"]] = (None, None)   # cancel can arrive before the new thread starts
+                self.running[req["id"]] = _Request()   # cancel can arrive before the new thread starts
             threading.Thread(target=lambda r=req: self.send(self.handle(r)), daemon=True).start()
         for m in list(self.conns):
             self.drop(m)

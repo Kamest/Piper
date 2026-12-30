@@ -387,7 +387,7 @@ class ProdCheck:
 
     def _prod_free(self) -> int:
         import sessions   # noqa: PLC0415
-        return self.max_sessions() - sum(1 for s in list(self.sessions.values()) if s.state in sessions.ACTIVE)
+        return self.max_sessions() - sum(1 for s in list(self.sessions.values()) if sessions.takes_slot(s))
 
     # ------------------------------------------------------------ schedule
     def _prod_due(self, now: datetime | None = None) -> bool:
@@ -572,6 +572,10 @@ class ProdCheck:
             raise ValueError("mode must be check or suggest")
         with self._prod_lock:
             run = self._prod_run
+        if run is None:   # before the first tick after a restart: never a second check beside the one that runs
+            self._prod_adopt()
+            with self._prod_lock:
+                run = self._prod_run
         if run is not None:   # a run that already ended is reaped now, not at the next tick (up to a minute later)
             self._prod_watch(run)
         with self._prod_lock:
@@ -590,6 +594,10 @@ class ProdCheck:
             raise ValueError("the production check has only report_production")
         with self._prod_lock:
             run = self._prod_run
+        if run is None:   # piperd restarted a moment ago and its first tick has not adopted the check yet
+            self._prod_adopt()
+            with self._prod_lock:
+                run = self._prod_run
         if run is None or run["sid"] != s.id or run.get("reported"):
             raise ValueError("this session is not the running production check (or it already reported)")
         v = validate_report(args, run["mapped"], run["unmapped"])

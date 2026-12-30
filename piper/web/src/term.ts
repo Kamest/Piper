@@ -23,6 +23,7 @@ import { TERM_KEEPS, appKey, appMod, clipAction, hostKey, scratchKey, isMac, lin
 import { terminalTheme } from './theme.js';
 import { piperUrl, terminalReferences, type Reference, type TerminalLinkTarget } from './references.js';
 import { markBidi } from './text.js';
+import { droppedFiles } from './filedrop.js';
 import { TerminalKeys } from './termkeys.js';
 
 /** A bounded local snapshot for native touch selection; soft wraps stay one logical line. */
@@ -64,6 +65,8 @@ export function openUrl(uri: string, refused: (message: string) => void, interna
 }
 
 export interface TermEvents {
+  /** Hole rejects all input until it has verified the sandbox. */
+  startupLocked?(): boolean;
   /** Central navigation: internal Piper URLs never go to the host browser. */
   onUrl?(uri: string): boolean;
   onReference?(ref: Reference, event: MouseEvent, chosen?: boolean): void;
@@ -72,8 +75,8 @@ export interface TermEvents {
   onRefused(reason: string, retry?: { label: string; run(): void }): void;
   onExit(rc: number | null): void;
   onConnection(up: boolean): void;
-  /** a pasted / dropped image: upload it, resolve to its path inside the sandbox */
-  onImage(file: File): Promise<string>;
+  /** a pasted / dropped file: hand it to the session, resolve to the path its agent reads it at */
+  onFile(file: File): Promise<string>;
   /** ⌘-click on `path:line` (policy term_click_opens_files), or a plain one without onPathMenu: Piper's editor */
   /** full: the Files view instead of the pane beside the terminal (⌘/Ctrl+click, policy term_click_opens_files) */
   onOpenFile?(path: string, line: number, full?: boolean): void;
@@ -107,6 +110,10 @@ const FONT_MIN = 6;
 const COPY_WAIT_MS = 1500;
 /** a foreign resize (another window or device) is answered once, then this view yields until the next focus */
 const REASSERT_MS = 10_000;
+/** a window nobody touched for this long keeps its focus but not the size: it follows the device you are at */
+const IN_USE_MS = 30_000;
+let usedAt = Date.now();   // opening Piper here is using it
+const inUse = () => Date.now() - usedAt < IN_USE_MS;
 
 /** 9.55: the PTY has one size and the last GUI window to send one wins (another tab, a second window, a
  *  phone). Coming back to this window - focus, visible again, back from the bfcache - takes it back. */
@@ -115,7 +122,10 @@ let reclaimWired = false;
 function wireReclaim(): void {
   if (reclaimWired) return;
   reclaimWired = true;
-  const reclaim = () => { for (const v of LIVE) v.reclaim(); };
+  const reclaim = () => { if (!document.hidden) usedAt = Date.now(); for (const v of LIVE) v.reclaim(); };
+  // a tap, a click or a key here: the size is this window's again (also without a focus event: a Mac you come back to, a phone that lost it)
+  const used = () => { usedAt = Date.now(); for (const v of LIVE) if (v.yielded) v.reclaim(); };
+  for (const type of ['pointerdown', 'touchstart', 'keydown']) window.addEventListener(type, used, { capture: true, passive: true });
   // 9.155: Web Inspector console - every open terminal's input path, to run while one ignores keys or the wheel
   (window as unknown as { __piperTermDiag?: () => TermDiag[] }).__piperTermDiag = () => [...LIVE].map((v) => v.diag());
   window.addEventListener('focus', reclaim);
@@ -159,6 +169,26 @@ export function termDiagText(sid: string, views: Iterable<{ diag(): TermDiag }>,
 type TermLink = { range: { start: { x: number; y: number }; end: { x: number; y: number } }; text: string;
   activate(e: MouseEvent, text: string): void };
 
+/** iOS draws Claude's bullet (U+23FA) as a colour emoji; the plain dot (U+25CF) has the same width and the same number of
+ *  bytes, so the stream's offsets stay. A bullet cut between two messages stays as it is. */
+export function textDots(bytes: Uint8Array, ios = appleTouch()): Uint8Array {
+  if (!ios) return bytes;
+  let out = bytes;
+  for (let i = bytes.indexOf(0xe2); i >= 0 && i + 2 < bytes.length; i = bytes.indexOf(0xe2, i + 1)) {
+    if (bytes[i + 1] !== 0x8f || bytes[i + 2] !== 0xba) continue;
+    if (out === bytes) out = bytes.slice();
+    out[i + 1] = 0x97;
+    out[i + 2] = 0x8f;
+  }
+  return out;
+}
+function appleTouch(): boolean {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent ?? '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+/** What xterm reports by itself, one report per write: focus in / out and the mouse (SGR). Losing one changes nothing in the prompt. */
+const REPORT = /^\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm])$/;
+
 export class TermView {
   readonly el: HTMLDivElement;
   /** pane bar (title, state), shown in the grid only */
@@ -179,6 +209,9 @@ export class TermView {
   /** the PTY's size as far as this view knows (what it sent, or a foreign `size`): a fit sends only a difference */
   private lastSize = '';
   private reassertAt = 0;
+  /** the PTY has another device's size and this window follows it until it is used again */
+  yielded = false;
+  private greeted = false;   // a hello came before: the next one is a reconnect
   private claimNext = false;   // 9.155: the next resize sent is a Redraw's claim (piperd echoes it with claim)
   private refusedAt = 0;
   /** between connect and the settled replay: no fit (it would redraw the replay at another size) */
@@ -189,11 +222,21 @@ export class TermView {
   private streamCycle = 0;
   private connectingFlush = false;
   private processIdentity = '';
+  private inputEpoch = '';
+  private inputReady = false;
+  private inputSeq = 0;
+  private inputAck = 0;
+  private typedSeq = 0;   // the last input that was not a mouse or focus report: only that one can be missing from the prompt
+  private inputUncertain = false;
+  private inputHold = '';
+  private resuming = '';
   private selectionReplay: { identity: string; text: string; x: number; y: number; length: number; cols: number; viewport: number | undefined } | null = null;
   /** fills the clipboard write opened by the last mouse release (armCopy) */
   private pendingCopy: ((text: string | null) => void) | null = null;
   /** TUI-owned selection is not in xterm's selection manager; keep it for an explicit ⌘C. */
   private copiedSelection = '';
+  /** what xterm had selected when the button went down (null = no press in this terminal) */
+  private pressedOn: string | null = null;
   /** a native terminal is attached and sizes the PTY (ptyhost's count, 0/1) */
   private tty = 0;
   private pty = { cols: 0, rows: 0 };
@@ -236,7 +279,7 @@ export class TermView {
         bufferText: () => terminalBufferText(this.term.buffer.active),
         bracketed: () => this.term.modes.bracketedPasteMode,
         paste: text => { if (this.touchInputReady()) { this.clearCopy(); this.term.paste(text); } },
-        upload: file => this.image(file, true),
+        upload: file => this.files([file], true),
         dock: () => !!document.body?.classList.contains('phone-shell'),
       }, this.host.parentElement!);
       this.host.parentElement!.append(this.touchKeys.el);
@@ -300,6 +343,15 @@ export class TermView {
     this.channelButton.textContent = 'Reconnect terminal';
     this.channelButton.addEventListener('click', () => {
       if (this.channelReconnect || this.closed) return;
+      if (!this.channelClosed && this.inputUncertain) {
+        if (!this.inputReady || this.ws?.readyState !== WebSocket.OPEN) return;
+        if (!this.inputEpoch) { this.clearHold(); return; }
+        if (!this.inputHold) return;
+        this.resuming = this.inputHold;
+        this.channelButton.disabled = true;
+        this.send({ t: 'input-resume', epoch: this.inputEpoch, hold: this.inputHold, seq: this.inputSeq });
+        return;
+      }
       this.pauseStream(); this.channelClosed = false; this.channelReconnect = true;
       this.channelText.textContent = 'Reconnecting terminal…';
       this.channelDetail.textContent = 'Input is not resent.';
@@ -338,6 +390,31 @@ export class TermView {
     this.term.loadAddon(uni);
     this.term.unicode.activeVersion = '11';
     this.term.attachCustomKeyEventHandler((e) => this.key(e));
+    // Automatic replies during attestation would put the keyboard on hold.
+    // Identify their source here so a paste of the same bytes still gets a receipt.
+    let initialFocusReports = 0;
+    let focusChange: FocusEvent | undefined;
+    const locked = ev.startupLocked;
+    if (locked) {
+      for (const id of [{ final: 'c' }, { prefix: '>', final: 'c' }, { final: 'n' }, { prefix: '?', final: 'n' }]) {
+        this.term.parser.registerCsiHandler(id, locked);
+      }
+      // xterm reports focus synchronously for each DECSET 1004. Let it set
+      // every mode, including any others requested in the same sequence.
+      this.term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+        if (params.includes(1004) && locked() && !this.term.options.disableStdin) {
+          initialFocusReports = params.filter(p => p === 1004).length;
+          queueMicrotask(() => { initialFocusReports = 0; });
+        }
+        return false;
+      });
+      // Later reports come from xterm's textarea listeners, even before unlock.
+      const trackFocus = (event: FocusEvent) => {
+        if (event.target === this.term.textarea && this.term.modes.sendFocusMode && locked()) focusChange = event;
+      };
+      this.host.addEventListener('focus', trackFocus, true);
+      this.host.addEventListener('blur', trackFocus, true);
+    }
     // Claude Code copies its own (mouse) selection with OSC 52; a replay after a reload must
     // not overwrite the clipboard with whatever was copied back then
     this.term.parser.registerOscHandler(52, (data) => {
@@ -348,15 +425,16 @@ export class TermView {
     // Safari writes the clipboard only inside a user gesture, and the OSC 52 arrives later over
     // the socket: the mouse release opens a write that the OSC 52 following it fills in
     // a drag that ends outside the terminal releases on the window, not on the host
-    this.host.addEventListener('mouseup', () => this.armCopy(), true);
+    this.host.addEventListener('mouseup', (e) => { if (!this.copyNative(e)) this.armCopy(); }, true);
     // policy clipboard_arm_enter: a drag that ends outside the terminal arms the write too
     let pressed = false;
     this.host.addEventListener('mousedown', () => {
       this.clearCopy();
       pressed = true;
+      this.pressedOn = this.term.hasSelection() ? this.term.getSelection() : '';
     }, true);
     this.releaseMouse = (e) => {
-      if (pressed && TERM_FLAGS.armEnter && !this.host.contains(e.target as Node)) this.armCopy();
+      if (pressed && !this.host.contains(e.target as Node) && !this.copyNative(e) && TERM_FLAGS.armEnter) this.armCopy();
       pressed = false;
     };
     window.addEventListener('mouseup', this.releaseMouse, true);
@@ -372,8 +450,15 @@ export class TermView {
       this.input.lastKey = base;
       window.setTimeout(() => { if (this.input.lastKey === base) this.input.lastKey = `${base} prevented=${e.defaultPrevented}`; }, 0);
     }, { capture: true, passive: true });
-    // the phone dock's sticky ctrl turns the next typed character into its control code
-    this.term.onData((d) => { this.input.dataAt = Date.now(); this.send({ t: 'in', d: this.touchKeys?.modify(d) ?? d }); });
+    this.term.onData((d) => {
+      if (d === '\x1b[I' || d === '\x1b[O') {
+        if (initialFocusReports > 0) { initialFocusReports--; return; }
+        if (focusChange?.eventPhase === Event.AT_TARGET) { focusChange = undefined; return; }
+      }
+      this.input.dataAt = Date.now();
+      // the phone dock's sticky ctrl turns the next typed character into its control code
+      this.send({ t: 'in', d: this.touchKeys?.modify(d) ?? d });
+    });
     this.term.onBinary((d) => { this.input.dataAt = Date.now(); this.sendBinary(d); });
     this.stopReady = onTransportReady(() => {
       if (this.closed || !this.wantsStream()) return;
@@ -425,26 +510,37 @@ export class TermView {
         e.stopPropagation();
       }, { capture: true, passive: false });
       this.el.addEventListener('dragover', (e) => {
-        if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+        if (!e.dataTransfer?.types.includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        this.el.classList.add('droptarget');
+      });
+      this.el.addEventListener('dragleave', (e) => {
+        if (!this.el.contains(e.relatedTarget as Node | null)) this.el.classList.remove('droptarget');
       });
       this.el.addEventListener('drop', (e) => {
+        this.el.classList.remove('droptarget');
+        if (!e.dataTransfer?.types.includes('Files')) return;
+        e.preventDefault();   // also a refused drop: the browser would open the file in place of Piper
         if ((e.target as HTMLElement)?.closest?.('.termtext')) return;
-        const f = e.dataTransfer?.files[0];
-        if (f && f.type.startsWith('image/')) {
-          e.preventDefault();
-          void this.image(f);
-        }
+        const { files, folder } = droppedFiles(e.dataTransfer);
+        if (folder) this.ev.onRefused(`${folder} is a folder - drop its files, or drop the folder into the Files tree`);
+        else if (files.length) void this.files(files);
       });
       // capture: xterm's own paste handler would send the (empty) text first
       this.el.addEventListener('paste', (e) => {
         if ((e.target as HTMLElement)?.closest?.('.termtext')) return;
         this.clearCopy();
-        const item = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'));
-        const f = item?.getAsFile();
-        if (f) {
+        // files copied in Finder all go; of a copied picture (it may come in several formats) the first
+        const all = [...(e.clipboardData?.files ?? [])];
+        const image = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'))?.getAsFile();
+        // a host shell takes no upload: there the text beside the files (their names) is pasted, as before
+        const others = !this.id.startsWith('host-') && all.some((f) => !f.type.startsWith('image/'));
+        const files = others ? all : image ? [image] : [];
+        if (files.length) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          void this.image(f);
+          void this.files(files);
         }
       }, true);
       this.connect();
@@ -547,8 +643,8 @@ export class TermView {
   }
 
   /** after becoming visible again: re-measure (a hidden element has no size) */
-  refit(): void {
-    this.scheduleFit();
+  refit(immediate = false): void {
+    this.scheduleFit(immediate);
   }
 
   /** 9.55: this window is the user's again: fit, which sends the size only if the PTY has another one */
@@ -557,6 +653,7 @@ export class TermView {
     this.syncStreaming();
     if (document.hidden) return;
     this.reassertAt = 0;
+    this.yielded = false;
     this.scheduleFit();
   }
 
@@ -595,6 +692,7 @@ export class TermView {
     this.fontKey = '';
     this.lastSize = '';
     this.reassertAt = Date.now();   // our own size now: a foreign echo of it is not answered again
+    this.yielded = false;
     this.claimNext = true;   // other windows (a phone open at the same time) follow it instead of answering once
     this.term.refresh(0, this.term.rows - 1);
     this.scheduleFit();
@@ -675,14 +773,16 @@ export class TermView {
       && this.ws?.readyState === WebSocket.OPEN && (!terminalStreamVisibleOnly() || !this.replaying);
   }
 
-  private async image(f: File, touch = false): Promise<void> {
+  /** the files' paths pasted at the prompt in one go, once all are there; Enter stays with the user */
+  private async files(files: File[], touch = false): Promise<void> {
     const version = this.touchInputVersion;
     try {
       if (touch && !this.touchInputReady()) throw new Error('Terminal disconnected · nothing was sent');
-      const path = await this.ev.onImage(f);
+      const paths: string[] = [];
+      for (const f of files) paths.push(await this.ev.onFile(f));
       if (touch && (!this.touchInputReady() || version !== this.touchInputVersion)) throw new Error('Terminal changed or disconnected · image was not inserted');
       this.clearCopy();
-      this.term.paste(path + ' ');
+      this.term.paste(paths.join(' ') + ' ');
       this.term.focus();
     } catch (e) {
       if (touch) throw e;
@@ -759,9 +859,11 @@ export class TermView {
     return [...out.filter(l => !columns.some(c => covers(l, c))), ...columns];
   }
 
-  /** Claude Code lays an attachment out in columns ("[image]" | path | "(152.9 KB)"): a long path continues on
-   * the next row below its own first cell while the neighbouring columns keep their text. Join only those cells;
-   * require the right-hand column to stay aligned on every row so ordinary prose is never stitched together. */
+  /** Claude Code lays an attachment out in columns ("[image]" | path | " (152.9KB)"): in a narrow pane each column
+   * wraps on its own, so a long path continues below its own first cell. Join only those cells. The size proves the
+   * layout: its pieces, right of the path column ("(152.9K" | "B)", or all of it on one row), must add up to one
+   * whole size. A row with its own marker or a second size is another attachment, however well it lines up below;
+   * prose and other tools' columns have no size at all. */
   private columnLinks(y: number): TermLink[] {
     const buffer = this.term.buffer.active;
     const cells = (row: number): string[] | null => {
@@ -771,45 +873,52 @@ export class TermView {
       for (let x = 0; x < b.length; x++) { const c = b.getCell(x); out.push(c?.getWidth() === 0 ? '\0' : c?.getChars() || ' '); }
       return out;
     };
-    const blank = (r: string[] | null, x: number): boolean => !r || x < 0 || x >= r.length || r[x] === ' ';
-    const solid = (ch: string | undefined): boolean => !!ch && ch !== ' ' && ch !== '\0' && ch.charCodeAt(0) < 0x2500;
-    /** non-blank run starting at x; end is inclusive */
-    const run = (r: string[], x: number): number => { let e = x; while (solid(r[e + 1])) e++; return e; };
+    const solid = (ch: string | undefined): boolean => !!ch && ch !== ' ' && ch !== '\0' && ch.charCodeAt(0) < 0x2300;   // no ⎿, no frames
+    /** non-blank run starting at x, up to the column's edge; end is inclusive */
+    const run = (r: string[], x: number, edge = r.length - 1): number => { let e = x; while (e < edge && solid(r[e + 1])) e++; return e; };
+    const whole = /^\(\d+(?:\.\d+)? ?(?:bytes?|[KMGT]?B)\)$/i;
     const out: TermLink[] = [];
     for (let top = Math.max(0, y - 1 - 8); top <= y - 1; top++) {
       const first = cells(top);
       if (!first) continue;
       for (let start = 0; start < first.length; start++) {
-        if (!solid(first[start]) || !blank(first, start - 1)) continue;
-        const e = run(first, start), right = e + 2;
-        const col = start;
-        const segments = [{ row: top, start: col, end: e }];
+        if (!solid(first[start]) || start && first[start - 1] !== ' ') continue;
+        const e = run(first, start);
+        // the label's column shrinks too: "› [image]~/…", or "› [image~/…" with its last cell under the path
+        const label = /^›?\[(?:\w+\](?!$)|\w*(?=~?\/))/.exec(first.slice(start, e + 1).join(''))?.[0].length ?? 0;
+        const col = start + label;
         start = e;
-        if (!blank(first, e + 1) || blank(first, right)) continue;
         // the start of a path column contains a slash, unlike the prose above it
         if (!first.slice(col, e + 1).join('').includes('/')) continue;
-        // the cell above must not be a part of the same column, otherwise the longer chain from above wins
-        const above = cells(top - 1);
-        if (above && solid(above[col]) && solid(above[e]) && blank(above, e + 1) && !blank(above, right)) continue;
-        for (let row = top + 1; row < top + 8; row++) {
+        const sizeAt = (r: string[]): string => r.slice(e + 1).join('').trim();
+        let size = sizeAt(first);
+        if (size && !/^\([^)]*$/.test(size) && !whole.test(size)) continue;
+        const segments = [{ row: top, start: col, end: e }];
+        let open = true;   // the path filled its last row: it can go on below
+        for (let row = top + 1; row <= top + 8; row++) {
           const r = cells(row);
-          if (!r || !solid(r[col])) break;
-          const end = run(r, col);
-          if (end > e) break;
-          // the left neighbour may be another column ("[image]"), never the head of a path cut at this cell
-          let from = col;
-          while (solid(r[from - 1])) from--;
-          if (r.slice(from, col).join('').includes('/')) break;
-          for (let x = end + 1; x < right; x++) if (!blank(r, x)) { segments.length = 0; break; }
-          if (!segments.length || blank(r, right)) { segments.length = 0; break; }
-          segments.push({ row, start: col, end });
-          if (end < e) break;
+          if (!r) break;
+          const more = sizeAt(r), closed = size.endsWith(')');
+          // left of a continuation is nothing or a piece of the label: the next attachment starts with its own marker
+          if (!/^\[?\w*\]?$/.test(r.slice(0, col).join('').trim())) break;
+          // the size goes on row by row until it is whole; below it only the path is left
+          if (closed ? !open || more : !more) break;
+          const piece = open && solid(r[col]);
+          if (piece) {
+            const end = run(r, col, e);
+            segments.push({ row, start: col, end });
+            open = end === e;
+          } else open = false;
+          size += more;
         }
-        if (segments.length < 2 || segments.at(-1)!.row < y - 1 || top > y - 1) continue;
+        if (!whole.test(size)) continue;
+        // a single row needs help only when the label touches the path; "[image]" | "g/x.png" is the end of a longer one
+        const single = segments.length < 2;
+        if (single && !(label && first.slice(0, col).includes('›')) || segments.at(-1)!.row < y - 1) continue;
         const rowsText = segments.map(g => cells(g.row)!.slice(g.start, g.end + 1).join(''));
         const head = rowsText[0]!.length;
         for (const hit of terminalReferences(rowsText.join(''))) {
-          if (hit.start >= head || hit.end <= head) continue;   // must span the column wrap
+          if (!single && (hit.start >= head || hit.end <= head)) continue;   // must span the column wrap
           const ref = hit.ref;
           if (ref.kind !== 'file' && ref.kind !== 'url' && !this.ev.onReference) continue;
           let offset = 0;
@@ -839,6 +948,19 @@ export class TermView {
     else if (!e.shiftKey && (!mod || TERM_FLAGS.clickFiles) && rel && this.ev.onOpenFile) this.ev.onOpenFile(rel, ref.line, TERM_FLAGS.clickFiles && mod);
     else if (TERM_FLAGS.clickFiles && !e.shiftKey && !rel) this.ev.onOutside?.(abs, ref.line);
     else window.location.href = `idea://open?file=${encodeURIComponent(abs)}&line=${ref.line || 1}`;
+  }
+
+  /** A selection xterm itself made (Codex and a shell leave the mouse to the terminal, so no OSC 52 follows):
+   *  copied on the release, like a TUI's own. While a TUI tracks the mouse, a plain press leaves an older
+   *  Option / Shift selection standing - that one is not copied again. */
+  private copyNative(e: MouseEvent): boolean {
+    const before = this.pressedOn;
+    this.pressedOn = null;
+    if (before === null || e.button || !this.term.hasSelection()) return false;
+    const text = this.term.getSelection();
+    if (!text.trim() || (text === before && this.term.modes.mouseTrackingMode !== 'none')) return false;
+    this.copyText(text);
+    return true;
   }
 
   private armCopy(): void {
@@ -1052,15 +1174,16 @@ export class TermView {
     this.scheduleFit();
   }
 
-  private scheduleFit(): void {
+  private scheduleFit(immediate = false): void {
     if (this.closed) return;
     window.clearTimeout(this.fitTimer);
-    this.fitTimer = window.setTimeout(() => {
+    const fit = () => {
       if (document.hidden || this.frozen || this.replaying || !this.el.isConnected || this.el.offsetParent === null) return;
       if (this.tty) {   // ptyhost would ignore our resize anyway
         this.holdTtySize();
         return;
       }
+      if (this.yielded) return;
       try {
         this.fit.fit();
       } catch {
@@ -1071,9 +1194,11 @@ export class TermView {
         this.lastSize = size;
         const claim = this.claimNext;
         this.claimNext = false;
-        this.send(claim ? { t: 'resize', c: this.term.cols, r: this.term.rows, claim } : { t: 'resize', c: this.term.cols, r: this.term.rows });
+        this.send({ t: 'resize', c: this.term.cols, r: this.term.rows, ...(inUse() ? { used: true } : {}), ...(claim ? { claim } : {}) });
       }
-    }, 50);
+    };
+    if (immediate) fit();
+    else this.fitTimer = window.setTimeout(fit, 50);
   }
 
   private wantsStream(): boolean {
@@ -1084,6 +1209,7 @@ export class TermView {
     this.streamCycle++; this.connectingFlush = false;
     window.clearTimeout(this.retryTimer); this.retryTimer = 0;
     const old = this.ws; this.ws = null;
+    this.interrupted();
     this.replaying = false;
     if (old) { old.close(); this.ev.onConnection?.(false); }
     this.syncKeys();
@@ -1134,6 +1260,8 @@ export class TermView {
     const ws = terminalSocket(url.href);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    this.inputReady = false;
+    this.inputSeq = this.inputAck = this.typedSeq = 0;
     this.replaying = true;
     this.touchKeys?.reset();
     this.syncKeys();
@@ -1153,11 +1281,11 @@ export class TermView {
       ws.close();
     };
     const write = (bytes: Uint8Array) => {
-      if (!checkpointProtocol) { this.term.write(bytes); return; }
+      if (!checkpointProtocol) { this.term.write(textDots(bytes)); return; }
       if (wireEnd === null || bytes.byteLength > remaining) { corrupt(); return; }
       const end = wireEnd + bytes.byteLength, checkpoint = this.checkpoint, screen = this.screenGeneration;
       remaining -= bytes.byteLength; wireEnd = end;
-      this.term.write(bytes, () => {
+      this.term.write(textDots(bytes), () => {
         if (!this.closed && this.screenGeneration === screen && this.checkpoint === checkpoint && checkpoint) checkpoint.offset = end;
       });
     };
@@ -1204,15 +1332,24 @@ export class TermView {
         }
         return;
       }
-      let msg: { t?: string; rc?: number | null; error?: string; info?: { cols?: number; rows?: number; tty?: number; replay_geometry?: boolean;
-          pid?: number; started?: number; bytes?: number };
+      let msg: { t?: string; seq?: number; epoch?: string; hold?: string; input_epoch?: string; rc?: number | null; error?: string; info?: { cols?: number; rows?: number; tty?: number; replay_geometry?: boolean;
+          pid?: number; started?: number; bytes?: number; input_epoch?: string; input_hold?: string };
         c?: number; r?: number; n?: number; replay?: boolean; claim?: boolean; d?: string; checkpoint?: boolean; resumed?: boolean; off?: number; bytes?: number } = {};
       try {
         msg = JSON.parse(String(m.data));
       } catch {
         return;
       }
-      if (msg.t === 'hello') {
+      if (msg.t === 'input-ack') {
+        if (msg.seq !== this.inputAck + 1 || msg.seq > this.inputSeq) { this.holdInput(); return; }
+        this.inputAck = msg.seq;
+        if (this.inputAck >= this.typedSeq && !this.inputUncertain) this.rememberInput(false);
+      } else if (msg.t === 'input-held' && msg.epoch === this.inputEpoch && msg.hold) {
+        this.inputHold = msg.hold;
+        this.holdInput();
+      } else if (msg.t === 'input-resumed' && msg.epoch === this.inputEpoch && msg.hold && msg.hold === this.inputHold) {
+        this.clearHold(this.resuming === msg.hold);
+      } else if (msg.t === 'hello') {
         this.channelClosed = false; this.channelReconnect = false;
         this.channelBanner.classList.add('hidden');
         this.processExited = false;   // a reconnect may have missed the new process's respawn event
@@ -1220,6 +1357,13 @@ export class TermView {
         hello = true;
         orderedReplay = msg.info?.replay_geometry === true;
         const info = msg.info;
+        this.inputReady = true;
+        this.inputEpoch = info?.input_epoch ?? '';
+        this.inputHold = info?.input_hold ?? '';
+        let pendingInput = false;
+        // a host without acknowledgements proves nothing about earlier input: an interruption alone is no reason to ask
+        try { pendingInput = !!this.inputEpoch && sessionStorage.getItem(this.inputKey()) === this.inputEpoch; } catch { /* private browsing */ }
+        if (this.inputHold || this.inputUncertain || pendingInput) this.holdInput();
         this.processIdentity = Number.isSafeInteger(info?.pid) && info!.pid! > 0 && Number.isFinite(info?.started) && info!.started! > 0 ? `${info!.pid}:${info!.started}` : '';
         if (this.selectionReplay?.identity !== this.processIdentity) this.selectionReplay = null;
         checkpointProtocol = terminalStreamVisibleOnly() && msg.checkpoint === true && orderedReplay
@@ -1240,6 +1384,10 @@ export class TermView {
         if (!resumed && cols >= 10 && rows >= 3) this.term.resize(cols, rows);
         this.pty = { cols, rows };
         this.lastSize = `${cols}x${rows}`;
+        // Piper restarted and every window connects again: the one nobody is at does not take the size back
+        this.yielded = this.greeted && !inUse() && cols >= 10 && rows >= 3;
+        this.greeted = true;
+        if (resumed && this.yielded && (this.term.cols !== cols || this.term.rows !== rows)) this.term.resize(cols, rows);
         this.tty = msg.info?.tty ? 1 : 0;   // a reconnect: the terminal may have come or gone meanwhile
         this.el.classList.toggle('ttyon', this.tty > 0);
         this.ttyBar.classList.toggle('hidden', this.tty === 0);
@@ -1270,6 +1418,11 @@ export class TermView {
         this.ev.onExit(msg.rc ?? null);
       } else if (msg.t === 'respawn') {
         this.processIdentity = ''; this.selectionReplay = null;
+        this.interrupted();
+        this.inputEpoch = msg.input_epoch ?? '';
+        this.inputReady = true;
+        this.inputAck = this.inputSeq;
+        if (this.inputUncertain) this.holdInput();
         this.processExited = false;
         this.touchKeys?.reset();
         this.syncKeys();
@@ -1277,6 +1430,7 @@ export class TermView {
         this.screenGeneration++; this.checkpoint = null; checkpointProtocol = false;
         this.term.reset();   // Continue/Retry: the new sandbox's output starts on a clean screen
         this.lastSize = '';
+        this.yielded = false;
         this.scheduleFit();
       } else if (msg.t === 'size') {   // the PTY's new size (the attached terminal's)
         if (msg.replay) {
@@ -1305,9 +1459,12 @@ export class TermView {
             // Keeping our previous grid corrupts cursor moves and wraps until the next reload.
             if (foreign && cols >= 10 && rows >= 3) this.term.resize(cols, rows);
             // 9.155: a size claimed by ⋯ Redraw terminal elsewhere is followed, not answered
-            if (foreign && msg.claim) this.reassertAt = now;
-            else if (foreign && document.hasFocus() && !document.hidden && now - this.reassertAt > REASSERT_MS) {
+            if (!foreign) return;
+            this.yielded = true;
+            if (msg.claim) this.reassertAt = now;
+            else if (inUse() && document.hasFocus() && !document.hidden && now - this.reassertAt > REASSERT_MS) {
               this.reassertAt = now;
+              this.yielded = false;
               this.scheduleFit();
             }
           });
@@ -1320,6 +1477,8 @@ export class TermView {
         this.setTty(msg.n ?? 0);
       } else if (msg.t === 'refused') {
         if (sshOnly(this.id) && msg.error === 'exited') { this.closeChannel('SSH terminal connection dropped'); return; }
+        this.resuming = '';
+        if (this.inputEpoch) this.holdInput();
         const now = Date.now();
         if (now - this.refusedAt > 1500) this.ev.onRefused(msg.error ?? 'refused');
         this.refusedAt = now;
@@ -1329,6 +1488,7 @@ export class TermView {
       window.clearTimeout(settleTimer);
       if (this.ws !== ws) return;
       this.ws = null;
+      this.interrupted();
       this.replaying = false;
       this.touchKeys?.reset();
       this.syncKeys();
@@ -1353,31 +1513,96 @@ export class TermView {
     this.touchKeys?.reset(); this.syncKeys(); this.ev.onConnection(false);
   }
 
+  private inputKey(): string { return 'piper.pending-input.' + this.id; }
+
+  private rememberInput(pending: boolean): void {
+    // Only the opaque PTY identity survives reload, never a keystroke or clipboard text.
+    try {
+      const epoch = this.inputEpoch || 'legacy';
+      if (pending) sessionStorage.setItem(this.inputKey(), epoch);
+      else if (sessionStorage.getItem(this.inputKey()) === epoch) sessionStorage.removeItem(this.inputKey());
+    } catch { /* the in-memory guard remains active */ }
+  }
+
+  private interrupted(): void {
+    this.inputReady = false;
+    this.inputHold = this.resuming = '';
+    if (this.typedSeq > this.inputAck) this.holdInput();
+  }
+
+  private holdInput(): void {
+    this.inputUncertain = true;
+    this.rememberInput(true);
+    if (this.channelClosed || this.closed) return;
+    this.channelText.textContent = 'Terminal input may be missing or already delivered.';
+    this.channelDetail.textContent = 'Check the current line and command result before continuing. Nothing is resent.';
+    this.channelButton.textContent = 'I checked the terminal';
+    this.channelButton.disabled = !this.inputReady || !!this.inputEpoch && (!this.inputHold || !!this.resuming);
+    this.channelBanner.classList.remove('hidden');
+    if (this.inputReady && this.inputEpoch && !this.inputHold && this.ws?.readyState === WebSocket.OPEN) {
+      this.send({ t: 'input-hold', epoch: this.inputEpoch });
+    }
+  }
+
+  private clearHold(focus = true): void {
+    this.inputAck = this.inputSeq;
+    this.inputUncertain = false;
+    this.inputHold = this.resuming = '';
+    this.rememberInput(false);
+    this.channelBanner.classList.add('hidden');
+    if (focus) this.term.focus();
+  }
+
   private send(msg: { t: string; [key: string]: unknown }): void {
     const input = msg.t === 'in';
-    if (input && this.channelClosed) { this.drop('terminal channel closed'); return; }
-    if (input && terminalStreamVisibleOnly() && (this.replaying || !this.inputState.alive || this.processExited)) { this.drop('remote stream paused'); return; }
+    const report = input && (msg.binary === true || REPORT.test(String(msg.d)));
+    if (input && this.channelClosed) { this.drop('terminal channel closed', report); return; }
+    if (input && terminalStreamVisibleOnly() && (this.replaying || !this.inputState.alive || this.processExited)) { this.drop('remote stream paused', report); return; }
+    // the host would refuse it, and a refusal asks the user to check the terminal
+    if (report && (this.processExited || (msg.binary === true || String(msg.d).startsWith('\x1b[<')) && this.ev.startupLocked?.())) { this.drop('process takes no input', true); return; }
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
-      if (input) this.input.sentAt = Date.now();
-    } else if (input) this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket');
+      if (input && (!this.inputReady || this.inputUncertain)) { this.drop('check terminal input', report); return; }
+      if (input) {
+        if (!msg.d) return;
+        if (this.inputEpoch) {   // a host before v10 has no ACK: only input that really did not leave (drop) is asked about
+          msg = { ...msg, epoch: this.inputEpoch, seq: ++this.inputSeq };
+          if (!report) { this.typedSeq = this.inputSeq; this.rememberInput(true); }
+        }
+      }
+      try {
+        this.ws.send(JSON.stringify(msg));
+        if (input) this.input.sentAt = Date.now();
+      } catch {
+        if (input) this.drop('send failed', report);
+        this.ws.close();
+      }
+    } else if (input) this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket', report);
   }
 
   /** 9.155: input xterm produced that never left (__piperTermDiag) */
-  private drop(why: string): void {
+  private drop(why: string, report = false): void {
     this.input.dropped++;
     this.input.dropAt = Date.now();
     this.input.dropWhy = why;
+    if (!report && !this.channelClosed && !this.processExited && !this.inputUncertain) this.holdInput();
   }
 
+  /** xterm's onBinary carries only mouse reports in the default encoding */
   private sendBinary(d: string): void {
-    if (this.channelClosed) { this.drop('terminal channel closed'); return; }
-    if (terminalStreamVisibleOnly() && (this.replaying || !this.inputState.alive || this.processExited)) { this.drop('remote stream paused'); return; }
-    if (this.ws?.readyState !== WebSocket.OPEN) { this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket'); return; }
+    if (this.channelClosed) { this.drop('terminal channel closed', true); return; }
+    if (terminalStreamVisibleOnly() && (this.replaying || !this.inputState.alive || this.processExited)) { this.drop('remote stream paused', true); return; }
+    if (this.ws?.readyState !== WebSocket.OPEN) { this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket', true); return; }
+    if (this.inputEpoch) { this.send({ t: 'in', binary: true, d: btoa(d) }); return; }
+    if (!this.inputReady || this.inputUncertain) { this.drop('check terminal input', true); return; }
     const buf = new Uint8Array(d.length);
     for (let i = 0; i < d.length; i++) buf[i] = d.charCodeAt(i) & 0xff;
-    this.ws.send(buf);
-    this.input.sentAt = Date.now();
+    try {
+      this.ws.send(buf);
+      this.input.sentAt = Date.now();
+    } catch {
+      this.drop('send failed', true);
+      this.ws.close();
+    }
   }
 }
 
