@@ -167,7 +167,10 @@ export function createLineChat(deps: ChatDeps) {
   const input = h('textarea', { class: 'feed-input', rows: '2', placeholder: 'Talk to the lead about this line…', 'aria-label': 'Talk to the lead about this line' });
   const send = h('button', { class: 'primary small feed-send' }, 'Send ', h('kbd', {}, '⏎'));
   const check = h('button', { class: 'small', title: 'a Claude session without a sandbox starts for this one question; it asks for permissions in its own terminal, changes no code and answers here' }, 'Check it yourself');
-  const field = h('div', { class: 'feed-compose' }, input,
+  // beside the grey Send, also while you type: the placeholder is gone then
+  const resume = h('button', { class: 'small', title: 'the lead watches the project again and answers what waits here' }, 'Resume the lead');
+  const rests = h('div', { class: 'row small hidden' }, h('span', { class: 'pwarn', role: 'status' }, 'The lead is paused, so Send is off.'), resume);
+  const field = h('div', { class: 'feed-compose' }, input, rests,
     h('div', { class: 'feed-keys mut small' }, h('kbd', {}, '⇧⏎'), ' new line', h('span', { class: 'feed-spacer' }), check, send));
   const el = h('div', { class: 'ln-chat' }, scroll, field);
   const drafts = new Map<string, string>();
@@ -177,7 +180,13 @@ export function createLineChat(deps: ChatDeps) {
   let busy = false;
 
   const ready = () => { const l = run && deps.lead(run.project); return !!l && !l.paused; };
-  const sync = () => { send.disabled = busy || !input.value.trim() || !ready(); check.disabled = busy || !input.value.trim() || !run || !deps.lead(run.project); };
+  const sync = () => {
+    const paused = !!(run && deps.lead(run.project)?.paused);
+    rests.className = paused ? 'row small' : 'row small hidden';
+    resume.disabled = busy;
+    send.title = paused ? 'the lead is paused' : '';
+    send.disabled = busy || !input.value.trim() || !ready(); check.disabled = busy || !input.value.trim() || !run || !deps.lead(run.project);
+  };
   /** `typed`: the words come from the field, which is then empty; a click under a message leaves your draft */
   async function ask(text: string, op: 'ask' | 'check' = 'ask', typed = true, about?: string): Promise<void> {
     if (!run || busy || !text.trim()) return;
@@ -201,6 +210,20 @@ export function createLineChat(deps: ChatDeps) {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!send.disabled) void ask(input.value); } });
   send.addEventListener('click', () => void ask(input.value));
   check.addEventListener('click', () => void ask(input.value, 'check'));
+  resume.addEventListener('click', () => void (async () => {
+    if (!run || busy) return;
+    busy = true;
+    sync();
+    try {
+      await call('POST', '/api/lead/pause', { project: run.project, on: false });
+      await deps.reload();
+    } catch (e) {
+      deps.toast(`Lead: ${String(e instanceof Error ? e.message : e)}`);
+    }
+    busy = false;
+    sync();
+    input.focus();
+  })());
 
   const talk = createTalk({ hasSession: deps.hasSession, phase: deps.phase, open: (sid) => (run && deps.lead(run.project)?.session === sid ? deps.select(sid) : deps.open(sid)),
     again: (text, op, about) => void ask(text, op, false, about), redraw: () => { if (run) draw(run); },
@@ -221,7 +244,7 @@ export function createLineChat(deps: ChatDeps) {
     count = chat.length;
     clear(scroll);
     input.disabled = !lead;
-    input.placeholder = lead?.paused ? 'The lead is paused: resume it in its view. “Check it yourself” works also now.' : 'Talk to the lead about this line…';
+    input.placeholder = lead?.paused ? '“Check it yourself” works also while the lead is paused.' : 'Talk to the lead about this line…';
     if (!lead) {
       scroll.append(h('p', { class: 'mut' }, 'This project has no lead. A lead reads the line’s documents and answers what you ask about it.'),
         h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Give the project a lead'));

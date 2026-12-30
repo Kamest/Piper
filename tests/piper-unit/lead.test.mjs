@@ -40,7 +40,7 @@ const D = '../../piper/web/dist/';
 const { buildQueue, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
 const M = await import(D + 'lead.js');
 const { createLead } = await import(D + 'leadview.js');
-const { createTalk, sentWord, sendPrepared } = await import(D + 'linechat.js');
+const { createLineChat, createTalk, sentWord, sendPrepared } = await import(D + 'linechat.js');
 const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
 const buttons = n => walk(n).filter(e => e.tagName === 'button');
 const press = (n, text) => { const b = buttons(n).find(e => e.textContent === text); assert.ok(b, 'button ' + text); return b.listeners.click(); };
@@ -212,6 +212,28 @@ test('what waits for you comes first, then what was done without you today with 
   press(walk(v.el).find(e => (e.className ?? '').includes('ld-acts')), 'Add export');
   assert.deepEqual(opened, ['l1']);
   v.hide();
+});
+
+test('a paused lead: the chat says why Send is off also while you type, and resumes it there', async () => {
+  const lead = proj({ paused: true });
+  const chat = createLineChat({ lead: () => lead, toast: t => assert.fail(t), open() {}, select() {}, phase: () => '', hasSession: () => true, openSettings() {}, reload: async () => { lead.paused = false; } });
+  const run = { id: 'l1', project: 'acme/shop', lead_chat: [] };
+  const note = () => walk(chat.field).find(e => /Send is off/.test(e.textContent) && /\brow\b/.test(e.className));
+  const button = text => buttons(chat.field).find(b => b.textContent.startsWith(text));
+  const input = walk(chat.field).find(e => e.tagName === 'textarea');
+  chat.draw(run);
+  input.value = 'What is left?';
+  input.listeners.input();
+  assert.equal(button('Send').disabled, true);
+  assert.equal(button('Check it yourself').disabled, false);
+  assert.doesNotMatch(note().className, /hidden/);
+  asked.length = 0;
+  button('Resume the lead').listeners.click();
+  await settle();
+  assert.deepEqual(asked.map(a => a.slice(1)), [['/api/lead/pause', { project: 'acme/shop', on: false }]]);
+  assert.match(note().className, /hidden/);
+  assert.equal(button('Send').disabled, false);
+  assert.equal(input.value, 'What is left?', 'your words stay and are not sent by themselves');
 });
 
 test('Verify this answer sends the answer it stands under, and a failed one is tried again with it', () => {
