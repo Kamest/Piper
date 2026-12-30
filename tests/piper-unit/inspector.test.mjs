@@ -97,7 +97,7 @@ test('Last turn is removed; held input remains reachable', () => {
   const m = read('main.ts');
   assert.doesNotMatch(m, /fold\('turn', 'Last turn'\)/);
   assert.match(m, /fold\('held-input', 'Waiting input'\)/);
-  assert.match(m, /api\.inputClear\(s\.id\)/);
+  assert.equal(m.match(/api\.inputClear\(s\.id, s\.input_run, s\.input_hold\)/g)?.length, 2, 'mobile and desktop confirm the displayed input');
 });
 
 test('W16 CSS: property rows, sub-labels, the allowed-domains list', () => {

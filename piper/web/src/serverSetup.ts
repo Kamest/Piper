@@ -346,7 +346,7 @@ export function createServerSetup(server: Host, deps: Deps, visible: () => boole
       const term = new TermView(shell.id, shell.path, {
         onRefused: () => deps.toast('Server terminal unavailable.'), onExit: () => undefined,
         onConnection: up => { if (up && !inserted) { inserted = true; term.insert(command.map(arg => "'" + arg.replace(/'/g, "'\\''") + "'").join(' ')); } },
-        onImage: () => Promise.reject(new Error('Use a session to upload images.')),
+        onFile: () => Promise.reject(new Error('Use a session to upload files.')),
       });
       deps.modal('Sign in on Server', h('p', { class: 'mut small' }, 'Press Enter to run the sign-in command on this server.'), root, h('div', { class: 'row' }, h('button', { onclick: deps.closeModal }, 'Close')));
       term.setInputState(true, true, 'Server sign-in');

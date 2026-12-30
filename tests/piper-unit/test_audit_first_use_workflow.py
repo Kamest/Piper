@@ -235,7 +235,10 @@ class AuditFirstUseWorkflowTest(unittest.TestCase):
                 cli("click", ".beside")
                 cli("eval", "Array.from(document.querySelectorAll('.besidemenu button')).find(b=>b.textContent.includes('Composer')).click();true")
                 ready('!document.querySelector(".composer").classList.contains("hidden")')
+                cli("fill", ".composer textarea", "  \t \n  ")
+                self.assertTrue(cli("eval", 'document.querySelector(".composer button.primary").disabled'))
                 cli("fill", ".composer textarea", "Composer stays available")
+                self.assertFalse(cli("eval", 'document.querySelector(".composer button.primary").disabled'))
                 for kind in ("git_commit", "db_write_test", "http_prod"):
                     card_id = "synthetic-" + kind
                     payload = {"project": key}

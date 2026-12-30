@@ -1,7 +1,7 @@
 """Lines, the branches around the target: the test branch a finished line is merged into, and whether the target is known.
 
 The test branch (a project's `deploy`, off by default). Once a line's merge request exists, gate G8 asks whether the
-branch is to be merged into the test branch too; the project's own pipeline then deploys it, the line does not watch
+branch is to be merged into the test branch too (or the human agreed to it already at the push, lines.agree); the project's own pipeline then deploys it, the line does not watch
 that. The merge is `gitlab.merge_into` / `github.merge_into`: through a merge request, of exactly the commit the gate
 showed, and the line's branch stays - a change request goes on there. After it the line is done and waits for whoever
 tests it. A conflict or a refusal of the forge comes back to G8 with the reason; nothing is resolved or forced here.
@@ -119,6 +119,8 @@ class LineDeploy:
             rows.append({"text": "%s is not on the server" % to, "chips": ["REFUSED"]})
         ci = next((s for s in reversed(run.get("steps") or []) if s.get("node") == "ci"), None)
         res = (ci or {}).get("result") or {}
+        if (run.get("recheck") or {}).get("sent"):   # pushed by hand and only reviewed here: the line's last pipeline was of an older commit
+            res = self._line_ci_now(run) or {"skipped": "it still runs"}
         rows.append({"text": "pipeline of the branch: %s" % (res.get("status") or "not verified (%s)" % (res.get("skipped") or "no result")),
                      "chips": ["OK"] if res.get("status") == "success" else ["FAILED"] if res.get("status") else ["UNVERIFIED"]})
         rows.append({"text": "The line's branch stays. What the merge starts (a pipeline, a deployment) is not watched by the line", "chips": []})
@@ -144,6 +146,7 @@ class LineDeploy:
             return {"ok": True, "deployed": done, "already": True}   # also when piperd ended right after the merge
         if self._line_remote_head(top, branch) != head:
             raise ValueError("the branch %s changed on the server after the gate showed it - look at it again" % branch)
+        self._line_agreed_still(run)
         forge = self._line_forge(run)
         if forge is None:
             raise ValueError("the project has no GitLab project or GitHub repository to merge on")

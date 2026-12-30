@@ -99,12 +99,12 @@ class FilesReliabilityBrowserTest(unittest.TestCase):
             if(!window.realFetch){window.realFetch=window.fetch;window.netDelay=[];
               window.fetch=async(u,o)=>{const s=String(u);for(const [re,ms] of window.netDelay){
                 if(new RegExp(re).test(s)) await new Promise(r=>setTimeout(r,ms));}return window.realFetch(u,o);};}
-            window.netDelay=[];window.frelChanged=null;
+            window.netDelay=[];window.frelChanged=null;window.panelSession="";
             const {createFiles}=await import('/piper/dist/files.js');
             window.fileAlerts=[];
             const modal=(title,...content)=>{const box=document.createElement('section');box.id='frel-modal';
               box.append(title,...content.filter(Boolean));document.body.append(box);};
-            window.frel=createFiles({toast:t=>window.fileAlerts.push(t),notice:()=>{},modal,
+            window.frel=createFiles({sessionOf:()=>window.panelSession,diagOn:()=>!!window.panelSession,toast:t=>window.fileAlerts.push(t),notice:()=>{},modal,
               closeModal:()=>document.querySelector('#frel-modal')?.remove(),
               projects:()=>[%s],changed:()=>window.frelChanged||new Set(),insert:()=>false,diff:()=>{},addNote:()=>false,working:()=>false});
             document.body.replaceChildren(window.frel.el);
@@ -146,6 +146,121 @@ class FilesReliabilityBrowserTest(unittest.TestCase):
     def banner(self, session=None):
         return self.js('Array.from(document.querySelectorAll(".files .fbanner")).map(b=>b.textContent).join("|")', session=session)
 
+    def test_panel_diagnostics_and_turn_keyboard_navigation(self):
+        self.js("""(async()=>{
+          const {api}=await import('/piper/dist/api.js');
+          window.panelSession='test-panel';
+          window.restorePanel=[api.diagnostics,api.fileTurns,window.fetch];
+          api.diagnostics=async()=>({data:{items:[2,4].map(line=>({
+            path:'src/A.java',line,col:null,message:'test',severity:'error',tool:'javac'}))}});
+          api.fileTurns=async()=>({data:{turns:[{n:1,at:1,from:'a',to:'b',prompt:'test',add:1,del:1}]}});
+          window.fetch=async(...args)=>{
+            if (!String(args[0]).includes('/test-panel/turn?'))return restorePanel[2](...args);
+            await new Promise(resolve=>window.releaseTurn=resolve);
+            return new Response('@@ -2 +2 @@\\n-'+ 'x'.repeat(400)+'END\\n+'+'y'.repeat(400)+'END\\n');
+          };return true})()""")
+        try:
+            self.open("src/A.java", "alpha")
+            self.js("frel.showDiagnostics();true")
+            self.ready("document.querySelectorAll('.ditem').length===2")
+            self.cli("click", ".dgroup li:first-child .ditem")
+            self.ready("document.querySelector('.pos')?.innerText.includes('Ln 2,')")
+            for key, line in (("F4", 4), ("Shift+F4", 2)):
+                with self.subTest(key=key):
+                    self.cli("press", key)
+                    self.cli("wait", "250")
+                    self.assertIn(f"Ln {line},", self.js("document.querySelector('.pos').innerText"))
+            with self.subTest("Turns reachable"):
+                self.assertTrue(self.js("!!document.querySelector('[data-panel=turns]')"))
+            if not self.js("!!document.querySelector('[data-panel=turns]')"):
+                return
+            self.cli("click", "[data-panel=turns]")
+            self.ready("!!document.querySelector('button.hit')")
+            self.cli("click", "button.hit")
+            self.ready("!!window.releaseTurn")
+            self.assertIn("loading", self.js("document.querySelector('button.hit').innerText.toLowerCase()"))
+            self.js("releaseTurn();true")
+            self.ready("!!document.querySelector('.sbs .go')")
+            self.assertTrue(self.js("""[...document.querySelectorAll('.sbs-row .cell')].every(e=>
+                e.innerText.endsWith('END') && e.scrollWidth<=e.clientWidth)"""))
+            self.cli("focus", ".sbs .go")
+            self.cli("press", "Enter")
+            self.ready("!document.querySelector('.sbs')")
+            # Closing the diff precedes mountEditor and the next status-bar frame.
+            self.ready("document.querySelector('.pos')?.innerText.includes('Ln 2,')", timeout=5)
+            self.assertIn("Ln 2,", self.js("document.querySelector('.pos').innerText"))
+            self.assertEqual(self.editor("return ed.state.doc.lineAt(ed.state.selection.main.head).number;"), 2)
+        finally:
+            self.js("""(async()=>{const {api}=await import('/piper/dist/api.js');
+                [api.diagnostics,api.fileTurns,window.fetch]=restorePanel;window.panelSession='';
+                window.releaseTurn?.();delete window.releaseTurn;return true})()""")
+
+    def test_goto_line_uses_one_based_column_and_stays_on_requested_line(self):
+        self.open("src/A.java", "alpha")
+        for value, expected in (("2:7", 7), ("2:999", len("  int alpha;") + 1), ("2", 1)):
+            self.js("frel.gotoLine();true")
+            self.cli("fill", "#frel-modal input", value)
+            self.cli("press", "Enter")
+            self.assertEqual(self.editor("""
+                const pos=ed.state.selection.main.head, line=ed.state.doc.lineAt(pos);
+                return [line.number,pos-line.from+1]"""), [2, expected])
+
+    def test_multiple_cursor_hint_follows_active_keymap(self):
+        self.open("src/A.java", "alpha")
+        for keymap, hint in (("intellij", "⌃G"), ("classic", "⌘D")):
+            with self.subTest(keymap=keymap):
+                hint_text = self.editor("""
+                    const {FILES_FLAGS}=await import('/piper/dist/files.js');
+                    const previous=FILES_FLAGS.keymap;
+                    try {
+                        FILES_FLAGS.keymap='%s';
+                        ed.dispatch({selection:{anchor:0}});
+                        const s=ed.state.selection.constructor;
+                        ed.dispatch({selection:s.create([s.cursor(1),s.cursor(3)])});
+                        await new Promise(resolve=>setTimeout(resolve,150));
+                        return document.querySelector('.files .pos').textContent;
+                    } finally { FILES_FLAGS.keymap=previous; }""" % keymap)
+                self.assertIn("2 cursors", hint_text)
+                self.assertIn(hint, hint_text)
+        self.assertEqual(self.disk("src/A.java"), FILES["src/A.java"])
+
+    def test_open_image_follows_disk_and_manual_refresh(self):
+        web = os.path.join(os.path.dirname(common.__file__), "web")
+        dest = os.path.join(self.root, "src", "picture.png")
+        width = 'document.querySelector(\'.files img[alt="src/picture.png"]\')?.naturalWidth'
+        shutil.copyfile(os.path.join(web, "icon-192.png"), dest)
+        self.js("frel.open('src/picture.png');true")
+        self.assertTrue(wait(lambda: self.js(width) == 192))
+        shutil.copyfile(os.path.join(web, "icon-512.png"), dest)
+        self.assertTrue(wait(lambda: self.js(width) == 512, timeout=8))
+        shutil.copyfile(os.path.join(web, "icon-192.png"), dest)
+        self.cli("click", ".tree-refresh")
+        self.assertTrue(wait(lambda: self.js(width) == 192, timeout=2))
+
+    def test_late_quick_open_index_cannot_undo_invalidation(self):
+        self.js("""window.fetch=async(...args)=>{
+          const r=await realFetch(...args);
+          if(String(args[0]).includes('/api/fs/files?') && !window.releaseIndex)
+            await new Promise(resolve=>window.releaseIndex=resolve);
+          return r;
+        };frel.quickOpen();true""")
+        try:
+            self.ready("!!window.releaseIndex")
+            self.js("document.querySelector('#frel-modal').remove();true")
+            os.rename(os.path.join(self.root, 'src/A.java'), os.path.join(self.root, 'src/NewName.java'))
+            self.agent_edit('src/NewName.java', 'src/A.java')
+            self.js("releaseIndex();true")
+            self.ready('!!document.querySelector(\'[data-nav="src/NewName.java"]\')')
+            self.js("frel.quickOpen();true")
+            self.cli("fill", "#frel-modal input", "NewName")
+            self.assertTrue(wait(lambda: "NewName.java" in self.js("document.querySelector('#frel-modal').textContent"), timeout=5),
+                            self.js("[fileAlerts,document.querySelector('#frel-modal').innerText]"))
+            self.cli("fill", "#frel-modal input", "A.java")
+            # The full-text action repeats the query even when the file is absent.
+            self.assertNotIn("A.java", self.js("[...document.querySelectorAll('#frel-modal .pitem .name')].map(e=>e.textContent)"))
+        finally:
+            self.js("window.releaseIndex?.();delete window.releaseIndex;window.fetch=realFetch;true")
+
     # ------------------------------------------------------------ K1–K8
     def test_k1_agent_edit_refreshes_a_clean_editor_in_place(self):
         """K1 / B19: an agent edit of an open, clean file shows up within 1 s; the caret stays on its line."""
@@ -168,6 +283,246 @@ class FilesReliabilityBrowserTest(unittest.TestCase):
         self.assertIn("// MINE", self.text())
         self.assertIn("theirs", self.disk("src/A.java"))
         self.assertNotIn("// MINE", self.disk("src/A.java"))
+
+    def test_load_from_disk_preserves_typing_after_the_click(self):
+        path = "src/A.java"
+        self.open(path, "alpha")
+        self.type_at_end("// local")
+        external = FILES[path].replace("alpha", "external")
+        write(self.root, path, external)
+        self.agent_edit(path)
+        self.ready('!!document.querySelector(".files .fbanner button")')
+        self.js("""(()=>{
+          const fetch=window.fetch;
+          window.fetch=async(...args)=>{
+            const r=await fetch(...args);
+            if(r.url.includes('/api/fs/read')&&!window.resumeRead)
+              await new Promise(resolve=>window.resumeRead=resolve);
+            return r;
+          };
+          [...document.querySelectorAll('.files .fbanner button')].find(b=>b.textContent==='Load from disk').click();
+          return true;
+        })()""")
+        self.ready('!!window.resumeRead')
+        self.type_at_end("-later")
+        self.assertIn("// local-later", self.text())
+        self.js('resumeRead(); true')
+        self.ready('!!document.querySelector(".files .fbanner")')
+        self.cli('wait', '300')
+        self.assertIn("// local-later", self.text())
+        self.assertIn("Compare", self.banner())
+        self.assertEqual(self.disk(path), external)
+        self.cli('find', 'role', 'button', 'click', '--name', 'Load from disk', '--exact')
+        self.ready('document.querySelector(".files .cm-content").textContent.includes("external")')
+        self.cli('click', 'xpath=//*[contains(@class,"fbanner")]//button[text()="Undo"]')
+        self.assertIn("// local-later", self.text())
+        self.assertEqual(self.disk(path), external)
+        restored = self.text()
+        self.editor("ed.focus();return true;")
+        self.cli("press", "End")
+        self.cli("keyboard", "inserttext", "-next")
+        self.assertIn("-next", self.text())
+        modifier = "Meta" if self.js("navigator.platform.includes('Mac')") else "Control"
+        self.cli("press", modifier + "+z")
+        self.assertEqual(self.text(), restored)
+        self.cli("press", modifier + "+Shift+z")
+        self.assertIn("-next", self.text())
+        self.assertIn("// local-later", self.text())
+        self.assertEqual(self.disk(path), external)
+
+    def test_disk_refresh_after_reload_keeps_undo_for_the_unsaved_draft(self):
+        path = "src/A.java"
+        self.open(path, "alpha")
+        self.type_at_end("// local")
+        draft = self.text()
+        write(self.root, path, "first external edit")
+        self.agent_edit(path)
+        self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+        self.cli('find', 'role', 'button', 'click', '--name', 'Load from disk', '--exact')
+        self.ready('document.querySelector(".files .fbanner")?.textContent.includes("Undo")')
+        write(self.root, path, "second external edit")
+        self.agent_edit(path)
+        self.ready('document.querySelector(".files .cm-content").textContent.includes("second external edit")')
+        self.assertIn("Undo", self.banner())
+        self.cli('click', 'xpath=//*[contains(@class,"fbanner")]//button[text()="Undo"]')
+        self.assertEqual(self.text(), draft)
+        self.assertIn("Compare", self.banner())
+        self.assertEqual(self.disk(path), "second external edit")
+
+    def test_atomic_save_conflict_at_exchange_keeps_draft_and_disk(self):
+        from unittest import mock
+        path = "src/A.java"
+        self.open(path, "alpha")
+        exchange = common._exchange
+        def intervene(dfd, tmp, name):
+            if name == "A.java" and race.call_count == 1:
+                write(self.root, "src/external", "late external edit")
+                os.replace("external", name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            return exchange(dfd, tmp, name)
+        with mock.patch.object(common, "_exchange", side_effect=intervene) as race:
+            self.type_at_end("// local draft")
+            self.js("window.frel.save(); true")
+            self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+        self.assertIn("Compare", self.banner())
+        self.assertIn("// local draft", self.text())
+        self.assertEqual(self.disk(path), "late external edit")
+        self.assertEqual(race.call_count, 2)
+
+    def test_hidden_save_refused_for_an_open_writer_keeps_the_draft(self):
+        path = "config/secrets/units.txt"
+        write(self.root, path, "16")
+        self.assertTrue(self.m.project_hidden(self.m.gui_project(self.key))(path))
+        full = os.path.join(self.root, path)
+        before = os.stat(full)
+        self.open(path, "16")
+        with open(full, "r+b") as editor:
+            self.type_at_end(" local draft")
+            self.js("window.frel.save(); true")
+            self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+            self.assertEqual(self.disk(path), "16")
+            editor.write(b"91")
+        self.ready('document.querySelector(".files .fbanner")?.textContent.includes("Compare")')
+        self.assertIn("local draft", self.text())
+        self.assertEqual(self.disk(path), "91")
+        self.assertTrue(os.path.samestat(before, os.stat(full)))
+        self.assertEqual(os.stat(full).st_mode, before.st_mode)
+
+    def test_interrupted_hidden_save_keeps_recovery_warning_after_disk_refresh(self):
+        from unittest import mock
+        path = "config/secrets/units.txt"
+        write(self.root, path, "16")
+        self.open(path, "16")
+        truncate = common._truncate_checked
+
+        def interrupted(*args):
+            truncate(*args)
+            raise common.WriteInterference("Inspect recovery before continuing.")
+
+        with mock.patch.object(common, "_truncate_checked", side_effect=interrupted) as attempt:
+            self.type_at_end(" local draft")
+            self.js("window.frel.save(); true")
+            self.ready('document.querySelector(".files .fbanner")?.textContent.includes("Inspect recovery")')
+            self.assertEqual(self.disk(path), "")
+            self.agent_edit(path)
+            self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+            self.js("window.frel.save(); true")
+            self.ready('!!document.querySelector("#frel-modal .fask .danger")')
+            self.assertIn("Inspect recovery", self.banner())
+            self.assertNotIn("Nothing was overwritten", self.banner())
+            self.assertIn("Compare", self.banner())
+            self.assertIn("local draft", self.text())
+            self.assertEqual(attempt.call_count, 1)
+            self.assertEqual(self.disk(path), "")
+        self.assertEqual([x["outcome"] for x in common.journal_recover()], ["kept"])
+
+    def test_mixed_content_warning_survives_the_next_disk_read(self):
+        from pathlib import Path
+        from unittest import mock
+        path = "config/secrets/mixed.txt"
+        write(self.root, path, "16")
+        target = Path(self.root, path)
+        before = target.stat()
+        self.open(path, "16")
+        append = common._write_all
+
+        def intervene(fd, data):
+            if os.path.samestat(os.fstat(fd), before):
+                target.write_bytes(b"91")
+            return append(fd, data)
+
+        with mock.patch.object(common, "_write_all", side_effect=intervene):
+            self.type_at_end(" local draft")
+            self.js("window.frel.save(); true")
+            self.ready('document.querySelector(".files .fbanner")?.textContent.includes("mixed content")')
+        self.agent_edit(path)
+        self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+        self.js("window.frel.save(); true")
+        self.ready('!!document.querySelector("#frel-modal .fask .danger")')
+        self.assertIn("mixed content", self.banner())
+        self.assertNotIn("Nothing was overwritten", self.banner())
+        self.assertIn("local draft", self.text())
+        self.assertEqual(target.read_bytes(), b"9116 local draft")
+        self.assertEqual([x["outcome"] for x in common.journal_recover()], ["kept"])
+
+    def test_failed_exchange_reversal_keeps_the_recovery_name_after_refresh(self):
+        from pathlib import Path
+        from unittest import mock
+        path = "src/reversal.txt"
+        write(self.root, path, "16")
+        target = Path(self.root, path)
+        self.open(path, "16")
+        exchange = common._exchange
+
+        def intervene(*args):
+            other = target.with_name("external")
+            other.write_bytes(b"91" if attempt.call_count == 1 else b"92")
+            other.replace(target)
+            exchange(*args)
+
+        with mock.patch.object(common, "_exchange", side_effect=intervene) as attempt:
+            self.type_at_end(" local draft")
+            self.js("window.frel.save(); true")
+            self.ready('document.querySelector(".files .fbanner")?.textContent.includes("Check both")')
+            self.assertEqual(attempt.call_count, 2)
+        retained, = target.parent.glob(".piperd-*")
+        self.agent_edit(path)
+        self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+        self.js("window.frel.save(); true")
+        self.ready('!!document.querySelector("#frel-modal .fask .danger")')
+        self.assertIn(retained.name, self.banner())
+        self.assertNotIn("Nothing was overwritten", self.banner())
+        self.assertIn("local draft", self.text())
+        self.assertEqual((target.read_bytes(), retained.read_bytes()), (b"91", b"92"))
+
+    def test_overwrite_only_covers_the_disk_version_shown_for_confirmation(self):
+        path = "src/A.java"
+        self.open(path, "alpha")
+        self.type_at_end("// local")
+        write(self.root, path, "first external edit")
+        self.agent_edit(path)
+        self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+        self.js("window.frel.save(); true")
+        self.ready('!!document.querySelector("#frel-modal .fask .danger")')
+        write(self.root, path, "second external edit")
+        self.cli("click", "#frel-modal .fask .danger")
+        self.ready('document.querySelector(".files .fbanner")?.textContent.includes("Not saved") || !document.querySelector(".files .fbanner")')
+        self.assertEqual(self.disk(path), "second external edit")
+        self.assertIn("// local", self.text())
+        self.assertIn("Compare", self.banner())
+        self.agent_edit(path)
+        self.ready('!!document.querySelector(".files .fbanner.b-conflict")')
+        self.js("window.frel.save(); true")
+        self.cli("click", "#frel-modal .fask .danger")
+        self.assertTrue(wait(lambda: "// local" in self.disk(path), timeout=5), self.banner())
+
+    def test_open_already_read_only_file_warns_before_editing(self):
+        path = "src/A.java"
+        full = os.path.join(self.root, path)
+        os.chmod(full, 0o444)
+        self.addCleanup(os.chmod, full, 0o644)
+        self.open(path, "alpha")
+        self.assertIn("read-only", self.js("document.querySelector('.files').innerText").lower())
+        self.assertEqual(self.disk(path), FILES[path])
+
+    def test_read_only_file_keeps_draft_and_warns_on_auto_and_manual_save(self):
+        path = "src/A.java"
+        full = os.path.join(self.root, path)
+        self.open(path, "alpha")
+        inode = os.stat(full).st_ino
+        os.chmod(full, 0o444)
+        self.addCleanup(os.chmod, full, 0o644)
+        self.type_at_end("// local")
+        self.ready('document.querySelector(".files .fbanner.b-error")?.textContent.includes("read-only")')
+        self.assertIn("// local", self.text())
+        self.assertEqual(self.disk(path), FILES[path])
+        self.type_at_end("-manual")
+        self.js("window.frel.save(); true")
+        self.ready('document.querySelector(".files .fbanner.b-error")?.textContent.includes("read-only")')
+        self.assertIn("// local-manual", self.text())
+        self.assertEqual((self.disk(path), os.stat(full).st_ino), (FILES[path], inode))
+        os.chmod(full, 0o644)
+        self.js("window.frel.save(); true")
+        self.assertTrue(wait(lambda: "// local-manual" in self.disk(path), timeout=5), self.banner())
 
     def test_k3_out_of_band_change_reaches_a_clean_editor(self):
         """K3 / B1 / UX#6: a change without an agent edit event (Bash sed, git, IntelliJ) reaches a clean,
@@ -354,8 +709,11 @@ class FilesReliabilityBrowserTest(unittest.TestCase):
         self.js('tc("src/B.java");tk("src/B.java","KeyX","x",{meta:true})')
         self.assertTrue(self.js('document.querySelector(\'.files [data-nav="src/B.java"]\').classList.contains("cut")'))
         self.js('tk("pkg","KeyV","v",{meta:true})')
+        # fs_rename links the destination before removing the source. Wait for the acknowledged move.
+        self.ready("[...document.querySelectorAll('.ftoast')].some(t=>t.innerText.includes('Moved') && t.innerText.includes('B.java') && t.innerText.includes('pkg'))", timeout=5)
         assert wait(lambda: os.path.exists(os.path.join(self.root, "pkg/B.java")), timeout=5)
         self.assertFalse(os.path.exists(os.path.join(self.root, "src/B.java")))
+        self.assertEqual(self.disk("pkg/B.java"), FILES["src/B.java"])
 
     def test_layout_a_status_bar_switches_scopes_and_agent_marks(self):
         """Layout A (development/files-ide/design/a.html): the bottom panel has no strip of its own - the status bar

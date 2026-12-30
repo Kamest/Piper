@@ -910,7 +910,7 @@ class InboxTest(unittest.TestCase):
         s = self.m.sessions[sid]
         s.state, s.idle, s.pid = "attention", False, s.pid or 4242   # a permission dialog: Enter would answer it
         typed = []
-        with mock.patch.object(self.m, "type_text", lambda sess, text: typed.append((sess.id, text))):
+        with mock.patch.object(self.m, "type_text", lambda sess, text, *, expected_run: typed.append((sess.id, text)) or expected_run == sess.request_run):
             with self.assertRaises(ValueError):
                 self.m.inbox_start("grp/app#issue#7", session=sid)
             s.state, s.idle = "waiting", True   # at its prompt after a turn
@@ -923,6 +923,10 @@ class InboxTest(unittest.TestCase):
             with self.assertRaises(ValueError):   # nor another agent
                 self.m.inbox_start("grp/app#issue#7", session=sid, agent="codex")
             self.assertEqual(typed, [])
+            with mock.patch.object(self.m, "type_text", return_value=False), \
+                    mock.patch.object(self.m, "_ib_handled") as handled, self.assertRaisesRegex(ValueError, "terminal"):
+                self.m.inbox_start("grp/app#issue#7", session=sid)
+            handled.assert_not_called()
             self.assertEqual(self.m.inbox_start("grp/app#issue#7", session=sid), {"sent": True})
             self.assertEqual(typed[0][0], sid)
             self.assertIn("#7 has a new comment note_%d" % n["id"], typed[0][1])
@@ -947,7 +951,7 @@ class InboxTest(unittest.TestCase):
         self.poll()   # a live session: the note waits
         s = self.m.sessions[sid]
         s.state, s.idle, s.pid = "waiting", True, s.pid or 4242   # at its prompt after a turn
-        with mock.patch.object(self.m, "type_text", lambda sess, text: None):
+        with mock.patch.object(self.m, "type_text", lambda sess, text, *, expected_run: expected_run == sess.request_run):
             self.m.inbox_start("grp/app#issue#15", session=sid)
         s.state = "exited"
         self.poll()
@@ -993,6 +997,20 @@ class InboxTest(unittest.TestCase):
         for key, body in (("grp/app#issue#7", " "), ("grp/app#issue#7", "x" * 20001), ("grp/other#issue#1", "x")):
             with self.assertRaises(ValueError):
                 self.m.inbox_comment(key, body)
+
+    def test_a_comment_on_the_issue_of_a_line_needs_no_inbox_item_and_no_session(self):
+        import lines   # noqa: PLC0415
+        _env.set_modules(self, lines=True)
+        key = "grp/app#issue#8"
+        run = {"id": "l0123456789", "status": "done", "source": {"kind": "issue", "issue": {"gl": "grp/app", "type": "issue", "iid": 8}}}
+        with mock.patch.object(lines, "config", return_value={"projects": ["grp/app"]}), mock.patch.object(lines, "load_runs", return_value=[run]) as runs:
+            self.assertIsInstance(self.m.inbox_comment(key, "Done.")["note_id"], int)
+            self.assertEqual(self.gl.calls[-1][:2], ("POST", "/projects/grp/app/issues/8/notes"))
+            with self.assertRaisesRegex(ValueError, "neither in the inbox"):   # another issue of the same project
+                self.m.inbox_comment("grp/app#issue#9", "Done.")
+            runs.return_value = []
+            with self.assertRaisesRegex(ValueError, "neither in the inbox"):
+                self.m.inbox_comment(key, "Once more.")
 
     # ------------------------------------------------------------ rules + automation
     def test_rules_validation(self):

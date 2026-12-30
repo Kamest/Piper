@@ -42,6 +42,17 @@ class QuietTest(unittest.TestCase):
         self.assertEqual(self.q.snapshot()["active"]["phase"], "ready")
         return rid
 
+    def test_a_projects_lead_is_not_waited_for(self):
+        self.rows[1].kind, self.rows[1].state = "lead", "waiting"
+        rid = self.request()
+        self.assertEqual([p["id"] for p in self.q.snapshot()["active"]["participants"]], ["2", "3", "4"])
+        for s in self.rows[2:]:
+            self.q.ack(s.id, rid, done=True)
+        self.q.tick()
+        self.time += qw.SETTLE_S
+        self.q.tick()
+        self.assertEqual(self.q.snapshot()["active"]["phase"], "ready")
+
     def test_activity_is_durable_truthful_and_does_not_log_heartbeats(self):
         rid = self.request()
         self.q.delivery("1", rid, "Sent", sent=True)
@@ -468,8 +479,11 @@ class QuietTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Quiet window"): m.tool(participant, "git_status", {})
         self.assertTrue(m.tool(participant, "quiet_ack", {"id": rid, "finished": True})["active"])
         with self.assertRaisesRegex(ValueError, "Quiet window"): m._check_limit()
+        participant.request_run = "participant-run"
         participant.turn_action_lock, participant.revert_note = threading.RLock(), ""   # matches Session's reentrant send lock
+        participant.gui_sent_at = 0.0
         with self.assertRaisesRegex(ValueError, "Quiet window"): m.send(participant.id, "new work")
+        self.assertEqual(participant.gui_sent_at, 0.0)
         # the poll loop's revert-note delivery waits quietly (it raised every 0.4 s into piperd.log)
         participant.revert_note = "Files were reverted."
         m.type_text = lambda *a, **k: self.fail("typed during the Quiet window")

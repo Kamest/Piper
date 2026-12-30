@@ -116,6 +116,7 @@ export function createProd(deps: ProdDeps) {
   let data: ProdView | null = null;
   let summary: ProdSummary | undefined;
   let lastV: number | null = null;
+  let request = 0;
   let fetching = false;
   let loadErr = '';   // the last GET /api/prod failed: said in the status line (never swallowed)
   let prevNew = -1;
@@ -136,17 +137,19 @@ export function createProd(deps: ProdDeps) {
   el.append(head, stale, statusEl, list, foot);
 
   async function load(): Promise<void> {
-    if (fetching) return;
+    const mine = ++request;
     fetching = true;
+    draw();
     try {
       const r = await call<ProdView>('GET', '/api/prod');
+      if (mine !== request) return;
       if (r.data) data = r.data;
       loadErr = '';
     } catch (e) {
+      if (mine !== request) return;
       loadErr = e instanceof Error ? e.message : String(e);   // the next /api/state change refetches; Try again now
-    } finally {
-      fetching = false;
     }
+    fetching = false;
     draw();
   }
 
@@ -248,6 +251,8 @@ export function createProd(deps: ProdDeps) {
   function draw(): void {
     el.classList.toggle('hidden', !summary);
     if (!summary) return;
+    if (fetching) when.replaceChildren(h('span', { class: 'spinner' }), data ? ' Refreshing…' : ' Loading…');
+    else clear(when);
     if (!data) {   // never loaded: the failure, not an empty view
       clear(statusEl);
       statusEl.className = 'ibx-status' + (loadErr ? ' bad' : '');
@@ -259,7 +264,7 @@ export function createProd(deps: ProdDeps) {
     const rep = d.report;
     const fr = rep ? freshness(rep.at, Date.now() / 1000) : null;
     const isStale = !!fr?.stale && d.status !== 'running' && d.status !== 'waiting';
-    when.textContent = markBidi(fr && !isStale ? fr.text : '');
+    if (!fetching) when.textContent = markBidi(fr && !isStale ? fr.text : '');
     staleText.textContent = markBidi(isStale ? fr!.text : '');
     stale.classList.toggle('hidden', !isStale);
     runBtn.classList.toggle('primary', isStale);

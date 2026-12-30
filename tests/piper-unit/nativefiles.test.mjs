@@ -2,6 +2,7 @@ import './_sandbox.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('../../desktop/src/main.cjs', import.meta.url), 'utf8');
@@ -111,10 +112,12 @@ test('workspace ownership updates every renderer; bringing back closes only that
   const handlers = new Map(), calls = [], updates = [];
   const main = { isDestroyed: () => false, webContents: { send: (event, slots) => updates.push(['main', event, [...slots]]) } };
   const extra = new Map();
-  const second = { isDestroyed: () => false, webContents: { send: (event, slots) => updates.push(['second', event, [...slots]]) },
-    close: () => { calls.push('close:2'); extra.delete(2); } };
+  const second = Object.assign(new EventEmitter(), { isDestroyed: () => false,
+    webContents: Object.assign(new EventEmitter(), { send: (event, slots) => updates.push(['second', event, [...slots]]) }),
+    close: () => { calls.push('close:2'); setImmediate(() => second.emit('closed')); } });
+  second.on('closed', () => extra.delete(2)); // BrowserWindow.close returns before 'closed'
   extra.set(2, second);
-  const context = vm.createContext({ main, mainSlot: 1, extra, BrowserWindow: { fromWebContents: sender => sender === main.webContents ? main : sender === second.webContents ? second : null }, saveBounds() {}, saveWindows() {}, remoteSender: e => e.trusted === true,
+  const context = vm.createContext({ setTimeout, clearTimeout, main, mainSlot: 1, extra, BrowserWindow: { fromWebContents: sender => sender === main.webContents ? main : sender === second.webContents ? second : null }, saveBounds() {}, saveWindows() {}, remoteSender: e => e.trusted === true,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, focus: win => calls.push(win === main ? 'focus:main' : 'focus:second'),
     openWindow: ({ slot }) => calls.push('open:'+slot) });
   vm.runInContext(source.slice(source.indexOf('  function workspaceOwner('), source.indexOf("  ipcMain.on('restart:visible'")), context);
@@ -125,6 +128,11 @@ test('workspace ownership updates every renderer; bringing back closes only that
   context.announceWorkspaces();
   assert.deepEqual(updates, [['main', 'workspace:changed', [2]], ['second', 'workspace:changed', [1]]]);
   await run(event, 'open', 2); assert.deepEqual(calls, ['focus:second']);
+  const close = second.close;
+  second.close = () => second.webContents.emit('will-prevent-unload');
+  await assert.rejects(run(event, 'bring', 2), /still open/);
+  assert.equal(extra.get(2), second);
+  second.close = close;
   assert.deepEqual([...await run(event, 'bring', 2)], []);
   assert.deepEqual(calls, ['focus:second', 'close:2']);
   assert.equal(extra.size, 0);
@@ -135,11 +143,12 @@ test('extra window 2 claims 3 atomically, survives renderer reload, focuses and 
   const handlers = new Map(), calls = [];
   const main = { isDestroyed: () => false, webContents: { send() {} } };
   const extra = new Map();
-  const second = { isDestroyed: () => false, webContents: { send() {} }, close() {
-    calls.push('second:close'); for (const [key, win] of extra) if (win === this) extra.delete(key);
-  } };
+  const second = Object.assign(new EventEmitter(), { isDestroyed: () => false,
+    webContents: Object.assign(new EventEmitter(), { send() {} }),
+    close() { calls.push('second:close'); this.emit('closed'); } });
+  second.on('closed', () => { for (const [key, win] of extra) if (win === second) extra.delete(key); });
   extra.set(2, second);
-  const context = vm.createContext({ main, mainSlot: 1, extra, remoteSender: event => event.trusted === true,
+  const context = vm.createContext({ setTimeout, clearTimeout, main, mainSlot: 1, extra, remoteSender: event => event.trusted === true,
     BrowserWindow: { fromWebContents: sender => sender === main.webContents ? main : sender === second.webContents ? second : null },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
     saveBounds: () => calls.push('bounds'), saveWindows: () => calls.push('save'),

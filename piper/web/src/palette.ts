@@ -93,8 +93,18 @@ export function openPalette(mount: (el: HTMLElement, focus: HTMLElement) => void
     if (c.unfold) { unfolded.add(c.unfold); draw(); return; }
     close(); if (beside && c.beside) c.beside(); else c.run();
   };
-  const enter = (c: Command) => { parent = c; input.value = ''; sel = 0; draw(); };
-  const back = () => { parent = null; input.value = ''; sel = 0; draw(); };
+  const history: { parent: Command | null; query: string; selected: number; start: number; end: number }[] = [];
+  const enter = (c: Command) => {
+    history.push({ parent, query: input.value, selected: items.indexOf(c),
+      start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 });
+    parent = c; input.value = ''; sel = 0; draw(); input.focus();
+  };
+  const back = () => {
+    const previous = history.pop();
+    if (!previous) return;
+    parent = previous.parent; input.value = previous.query; sel = previous.selected;
+    draw(); input.focus(); input.setSelectionRange(previous.start, previous.end);
+  };
   const draw = () => {
     items = foldGroups(pick(parent?.sub ?? commands, input.value), !!input.value.trim(), unfolded);
     sel = Math.min(sel, Math.max(0, items.length - 1));
@@ -117,6 +127,7 @@ export function openPalette(mount: (el: HTMLElement, focus: HTMLElement) => void
           onclick: (e: Event) => { e.stopPropagation(); enter(c); } }, h('i', { class: 'fi fi-chev-r', 'aria-hidden': 'true' })) : null));
     });
     if (!items.length) list.append(h('p', { class: 'mut' }, 'nothing found'));
+    list.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
   };
   input.addEventListener('input', () => { sel = 0; draw(); });
   input.addEventListener('keydown', (e) => {

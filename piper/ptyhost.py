@@ -12,17 +12,18 @@ Protocol: length-prefixed frames, each `!I` big-endian length + UTF-8 JSON. Bina
 travels base64-encoded in the `data` field. Requests carry an optional `rid`, echoed on
 the reply. Ops:
 
-  spawn     {id, argv, env, cwd?, cols, rows, log?, locked?}  -> {ok, pid}
+  spawn     {id, argv, env, cwd?, cols, rows, log?, locked?, spawn_id?}  -> {ok, pid}
   input     {id, data, auto?}   rejected while the session is locked (attestation, 6.5);
                                 auto=true: typed by piperd, not counted as the human's input
   pending   {id}                -> {ok, key_at, enter_at}: when the human last touched the
                                 prompt and when the last Enter was (InputTracker; 9.12) - piperd
                                 types automatic text only while nothing was typed after the
-                                Enter of the last submitted prompt
+                                Enter of the last submitted prompt. Versioned replies also
+                                give the preceding Enter's time to detect ambiguous hooks.
   lock      {id} / unlock {id}
   resize    {id, cols, rows}    -> {ok} · {ok, ignored: "tty"} while another client is the
                                 session's TTY (the native terminal's size wins)
-  signal    {id, sig}           "TERM" | "HUP" | "INT" | "KILL"
+  signal    {id, sig, input_epoch?}  "TERM" | "HUP" | "INT" | "KILL"
   subscribe {id, from?, data?, tty?, take?}  replay from the latest safe point (or byte offset),
                                 then live `data` events; `exit` event when the child ends.
                                 data=false: no replay, no stream - the `exit` event only.
@@ -31,7 +32,7 @@ the reply. Ops:
                                 one TTY per session - a second gets {ok: false, error:
                                 "tty-busy"}, unless take=true (the old one gets `tty-taken`)
   unsubscribe {id}
-  forget    {id}                drop an exited session's buffer
+  forget    {id, input_epoch?}   drop an exited session's buffer
   list      {}                  -> {sessions: [...]}
   ping      {}                  -> {ok, pid, version}
 
@@ -54,6 +55,7 @@ import base64
 import errno
 import fcntl
 import json
+import math
 import os
 import pty
 import selectors
@@ -65,7 +67,7 @@ import sys
 import termios
 import time
 
-VERSION = 9   # 9: opt-in geometry-aware replay; 8: native TTY priority; 7: input tracking
+VERSION = 12  # 12: a client that leaves an acknowledged draft holds nothing; 11: preceding Enter in versioned pending; 10: process-bound input receipts; 9: geometry-aware replay
 BUFFER_CAP = int(os.environ.get("PIPER_PTY_BUFFER", str(8 << 20)))
 LOG_CAP = max(65536, int(os.environ.get("PIPER_PTY_LOG_BYTES", str(16 << 20))))
 GEOMETRY_CAP = 4096   # bounded resize history, including clients resizing between every output byte
@@ -100,6 +102,7 @@ class InputTracker:
     def __init__(self):
         self.key_at = 0.0
         self.enter_at = 0.0    # the last Enter (the human's, or piperd's own): where a submitted prompt ended
+        self.previous_enter_at = 0.0
         self._st = ""          # "" | "esc" | "csi" | "ss3" | "str" | "str_esc"
         self._csi = b""
         self._strlen = 0
@@ -107,12 +110,15 @@ class InputTracker:
 
     def auto(self, data: bytes) -> None:
         """piperd typed this: never the human's touch, but its Enter submits the prompt."""
-        if b"\r" in data:
-            self.enter_at = time.time()
+        if data.endswith(b"\r"):   # also accept the legacy paste + Enter in one write
+            self.previous_enter_at, self.enter_at = self.enter_at, time.time()
 
     def feed(self, data: bytes) -> None:
-        key = enter = after = False   # after: a key followed the last Enter in this write
+        key = after = False
+        enters = 0
         for b in data:
+            if enters:
+                after = True   # even a split control sequence could be a new edit
             st = self._st
             if st in ("str", "str_esc"):   # a terminal's answer: swallowed
                 self._strlen += 1
@@ -160,15 +166,16 @@ class InputTracker:
             else:
                 key = True               # printable, Enter, Tab, Backspace, Ctrl keys, pasted text
                 if b == 0x0d and not self._paste:
-                    enter, after = True, False
-                elif enter:
-                    after = True
+                    enters += 1
+                    after = False
         if self._st in ("esc", "ss3", "str", "str_esc") or (self._st == "csi" and not self._csi):
             self._st = ""                # a lone Esc key; every sequence arrives in one write
         if key:
             self.key_at = time.time()
-        if enter:   # keys after the Enter in the same write are a new draft: the Enter comes just before them
-            self.enter_at = self.key_at - (0.001 if after else 0.0)
+        if enters:   # a key after Enter in the same write starts a new draft
+            stamp = math.nextafter(self.key_at, 0.0) if after else self.key_at
+            self.previous_enter_at = self.enter_at if enters == 1 else stamp
+            self.enter_at = stamp
 
 
 class Session:
@@ -184,6 +191,7 @@ class Session:
         self.locked = locked
         self.rc: int | None = None
         self.started = time.time()
+        self.spawn_id = ""   # optional request identity, for a lost spawn reply
         self.buf = bytearray()
         self.base = 0              # absolute offset of buf[0]
         self.safe = [0]            # absolute offsets of safe replay points (ascending)
@@ -203,6 +211,11 @@ class Session:
         self.subscribers: set[Client] = set()   # data + exit
         self.exit_only: set[Client] = set()     # exit only (piperd's control connection)
         self.tty: Client | None = None          # the native terminal attached: its size wins
+        self.input_epoch = os.urandom(16).hex()
+        self.input_hold = ""
+        self.input_version = 0
+        self.written = 0
+        self.receipts = []   # byte boundary, client and request id, only until the kernel accepts the input
         self.wbuf = bytearray()                 # input not yet accepted by the PTY
         self.typed = InputTracker()             # the human's unsent prompt (9.12)
         self._tail = b""           # last bytes of the previous chunk (markers split across reads)
@@ -311,7 +324,9 @@ class Session:
 
     def info(self) -> dict:
         return {"id": self.id, "pid": self.pid, "alive": self.rc is None, "rc": self.rc,
+                **({"spawn_id": self.spawn_id} if self.spawn_id else {}),
                 "locked": self.locked, "cols": self.cols, "rows": self.rows,
+                "input_epoch": self.input_epoch, "input_hold": self.input_hold,
                 "bytes": self.end, "started": self.started, "key_at": self.typed.key_at,
                 "tty": 1 if self.tty is not None else 0, "log_error": self.log_error, "shell_in_front": self.shell_in_front()}
 
@@ -454,11 +469,12 @@ class Host:
         _winsize(fd, cols, rows)
         os.set_blocking(fd, False)
         s = Session(sid, pid, fd, cols, rows, req.get("log"), bool(req.get("locked", True)))
+        s.spawn_id = str(req.get("spawn_id") or "")[:64]
         old = self.sessions.get(sid)
         if old is not None:   # retry/resume under the same id: the open terminals follow
             s.subscribers, s.exit_only, s.tty = old.subscribers, old.exit_only, old.tty
             for c in list(s.subscribers):
-                self._send(c, {"ev": "respawn", "id": sid})
+                self._send(c, {"ev": "respawn", "id": sid, "input_epoch": s.input_epoch})
         self.sessions[sid] = s
         self.by_fd[fd] = s
         self.sel.register(fd, selectors.EVENT_READ, ("pty", s))
@@ -489,17 +505,36 @@ class Host:
         for c in list(s.subscribers | s.exit_only):
             self._send(c, {"ev": "log", "id": s.id, "error": s.log_error})
 
+    def _hold_input(self, s):
+        if not s.input_hold:
+            s.input_hold = os.urandom(16).hex()
+            self._broadcast(s, {"ev": "input-held", "id": s.id, "epoch": s.input_epoch, "hold": s.input_hold})
+
+    def _fail_input(self, s):
+        s.wbuf.clear()
+        waiting, s.receipts = s.receipts, []
+        for _, client, rid in waiting:
+            self._send(client, {"ok": False, "uncertain": True, "error": "PTY input delivery uncertain", "rid": rid})
+        if waiting:
+            self._hold_input(s)
+
     def _write_pty(self, s: Session) -> None:
         """Flush queued input without ever blocking the loop (a full PTY buffer waits for
         EVENT_WRITE instead of stalling every other session)."""
         try:
             while s.wbuf:
                 n = os.write(s.fd, s.wbuf)
+                if n <= 0:
+                    raise OSError("PTY stopped accepting input")
                 del s.wbuf[:n]
+                s.written += n
+                while s.receipts and s.receipts[0][0] <= s.written:
+                    _, client, rid = s.receipts.pop(0)
+                    self._send(client, {"ok": True, "written": True, "rid": rid})
         except BlockingIOError:
             pass
         except OSError:
-            s.wbuf.clear()
+            self._fail_input(s)
         want = selectors.EVENT_READ | (selectors.EVENT_WRITE if s.wbuf else 0)
         try:
             self.sel.modify(s.fd, want, ("pty", s))
@@ -507,6 +542,7 @@ class Host:
             pass
 
     def _close_pty(self, s: Session) -> None:
+        self._fail_input(s)
         if s.fd in self.by_fd:
             self.sel.unregister(s.fd)
             del self.by_fd[s.fd]
@@ -566,6 +602,10 @@ class Host:
         for s in self.sessions.values():
             s.subscribers.discard(c)
             s.exit_only.discard(c)
+            if any(client is c for _, client, _ in s.receipts):
+                # The unsent suffix may include Enter. It must not flush after
+                # this client has gone away, even if the PTY becomes writable.
+                self._fail_input(s)
             if s.tty is c:   # a closed tab or a crashed client: the others size the PTY again
                 self._set_tty(s, None)
         try:
@@ -659,7 +699,25 @@ class Host:
         if op == "list":
             return {"ok": True, "sessions": [s.info() for s in self.sessions.values()]}
         s = self._session(req)
+        if op in ("signal", "forget") and "input_epoch" in req and req["input_epoch"] != s.input_epoch:
+            return {"ok": False, "error": "terminal process changed"}
+        if op in ("input", "input-hold", "input-resume") and (op != "input" or "input_epoch" in req):
+            if req.get("input_epoch") != s.input_epoch:
+                return {"ok": False, "error": "terminal process changed"}
+            if op == "input-hold":
+                self._hold_input(s)
+                return {"ok": True, "hold": s.input_hold}
+            if op == "input-resume":
+                if not s.input_hold or s.input_hold != req.get("hold") or s.wbuf:
+                    return {"ok": False, "error": "check the current terminal input again"}
+                hold, s.input_hold = s.input_hold, ""
+                self._broadcast(s, {"ev": "input-resumed", "id": s.id, "epoch": s.input_epoch, "hold": hold})
+                return {"ok": True}
         if op == "input":
+            if s.input_hold:
+                return {"ok": False, "error": "check terminal input before continuing"}
+            if "input_version" in req and req["input_version"] != s.input_version:
+                return {"ok": False, "error": "terminal input changed"}
             if s.locked:
                 return {"ok": False, "error": "locked"}
             if s.rc is not None or s.fd < 0:
@@ -667,15 +725,23 @@ class Host:
             data = base64.b64decode(req.get("data", ""))
             if len(s.wbuf) + len(data) > 4 << 20:
                 return {"ok": False, "error": "input backlog full"}
+            if data:
+                s.input_version += 1
             if req.get("auto"):   # piperd's own input is never the human's
                 s.typed.auto(data)
             else:
                 s.typed.feed(data)
             s.wbuf += data
+            if data and req.get("input_epoch") and "rid" in req:
+                s.receipts.append((s.written + len(s.wbuf), c, req["rid"]))
+                self._write_pty(s)
+                return None   # deferred reply, including error or process exit
             self._write_pty(s)
             return {"ok": True}
         if op == "pending":   # when the human last touched the prompt (piperd decides what that means)
-            return {"ok": True, "key_at": s.typed.key_at, "enter_at": s.typed.enter_at}
+            return {"ok": True, "key_at": s.typed.key_at, "enter_at": s.typed.enter_at,
+                    **({"input_epoch": s.input_epoch, "input_version": s.input_version,
+                        "previous_enter_at": s.typed.previous_enter_at} if req.get("versioned") else {})}
         if op in ("lock", "unlock"):
             s.locked = op == "lock"
             return {"ok": True}

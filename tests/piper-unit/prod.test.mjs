@@ -8,6 +8,12 @@ import { freshness, prodGroups, rowFacts, safeUrl, scheduleLabel, STALE_AFTER } 
 const SRC = readFileSync(new URL('../../piper/web/src/prod.ts', import.meta.url), 'utf8');
 const CSS = readFileSync(new URL('../../piper/web/app.css', import.meta.url), 'utf8');
 
+test('opening Production requests one refresh and rendering does not replace the pending response', () => {
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  assert.match(main, /if \(v === 'prod'\) prod\.redraw\(\)/);
+  assert.equal(main.match(/prod\.redraw\(\)/g)?.length, 1);
+});
+
 const it = (over) => ({ key: over.title, project: 'shop', obs: 'webstore', kind: 'error', title: 't', fingerprint: '', count: 0,
   first_seen: '', trend: '', service: '', detail: '', url: '', new: false, muted: false, ...over });
 

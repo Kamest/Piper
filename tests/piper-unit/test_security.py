@@ -757,7 +757,7 @@ class MinimalEffectsTest(unittest.TestCase):
         target = self.project("minwtarget", {"src/a.txt": "old\n", "pom.xml": "<old/>\n", ".gitlab-ci.yml": "old: 1\n"})
         home = self.project("minwhome")
         s = self.session(home, "minwhome")
-        s.state = "exited"
+        s.state = "ready"
         self.m.sessions[s.id] = s
         kinds = []
         orig = self.m.ask
@@ -798,7 +798,7 @@ class MinimalEffectsTest(unittest.TestCase):
             for a in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "i"]):
                 subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, env=env)
         s = self.session(home, "minghome")
-        s.state = "exited"
+        s.state = "ready"
         self.m.sessions[s.id] = s
         kinds = []
         orig = self.m.ask

@@ -1,7 +1,7 @@
 """Optional peer-bound Web Push; session names require per-phone opt-in, never messages/bearers.
 
 Only mobile bridge imports the optional crypto/network libraries. piperd uses the
-stdlib-only snapshot() to expose a cheap state view, without claiming GUI presence.
+stdlib-only snapshot() to expose a cheap state view: no GUI presence, only whether somebody looked at a finished turn.
 """
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ import common
 
 PROVIDERS = {'web.push.apple.com', 'fcm.googleapis.com', 'updates.push.services.mozilla.com'}
 POLL_SECONDS = 3
+HOLD_SECONDS = 30   # an alert waits this long: what is answered or opened on any device by then is never sent
+NEEDS = ('waiting', 'attention', 'trust')
 
 
 def clean_title(value) -> str:
@@ -191,15 +193,21 @@ def send(peer: str, expected: str, identity: str, *, kind='attention', session_t
 
 def snapshot(manager) -> dict:
     """Cheap local state, under the existing manager lock; never read transcripts/files/GUI presence."""
+    asks = getattr(manager, 'lines_asks', lambda: [])()   # reads the lines' records: before the lock
     with manager.lock:
         visible = {s.id: s for s in manager.sessions.values() if not s.hidden and not s.id.startswith('provider-')}
         return {'sessions': [{'id': s.id, 'state': 'waiting' if s.state == 'attention' and getattr(s, 'idle', False) else s.state,
                               'since': (getattr(s, 'stop_ts', 0) or s.since) if s.state == 'waiting' or s.state == 'attention' and getattr(s, 'idle', False) else s.since,
                               'title': clean_title(getattr(s, 'title', '')),
+                              # a finished turn somebody looked at; a question or a permission prompt stays until it is answered
+                              'seen': (s.state == 'waiting' or s.state == 'attention' and bool(getattr(s, 'idle', False))) and getattr(s, 'seen_since', 0) >= s.since,
                               'quiet': bool(getattr(s, 'later', 0)) and (s.state == 'waiting' or (s.state == 'attention' and bool(getattr(s, 'idle', False))))}
                              for s in visible.values() if s.kind == 'project'],
-                'pending': [p['id'] for p in manager.pending.values() if p.get('session') in visible],
-                'pending_sessions': {p['id']: p['session'] for p in manager.pending.values() if p.get('session') in visible}}
+                'lines': [{'key': a['key'], 'title': clean_title(a['title'])} for a in asks],
+                # an open gate is a card too: a bridge running an older copy of this file knows only cards
+                'pending': [p['id'] for p in manager.pending.values() if p.get('session') in visible] + [a['key'] for a in asks],
+                'pending_sessions': {**{p['id']: p['session'] for p in manager.pending.values() if p.get('session') in visible},
+                                     **{a['key']: a['session'] for a in asks if a['session'] in visible}}}
 
 
 class Events:
@@ -207,21 +215,48 @@ class Events:
     def __init__(self):
         self.previous = None
         self.session_title = ''
+        self.fresh = {}   # what the last changed() found new: ('card', id) / ('session', id) -> its identity
 
     def changed(self, value):
         states = {s['id']: (s['state'], s['since']) for s in value['sessions']}
         cards = set(value['pending'])
         before = self.previous; self.previous = states, cards
-        self.session_title = ''
+        self.session_title, self.fresh = '', {}
         if before is None:
             return False
         quiet = {s['id'] for s in value['sessions'] if s.get('quiet')}   # 9.157: a set-aside session's finished turn waits
-        changed = [sid for sid, state in states.items() if state[0] in ('waiting', 'attention', 'trust') and before[0].get(sid) != state and sid not in quiet]
+        changed = [sid for sid, state in states.items() if state[0] in NEEDS and before[0].get(sid) != state and sid not in quiet]
         new_cards = cards - before[1]
-        owners = [value.get('pending_sessions', {}).get(card) for card in sorted(new_cards)]
-        candidate = next((sid for sid in owners if sid), changed[-1] if changed else None)
-        self.session_title = next((clean_title(s.get('title')) for s in value['sessions'] if s['id'] == candidate), '')
-        return bool(new_cards or changed)
+        self.fresh = {**{('session', sid): states[sid] for sid in changed}, **{('card', card): card for card in new_cards}}
+        self.session_title = alert_title(value, self.fresh)
+        return bool(self.fresh)
+
+
+def alert_title(value, keys) -> str:
+    """The name an alert about `keys` carries: a line's, else the session of a card, else the last session."""
+    cards = sorted(key for kind, key in keys if kind == 'card')
+    owners = [value.get('pending_sessions', {}).get(card) for card in cards]
+    candidate = next((sid for sid in owners if sid), next((key for kind, key in reversed(list(keys)) if kind == 'session'), None))
+    title = next((clean_title(s.get('title')) for s in value['sessions'] if s['id'] == candidate), '')
+    return next((clean_title(a.get('title')) for a in value.get('lines', []) if a['key'] in cards), title)
+
+
+class Held:
+    """New alerts wait HOLD_SECONDS; one answered, opened, set aside or replaced meanwhile is dropped unsent."""
+    def __init__(self):
+        self.items = {}   # key -> (identity, when it was found)
+
+    def ready(self, value, fresh, now) -> list:
+        """The keys that still need the human after the wait; each is handed out once. A daemon without 'seen' counts as not seen."""
+        live = {('session', s['id']): (s['state'], s['since']) for s in value['sessions']
+                if s['state'] in NEEDS and not s.get('quiet') and not s.get('seen')}
+        live.update({('card', card): card for card in value['pending']})
+        self.items.update({key: (identity, now) for key, identity in fresh.items()})
+        self.items = {key: item for key, item in self.items.items() if live.get(key) == item[0]}
+        due = [key for key, (_, at) in self.items.items() if now - at >= HOLD_SECONDS]
+        for key in due:
+            del self.items[key]
+        return due
 
 
 def _events(token):
@@ -233,7 +268,7 @@ def _events(token):
 
 async def run(token):
     """Bounded/coalesced delivery, independent of GUI and live terminal connections."""
-    events = Events()
+    events, held = Events(), Held()
     waiting, last_sent = {}, {}
     semaphore = asyncio.Semaphore(4)
 
@@ -247,13 +282,17 @@ async def run(token):
             devices = {peer: (d['grant'], d['push']['id']) for peer, d in state['devices'].items() if d.get('push')}
             now = monotonic()
             if not devices or importlib.util.find_spec('pywebpush') is None:
-                events = Events(); waiting.clear(); last_sent.clear()
+                events, held = Events(), Held(); waiting.clear(); last_sent.clear()
             else:
-                if events.changed(await asyncio.to_thread(_events, token)):
+                value = await asyncio.to_thread(_events, token)
+                events.changed(value)
+                due_keys = held.ready(value, events.fresh, now)
+                if due_keys:
+                    title = alert_title(value, due_keys)
                     for peer, identity in devices.items():
                         if waiting.get(peer, {}).get('identity') != identity:
                             waiting[peer] = {'identity': identity, 'expires': now + 300, 'due': max(now, last_sent.get(peer, 0) + 10), 'attempt': 0}
-                        waiting[peer]['title'] = events.session_title
+                        waiting[peer]['title'] = title
                 for peer, item in list(waiting.items()):
                     if devices.get(peer) != item['identity'] or item['expires'] <= now:
                         waiting.pop(peer, None)

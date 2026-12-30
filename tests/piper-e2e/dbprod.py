@@ -359,6 +359,59 @@ def db_read():
     check("GUI history recorded", st == 200 and len(j.get("queries", [])) > 10, len((j or {}).get("queries", [])))
 
 
+@R.section("DB-GRID-KEY")
+def db_grid_key():
+    """Match the driver's JSON and grid parameter path against both dbseed fixtures."""
+    for eng in ("mysql", "postgres"):
+        table = tbl(eng, "grid_key")
+        select = "SELECT id, slot, amount FROM %s ORDER BY id, slot" % table
+        before = [["9007199254740992", "10:00:00.123456", 42],
+                  ["9007199254740993", "10:00:00", 42],
+                  ["9007199254740993", "10:00:00.123456", 42]]
+        st, result, detail = q(eng, "dev", select)
+        check("%s composite key is exact in JSON" % eng, st == 200 and result.get("rows") == before, detail[:300])
+        if st != 200 or result.get("rows") != before:
+            continue
+        key = result["rows"][-1][:2]
+        marker = "CAST(%s AS DECIMAL(20,0))" if eng == "mysql" else "%s"
+        where = " WHERE id = " + marker + " AND slot = %s AND amount = %s"
+        for action, old, expected in (("UPDATE " + table + " SET amount = 73", 42, before[:2] + [key + [73]]),
+                                      ("DELETE FROM " + table, 73, before[:2])):
+            st, result, detail = ex(eng, "dev", [{"sql": action + where, "params": key + [old], "expect_rowcount": 1}])
+            check("%s %s matches one version" % (eng, action), st == 200 and result.get("rowcount") == [1], detail[:300])
+            st, result, detail = q(eng, "dev", select)
+            check("%s %s leaves both neighbours intact" % (eng, action),
+                  st == 200 and result.get("rows") == expected, detail[:300])
+
+
+    # dbseed/{postgres,oracle}.sql. Use the actual serialized cells for the grid's comparisons.
+    for eng in ("postgres", "oracle"):
+        if eng not in ENGINES:
+            continue
+        table = tbl(eng, "grid_guard")
+        select = "SELECT * FROM %s ORDER BY id" % table
+        st, result, detail = q(eng, "dev", select)
+        rows = (result or {}).get("rows", [])
+        check("%s grid guard source rows" % eng, st == 200 and len(rows) == 2, detail[:200])
+        if len(rows) != 2:
+            continue
+        if eng == "postgres":
+            guard = " AND ".join("COALESCE(array_lower({0}, 1), 1) = 1 AND to_jsonb({0}) = CAST(%s AS jsonb)".format(col)
+                                 for col in ("v", "nums"))
+            stale = [1, rows[1][1], rows[0][2]]
+        else:
+            guard = "v = TO_TIMESTAMP(%s, 'YYYY-MM-DD HH24:MI:SS.FF')"
+            stale = [1, "2026-01-02 03:04:05.123457"]
+        delete = "DELETE FROM " + table + " WHERE id = %s AND " + guard
+        for values, expected in ((stale, 0), (rows[0], 1)):
+            st, result, detail = ex(eng, "dev", [{"sql": delete, "params": values}])
+            check("%s grid guard matches %d rows" % (eng, expected),
+                  st == 200 and result.get("rowcount") == [expected], detail[:200])
+            st, result, detail = q(eng, "dev", select)
+            check("%s grid guard contents after %d deletions" % (eng, expected),
+                  st == 200 and result.get("rows") == rows[expected:], detail[:200])
+
+
 @R.section("DB-WRITE-GUI")
 def db_write_gui():
     for eng in ENGINES:
@@ -652,16 +705,51 @@ def db_mcp():
               not r.get("ok") and (r.get("_card") or {}).get("kind") == "db_write_dev", r)
         st, j, _ = q(eng, "dev", "SELECT count(*) FROM %s" % ot)
         check("%s denied DELETE left the rows" % eng, st == 200 and int(j["rows"][0][0]) == 3000, j)
-        r = tool(sid, "db_execute", {"connection": "%s/test/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'mcp-test' WHERE id = 10" % t},
-                 answer=lambda c: decide(c, True))
+        # Read through a separate GUI connection, including both neighbours from dbseed/*.sql.
+        def notes():
+            status, result, _ = q(eng, "dev", "SELECT id, note FROM %s WHERE id BETWEEN 9 AND 11 ORDER BY id" % t)
+            return [(int(k), v) for k, v in result["rows"]] if status == 200 else []
+
+        before = notes()
+        check("%s test write: three distinct fixture rows" % eng,
+              [k for k, _ in before] == [9, 10, 11] and before[1][1] != "mcp-test")
+        update = {"connection": "%s/test/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'mcp-test' WHERE id = 10" % t}
+
+        def approve_update(card):
+            check("%s test write: unchanged while pending" % eng, notes() == before)
+            decide(card, True)
+
+        r = tool(sid, "db_execute", update, answer=approve_update)
         check("%s test write: db_write_test card -> committed" % eng,
               r.get("ok") and (r.get("_card") or {}).get("kind") == "db_write_test" and (r.get("result") or {}).get("committed"), r)
-        # a plain table that only has foreign keys (internal triggers) gets the dry run on the card
-        ev = json.dumps(((r.get("_card") or {}).get("payload") or {}).get("evidence") or {})
-        check("%s test write card: dry run counted the rows" % eng, "1 of " in ev and "rows change" in ev, ev[:400])
-        r = tool(sid, "db_execute", {"connection": "%s/test/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'mcp-test' WHERE id = 10" % t})
+        evidence = ((r.get("_card") or {}).get("payload") or {}).get("evidence") or {}
+        ev = json.dumps(evidence)
+        if eng in ("oracle", "mssql"):
+            # No speculative DML on engines without a guaranteed rollback (test_dbtools.py).
+            check("%s test write card: explains why no preview is safe" % eng,
+                  "No preview: No guaranteed rollback for this engine." in evidence.get("notes", [])
+                  and "rows change" not in ev, ev[:400])
+        else:
+            check("%s test write card: dry run counted the rows" % eng, "1 of " in ev and "rows change" in ev, ev[:400])
+        expected = [(k, "mcp-test" if k == 10 else v) for k, v in before]
+        check("%s test write: only row 10 changed" % eng, notes() == expected)
+        r = tool(sid, "db_execute", update)
         check("%s the same write again = idempotent replay, no card" % eng,
               r.get("ok") and "replay" in (r.get("result") or {}), r)
+        check("%s replay left the committed rows intact" % eng, notes() == expected)
+        if eng in ("mysql", "postgres"):
+            # Keep the count at one, but move the match from 10 to 9 via a separate connection.
+            def change_target(card):
+                st, _, _ = ex(eng, "dev", ["UPDATE %s SET note = CASE id WHEN 9 THEN 'mcp-test' ELSE 'moved' END "
+                                            "WHERE id IN (9,10)" % t])
+                check("%s external change during approval" % eng, st == 200 and notes()[:2] == [(9, "mcp-test"), (10, "moved")])
+                decide(card, True)
+
+            stale = dict(update, sql="UPDATE %s SET note='stale' WHERE id IN (9,10) AND note='mcp-test'" % t)
+            result = tool(sid, "db_execute", stale, answer=change_target)
+            check("%s equal count never authorizes a different record" % eng, not result.get("ok")
+                  and "approved preview" in str(result.get("error")) and notes()[:2] == [(9, "mcp-test"), (10, "moved")],
+                  str(result.get("error"))[:180])
         prod = {"connection": "%s/prod/%s" % (KEY, eng), "sql": "UPDATE %s SET note = 'mcp-prod' WHERE id = 11" % t}
         r = tool(sid, "db_execute", prod)
         check("%s prod writes default to off without a card" % eng,

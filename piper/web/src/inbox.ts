@@ -816,6 +816,16 @@ export function createInbox(deps: InboxDeps) {
     });
   }
 
+  /** a comment on an issue that need not be in the inbox (a finished line's) */
+  function comment(issue: SessionIssue, text: string, onSent: () => void): void {
+    const it = item(issue.key);
+    openComment({ modal: deps.modal, closeModal: deps.closeModal, toast: deps.toast }, {
+      key: issue.key, target: `${issue.gl} #${issue.iid} ${issue.title}`, webUrl: issue.web_url, text,
+      todos: (it?.todos ?? []).map((t) => ({ action: reasonInfo(t.action).label, author: t.author })),
+      ...(it ? { markDone: () => doneTodos(it) } : {}), onSent: () => { onSent(); if (it) void load(); },
+    });
+  }
+
   /** the draft of a session (board card button) in the comment dialog */
   async function openDraft(sessionId: string, issue: SessionIssue | null | undefined): Promise<void> {
     try {
@@ -1567,6 +1577,7 @@ export function createInbox(deps: InboxDeps) {
     reveal,
     refresh: () => void refresh(),
     openRules,
+    comment,
     openDraft: (id: string, issue: SessionIssue | null | undefined) => void openDraft(id, issue),
     /** focus the list (palette "GitLab inbox") */
     focus(): void {

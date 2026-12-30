@@ -76,6 +76,20 @@ export async function collectDropped(dt: DataTransfer, pathFor?: (f: File) => st
   return out;
 }
 
+/** a drop on a session's terminal: its files, and the name of the first folder among them ('' = none). Reads
+ *  the DataTransfer at once - it is empty after the event. */
+export function droppedFiles(dt: DataTransfer): { files: File[]; folder: string } {
+  const entries = [...(dt.items ?? [])].filter((i) => i.kind === 'file')
+    .map((i) => (i as DataTransferItem & { webkitGetAsEntry?(): Entry | null }).webkitGetAsEntry?.() ?? null);
+  return { files: [...(dt.files ?? [])], folder: entries.find((e) => e?.isDirectory)?.name ?? '' };
+}
+
+/** Piper Desktop: a file dragged out of the session's own checkout is already readable there, no copy is made.
+ *  A path with a blank is copied all the same: the prompt would show it as two words. */
+export function checkoutPath(abs: string, cwd: string): string {
+  return cwd && abs.startsWith(cwd.replace(/\/+$/, '') + '/') && !/\s/.test(abs) ? abs : '';
+}
+
 /** a tab dragged along the tab bar (its path - a custom type, so a prompt never receives it as text) */
 export const TAB_DRAG = 'application/x-piper-tab';
 

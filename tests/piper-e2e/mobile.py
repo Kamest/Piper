@@ -113,6 +113,8 @@ async def homepage_link(js, until, ab, out):
               return {x:r.x+r.width/2,y:r.y+r.height/2,scroll:t.scrollTop,height:t.scrollHeight,href:location.href};
             })()""")
             assert before['scroll'] > 200 and before['height'] > 1000, 'fixture must click a previous answer in scrolled history'
+            assert await js("""(()=>{const a=document.querySelector('.turns a'),r=a.getBoundingClientRect();
+              return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()"""), 'homepage link is covered'
             await ab('screenshot', str(out / 'homepage-link-before.png'))
             # No window.open spy and no cancelled default: trusted touch must create a real page.
             await command('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': before['x'], 'y': before['y']}]}, sid)
@@ -178,8 +180,20 @@ async def terminal_controls(js, until, ab, out):
         assert await js("matchMedia('(pointer: coarse)').matches"), 'fixture must exercise actual touch media'
         await js("[...document.querySelectorAll('nav.tabs button')].find(b=>b.textContent==='Terminal')?.click()")
         await until("!!window.fixtureActiveTerm?.term && !fixtureActiveTerm.replaying && fixtureActiveTerm.ws?.readyState===1")
-        await until("!!document.querySelector('.session-keys-slot .termkeys-toggle:not([hidden])')")
-        await js("[...document.querySelectorAll('button')].find(b=>b.textContent==='Not now')?.click()")
+        # The phone shell has a permanent dock. The retained toggle belongs to a wider touch viewport.
+        await until("fixtureActiveTerm.touchKeys.el.matches('.termkeys.dock:not([hidden])')")
+        ctrl = '.termkeys.dock:not([hidden]) button[data-key=Ctrl]'
+        await ab('click', ctrl)
+        await until("document.querySelector('.termkeys.dock:not([hidden]) button[data-key=Ctrl]')?.getAttribute('aria-pressed')==='true'")
+        await ab('screenshot', str(out / 'keys-phone-ctrl.png'))
+        await js("[...document.querySelectorAll('nav.tabs button')].find(b=>b.textContent==='Conversation').click()")
+        await until("!document.querySelector('.termkeys.dock:not([hidden])')")
+        await js("[...document.querySelectorAll('nav.tabs button')].find(b=>b.textContent==='Terminal').click()")
+        await until("document.querySelector('.termkeys.dock:not([hidden]) button[data-key=Ctrl]')?.getAttribute('aria-pressed')==='false'")
+        await ab('set', 'viewport', '820', '844')
+        await until("!!document.querySelector('.session-keys-slot .termkeys-toggle:not([hidden])') && !document.body.classList.contains('phone-shell')")
+        # Wait for the tablet viewport's debounced fit before counting panel-induced resizes.
+        await until("(()=>{const v=fixtureActiveTerm,d=v.fit.proposeDimensions();return d&&d.cols===v.term.cols&&d.rows===v.term.rows&&v.lastSize===d.cols+'x'+d.rows})()")
         assert await js("window.fixtureActiveTerm.touchKeys.el.hidden"), 'mobile keys opened without consent'
         await js("""(()=>{
           const v=fixtureActiveTerm;v.term.blur();window.fixtureKeyGeometry=()=>({cols:v.term.cols,rows:v.term.rows,y:v.term.buffer.active.viewportY,rect:[v.host.clientWidth,v.host.clientHeight]});
@@ -213,6 +227,8 @@ async def terminal_controls(js, until, ab, out):
             print('PASS: real mobile header toggle, poll, Conversation switch, fixed geometry and native link policy', flush=True)
         finally:
             await js("(()=>{fixtureKeySocket.send=fixtureKeySend;return true})()")
+            await ab('set', 'viewport', '390', '844')
+            await until("!!document.querySelector('.termkeys.dock:not([hidden])')")
 
 async def terminal_key_latency(js, until, out, network):
     """Measure DOM input -> dispatch -> PTY echo -> render before Enter, under output pressure."""
@@ -258,17 +274,16 @@ async def terminal_key_latency(js, until, out, network):
         (out / 'terminal-key-metrics.json').write_text(json.dumps(results, indent=2))
 
 
-async def stress(js, until, ab, out, operations, network):
+async def stress(js, until, ab, out, operations, network, ids, open_session):
     """Optional real relay soak and degraded-network matrix; only disposable fixture reads."""
     seconds = max(180, int(os.environ['PIPER_E2E_STRESS_SECONDS']))
     workers_before = await js('window.fixtureWorkers.started')
     await js("""(async()=>{
       const {transportFetch,terminalSocket}=await import('/piper/dist/transport.js');
-      const state=await(await transportFetch('/api/state',{})).json();
-      const ids=state.sessions.filter(s=>['ready','running'].includes(s.state)).slice(0,2).map(s=>s.id);
+      const ids=SESSION_IDS;
       const tab=[...document.querySelectorAll('button')].find(e=>e.textContent==='Terminal'&&e.getClientRects().length);
       tab?.click();
-      window.fixtureSoak={samples:[],errors:[],closed:0,done:false,phase:'normal',switches:0,sockets:[]};
+      window.fixtureSoak={samples:[],errors:[],closed:0,done:false,phase:'normal',sockets:[]};
       const t=window.fixtureSoak;
       for(let i=0;i<3;i++)await new Promise((resolve,reject)=>{
         const ws=terminalSocket('ws://unused/ws/'+ids[i%ids.length]);t.sockets.push(ws);
@@ -286,17 +301,20 @@ async def stress(js, until, ab, out, operations, network):
             if(!response.ok)throw Error('HTTP '+response.status);
             const bytes=(await response.arrayBuffer()).byteLength;t.samples.push({ms:performance.now()-start,phase,path,bytes});
           }catch(error){t.errors.push(error.name+': '+error.message)}
-          if(n===0&&t.switches<20){
-            const id=ids[t.switches%ids.length];document.querySelector('.qm[data-sid="'+CSS.escape(id)+'"]')?.click();t.switches++;
-          }
           await new Promise(resolve=>setTimeout(resolve,150));
         }
       };
       void Promise.all(Array.from({length:4},(_,i)=>worker(i))).finally(()=>{t.elapsed=performance.now()-t.start;t.done=true});
       return true;
-    })()""".replace('SECONDS', str(seconds)))
+    })()""".replace('SECONDS', str(seconds)).replace('SESSION_IDS', json.dumps(ids)))
     print('Soak started: four HTTP workers, three persistent terminals, twenty GUI switches', flush=True)
-    await asyncio.sleep(30)
+    started = time.monotonic()
+    switches = 0
+    for sid in reversed(ids * 10):
+        await open_session(sid)
+        switches += 1
+    assert not await js('window.fixtureSoak.done'), 'switches outlasted the soak'
+    await asyncio.sleep(max(0, 30 - (time.monotonic() - started)))
     network.update(delay=.075, bytes_per_second=256000)
     await js("window.fixtureSoak.phase='delayed-2Mbps'")
     print('Soak: injecting 75ms per relay write and 2Mbps per direction', flush=True)
@@ -308,9 +326,11 @@ async def stress(js, until, ab, out, operations, network):
       const t=window.fixtureSoak;
       const stats=values=>{const a=values.sort((a,b)=>a-b);return {count:a.length,p50:a[Math.floor((a.length-1)*.5)],p95:a[Math.floor((a.length-1)*.95)],p99:a[Math.floor((a.length-1)*.99)],max:a.at(-1)}};
       const phases=Object.fromEntries([...new Set(t.samples.map(s=>s.phase))].map(p=>[p,stats(t.samples.filter(s=>s.phase===p).map(s=>s.ms))]));
-      const result={elapsed_ms:t.elapsed,requests:t.samples.length,errors:t.errors,terminal_closes:t.closed,switches:t.switches,phases};
+      const result={elapsed_ms:t.elapsed,requests:t.samples.length,errors:t.errors,terminal_closes:t.closed,phases};
       t.sockets.forEach(s=>s.close());return result;
     })()""")
+    metrics['switches'] = switches
+    assert switches == 20, metrics
     assert not metrics['errors'], metrics
     assert metrics['terminal_closes'] == 0, metrics
     assert metrics['requests'] >= 1000, metrics
@@ -480,6 +500,7 @@ async def cancelled_streams(js, ab, out, operations):
         const raw=await fixtureConnect();
         for(let round=0;round<3;round++){
           const held=[];
+          let poll;
           try{
             for(let i=0;i<16;i++){
               const stream=await raw.open();held.push(stream);
@@ -487,8 +508,12 @@ async def cancelled_streams(js, ab, out, operations):
               const packet=new Uint8Array(4+body.length);new DataView(packet.buffer).setUint32(0,body.length);packet.set(body,4);
               await stream.write(packet); // no FIN: bridge waits for a body which the caller discards
             }
+            // Force a real state read to overlap the bridge's 16-stream limit (mobile.serve_connection).
+            poll=transportFetch('/api/state',{signal:AbortSignal.timeout(2000)}).then(r=>r.status,e=>e.name);
             await new Promise(resolve=>setTimeout(resolve,150));
           }finally{await Promise.all(held.map(stream=>stream.cancel()))}
+          const status=await poll;
+          if(status!==200)throw Error('state during abandoned streams: '+status);
           await new Promise(resolve=>setTimeout(resolve,150));
           const response=await transportFetch('/api/ping', {signal:AbortSignal.timeout(2000)});
           if(response.status!==200 || closed || document.getElementById('app').inert)
@@ -619,7 +644,7 @@ async def main():
                 return
             await asyncio.sleep(.2)
         await ab('screenshot', str(OUT / 'failure.png'))
-        print('Failure UI: ' + str(await js("({state: document.querySelector('.mobile-stage')?.dataset.state, queue: document.getElementById('queue')?.children.length, banner: document.getElementById('banner')?.textContent,installClicks:window.fixtureInstallClicks})")), flush=True)
+        print('Failure UI: ' + str(await js("({state: document.querySelector('.mobile-stage')?.dataset.state, queue: document.getElementById('queue')?.children.length, width: innerWidth, screen: document.body.className, rows: [...document.querySelectorAll('#queue [data-sid]')].map(e=>[e.className,e.getClientRects().length]), banner: document.getElementById('banner')?.textContent,installClicks:window.fixtureInstallClicks})")), flush=True)
         print('Bridge diagnostics: ' + json.dumps({'operations': operations, 'devices': len(mobile.load_state()['devices'])}), flush=True)
         if os.environ.get('PIPER_E2E_MOBILE_TRACE') == '1':
             print('Bootstrap diagnostics: ' + str(await js('window.mobileTestErrors ?? []')), flush=True)
@@ -913,7 +938,9 @@ globalThis.Worker=class extends NativeWorker{
         session = setup_app_session
         await until("!document.querySelector('.mobile-stage') && !!document.querySelector('#queue [data-sid]')")
         assert len(mobile.load_state()['devices']) == 1
-        assert await js("JSON.parse(localStorage.getItem('piper.mobile.profile')).paired && !document.cookie.includes('__Host-piper-setup=')")
+        # mobileboot.ts stores the paired computer under primary in profile v2.
+        assert await js("""(()=>{const profile=JSON.parse(localStorage.getItem('piper.mobile.profile'));
+            return profile.v===2 && profile.primary?.paired===true && !document.cookie.includes('__Host-piper-setup=')})()""")
         assert await js("(async()=>{const {transportFetch}=await import('/piper/dist/transport.js');return (await transportFetch('/api/ping',{})).ok})()")
         assert await js("(async()=>{const {transportFetch}=await import('/piper/dist/transport.js');return (await transportFetch('/api/mobile/approve',{method:'POST',body:'{}'})).status})()") == 403
         await ab('screenshot', str(OUT / 'one-qr-paired-app.png'))
@@ -1130,6 +1157,12 @@ globalThis.Worker=class extends NativeWorker{
         await js("(async()=>{const {TermView}=await import('/piper/dist/term.js');const original=TermView.prototype.setInputState;TermView.prototype.setInputState=function(...args){if(args[1])window.fixtureActiveTerm=this;return original.apply(this,args)};return true})()")
         await ab("find", "role", "button", "click", "--name", "Pair with full access", "--exact")
         await until("!document.querySelector('.mobile-stage') && !!document.querySelector('#queue [data-sid]')")
+        # serve.py seeds a spawn_session request. Its sheet covers the middle of the phone.
+        await until("document.querySelector('.pending')?.textContent.includes('Review the CSV export merge request.')")
+        await js("""[...document.querySelectorAll('.pending button')].find(b=>b.textContent.trim().startsWith('Deny')).click()""")
+        await until("!document.querySelector('.pending')")
+        if os.environ.get('PIPER_E2E_WEBPUSH') != '1':
+            await js("document.querySelector('#mobile-push-welcome .mpw-actions button')?.click()")
         await homepage_link(js, until, ab, OUT)
         if os.environ.get('PIPER_E2E_LINKS_ONLY') == '1':
             if os.environ.get('PIPER_E2E_ARTIFACTS') == '1':
@@ -1168,42 +1201,55 @@ globalThis.Worker=class extends NativeWorker{
           fixtureOfflineObserver.disconnect();return true;
         })()""")
         assert await js('window.fixtureWorkers.started') == workers_before_stream, 'one terminal forced a full reconnect'
-        await js("""(async()=>{
+        async def finish_typing():
+            if await js("!!document.querySelector('.ph-done')?.getClientRects().length"):
+                await ab('click', '.ph-done')
+            await until("!!document.querySelector('.ph-back')?.getClientRects().length")
+
+        async def open_session(sid):
+            if await js("document.body.classList.contains('phone-detail')"):
+                await finish_typing()
+                await ab('click', '.ph-back[aria-label="Back to Sessions"]')
+            await until("!document.body.classList.contains('phone-detail')")
+            if await js("document.body.classList.contains('no-queue')"):
+                await ab('click', '#actbar [aria-label="Sessions"]')
+            tile = '#queue .qi[data-sid="' + sid + '"]'
+            await until(f"!!document.querySelector({json.dumps(tile)})?.getClientRects().length")
+            await ab('click', tile)
+            await until(f"document.body.classList.contains('phone-detail') && window.fixtureActiveTerm?.id==={json.dumps(sid)} && !fixtureActiveTerm.replaying")
+            assert await js("(async()=>!document.getElementById('app').inert && (await (await import('/piper/dist/transport.js')).transportFetch('/api/ping',{})).ok)()"), 'session switch disconnected phone'
+
+        # serve.seed_sessions supplies two live projects. A push Stop leaves one awaiting input.
+        ids = [fixture['sessions'][project] for project in ('grp/demo', 'demo/hidden')]
+        live = await js("""(async()=>{
           const {transportFetch}=await import('/piper/dist/transport.js');
           const state=await(await transportFetch('/api/state',{})).json();
-          const ids=state.sessions.filter(s=>['ready','running'].includes(s.state)).slice(0,2).map(s=>s.id);
-          if(ids.length<2)throw Error('fixture needs two active sessions');
-          for(const id of [...ids,...ids]){
-            const tile=document.querySelector('.qm[data-sid="'+CSS.escape(id)+'"]');
-            if(!tile)throw Error('session tile missing');tile.click();
-            await new Promise(resolve=>setTimeout(resolve,100));
-            if(document.getElementById('app').inert || !(await transportFetch('/api/ping',{})).ok)throw Error('session switch disconnected phone');
-          }return true;
+          return state.sessions.filter(s=>s.kind==='project'&&!s.hidden&&['ready','working','waiting','attention'].includes(s.state)).map(s=>s.id);
         })()""")
+        assert len(set(ids)) == 2 and set(ids) <= set(live), 'fixture needs two active sessions'
+        for sid in ids * 2:
+            await open_session(sid)
         await ab('screenshot', str(OUT / 'session-switch-real-gui.png'))
         print('PASS: isolated terminal reset and repeated session switches preserve the shared connection', flush=True)
-        # The session HTTP tab must use the installed transport for its entire load.
-        await js("""(async()=>{
-          const {transportFetch}=await import('/piper/dist/transport.js');
-          const state=await(await transportFetch('/api/state',{})).json();
-          const s=state.sessions.find(s=>s.project==='grp/demo');
-          if(!s)throw Error('HTTP fixture session missing');
-          document.querySelector('.qm[data-sid="'+CSS.escape(s.id)+'"]').click();return true;
-        })()""")
-        await until("[...document.querySelectorAll('button')].some(e=>e.textContent==='HTTP' && e.getClientRects().length)")
-        await js("[...document.querySelectorAll('button')].find(e=>e.textContent==='HTTP' && e.getClientRects().length).click()")
+        # The phone opens HTTP from the project session actions.
+        await open_session(fixture['sessions']['grp/demo'])
+        await finish_typing()
+        await ab('click', '.ph-more')
+        await until("[...document.querySelectorAll('.sheet-row .sheet-label')].some(e=>e.textContent==='HTTP requests')")
+        await js("[...document.querySelectorAll('.sheet-row .sheet-label')].find(e=>e.textContent==='HTTP requests').click()")
         await until("!!document.querySelector('.hpfile')")
         await js("document.querySelector('.hpfile').click()")
         await until("!!document.querySelector('.httpenv') && document.querySelector('.hpright').textContent.includes('GET')")
         assert await js("!document.getElementById('app').inert && document.querySelector('.httpenv').options.length>=3"), 'HTTP tab did not load environments'
         await ab('screenshot', str(OUT / 'http-real-gui.png'))
         print('PASS: session HTTP tab, file requests and environments load through relay', flush=True)
+        await ab('click', '.ph-pushed .ph-back')
         await cancelled_streams(js, ab, OUT, operations)
         await slow_requests(js, until, ab, OUT, faults, operations)
         await delayed_health(js, until, faults)
         await large_question(js, until, ab, OUT, network, faults)
         if int(os.environ.get('PIPER_E2E_STRESS_SECONDS', '0')):
-            await stress(js, until, ab, OUT, operations, network)
+            await stress(js, until, ab, OUT, operations, network, ids, open_session)
         elif os.environ.get('PIPER_E2E_RECOVERY_ONLY') == '1':
             recovery = await recover_network(js, until, ab, operations)
             (OUT / 'gui-recovery-metrics.json').write_text(json.dumps(recovery, indent=2) + '\n')
@@ -1280,6 +1326,8 @@ globalThis.Worker=class extends NativeWorker{
         await ab('screenshot', str(OUT / 'http-read-recovered-real-gui.png'))
         print('PASS: HTTP response loss renews the connection without reload, pairing or request replay', flush=True)
         await js("document.querySelector('.mobile-paired-toast')?.remove()")
+        await finish_typing()
+        await ab('click', '.ph-back')
         for width, height in ((390, 844), (320, 568)):
             await ab('set', 'viewport', str(width), str(height))
             await until("[...document.querySelectorAll('.qm-lim,.ql-provider')].some(e=>!e.hidden&&e.getClientRects().length)")

@@ -137,6 +137,53 @@ class DoctorTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PIPER_DOCKER_BIN": script("echo 29.8.0")}):
             self.assertTrue(doctor.check_docker()["ok"])
 
+    def test_podman_info_uses_the_selected_engine_even_through_a_docker_symlink(self):
+        # Podman 5.4.2 on Debian 13: info has Version.Version, ServerVersion exits 125.
+        exe = script("""[ "$*" = 'info --format {{.Version.Version}}' ] || exit 125
+echo 5.4.2""")
+        podman = os.path.join(os.path.dirname(exe), "podman")
+        docker = os.path.join(os.path.dirname(exe), "docker")
+        os.rename(exe, podman)
+        os.symlink(podman, docker)
+        for binary in (podman, docker):
+            with self.subTest(binary=binary), mock.patch.dict(os.environ, {"PIPER_DOCKER_BIN": binary}):
+                result = doctor.check_docker()
+                self.assertTrue(result["ok"])
+                self.assertEqual((result["key"], result["title"]), ("docker", "Podman 5.4.2"))
+
+    def test_podman_unavailable_does_not_switch_engines_or_recommend_docker_access(self):
+        with mock.patch.dict(os.environ, {"PIPER_DOCKER_BIN": "podman"}), \
+                mock.patch.object(doctor, "_which", return_value=None), mock.patch.object(doctor, "_run") as run:
+            result = doctor.check_docker()
+        run.assert_not_called()
+        self.assertFalse(result["ok"])
+        self.assertIn("Podman", result["title"])
+        for response in ((125, "offline"), (0, "warning from client 5.4.2")):
+            with self.subTest(response=response), mock.patch.dict(os.environ, {"PIPER_DOCKER_BIN": "podman"}), \
+                    mock.patch.object(doctor, "_which", return_value="/usr/bin/podman"), \
+                    mock.patch.object(doctor, "_run", return_value=response) as run:
+                result = doctor.check_docker()
+                run.assert_called_once_with(["/usr/bin/podman", "info", "--format", "{{.Version.Version}}"], 10)
+                self.assertFalse(result["ok"])
+                self.assertIn("Podman", result["title"])
+                self.assertNotIn("docker", result["fix"].lower())
+                self.assertNotIn("sudo", result["fix"])
+
+    def test_podman_visible_marker_still_fails_the_directory_check(self):
+        # Podman 5.4.2 copies the contents of the covered directory into a default tmpfs.
+        with mock.patch.dict(os.environ, {"PIPER_DOCKER_BIN": "podman"}), \
+                mock.patch.object(doctor, "_run", return_value=(0, "secret")) as run:
+            result = doctor.check_deep_mounts(wait=0)
+        self.assertEqual((result["ok"], result["level"]), (False, "fail"))
+        self.assertIn("/m/s:exec", run.call_args.args[0])
+        self.assertIn("Podman", result["fix"])
+        self.assertNotIn("Docker Desktop", result["fix"])
+        with mock.patch.dict(os.environ, {"PIPER_DOCKER_BIN": "podman"}), \
+                mock.patch.object(doctor, "_run", return_value=(125, "unavailable")):
+            result = doctor.check_deep_mounts(wait=0)
+        self.assertEqual((result["ok"], result["level"]), (False, "warn"))
+        self.assertIn("Podman", result["fix"])
+
     def test_vmm_from_docker_desktop_settings(self):
         d = tempfile.mkdtemp()
         p = os.path.join(d, "settings-store.json")

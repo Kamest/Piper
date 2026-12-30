@@ -15,20 +15,25 @@ import piperd
 import settings
 import wsproto
 from test_piperd import HOST, FakeManager, get, post, serve, ws_frame, ws_read
-from test_ptyhost import NEEDS_PTY
+from test_ptyhost import NEEDS_PTY, wait_for
 
 
 class FakePty:
     def __init__(self):
         self.calls, self.alive = [], {}
+        self.details = {}
 
     def call(self, op, **kw):
         self.calls.append((op, kw))
         if op == "spawn":
             self.alive[kw["id"]] = True
+            self.details[kw["id"]] = dict(pid=4242, started=time.time(), input_epoch="first",
+                                          spawn_id=kw.get("spawn_id", ""))
             return {"ok": True, "pid": 4242}
         if op == "list":
-            return {"sessions": [{"id": k, "alive": v} for k, v in self.alive.items()]}
+            return {"sessions": [{"id": k, "alive": v, **self.details[k]} for k, v in self.alive.items()]}
+        if op == "subscribe":
+            return {"ok": True, "info": dict(id=kw["id"], alive=True, **self.details[kw["id"]])}
         return {"ok": True}
 
 
@@ -100,6 +105,220 @@ class HostTermUnitTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ht.open(project())
 
+    def test_exit_on_the_reader_thread_cannot_block_a_pending_pty_reply(self):
+        # ptyhost sends an exit before the subscribe reply for an already-ended shell.
+        # Old exit events can arrive before any other RPC reply on that same client too.
+        for phase in ("spawn", "subscribe", "forget", "reconcile"):
+            with self.subTest(phase=phase):
+                hosts, pty, _ = make()
+                old = hosts.open(project())
+                if phase == "forget":
+                    hosts.on_event({"ev": "exit", "id": old["id"], "rc": 1})
+                call = pty.call
+                replies, threads = [], []
+
+                def deliver(op, **kwargs):
+                    response = call(op, **kwargs)
+                    if op == ("subscribe" if phase == "reconcile" else phase):
+                        tid = kwargs["id"] if op == "subscribe" else old["id"]
+                        done = threading.Event()
+
+                        def reader():
+                            hosts.on_event({"ev": "exit", "id": tid, "rc": 8})
+                            done.set()
+
+                        thread = threading.Thread(target=reader)
+                        threads.append(thread)
+                        thread.start()
+                        replies.append(done.wait(1))
+                    return response
+
+                with mock.patch.object(pty, "call", side_effect=deliver), mock.patch.object(hostterm, "KEEP_EXITED", 0):
+                    if phase == "reconcile":
+                        hosts.reconcile({old["id"]: {"alive": True}})
+                    else:
+                        new = hosts.open(project())
+                for thread in threads:
+                    thread.join(3)
+                    self.assertFalse(thread.is_alive())
+                self.assertEqual(replies, [True], "the reader must handle exit before delivering the reply")
+                if phase == "subscribe":
+                    self.assertFalse(new["alive"])
+                    self.assertEqual(new["rc"], 8)
+                if phase == "reconcile":
+                    self.assertFalse(hosts.get(old["id"])["alive"])
+                if phase == "forget":
+                    self.assertIsNone(hosts.get(old["id"]))
+
+    def test_lost_spawn_reply_reconciles_only_the_orphan_after_reconnect(self):
+        hosts, pty, _ = make()
+        other = hosts.open(project())
+        call = pty.call
+        def disconnect(op, **kwargs):
+            if op == "spawn":
+                call(op, **kwargs)
+            raise OSError("connection lost")
+        with mock.patch.object(pty, "call", side_effect=disconnect), self.assertRaises(OSError):
+            hosts.open(project())
+        orphan, = set(pty.alive) - {other["id"]}
+        with mock.patch.object(threading.Thread, "start"):
+            hosts.reconcile({info["id"]: info for info in pty.call("list")["sessions"]})
+        self.assertEqual([kw["id"] for op, kw in pty.calls if op == "signal"], [orphan])
+        self.assertEqual([x["id"] for x in hosts.items], [other["id"]])
+
+    def test_refused_spawn_never_hangs_up_an_existing_shell(self):
+        hosts, pty, _ = make()
+        with mock.patch.object(pty, "call", return_value={"ok": False, "error": "session already running"}) as call, \
+                self.assertRaisesRegex(RuntimeError, "already running"):
+            hosts.open(project())
+        self.assertEqual(call.call_count, 1)
+        self.assertFalse(hosts._opening)
+
+    def test_uncertain_spawn_survives_a_manager_restart_and_does_not_target_older_shells(self):
+        for older in (False, True):
+            with self.subTest(older=older):
+                hosts, pty, _ = make()
+                with mock.patch.object(pty, "call", side_effect=OSError("lost")), self.assertRaises(OSError):
+                    hosts.open(project())
+                tid, = hosts._opening
+                again = hostterm.HostTerminals(lambda: pty, lambda: None, lambda: True, hosts.file)
+                self.assertEqual(again.summary()["items"], [])
+                with mock.patch.object(hostterm, "MAX_OPEN", 1), self.assertRaisesRegex(ValueError, "host shells are open"):
+                    again.open(project())
+                started = hosts._opening[tid]["created"] + (-1 if older else 1)
+                with mock.patch.object(threading.Thread, "start"):
+                    again.reconcile({tid: {"alive": True, "started": started, "input_epoch": "first",
+                                            "spawn_id": hosts._opening[tid].get("spawn_id")}})
+                self.assertEqual([kw["id"] for op, kw in pty.calls if op == "signal"], [] if older else [tid])
+                if not older:
+                    self.assertIn(tid, again._opening)
+                    again.reconcile({tid: {"alive": False}})
+                self.assertFalse(again._opening)
+                self.assertEqual(common.read_json(hosts.file, None), [])
+
+    def test_failed_subscription_never_leaves_an_untracked_new_shell(self):
+        hosts, pty, _ = make()
+        call = pty.call
+
+        def refused(op, **kwargs):
+            if op == "subscribe":
+                self.assertEqual(hosts.summary()["items"], [])
+                with self.assertRaisesRegex(ValueError, "host shells are open"):
+                    hosts.open(project())
+                return {"ok": False, "error": "lost"}
+            return call(op, **kwargs)
+
+        with mock.patch.object(hostterm, "MAX_OPEN", 1), mock.patch.object(threading.Thread, "start") as start:
+            with mock.patch.object(pty, "call", side_effect=refused), self.assertRaisesRegex(ValueError, "subscribe"):
+                hosts.open(project())
+            tid = next(kw["id"] for op, kw in pty.calls if op == "spawn")
+            self.assertIn(("signal", {"id": tid, "sig": "HUP", "input_epoch": "first"}), pty.calls)
+            start.assert_called_once()
+            self.assertFalse(hosts.items)
+            with self.assertRaisesRegex(ValueError, "host shells are open"):
+                hosts.open(project())
+            hosts.reconcile({tid: {"alive": False}})
+            self.assertTrue(hosts.open(project())["alive"])
+
+    def test_lost_hangup_and_kill_keep_the_reservation_until_exit(self):
+        for phase in ("spawn", "subscribe", "close"):
+            with self.subTest(phase=phase), mock.patch.object(threading.Thread, "start"):
+                hosts, pty, _ = make()
+                call = pty.call
+                def disconnect(op, **kwargs):
+                    if op == "signal" or op == phase:
+                        if op == "spawn":
+                            call(op, **kwargs)
+                        raise OSError("connection lost")
+                    return call(op, **kwargs)
+                with mock.patch.object(pty, "call", side_effect=disconnect):
+                    if phase == "close":
+                        hosts.close(hosts.open(project())["id"])
+                    else:
+                        with self.assertRaises(OSError):
+                            hosts.open(project())
+                    tid, = pty.alive
+                    hosts._kill_later(hosts._opening[tid], wait=0)
+                again = hostterm.HostTerminals(lambda: pty, lambda: None, lambda: True, hosts.file)
+                self.assertEqual(again.summary()["items"], [])
+                with mock.patch.object(hostterm, "MAX_OPEN", 1), self.assertRaisesRegex(ValueError, "host shells"):
+                    again.open(project())
+                again.reconcile({tid: call("list")["sessions"][0]})
+                self.assertIn(("signal", {"id": tid, "sig": "HUP", "input_epoch": "first"}), pty.calls)
+                self.assertIn(tid, again._opening)
+                pty.alive[tid] = False
+                again._kill_later(again._opening[tid], wait=0)
+                self.assertFalse(again._opening)
+                self.assertEqual(common.read_json(again.file, None), [])
+
+    def test_crash_before_spawn_reply_leaves_an_unusable_reservation_on_disk(self):
+        hosts, pty, _ = make()
+        call = pty.call
+        def crash(op, **kwargs):
+            call(op, **kwargs)
+            raise SystemExit()
+        with mock.patch.object(pty, "call", side_effect=crash), self.assertRaises(SystemExit):
+            hosts.open(project())
+        tid, = pty.alive
+        again = hostterm.HostTerminals(lambda: pty, lambda: None, lambda: True, hosts.file)
+        self.assertIn(tid, again._opening)
+        self.assertIsNone(again.get(tid))
+        pty.details[tid]["spawn_id"] = "different-request"
+        again.reconcile({tid: call("list")["sessions"][0]})
+        self.assertFalse(any(op == "signal" for op, _ in pty.calls))
+
+    def test_reservation_must_be_saved_before_spawn_and_survive_failed_publication(self):
+        for fail_at in (1, 2):
+            hosts, pty, _ = make()
+            write, attempts = hosts._save, []
+            def fail():
+                attempts.append(1)
+                if len(attempts) >= fail_at:
+                    raise OSError("disk full")
+                write()
+            with self.subTest(fail_at=fail_at), mock.patch.object(hosts, "_save", side_effect=fail), \
+                    mock.patch.object(threading.Thread, "start"), self.assertRaisesRegex(OSError, "disk full"):
+                hosts.open(project())
+            self.assertFalse(hosts.items)
+            self.assertEqual(len(pty.alive), fail_at - 1)
+            self.assertEqual(set(hosts._opening), set(pty.alive))
+            if fail_at == 2:
+                self.assertTrue(common.read_json(hosts.file, None)[0]["uncertain"])
+
+    def test_reconnect_inventory_predating_a_spawn_cannot_retire_its_slot(self):
+        hosts, pty, _ = make()
+        snapshot = hosts.reconcile_targets()
+        item = hosts.open(project())
+        hosts.reconcile({}, targets=snapshot, client=pty)
+        self.assertTrue(hosts.get(item["id"])["alive"])
+        snapshot = hosts.reconcile_targets()
+        with mock.patch.object(threading.Thread, "start"):
+            hosts.close(item["id"])
+        hosts.reconcile({}, targets=snapshot, client=pty)
+        hosts.reconcile({}, targets=hosts.reconcile_targets(), client=FakePty())
+        self.assertIn(item["id"], hosts._opening)
+        pty.details[item["id"]]["input_epoch"] = "replacement"
+        hosts._kill_later(hosts._opening[item["id"]], wait=0)
+        self.assertEqual([kw["sig"] for op, kw in pty.calls if op == "signal"], ["HUP"])
+        self.assertFalse(any(op == "forget" for op, _ in pty.calls))
+
+    def test_delayed_kill_is_bound_to_the_closed_shell_even_if_an_id_is_reused(self):
+        hosts, pty, _ = make()
+        with mock.patch.object(threading.Thread, "start"):
+            tid = hosts.open(project())["id"]
+            with mock.patch.object(hostterm.threading, "Thread") as scheduled:
+                hosts.close(tid)
+                deferred = scheduled.call_args.kwargs
+            hosts.reconcile({})
+            with mock.patch.object(hostterm, "secrets") as random:
+                random.token_hex.side_effect = [tid.removeprefix(hostterm.PREFIX), "second"]
+                second = hosts.open(project())
+            self.assertEqual(second["id"], tid)
+            hosts.close(tid)
+            deferred["target"](*deferred["args"], wait=0)
+            self.assertEqual([kw["sig"] for op, kw in pty.calls if op == "signal"], ["HUP", "HUP"])
+            self.assertIn(tid, hosts._opening)
+
     def test_missing_folder_is_refused(self):
         ht, pty, _ = make()
         with self.assertRaises(ValueError):
@@ -115,7 +334,7 @@ class HostTermUnitTest(unittest.TestCase):
         self.assertEqual(audits("host-terminal-exit")[0]["rc"], 3)
         ht.on_event({"ev": "exit", "id": "s-other", "rc": 1})   # not a host id: ignored
         self.assertTrue(ht.close(item["id"]))
-        self.assertEqual(pty.calls[-1], ("forget", {"id": item["id"]}))   # exited: only its buffer goes
+        self.assertEqual(pty.calls[-1], ("forget", {"id": item["id"], "input_epoch": "first"}))
         self.assertEqual(ht.summary()["items"], [])
         self.assertFalse(ht.close(item["id"]))
         self.assertEqual(audits("host-terminal-close")[0]["terminal"], item["id"])
@@ -138,7 +357,7 @@ class HostTermUnitTest(unittest.TestCase):
         item = ht.open(project())
         with mock.patch.object(threading.Thread, "start"):   # the later KILL check
             ht.close(item["id"])
-        self.assertIn(("signal", {"id": item["id"], "sig": "HUP"}), pty.calls)
+        self.assertIn(("signal", {"id": item["id"], "sig": "HUP", "input_epoch": "first"}), pty.calls)
 
     def test_reconcile_after_a_ptyhost_restart(self):
         ht, pty, _ = make()
@@ -169,6 +388,46 @@ class HostTermUnitTest(unittest.TestCase):
 @NEEDS_PTY
 class HostTermPtyTest(unittest.TestCase):
     """A real shell through the in-thread ptyhost: typed input runs on the host, the exit is seen."""
+
+    def test_disconnect_at_hangup_then_recover_real_fork_without_touching_a_neighbour(self):
+        ph = _env.InThreadPtyHost()
+        self.addCleanup(ph.stop)
+        first = ph.client()
+        hosts, _, _ = make(pty=first)
+        original = first.call
+
+        def drop(op, **kwargs):
+            if op == "signal":
+                first.close()
+                raise OSError("disconnected before signal")
+            answer = original(op, **kwargs)
+            if op == "spawn":
+                self.assertTrue(answer["ok"])
+                raise OSError("reply lost")
+            return answer
+
+        with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
+            other = hosts.open(project())["id"]
+            with mock.patch.object(first, "call", side_effect=drop), mock.patch.object(threading.Thread, "start"), \
+                    self.assertRaisesRegex(OSError, "reply lost"):
+                hosts.open(project())
+        tid, = hosts._opening
+        hosts._kill_later(hosts._opening[tid], wait=0)   # still disconnected
+        second = ph.client()
+        again = hostterm.HostTerminals(lambda: second, lambda: None, lambda: True, hosts.file)
+        def inventory():
+            return {r["id"]: r for r in second.call("list")["sessions"]}
+        live = inventory()
+        self.assertTrue(live[other]["alive"] and live[tid]["alive"])
+        self.assertEqual(live[tid]["spawn_id"], again._opening[tid]["spawn_id"])
+        with mock.patch.object(threading.Thread, "start"):
+            again.reconcile(live)
+        self.assertTrue(wait_for(lambda: not inventory()[tid]["alive"]))
+        again._kill_later(again._opening[tid], wait=0)
+        self.assertNotIn(tid, inventory())
+        self.assertEqual(inventory()[other]["input_epoch"], live[other]["input_epoch"])
+        self.assertTrue(inventory()[other]["alive"])
+        self.assertEqual([x["id"] for x in common.read_json(hosts.file, [])], [other])
 
     def test_shell_runs_and_its_exit_reaches_the_list(self):
         ph = _env.InThreadPtyHost()
