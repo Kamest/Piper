@@ -622,15 +622,11 @@ class Lead:
                      and not s.hidden and s.pid is not None and s.created >= since), None)
 
     def lead_leads(self, s) -> bool:
-        """The project's lead has this session, or the line it works for."""
+        """The project's lead has this session as a member. A line's session is not one: its line is."""
         key = base(s.project)
         if not features.on(MODULE) or key not in config()["projects"]:
             return False
-        led = {m["id"] for m in (load().get(key) or _blank())["members"]}
-        if s.id in led:
-            return True
-        run = self.line_of_session(s.id) if s.origin == "line" else None
-        return run is not None and run["id"] in led
+        return any(m["id"] == s.id for m in (load().get(key) or _blank())["members"])
 
     @staticmethod
     def _lead_since(rec: dict, sid: str) -> float:

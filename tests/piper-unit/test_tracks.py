@@ -20,7 +20,7 @@ NOW = 1_800_000_000
 
 def event(type, data, *, seq=1, by="agent", **extra):
     return dict({"v": 1, "origin": "m-0a1b2c", "seq": seq, "at": "2026-12-26T10:00:00Z", "by": by, "type": type,
-                 "data": data}, **extra)
+                 "project": "acme/shop", "data": data}, **extra)
 
 
 QUESTION = {"point": "q1", "kind": "decision", "title": "Which currency for the invoice?",
@@ -267,7 +267,7 @@ class LogTest(unittest.TestCase):
     def ask(self, title="Which one?", repo=REPO):
         def make(state):
             return "point.opened", "", {"point": tracks.next_id(state, "q"), "kind": "decision", "title": title, "context": "c"}
-        return tracks.record(repo, "agent", make, session="s1", now=NOW)
+        return tracks.record(repo, "agent", make, project="acme/shop", session="s1", now=NOW)
 
     def lines(self):
         with open(self.log, "rb") as f:
@@ -303,6 +303,18 @@ class LogTest(unittest.TestCase):
         self.assertEqual([json.loads(x) for x in self.lines()], [a, b])
         self.assertEqual(self.ask(repo="f" * 24)["origin"], a["origin"], "one name for all logs of this home")
         self.assertEqual(os.stat(self.log).st_mode & 0o777, 0o600)
+
+    def test_every_event_names_the_project_and_a_later_one_takes_it_from_its_question(self):
+        self.ask()
+        tracks.record(REPO, "agent", lambda _s: ("track.opened", "t1", {"title": "Prices"}), project="acme/blog", session="s2")
+        tracks.record(REPO, "agent", lambda _s: ("track.closed", "t1", {"outcome": "done"}), session="s2")
+        tracks.answer(REPO, "q1", "The first.")
+        tracks.delivered(REPO, "s1", ["q1"])
+        self.assertEqual([json.loads(x)["project"] for x in self.lines()], ["acme/shop", "acme/blog", "acme/blog", "acme/shop", "acme/shop"])
+        state = tracks.load(REPO)
+        self.assertEqual((state["points"]["q1"]["project"], state["tracks"]["t1"]["project"]), ("acme/shop", "acme/blog"))
+        with self.assertRaisesRegex(tracks.TrackError, "project"):
+            tracks.record(REPO, "agent", lambda _s: ("track.opened", "t2", {"title": "Whose?"}), session="s1")
 
     def test_the_stored_state_is_what_the_log_gives(self):
         for n in range(12):   # q10 sorts before q2 in the file

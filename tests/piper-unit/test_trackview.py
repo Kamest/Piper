@@ -46,7 +46,7 @@ class ListTest(ViewBase):
         self.assertEqual((out["repo"], [t["title"] for t in out["tracks"]]), (self.repo, ["Checkout"]))
         self.assertEqual([p["id"] for p in out["points"]], ["q1"])
         self.assertEqual(([p["id"] for p in out["over"]], out["over_total"]), (["q2"], 1))
-        self.assertEqual((out["damaged"], out["settings_error"], out["scribe"]["on"], out["scribe"]["daily"]), (0, False, True, 200))
+        self.assertEqual((out["damaged"], out["settings_error"], out["scribe"]["on"], out["scribe"]["daily"]), (0, False, False, 200))
 
     def test_an_answer_that_was_not_taken_over_yet_stays_in_the_list(self):
         self.ask()
@@ -102,7 +102,7 @@ class ListTest(ViewBase):
         self.assertEqual(len(tracks.load(self.repo)["points"]), 2)   # what is shown is a copy
 
     def test_a_left_out_project_stays_hidden_when_its_session_is_forgotten(self):
-        """The log does not say whose a question is: once the session is gone, nothing tells it from the other project's."""
+        """The log says whose a question is, also once its session is gone."""
         self.ask("Mine?")
         other = self.session("team-x/trackother", path=self.s.path)
         self.live(other)
@@ -119,6 +119,25 @@ class ListTest(ViewBase):
                         self.m.tracks_post(op, {"repo": self.repo, "id": "q2", "text": "Yes."})
         self.assertEqual(self.point("q2")["state"], "open")
 
+    def test_a_forgotten_session_of_another_project_stays_in_the_view(self):
+        self.ask("Mine?")
+        self.leave_out("team-x/trackother")
+        self.m.sessions.pop(self.s.id)
+        both = dict(projects.load(), **{"team-x/trackother": {"key": "team-x/trackother", "path": self.s.path}})
+        with mock.patch.object(projects, "load", return_value=both):
+            self.assertEqual([p["title"] for p in self.list()["points"]], ["Mine?"])
+
+    def test_what_was_asked_before_a_left_out_project_was_renamed_stays_hidden(self):
+        self.ask()   # under the old key
+        self.s.project = "team-x/renamed"
+        self.leave_out("team-x/renamed")
+        with mock.patch.object(projects, "load", return_value={"team-x/renamed": {"key": "team-x/renamed", "path": self.s.path}}):
+            self.assertEqual(self.list()["repos"], [])
+            other = self.session("team-x/trackother", path=self.s.path)   # and where another project shares the repository
+            self.live(other)
+            self.ask("Shown?", other)
+            self.assertEqual([p["title"] for p in self.list()["points"]], ["Shown?"])
+
     def test_a_damaged_list_of_exceptions_shows_nothing_and_says_why(self):
         self.ask()
         with open(tracks.CONFIG_FILE, "w") as f:
@@ -134,10 +153,10 @@ class ListTest(ViewBase):
         self.leave_out("team-x/trackshop")
         self.assertEqual(self.list()["repos"], [])
 
-    def test_an_unknown_repository_has_no_name(self):
+    def test_an_unknown_repository_has_the_name_its_questions_were_written_under(self):
         self.ask()
         os.rename(os.path.join(tracks.DIR, self.repo), os.path.join(tracks.DIR, "e" * 24))
-        self.assertEqual([(r["id"], r["project"]) for r in self.list()["repos"]], [("e" * 24, "")])
+        self.assertEqual([(r["id"], r["project"]) for r in self.list()["repos"]], [("e" * 24, "team-x/trackshop")])
 
     def test_a_left_out_project_that_piper_no_longer_knows_stays_hidden(self):
         self.ask()
@@ -174,13 +193,10 @@ class ListTest(ViewBase):
             got = self.list()
             self.assertEqual(([r["id"] for r in got["repos"]], got["unreadable"]), ([self.repo], 1))
             self.assertNotEqual(self.m.tracks_summary()["v"], before)
-            self.leave_out("team-x/gone")   # it may be that project's: not even counted
-            self.assertEqual(self.list()["unreadable"], 0)
         said = [line for line in out.getvalue().splitlines() if "tracks" in line]
         self.assertEqual(len(said), 1, said)   # not with every poll
         self.assertIn("PermissionError", said[0])
         self.assertNotIn(tracks.DIR, said[0])
-        self.leave_out()
         self.assertEqual((self.list()["unreadable"], self.m.tracks_summary()["v"]), (0, before))
 
     def test_the_version_changes_with_the_tracks_and_with_what_is_said_about_the_search(self):
@@ -201,8 +217,8 @@ class ListTest(ViewBase):
                              ("the limit is used up", lambda: scribe(**limit)),
                              ("a new day", lambda: scribe(**dict(limit, day="2020-01-01"))),
                              ("a project is left out", lambda: self.leave_out("team-x/trackother")),
-                             ("the search is switched off", lambda: common.write_json(
-                                 tracks.CONFIG_FILE, {"skip": ["team-x/trackother"], "scribe": False}))):
+                             ("the search is switched on", lambda: common.write_json(
+                                 tracks.CONFIG_FILE, {"skip": ["team-x/trackother"], "scribe": True}))):
             with self.subTest(name):
                 change()
                 now = self.m.tracks_summary()["v"]

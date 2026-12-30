@@ -2271,8 +2271,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     @staticmethod
     def _tracks_on(s: Session) -> bool:
-        """The tool `track` exists (piper-mcp --tracks): a session of a project not left out in Settings > Tracks."""
-        return s.kind == "project" and tracks.enabled(s.project)
+        """The tool `track` exists (piper-mcp --tracks): a session of a project not left out in Settings > Tracks. Not the
+        sessions Lines and the lead start: a line must hear of every word of the human (_line_human_prompt), and an answer
+        from Tracks would pass it by."""
+        return s.kind == "project" and s.origin not in tracks.GUIDED and tracks.enabled(s.project)
 
     def _tracks_keep(self, s: Session) -> bool:
         """New questions of this session go to Tracks: not when the user chose neither, nor while its project's lead has
@@ -2289,11 +2291,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if use not in self.TRACK_USES:
             raise ValueError("use must be one of %s" % ", ".join(self.TRACK_USES))
         s = self.get(sid)
+        if s.origin in tracks.GUIDED:
+            raise ValueError("this session works for a line or the lead: Tracks does not watch it")
         if not self._tracks_on(s):
             raise ValueError("Tracks is off for this project (Settings › Tracks)")
         led = self.lead_leads(s)
-        if s.origin == "line" and (led or use == "lead"):
-            raise ValueError("this session works for a line: put the line under the lead or take it out")
         if led != (use == "lead"):
             self.lead_member(lead.base(s.project), "session", s.id, use == "lead")   # may refuse: nothing changed yet
         off = use == "none"
@@ -2331,11 +2333,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("the Tracks module is off (Settings › Features)")
         if s.kind != "project":
             raise ValueError("only a project session has a repository to keep tracks of")
+        if s.origin in tracks.GUIDED:
+            raise ValueError("Tracks does not watch the sessions of a line or the lead: write your question in your reply")
         if not self._tracks_on(s):   # also left out while the session runs
             raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
         if args.get("op") in ("open", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
             raise ValueError("the user does not keep this session in Tracks: write your question in your reply")
-        op, out = tracks.agent(self._tracks_repo(s), s.id, args)
+        op, out = tracks.agent(self._tracks_repo(s), lead.base(s.project), s.id, args)
         if op == "read":
             told = [q["id"] for q in out["questions"] if "answer" in q]
         else:

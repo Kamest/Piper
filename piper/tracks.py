@@ -2,7 +2,7 @@
 
 Module `tracks` (features.py): off by default and in no preset. Off = nothing: no thread, no file, no field of
 /api/state, no route, no tool. On, the sessions of every project get the tool `track`, except the projects listed in
-Settings > Tracks. The GUI's view and its rows in Needs you are trackview.py.
+Settings > Tracks and the sessions Lines and the lead start (GUIDED). The GUI's view and its rows in Needs you are trackview.py.
 
 $PIPER_HOME/tracks/<repository>/log.jsonl is the record: one event a line, only ever appended, written only by
 piperd. state.json next to it is the state computed from the log, a cache: with another version or a hash that
@@ -22,7 +22,7 @@ through the terminal, or with `read`. delivered = it was handed over; only the a
 
 The core here is pure: `check` says whether an event is well formed, `apply` what it does to the state. Only
 `record` writes; it alone gives an event its seq, origin and time, and the caller - never the text of an agent -
-its author and session.
+its author, session and project. An event about a track or a question has the project of that track or question.
 """
 from __future__ import annotations
 
@@ -44,11 +44,12 @@ ORIGIN_FILE = os.path.join(DIR, "origin")   # this home's random name in its eve
 STORE = "json:tracks/config"   # settings.py: created by the first save
 CONFIG_FILE = os.path.join(DIR, "config.json")
 V = 1         # the format of a line
-STATE_V = 2   # how the state is computed: raise it whenever `apply` gives another result for the same log
+STATE_V = 3   # how the state is computed: raise it whenever `apply` gives another result for the same log
 
 REPO_RX = re.compile(r"[0-9a-f]{24}")
 ORIGIN_RX = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 SESSION_RX = re.compile(r"[A-Za-z0-9_-]{1,80}")
+PROJECT_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}){0,2}")   # projects.KEY_RX
 TIME_RX = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 TRACK_RX = re.compile(r"t[1-9][0-9]{0,6}")
 POINT_RX = re.compile(r"q[1-9][0-9]{0,6}")
@@ -64,6 +65,7 @@ DAMAGED_MAX = 20     # damaged lines the state names
 
 OUTCOMES = ("done", "parked", "dropped")
 KINDS = ("decision", "action", "review")
+GUIDED = ("line", "lead")   # origins of the sessions Lines and the lead start and guide: never in Tracks
 # (from, to) -> who may do it; "answered" comes only from a point.message
 MOVES = {
     ("open", "answered"): ("human",),
@@ -107,7 +109,7 @@ def enabled(project: str) -> bool:
 
 
 def scribe_wanted() -> bool:
-    return (_config() or {}).get("scribe", True) is True
+    return (_config() or {}).get("scribe") is True   # it costs something: only once the human turned it on
 
 
 def scribe_daily() -> int:
@@ -208,7 +210,8 @@ def check(event) -> None:
     writers, spec, optional = EVENTS[kind]
     _fields(event, {"v": _version, "origin": _matching(ORIGIN_RX, "the name of a Piper home"), "seq": _seq,
                     "at": _matching(TIME_RX, "a UTC time"), "by": _one_of(writers), "type": _one_of((kind,)),
-                    "session": _matching(SESSION_RX, "a session id"), "track": _track,
+                    "project": _matching(PROJECT_RX, "a project key"), "session": _matching(SESSION_RX, "a session id"),
+                    "track": _track,
                     "data": lambda v, at: _fields(v, spec, optional, at)},
             ("session",) if kind.startswith("track.") else ("session", "track"), "the event")
 
@@ -258,7 +261,7 @@ def _fold(state: dict, event: dict) -> None:
         return   # read twice
     kind, data, by, at = event["type"], event["data"], event["by"], event["at"]
     tracks, points = state["tracks"], state["points"]
-    made = {"by": by, "session": event.get("session", ""), "opened": at}
+    made = {"by": by, "project": event["project"], "session": event.get("session", ""), "opened": at}
     if kind == "track.opened":
         ident, parent = event["track"], data.get("parent", "")
         _free(tracks, ident)
@@ -429,10 +432,17 @@ def _sync_folders(repo: str) -> None:
             print("piperd: tracks: a folder could not be synced (%s)" % type(e).__name__, flush=True)
 
 
-def record(repo: str, by: str, make, *, session: str = "", now: float | None = None) -> dict | None:
+def _project_of(state: dict, kind: str, track: str, data: dict) -> str:
+    """The project of the track or question an event is about; "" when it opens a new one."""
+    row = state["tracks"].get(track) if kind.startswith("track.") else state["points"].get(data.get("point"))
+    return row["project"] if row else ""
+
+
+def record(repo: str, by: str, make, *, project: str = "", session: str = "", now: float | None = None) -> dict | None:
     """Append one event. `make(state)` returns (type, track or "", data), or None to write nothing; it runs under
-    the log's lock, so an id or a decision taken from the state still holds when the event is written. The event
-    is returned once it is on the disk."""
+    the log's lock, so an id or a decision taken from the state still holds when the event is written. `project`:
+    whose new track or question it is; without it the one of the row the event is about. The event is returned once
+    it is on the disk."""
     path = _file(repo, "log.jsonl")
     for folder in (DIR, os.path.dirname(path)):
         os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -443,9 +453,10 @@ def record(repo: str, by: str, make, *, session: str = "", now: float | None = N
         if made is None:
             return None
         kind, track, data = made
+        project = project or _project_of(state, kind, track, data)
         event = {"v": V, "origin": state["origin"] or _origin(), "seq": state["seq"] + 1,
                  "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "by": by, "type": kind, "data": data,
-                 **({"session": session} if session else {}), **({"track": track} if track else {})}
+                 **{k: v for k, v in (("project", project), ("session", session), ("track", track)) if v}}
         _fold(state, event)
         state["lines"] += 1
         line = json.dumps(event, ensure_ascii=False, sort_keys=True).encode("utf-8") + b"\n"
@@ -529,7 +540,7 @@ def _room(rows: list[dict], what: str) -> None:
         raise TrackError("this session has %d open %s already: close some first" % (len(rows), what))
 
 
-def _open_track(repo: str, session: str, args: dict) -> dict:
+def _open_track(repo: str, project: str, session: str, args: dict) -> dict:
     data = {"title": _clean(args["title"], "title", LINE_MAX)}
     if "parent" in args:
         _track(args["parent"], "parent")
@@ -544,7 +555,7 @@ def _open_track(repo: str, session: str, args: dict) -> dict:
             return None
         _room(mine, "tracks")
         return "track.opened", out["id"], data
-    record(repo, "agent", make, session=session)
+    record(repo, "agent", make, project=project, session=session)
     return dict(out, state="open")
 
 
@@ -568,7 +579,7 @@ def _question(args: dict) -> dict:
     return data
 
 
-def _ask(repo: str, session: str, args: dict) -> dict:
+def _ask(repo: str, project: str, session: str, args: dict) -> dict:
     data, track = _question(args), args.get("track", "")
     if "track" in args:
         _track(track, "track")
@@ -584,7 +595,7 @@ def _ask(repo: str, session: str, args: dict) -> dict:
             return None
         _room(mine, "questions")
         return "point.opened", track, dict(data, point=out["id"])
-    record(repo, "agent", make, session=session)
+    record(repo, "agent", make, project=project, session=session)
     return dict(out, state="open", next="The question is stored and the answer will come to you by itself. Go on with "
                                         "what does not depend on it.")
 
@@ -713,7 +724,7 @@ def _found_question(item: dict) -> dict:
     return _question(args)
 
 
-def found(repo: str, session: str, doc: dict, spoke: float, at: float | None = None) -> tuple[list[str], list[str]]:
+def found(repo: str, project: str, session: str, doc: dict, spoke: float, at: float | None = None) -> tuple[list[str], list[str]]:
     """Store what the scribe read in a reply: (new points, settled ones). A point it cannot say properly is left out.
     `spoke`: when the human last wrote to the session; only an older point of the scribe can be settled.
     `at`: when the reply came, by the host's clock - the human may have answered it before it was read; None = now."""
@@ -739,7 +750,7 @@ def found(repo: str, session: str, doc: dict, spoke: float, at: float | None = N
             _room(_own_open(state["points"], session), "questions")
             return "point.opened", "", dict(data, point=next_id(state, "q"))
         try:
-            event = record(repo, "scribe", add, session=session, now=at) if isinstance(item, dict) else None
+            event = record(repo, "scribe", add, project=project, session=session, now=at) if isinstance(item, dict) else None
         except TrackError:   # not well formed, or no room: the others may still be
             continue
         if event:
@@ -771,11 +782,13 @@ def _overview(repo: str, session: str) -> dict:
             "not_listed": max(0, len(rest) - REST_MAX) + max(0, len(tracks) - REST_MAX)}
 
 
-def agent(repo: str, session: str, args: dict) -> tuple[str, dict]:
-    """One call of `track`: (op, what the agent gets). `repo` and `session` come from the host."""
+def agent(repo: str, project: str, session: str, args: dict) -> tuple[str, dict]:
+    """One call of `track`: (op, what the agent gets). `repo`, `project` and `session` come from the host."""
     op, given = _arguments(args)
     if op == "read":
         out = _overview(repo, session)
         delivered(repo, session, [q["id"] for q in out["questions"] if q["state"] == "answered"])
         return op, out
-    return op, {"open": _open_track, "ask": _ask, "close": _close}[op](repo, session, given)
+    if op == "close":
+        return op, _close(repo, session, given)
+    return op, {"open": _open_track, "ask": _ask}[op](repo, project, session, given)

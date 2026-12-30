@@ -753,10 +753,12 @@ sids, roots = json.loads(sys.argv[2]), json.load(open(os.path.join(os.environ["P
 now = time.time()
 def write(key, by, kind, data, ago, track=""):
     s = sids[key]
-    tracks.record(repo(key), by, lambda _state: (kind, track, data), session=s if by != "human" else "", now=now - ago)
+    tracks.record(repo(key), by, lambda _state: (kind, track, data), project=key, session=s if by != "human" else "", now=now - ago)
 def repo(key):
     rec = roots[os.path.realpath(sids["paths"][key])]
     return tracks.repo_id(rec["common"]) if rec.get("common") else tracks.repo_id("dir:" + os.path.realpath(sids["paths"][key]))
+os.makedirs(tracks.DIR, exist_ok=True)
+json.dump({"scribe": True}, open(tracks.CONFIG_FILE, "w"))
 def ask(key, ident, title, context, ago, by="agent", track="", options=(), **more):
     data = dict(more, point=ident, kind="decision", title=title, context=context, blocking=more.get("blocking", False))
     if options:

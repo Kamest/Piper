@@ -1,4 +1,5 @@
-"""Tracks: the questions an agent only wrote in its reply. Module `tracks`; Settings > Tracks switches this reading off.
+"""Tracks: the questions an agent only wrote in its reply. Module `tracks`; off until the human turns it on in
+Settings > Tracks.
 
 At the end of a turn in which the agent reported no question itself, the host's `claude -p` (no tools, no project) sends the
 closing message to a model (Claude Sonnet), which lists what it leaves to the user. The user's last prompt and the titles of
@@ -7,8 +8,8 @@ agent's word. It also names the open points it found earlier that are settled: m
 terminal, and would stay in the list for ever.
 
 The message is untrusted and so is the model's answer to it: it can only add bounded points to the session that wrote the
-message (tracks.found) and settle points of the scribe there. Nothing waits for the reading; an error or the daily limit
-is remembered in tracks/scribe.json and holds up no work.
+message (tracks.found) and settle points of the scribe there. Nothing waits for the reading; an error, the daily limit or a
+plan limit that is almost used up (as for the lead) is remembered in tracks/scribe.json and holds up no work.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import threading
 import time
 
 import common
+import lead
 import tracks
 
 MODEL = "sonnet"   # the CLI's alias of the newest one. Haiku missed nothing either, but made up points
@@ -122,14 +124,18 @@ class TrackScribe:
             return
         if self.quiet.blocked(s.id):
             return
+        plan = self._lead_plan(time.time())   # what is left of the plan is for the work itself
         with self._scribe_lock:
             if TrackScribe._scribe_running >= RUNNING_MAX:
                 return
             today = status()
+            stop = "plan" if plan else ""
             if today["calls"] >= tracks.scribe_daily():
-                s.scribe_queue.clear()   # tomorrow they would be old news
-                if today["error"] != "limit":
-                    self._scribe_note(dict(today, error="limit", at=time.time()))
+                stop = "limit"
+            if stop:
+                s.scribe_queue.clear()   # tomorrow, or after the reset, they would be old news
+                if today["error"] != stop:
+                    self._scribe_note(dict(today, error=stop, at=time.time()))
                 return
             if not self._scribe_note(dict(today, calls=today["calls"] + 1)):   # counted before it costs anything
                 TrackScribe._scribe_after = time.monotonic() + PAUSE_S
@@ -207,7 +213,7 @@ class TrackScribe:
             return
         # only a prompt of the human can have settled a point: the agent alone does not make a question go away
         spoke = max((t["started"] for t in turns if t.get("human") is not False), default=0.0)
-        new, settled = tracks.found(repo, s.id, doc, spoke, item["at"])
+        new, settled = tracks.found(repo, lead.base(s.project), s.id, doc, spoke, item["at"])
         cost = out.get("total_cost_usd")
         common.audit({"event": "track-scribe", "session": s.id, "new": new, "settled": settled,
                       "usd": cost if isinstance(cost, (int, float)) else None})   # never a text

@@ -75,9 +75,11 @@ export function answerText(p: TrackPoint): string {
   return [picked, a.text !== picked ? a.text : ''].filter(Boolean).join('\n');
 }
 
-/** what is wrong with the search for unreported questions; '' = nothing to say */
+/** why questions an agent only wrote in its reply may be missing here; '' = nothing to say */
 export function scribeWords(s: TracksList['scribe'], when: (ts: number) => string = agoText): string {
-  if (!s.on || !s.error) return '';
+  if (!s.on) return 'Questions an agent only writes in its reply are not looked for. Settings › Tracks turns the search on.';
+  if (!s.error) return '';
+  if (s.error === 'plan') return `The search for unreported questions rested ${when(s.at)}, near your Claude plan’s limit. Replies from that time are not read.`;
   if (s.error === 'limit') {
     return s.calls >= s.daily ? `Today's limit of ${s.daily} messages is used up. Questions an agent only writes in its reply are not found until midnight.` : '';
   }
@@ -87,12 +89,10 @@ export function scribeWords(s: TracksList['scribe'], when: (ts: number) => strin
 export type TrackUse = 'tracks' | 'lead' | 'none';
 
 /** What a session's menu offers: who keeps an eye on it, never two at once. null = nothing to choose here, because Tracks
- *  is off for the project or the session goes with its line. `led`: under the project's lead; null = the project has none */
+ *  is off for the project or Lines or the lead started the session. `led`: under the project's lead; null = the project has none */
 export function trackUses(t: TracksSummary | null | undefined, s: { id: string; project: string; origin?: string | undefined }, led: boolean | null): { now: TrackUse; uses: TrackUse[] } | null {
-  if (!t?.skip || t.skip.includes(s.project.split('@')[0]!)) return null;
-  const line = s.origin === 'line';
-  if (line && led) return null;
-  const uses: TrackUse[] = led === null || line ? ['tracks', 'none'] : ['tracks', 'lead', 'none'];
+  if (!t?.skip || t.skip.includes(s.project.split('@')[0]!) || s.origin === 'line' || s.origin === 'lead') return null;
+  const uses: TrackUse[] = led === null ? ['tracks', 'none'] : ['tracks', 'lead', 'none'];
   if (led) return { now: 'lead', uses };
   return { now: t.off.includes(s.id) ? 'none' : 'tracks', uses };
 }

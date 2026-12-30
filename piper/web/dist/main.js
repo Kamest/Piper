@@ -4091,13 +4091,11 @@ const TRACK_USE = {
 };
 /** a session's menu: who keeps an eye on it, Tracks or the project's lead, never both. Where Tracks is off: the lead's own switch */
 function watchEntries(s) {
-    const project = s.project.split('@')[0], p = on('lead') && s.kind === 'project' ? leadOf(state.lead, s.project) : undefined;
+    const p = on('lead') && s.kind === 'project' ? leadOf(state.lead, s.project) : undefined;
     const t = on('tracks') && s.kind === 'project' && !refHost(s.id) ? localState.tracks : null;
-    if (!t?.skip || t.skip.includes(project))
-        return [leadEntry(s)];
-    const choice = trackUses(t, s, p ? p.tasks.some((k) => k.sessions.includes(s.id)) : null); // also a line's session
+    const choice = trackUses(t, s, p ? isLed(p, 'session', s.id) : null);
     if (!choice)
-        return [];
+        return [leadEntry(s)];
     const use = (to) => {
         call('POST', '/api/tracks/use', { id: s.id, use: to }).then(() => { etag = ''; void poll(); }, (e) => toast(`Tracks: ${String(e instanceof Error ? e.message : e)}`));
     };

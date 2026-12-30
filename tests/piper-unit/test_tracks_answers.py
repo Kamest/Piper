@@ -392,7 +392,7 @@ class RestartTest(AnswerBase):
         self.ask()
         self.answer()
         self.poll()
-        tracks.agent(self.repo, self.s.id, {"op": "close", "id": "q1"})   # and piperd died before it cleaned up
+        tracks.agent(self.repo, "team-x/trackshop", self.s.id, {"op": "close", "id": "q1"})   # and piperd died before it cleaned up
         self.restart()
         self.poll()
         self.assertEqual((self.files(), self.hook()), ([], ""))

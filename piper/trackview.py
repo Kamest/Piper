@@ -3,8 +3,7 @@
 Module `tracks`. Everything here is read from the logs (tracks.py) when it is asked for; nothing is stored and no thread
 runs. A repository is found by its folder in tracks/ and named by the projects and sessions whose RECORDED root
 (sessions.repo_top) it is: a request for /api/state never waits for git. A project left out in Settings > Tracks is not
-shown; what it recorded stays in the log. The log names no project, so what may be a left-out project's is hidden too
-(TrackView._tracks_shown).
+shown; what it recorded stays in the log. Every track and question names its project (TrackView._tracks_shown).
 """
 from __future__ import annotations
 
@@ -62,9 +61,9 @@ class TrackView:
 
     def _tracks_shown(self) -> tuple[list[dict], int]:
         """Every repository to show, {id, project, state}, and how many logs could not be read. `state` is shared
-        (tracks.look) and must not be changed. Only a session tells whose a question is. Where a left-out project shares
-        the repository, or no repository is known for one (`lost`), what a forgotten session recorded is hidden; with
-        `lost`, a repository without a name as well."""
+        (tracks.look) and must not be changed. A row of a left-out project is hidden. A project can have been renamed
+        since: where a left-out one shares the repository, only rows under a key known to be another project's are
+        shown."""
         if not features.on(tracks.MODULE):
             return [], 0
         skip = tracks.skipped()
@@ -74,14 +73,10 @@ class TrackView:
         if not found:   # before anything is read for the names
             return [], 0
         named, out, unread = self._tracks_named(found, bool(skip)), [], 0
-        lost = not {k for keys in named.values() for k in keys}.issuperset(skip)   # its repository can be any of them
-        now = list(self.sessions.values())   # once: a session that starts meanwhile must not count as shown
-        hidden = {s.id for s in now if s.project.partition("@")[0] in skip}
-        shown = {s.id for s in now} - hidden
         for repo in found:
             keys = named.get(repo, [])
             kept = [k for k in keys if k not in skip]
-            if (keys or lost) and not kept:
+            if keys and not kept:
                 continue
             try:
                 state = tracks.look(repo)
@@ -92,14 +87,15 @@ class TrackView:
                     print("piperd: tracks: a log cannot be read (%s)" % type(e).__name__, flush=True)
                 continue
             _unreadable.discard(repo)
-            strict = lost or len(kept) < len(keys)
-            if strict or hidden:
+            if skip:
+                shared = len(kept) < len(keys)
                 state = dict(state, **{part: {k: r for k, r in state[part].items() if
-                                              (r["session"] in shown if strict else r["session"] not in hidden)}
+                                              (r["project"] in kept if shared else r["project"] not in skip)}
                                        for part in ("points", "tracks")})
-            if state["points"] or state["tracks"]:
-                out.append({"id": repo, "project": kept[0] if kept else "", "state": state})
-        return sorted(out, key=lambda r: (not r["project"], r["project"], r["id"])), unread
+            rows = [*state["points"].values(), *state["tracks"].values()]
+            if rows:   # a repository Piper no longer knows has the name its newest row was written under
+                out.append({"id": repo, "project": kept[0] if kept else max(rows, key=lambda r: r["opened"])["project"], "state": state})
+        return sorted(out, key=lambda r: (r["project"], r["id"])), unread
 
     def _tracks_shown_repo(self, repo: str) -> dict:
         """KeyError unless the view shows it: a request must not create a log or reach a left-out project."""

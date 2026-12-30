@@ -602,21 +602,21 @@ running sessions survive it.
   see or propose the switch and the left-out projects. A left-out project that is renamed in Settings › Projects stays
   left out. An answer goes to the session that asked, once: a working Claude gets it from a hook after its next tool,
   any agent at its prompt (never into a half-written one or during a quiet window), and an ended session when it runs
-  again; it also survives a restart of piperd. A question an agent only wrote in its reply is found too: when a turn
+  again; it also survives a restart of piperd. A question an agent only wrote in its reply can be found too, once you turn that on: when a turn
   of a Claude session ends without a reported one, the host's `claude` sends the closing message to Claude Sonnet,
   with your last prompt and the titles of recorded questions (after secrets are removed; no tools, no project), and
   records what the message leaves to you, marked as found and not as the agent's word. It recognizes what is recorded
   already, does not bring back what you dismissed, and settles what it found once you dealt with it in the terminal.
-  Settings › Tracks switches this off and limits it (200 messages a day); it costs about 0.01 USD a message at list
-  price, or your plan's limit. On 36 real closing messages it agreed with Opus on 34 about whether something waits for
+  Settings › Tracks switches this on and limits it (200 messages a day); it costs about 0.01 USD a message at list
+  price, or your plan's limit, and rests from 90 % of that limit. On 36 real closing messages it agreed with Opus on 34 about whether something waits for
   the user and missed none. Codex sessions are not read. The view **Tracks** shows the sessions of a repository with
   their open work and, in a panel you can widen, their questions: you pick an option or write an answer and see it
   saved, delivered and taken over; what you are writing survives the view's own updates, also when the question is
   closed meanwhile, but not a reload of the page. In a session's menu you choose who watches it: Tracks (from the start),
   the project's lead, or neither - never both, so a question does not wait in two places. The lead is offered only where
-  the project has one. A session that goes under the lead, also a line's, asks nothing new in Tracks; its older questions
-  stay there and their answers still arrive. The project on the screen stays while you write. What may be a
-  question of a left-out project is not shown, and a log that cannot be read is said there. A question that
+  the project has one. A session that goes under the lead asks nothing new in Tracks; its older questions
+  stay there and their answers still arrive. The sessions that Lines and the lead start are not in Tracks at all. The project on the screen stays while you write. A question
+  of a left-out project is not shown, and a log that cannot be read is said there. A question that
   blocks an agent is in Needs you until you answer it. An agent is still told to write its questions in its reply as
   well. Sessions started before the switch do not have the tool. Off, there is no tool,
   thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,

@@ -89,18 +89,19 @@ class UseTest(LeadOn, AnswerBase):
         self.track({"op": "close", "id": "q1"})
         self.assertEqual(self.state()["points"]["q1"]["state"], "resolved")
 
-    def test_a_lines_session_goes_with_its_line(self):
-        self.lead_on(SHOP)
-        self.s.origin = "line"
-        with mock.patch.object(self.m, "line_of_session", return_value={"id": "abc"}):
-            self.track(ASK)   # the line is not under the lead
-            with self.assertRaisesRegex(ValueError, "put the line under the lead"):
-                self.m.track_use(self.s.id, "lead")
-            common.write_json(lead.STATE_FILE, {SHOP: {"members": [{"kind": "line", "id": "abc", "added": 1.0}]}})
-            self.refused(dict(ASK, title="Which tax?"))
-            for use in ("tracks", "none"):
-                with self.assertRaisesRegex(ValueError, "take it out"):
-                    self.m.track_use(self.s.id, use)
+    def test_the_sessions_of_a_line_and_the_leads_checks_are_not_in_tracks(self):
+        """An answer handed to a line's session by the hook would not reach _line_human_prompt."""
+        for origin in tracks.GUIDED:
+            for with_lead in (False, True):
+                with self.subTest(origin=origin, lead=with_lead):
+                    self.lead_on(*([SHOP] if with_lead else []))
+                    self.s.origin = origin
+                    self.assertEqual((self.m._tracks_on(self.s), self.m._tracks_md(self.s), self.m._scribe_on(self.s)), (False, "", False))
+                    self.assertIn("in your reply", self.refused(ASK))
+                    for use in self.m.TRACK_USES:
+                        with self.assertRaisesRegex(ValueError, "Tracks does not watch it"):
+                            self.m.track_use(self.s.id, use)
+        self.assertFalse(os.path.exists(os.path.join(tracks.DIR, self.repo, "log.jsonl")))
 
     def test_a_worktree_belongs_to_the_lead_of_its_project(self):
         self.lead_on(SHOP)

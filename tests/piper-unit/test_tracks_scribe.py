@@ -15,6 +15,8 @@ from unittest import mock
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import common
 import features
+import lead
+import linesched
 import settings
 import tracks
 import trackscribe
@@ -42,6 +44,14 @@ class ScribeBase(TrackToolBase):
         self.addCleanup(p.stop)
         self.repo = self.m._tracks_repo(self.s)
         os.makedirs(self.s.box, exist_ok=True)
+        settings.update("tracks", {"scribe": True})   # off until the human turns it on
+        self.addCleanup(self.snapshots_done)
+
+    def snapshots_done(self):
+        """The snapshots of the turns: one that still prints when the interpreter ends would crash it."""
+        for t in threading.enumerate():
+            if t.name.startswith("snap-"):
+                t.join(10)
 
     def claude(self, prompt, system, model, more=()):
         self.calls.append(prompt)
@@ -195,7 +205,7 @@ class ReadingTest(ScribeBase):
         self.assertEqual({p["state"] for p in self.points().values()}, {"open"})
         self.human(time.time() + 2)
         other = self.session()
-        self.assertEqual(tracks.found(self.repo, other.id, {"settled": ["q1"]}, time.time() + 2), ([], []))
+        self.assertEqual(tracks.found(self.repo, "team-x/trackshop", other.id, {"settled": ["q1"]}, time.time() + 2), ([], []))
         self.read("EUR it is.", settled=["q1", own, "q99", None], later=4)
         self.assertEqual((self.points()["q1"]["state"], self.points()[own]["state"]), ("withdrawn", "open"))
         self.read("EUR or CZK for the second one?", point())   # settled is not dismissed: it may be asked again
@@ -260,7 +270,7 @@ class UntrustedTest(ScribeBase):
         self.assertEqual(len(found), tracks.FOUND_MAX)
         self.assertEqual((len(found["q1"]["title"]), len(found["q1"]["context"])), (tracks.LINE_MAX, tracks.CONTEXT_MAX))
         for doc in ({}, {"points": "x", "settled": 7}, {"points": [None], "settled": [[1]]}):
-            self.assertEqual(tracks.found(self.repo, self.s.id, doc, 0.0), ([], []), doc)
+            self.assertEqual(tracks.found(self.repo, "team-x/trackshop", self.s.id, doc, 0.0), ([], []), doc)
 
     def test_a_long_option_is_cut_and_one_that_is_no_text_drops_the_point(self):
         self.read("Which?", point(options=["x" * (tracks.OPTION_MAX + 1), "b"]), point("Other?", options=["a", 7]))
@@ -434,6 +444,29 @@ class SwitchTest(ScribeBase):
         self.stop("Left out?")
         self.poll()
         self.assertEqual(self.calls, [])
+
+    def test_nothing_is_read_until_the_human_turns_it_on(self):
+        os.remove(tracks.CONFIG_FILE)
+        self.assertFalse(tracks.scribe_wanted())
+        self.stop()
+        self.poll()
+        self.assertEqual((self.calls, self.s.scribe_queue), ([], []))
+        self.assertFalse(self.m.scribe_status()["on"])
+
+    def test_near_the_plan_limit_nothing_is_read_and_it_goes_on_after_the_reset(self):
+        def usage(percent, resets=3600):
+            return mock.patch.object(linesched, "limit_summary", return_value={
+                "status": "ok", "week": {"percent": percent, "resets_at": time.time() + resets}})
+        with usage(lead.PLAN_STOP):
+            self.stop("May I push?")
+            self.poll()
+            self.assertEqual((self.calls, self.s.scribe_queue, self.m.scribe_status()["calls"]), ([], [], 0))
+            self.assertEqual(self.m.scribe_status()["error"], "plan")
+        for n, (percent, resets) in enumerate(((lead.PLAN_STOP - 1, 3600), (99, -1)), 1):   # below it; the number of the old window
+            with usage(percent, resets):
+                self.stop("May I deploy? %d" % n)
+                self.poll()
+            self.assertEqual((len(self.calls), self.m.scribe_status()["error"]), (n, ""))
 
     def test_switched_off_while_a_message_waits(self):
         self.stop()

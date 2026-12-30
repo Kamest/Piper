@@ -209,7 +209,7 @@ class LeftOutProjectsTest(TrackToolBase):
     def test_the_section_shows_only_with_the_module_on_and_never_to_an_agent(self):
         sec = next(s for s in settings.describe()["sections"] if s["id"] == "tracks")
         self.assertEqual({f["key"]: f["value"] for f in sec["fields"]},
-                         {"skip": [], "scribe": True, "scribe_daily": tracks.SCRIBE_DAILY})
+                         {"skip": [], "scribe": False, "scribe_daily": tracks.SCRIBE_DAILY})
         self.assertFalse(os.path.exists(tracks.DIR))   # reading Settings creates no file
         for f in settings.section("tracks").fields:   # every field, whatever is added later
             self.assertIn(("tracks", f.key), settings.AGENT_DENY, f.key)

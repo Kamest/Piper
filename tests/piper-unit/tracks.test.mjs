@@ -96,7 +96,8 @@ test('the way of an answer and the errors of the scribe are said in words', () =
   assert.match(T.scribeWords(s), /limit of 200/);
   assert.equal(T.scribeWords({ ...s, calls: 3 }), '', 'the limit was raised or a new day began');
   assert.match(T.scribeWords({ ...s, error: 'claude: not logged in' }, () => '5 min ago'), /5 min ago: claude: not logged in/);
-  assert.equal(T.scribeWords({ ...s, on: false }), '');
+  assert.match(T.scribeWords({ ...s, on: false }), /not looked for.*Settings › Tracks/);
+  assert.match(T.scribeWords({ ...s, error: 'plan' }, () => '2 h ago'), /rested 2 h ago, near your Claude plan’s limit/);
 });
 
 test('the module off: nothing is asked', async () => {
@@ -404,8 +405,7 @@ test('a session has Tracks, the lead or neither, and only what is switched on is
   assert.deepEqual(T.trackUses(t, s('s2'), null), { now: 'none', uses: ['tracks', 'none'] });
   assert.deepEqual(T.trackUses(t, s('s1'), false), { now: 'tracks', uses: ['tracks', 'lead', 'none'] });
   assert.equal(T.trackUses(t, s('s2'), true).now, 'lead', 'the lead wins, as in piperd');
-  assert.equal(T.trackUses(t, s('s1', { origin: 'line' }), true), null, 'the line decides');
-  assert.deepEqual(T.trackUses(t, s('s1', { origin: 'line' }), false).uses, ['tracks', 'none']);
+  for (const origin of ['line', 'lead']) for (const led of [null, false, true]) assert.equal(T.trackUses(t, s('s1', { origin }), led), null, 'guided work is not in Tracks');
   assert.equal(T.trackUses(t, { id: 's1', project: 'acme/blog@fix' }, false), null);
   for (const off of [null, undefined, { skip: null, off: [] }, {}]) assert.equal(T.trackUses(off, s('s1'), false), null);
 });

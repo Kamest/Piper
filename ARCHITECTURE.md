@@ -264,12 +264,13 @@ and `apply(state, event)` are pure, and `tracks.schema.json` documents a line. A
 through the MCP tool `track` (`piper-mcp --tracks`). Two more inputs come from its box and are untrusted: the closing
 message, which the scribe reads, and the name of a claimed answer file. The repository comes from the host's record of
 the session's checkout, so its worktrees share one log and another repository is out of reach; the number, origin,
-time, author and session of an event come from the host; an answer can be written only as the human. A session closes
+time, author, project and session of an event come from the host; an answer can be written only as the human. A session closes
 only what it opened or what the scribe found in its messages. The module works in every project except those left out
 in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's start and on every call. New
-questions are kept only while `Manager._tracks_keep` holds: not for a session under its project's lead (`lead_leads`, also
-through its line) nor for one the human keeps out (`tracks_off`), so Tracks and the lead never watch the same session;
-reading, closing and the delivery of answers go on. `POST /api/tracks/use` moves a session between the two or out of both.
+questions are kept only while `Manager._tracks_keep` holds: not for a session under its project's lead (`lead_leads`)
+nor for one the human keeps out (`tracks_off`), so Tracks and the lead never watch the same session. The sessions Lines
+and the lead start (`tracks.GUIDED`) never get the tool: an answer the hook delivers would not reach
+`_line_human_prompt`, and the line would not know that the human stepped in. For the others reading, closing and the delivery of answers go on. `POST /api/tracks/use` moves a session between the two or out of both.
 The switch and all settings of Tracks are in `settings.AGENT_DENY`. `Manager._deliver_answers` (poll loop) hands an answer
 to the session that asked: as a file in `piper-mailbox/answers/`, which the hook `piper-event.py TrackAnswers` claims
 by renaming it, or at the prompt, after piperd removed that file. `delivered` is recorded only then, or when the
@@ -277,11 +278,12 @@ session reads the answer with `track`; a crash of piperd while it types repeats 
 `trackscribe.py` finds the questions an agent only wrote: the Stop hook of a Claude session keeps the closing message
 (`--last-message`), a worker thread has a model (`claude -p`) list its points against a schema, and `tracks.found`
 stores them `by` the scribe in the session that wrote the message; it can settle only its own points there, and only
-after the human wrote again. An error or the daily limit (`tracks/scribe.json`) never holds up a session. `trackview.py`
+after the human wrote again. It is off until the human turns it on, and rests from 90 % of the plan limit like the lead
+(`_lead_plan`). An error or a limit (`tracks/scribe.json`) never holds up a session. `trackview.py`
 is the GUI's side: `GET /api/tracks`, an answer and a dismissal, with the full GUI token only; a repository is named by
-the projects the host recorded for it, and one left out is not found. The log names no project: where a left-out one
-shares the repository, or no repository is known for it, the questions of sessions Piper has forgotten are hidden as
-well, and in the second case also the repositories without a name. A log that cannot be read is counted and said, and
+the projects the host recorded for it, and one left out is not found. Every event carries the project key, without the
+worktree and as it was then: where a left-out project shares the repository, only what stands under a key known to be
+another project's is shown, because the left-out one may have been renamed. A log that cannot be read is counted and said, and
 holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
 list only while its view is open, when the version changed or the last reading failed. A question that blocks an
 agent is a row of Needs you (`feed._queue_all`) until it is answered. The view shows the work and sends nothing but an
