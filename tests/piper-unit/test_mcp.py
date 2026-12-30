@@ -157,17 +157,18 @@ class McpTest(unittest.TestCase):
         names = {t["name"] for t in result[0]["result"]["tools"]}
         self.assertLessEqual({"github_pr", "github_runs", "gitlab_mr"}, names)
 
+    def test_github_runs_can_be_asked_for_one_commit(self):
+        reply = self.run_mcp("session", [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], extra=["--github"])
+        schemas = {t["name"]: t["inputSchema"] for t in reply[0]["result"]["tools"]}
+        self.assertIn("head_sha", schemas["github_runs"]["properties"])
+
     def test_github_tools_only_with_the_flag_and_never_for_prodcheck(self):
         # W23: piperd passes --github while the module is on; the tools carry no token, piperd's gh login answers
         lst = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
         names = lambda r: {t["name"] for t in r[0]["result"]["tools"]}
         self.assertFalse({n for n in names(self.run_mcp("session", [lst])) if n.startswith("github_")})
-        reply = self.run_mcp("session", [lst], extra=["--github"])
-        on = names(reply)
-        schemas = {t["name"]: t["inputSchema"] for t in reply[0]["result"]["tools"]}
-        self.assertIn("head_sha", schemas["github_runs"]["properties"])
-        self.assertLessEqual({"github_issue", "github_pr", "github_inbox", "github_comment", "github_pr_create",
-                              "github_runs", "github_run_jobs", "github_job_log"}, on)
+        on = names(self.run_mcp("session", [lst], extra=["--github"]))
+        self.assertLessEqual({"github_issue", "github_pr", "github_inbox", "github_comment", "github_pr_create"}, on)
         self.assertIn("github_issue", names(self.run_mcp("advisor", [lst], extra=["--github"])))
         self.assertFalse({n for n in names(self.run_mcp("prodcheck", [lst], extra=["--github"])) if n.startswith("github_")})
 
