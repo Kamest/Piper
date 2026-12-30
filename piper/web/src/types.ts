@@ -1563,7 +1563,7 @@ export interface TracksSummary { open: number; blocking: number; v: string;
   off: string[] }
 
 /** a piece of work of a session */
-export interface Track { id: string; title: string; parent: string; state: 'open' | 'closed'; session: string; opened: string }
+export interface Track { id: string; title: string; parent: string; /** '' = the agent named none */ branch: string; state: 'open' | 'closed'; session: string; opened: string }
 
 /** a question; withdrawn ones are not sent */
 export interface TrackPoint {
@@ -1582,6 +1582,37 @@ export interface TrackPoint {
   opened: string;
   changed: string;
   answers: { text: string; option: string; at: string }[];
+}
+
+/** a branch or a worktree as git says it; null = not known */
+export interface TrackTree {
+  /** the branch exists on this computer; also a worktree on no branch */
+  found: boolean;
+  /** the folder of its worktree; '' = none, or the project's main checkout (`main`) */
+  worktree: string;
+  main: boolean;
+  /** the live sessions there */
+  sessions: string[];
+  /** changed files that are not committed */
+  dirty: number | null;
+  /** commits no remote branch has */
+  only_here: number | null;
+}
+/** the branch of a track, with what the forge says */
+export interface TrackBranch extends TrackTree {
+  pr: { iid: number; title: string; state: 'opened' | 'merged' | 'closed' | 'locked'; web_url: string; forge: 'gitlab' | 'github' } | null;
+  ci: { status: string; web_url: string; sha: string } | null;
+}
+/** GET /api/tracks/work */
+export interface TracksWork {
+  repo: string;
+  branches: Record<string, TrackBranch>;
+  /** worktrees whose branch no open track has */
+  loose: (TrackTree & { branch: string })[];
+  /** branches and worktrees over the limit, not looked at */
+  more: number;
+  error: string;
+  forge_error: string;
 }
 
 export interface TracksList {

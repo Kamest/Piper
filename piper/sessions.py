@@ -88,6 +88,7 @@ import timesheet
 import tracks
 import trackscribe
 import trackview
+import trackwork
 import transfer
 import workbench
 from common import audit, read_json, write_json
@@ -996,7 +997,7 @@ def _unseen_warnings(preview: str, message: str, unshown: list[str]) -> list[str
 
 
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, lead.Lead, prodcheck.ProdCheck, timesheet.Timesheet,
-              trackscribe.TrackScribe, trackview.TrackView, feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
+              trackscribe.TrackScribe, trackview.TrackView, trackwork.TrackWork, feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
 
@@ -2333,7 +2334,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("only a project session has a repository to keep tracks of")
         if not self._tracks_on(s):   # also left out while the session runs
             raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
-        if args.get("op") in ("open", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
+        if args.get("op") in ("open", "branch", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
             raise ValueError("the user does not keep this session in Tracks: write your question in your reply")
         op, out = tracks.agent(self._tracks_repo(s), s.id, args)
         if op == "read":

@@ -618,9 +618,12 @@ running sessions survive it.
   stay there and their answers still arrive. The project on the screen stays while you write. What may be a
   question of a left-out project is not shown, and a log that cannot be read is said there. A question that
   blocks an agent is in Needs you until you answer it. An agent is still told to write its questions in its reply as
-  well. Sessions started before the switch do not have the tool. Off, there is no tool,
+  well. The agent names the branch of a piece of work once; the open view then shows what git and GitLab or GitHub say
+  about it, never what the agent says: files not committed, commits only on this computer, the pull request and its CI.
+  Git is read again every half a minute, the forge once a minute. Worktrees whose branch no open work names are listed
+  under Belongs to no track. A pull request from a fork is not found. Sessions started before the switch do not have the tool. Off, there is no tool,
   thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
-  `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_tracks_use.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
+  `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_tracks_use.py`, `test_trackview.py`, `test_trackwork.py`, `tracks.test.mjs` and the additions to
   `test_features.py`, `test_mcp.py`, `test_piperd.py` and `test_sessioncfg.py`; the view in headless Chromium against
   `serve.py --tracks` (1440 and 390 px and the phone layout, dark and light, keyboard, typing during a refresh). With a real
   Claude session in Hole: recorded questions and one it only wrote in its reply were answered in the view; the answers

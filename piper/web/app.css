@@ -5769,6 +5769,12 @@ body.pending-inline #toasts .toast { flex: none; }
 .tk-root li { display: flex; align-items: center; gap: 10px; padding: 6px var(--s3) 6px calc(32px + var(--d, 0) * 18px); }
 .tk-root li > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .tk-root li.sel { background: var(--tile); }
+.tk-work { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--s2); margin-top: 3px; font-size: var(--t-sm); }
+.tk-work > .mono { overflow-wrap: anywhere; }
+.tk-work > .chip { margin: 0; }
+.tk-loose li { padding-left: var(--s3); }
+.tk-loose > p { padding: 0 var(--s3) var(--s2); }
+.tk-in { display: block; font-size: var(--t-sm); }
 .tk-age { color: var(--mut); font-size: var(--t-sm); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tk-side { flex: none; width: min(var(--tk-w, 420px), calc(100% - 380px)); min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--page); }
 .tk-side:focus { outline: none; }

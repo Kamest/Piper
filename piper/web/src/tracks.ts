@@ -6,15 +6,17 @@
 import { ApiError, call } from './api.js';
 import { ago, agoText, clear, h, sideSplitter } from './dom.js';
 import { kbd } from './clipkeys.js';
+import { ciTone, ciLabel } from './gitpanel.js';
 import { isSend } from './sendkeys.js';
 import { showBidi } from './text.js';
-import type { Track, TrackPoint, TracksList, TracksSummary } from './types.js';
+import type { Track, TrackBranch, TrackPoint, TrackTree, TracksList, TracksSummary, TracksWork } from './types.js';
 
 /** a session as the view needs it; null = it is no longer in Piper */
 export interface TrackSession { title: string; project: string; word: string; glyph: string; live: boolean }
 
 /** the longest answer (tracks.ANSWER_MAX) */
 export const ANSWER_MAX = 4000;
+const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const time = (at: string): number => Date.parse(at) / 1000;
 const last = (p: TrackPoint) => p.answers[p.answers.length - 1];
 
@@ -84,6 +86,28 @@ export function scribeWords(s: TracksList['scribe'], when: (ts: number) => strin
   return `The last search for unreported questions failed ${when(s.at)}: ${s.error}`;
 }
 
+export interface WorkFact { text: string; cls: '' | 'ok' | 'bad'; title: string; href?: string }
+
+/** what is left to do on a branch, in words: only what git or the forge said, never the agent */
+export function workFacts(b: TrackTree & Partial<Pick<TrackBranch, 'pr' | 'ci'>>): WorkFact[] {
+  const out: WorkFact[] = [], fact = (text: string, title: string, cls: WorkFact['cls'] = '', href = '') => {
+    out.push({ text, title, cls, ...(/^https?:\/\//.test(href) ? { href } : {}) });
+  };
+  const pr = b.pr, merged = pr?.state === 'merged';
+  if (!b.found && !pr) fact('No such branch here', 'the agent named a branch that git on this computer does not know');
+  if (b.dirty) fact(`${many(b.dirty, 'file')} not committed`, 'changed files in its worktree');
+  if (b.only_here && !merged) fact(`${many(b.only_here, 'commit')} only here`, 'no remote branch known here has them');
+  if (pr) {
+    const word = merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open';
+    fact(`${pr.forge === 'gitlab' ? 'MR !' : 'PR #'}${pr.iid} ${word}`, pr.title, merged ? 'ok' : '', pr.web_url);
+  }
+  if (b.ci) {
+    const cls = ciTone(b.ci.status);
+    fact(`CI ${ciLabel(b.ci.status)}`, 'the newest pipeline of the branch', cls === 'ok' || cls === 'bad' ? cls : '', b.ci.web_url);
+  }
+  return out;
+}
+
 export type TrackUse = 'tracks' | 'lead' | 'none';
 
 /** What a session's menu offers: who keeps an eye on it, never two at once. null = nothing to choose here, because Tracks
@@ -113,7 +137,8 @@ type Card = TrackPoint & { repo: string };
 const GONE = 'A session no longer in Piper';
 const mark = (s: TrackSession | null) => h('span', { class: `st ${s?.glyph ?? 'off'}`, role: 'img', 'aria-label': s?.word ?? 'gone' });
 const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
-const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+/** the branches are read again this often while the view is open */
+const WORK_MS = 30000;
 
 export function createTracks(deps: TracksDeps) {
   const mapEl = h('div', { class: 'tk-map' });
@@ -147,6 +172,24 @@ export function createTracks(deps: TracksDeps) {
   const keyOf = (p: Card) => `${p.repo}:${p.id}`;
   const typed = (p: Card): boolean => !!drafts.get(keyOf(p))?.box.value.trim();
   const written = (p: Card): boolean => { const d = drafts.get(keyOf(p)); return !!d && !!(d.box.value.trim() || d.option); };
+
+  let work: TracksWork | null = null, workAt = 0, workBusy = false;
+
+  /** git and the forge, apart from the list: they are slower, and the questions do not wait for them */
+  async function loadWork(): Promise<void> {
+    const of = data?.repo ?? '';
+    if (!of || workBusy || !shown || !deps.on()) return;
+    workBusy = true;
+    try {
+      work = (await call<TracksWork>('GET', `/api/tracks/work?repo=${encodeURIComponent(of)}`)).data ?? null;
+    } catch (e) {
+      work = { repo: of, branches: {}, loose: [], more: 0, error: errText(e), forge_error: '' };
+    }
+    workBusy = false;
+    workAt = Date.now();
+    if (shown) draw();
+    if (shown && data && data.repo !== of) void loadWork();   // another project was picked meanwhile
+  }
 
   const forget = (key: string) => { drafts.delete(key); held.delete(key); };
 
@@ -184,7 +227,7 @@ export function createTracks(deps: TracksDeps) {
         }
       } while (again);
       loading = null;
-      if (shown) draw();
+      if (shown) { draw(); void loadWork(); }
     })();
     return loading;
   }
@@ -348,13 +391,39 @@ export function createTracks(deps: TracksDeps) {
     if (data?.damaged) mapEl.append(h('p', { class: 'pwarn' }, `${many(data.damaged, 'line')} of the log cannot be read and ${data.damaged === 1 ? 'was' : 'were'} left out.`));
     if (data?.unreadable) mapEl.append(h('p', { class: 'pwarn' }, `The log of ${many(data.unreadable, 'project')} cannot be read, so questions are missing here.`));
     if (!data) { if (!error) mapEl.append(h('p', { class: 'mut' }, 'Loading…')); return; }
+    const seenWork = work?.repo === data.repo ? work : null;
+    if (seenWork?.error) mapEl.append(h('p', { class: 'mut' }, `The branches could not be read: ${showBidi(seenWork.error)}`));
+    if (seenWork?.forge_error) mapEl.append(h('p', { class: 'mut' }, `Pull requests and CI could not be read: ${showBidi(seenWork.forge_error)}`));
     const roots = trackRoots(data.tracks, points.filter((p) => p.state !== 'withdrawn'));
     if (!roots.length) {
       if (!data.settings_error && !data.unreadable) mapEl.append(h('p', { class: 'mut' }, 'Nothing is open. A session records its questions here by itself, also those it only writes in a reply.'));
+      drawLoose();
       return;
     }
     const picked = points.find((p) => keyOf(p) === sel);
     for (const r of roots) mapEl.append(root(r, points, picked));
+    drawLoose();
+  }
+
+  /** a branch with what git and the forge say about it */
+  function branchRow(branch: string, b: (TrackTree & Partial<Pick<TrackBranch, 'pr' | 'ci'>>) | undefined): HTMLElement {
+    const where = b?.worktree && b.worktree !== branch ? `in ${b.worktree}` : b?.main ? 'in the main checkout' : '';
+    return h('div', { class: 'tk-work' }, h('span', { class: 'mono' }, showBidi(branch || 'no branch')), where ? h('span', { class: 'mut' }, showBidi(where)) : null,
+      ...(b ? workFacts(b) : []).map((f) => f.href
+        ? h('a', { class: `chip ${f.cls || 'link'}`, href: f.href, target: '_blank', rel: 'noopener', title: showBidi(f.title) }, showBidi(f.text))
+        : h('span', { class: `chip ${f.cls}`, title: showBidi(f.title) }, showBidi(f.text))));
+  }
+
+  /** worktrees no track speaks of, so that none is forgotten */
+  function drawLoose(): void {
+    if (!work || work.repo !== data?.repo || !(work.loose.length || work.more)) return;
+    mapEl.append(h('section', { class: 'tk-root tk-loose' },
+      h('header', {}, h('div', { class: 'tk-name' }, h('b', {}, 'Belongs to no track'), h('span', { class: 'mut' }, 'Worktrees whose branch no open work above names'))),
+      h('ul', {}, ...work.loose.map((w) => {
+        const s = w.sessions.map((id) => deps.session(id)).find((x) => x);
+        return h('li', {}, h('div', {}, branchRow(w.branch, w), s ? h('span', { class: 'mut tk-in' }, `${showBidi(s.title)}, ${s.word}`) : null));
+      })),
+      work.more ? h('p', { class: 'mut' }, `${work.more} more are not looked at.`) : null));
   }
 
   function root(r: TrackRoot, points: Card[], picked: Card | undefined): HTMLElement {
@@ -367,7 +436,7 @@ export function createTracks(deps: TracksDeps) {
         count(open, `root:${r.session}`),
         s ? h('button', { class: 'small', 'data-f': `conv:${r.session}`, onclick: () => deps.open(r.session) }, 'Open conversation') : null),
       r.tracks.length ? h('ul', {}, ...r.tracks.map(({ track, depth }) => h('li', { class: picked?.track === track.id ? 'sel' : '', style: `--d:${Math.min(depth, 6)}` },
-        h('span', {}, showBidi(track.title)), age(track.opened), count(open.filter((p) => p.track === track.id), `track:${track.id}`)))) : null);
+        h('div', {}, h('span', {}, showBidi(track.title)), track.branch ? branchRow(track.branch, work?.repo === data?.repo ? work?.branches[track.branch] : undefined) : null), age(track.opened), count(open.filter((p) => p.track === track.id), `track:${track.id}`)))) : null);
   }
 
   // ---------------------------------------------------------------- drawing
@@ -392,7 +461,7 @@ export function createTracks(deps: TracksDeps) {
     const waiting = points.filter((p) => p.state === 'open');
     if (sel === null && data) { const first = waiting.find(blocks) ?? waiting[0]; if (first) sel = keyOf(first); }
     const people = [...new Set([...points, ...(data?.tracks ?? [])].map((x) => x.session))].map((id) => [id, deps.session(id)]);
-    const sig = JSON.stringify([data, points, people, data && scribeWords(data.scribe), error, busy, sel, oldest, showAnswered]);
+    const sig = JSON.stringify([data, work, points, people, data && scribeWords(data.scribe), error, busy, sel, oldest, showAnswered]);
     if (force || (sig !== drawn && !composing)) {
       composing = false;
       drawn = sig;
@@ -446,8 +515,9 @@ export function createTracks(deps: TracksDeps) {
     sync(s: TracksSummary | null | undefined): void {
       summary = s ?? null;
       if (!shown) return;
-      if (summary && summary.v !== seen) void load();
-      else draw();
+      if (summary && summary.v !== seen) { void load(); return; }
+      if (Date.now() - workAt > WORK_MS) void loadWork();
+      draw();
     },
     count: (): number => summary?.open ?? 0,
   };
