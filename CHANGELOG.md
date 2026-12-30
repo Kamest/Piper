@@ -612,12 +612,15 @@ running sessions survive it.
   the user and missed none. Codex sessions are not read. The view **Tracks** shows the sessions of a repository with
   their open work and, in a panel you can widen, their questions: you pick an option or write an answer and see it
   saved, delivered and taken over; what you are writing survives the view's own updates, also when the question is
-  closed meanwhile, but not a reload of the page. The project on the screen stays while you write. What may be a
+  closed meanwhile, but not a reload of the page. In a session's menu you choose who watches it: Tracks (from the start),
+  the project's lead, or neither - never both, so a question does not wait in two places. The lead is offered only where
+  the project has one. A session that goes under the lead, also a line's, asks nothing new in Tracks; its older questions
+  stay there and their answers still arrive. The project on the screen stays while you write. What may be a
   question of a left-out project is not shown, and a log that cannot be read is said there. A question that
   blocks an agent is in Needs you until you answer it. An agent is still told to write its questions in its reply as
   well. Sessions started before the switch do not have the tool. Off, there is no tool,
   thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
-  `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
+  `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_tracks_use.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
   `test_features.py`, `test_mcp.py`, `test_piperd.py` and `test_sessioncfg.py`; the view in headless Chromium against
   `serve.py --tracks` (1440 and 390 px and the phone layout, dark and light, keyboard, typing during a refresh). With a real
   Claude session in Hole: recorded questions and one it only wrote in its reply were answered in the view; the answers

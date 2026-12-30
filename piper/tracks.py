@@ -106,11 +106,6 @@ def enabled(project: str) -> bool:
     return skip is not None and project.partition("@")[0] not in skip
 
 
-def scribe_on(project: str) -> bool:
-    """A model reads the replies of this project's sessions for questions nobody reported."""
-    return enabled(project) and scribe_wanted()
-
-
 def scribe_wanted() -> bool:
     return (_config() or {}).get("scribe", True) is True
 

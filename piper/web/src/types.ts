@@ -1556,7 +1556,11 @@ export interface LeadSummary { projects: LeadProject[]; /** what a lead proposes
 export type LeadList = LeadSummary;
 
 // ---- Tracks (module `tracks`): the questions the sessions have for the human (tracks.py, trackview.py)
-export interface TracksSummary { open: number; blocking: number; v: string }
+export interface TracksSummary { open: number; blocking: number; v: string;
+  /** the left-out projects; null = the list is damaged and Tracks is off everywhere */
+  skip: string[] | null;
+  /** the sessions the user keeps out */
+  off: string[] }
 
 /** a piece of work of a session */
 export interface Track { id: string; title: string; parent: string; state: 'open' | 'closed'; session: string; opened: string }

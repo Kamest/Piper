@@ -93,11 +93,14 @@ class TrackScribe:
         """For the view: today's readings, the limit, and what went wrong last."""
         return dict(status(), daily=tracks.scribe_daily(), on=tracks.scribe_wanted())
 
+    def _scribe_on(self, s) -> bool:
+        """A model reads this session's replies for questions nobody reported."""
+        return self._tracks_keep(s) and tracks.scribe_wanted()
+
     def _scribe_stop(self, s, e: dict, live: bool) -> None:
         """A turn ended (_events). Only remembers the message: sandbox-written, read later in a worker thread."""
         text = e.get("last")
-        if not isinstance(text, str) or not text.strip() or e.get("session_id") not in (None, s.claude_session) \
-                or s.kind != "project" or not tracks.scribe_on(s.project):
+        if not isinstance(text, str) or not text.strip() or e.get("session_id") not in (None, s.claude_session) or not self._scribe_on(s):
             return
         text = common.scrub(common.show_bidi(text[-MESSAGE_MAX:])).strip()
         digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
@@ -114,7 +117,7 @@ class TrackScribe:
         """Poll loop: start a reading when one waits."""
         if not s.scribe_queue or s.scribe_busy or time.monotonic() < TrackScribe._scribe_after:
             return
-        if not tracks.scribe_on(s.project):   # switched off meanwhile
+        if not self._scribe_on(s):   # switched off meanwhile
             s.scribe_queue.clear()
             return
         if self.quiet.blocked(s.id):
@@ -200,7 +203,7 @@ class TrackScribe:
         doc = out.get("structured_output") if isinstance(out, dict) else None
         if not isinstance(doc, dict):
             raise ValueError("the model gave no list of points")
-        if not tracks.scribe_on(s.project):   # switched off, or the project left out, during the reading
+        if not self._scribe_on(s):   # switched off, or the session or its project left out, during the reading
             return
         # only a prompt of the human can have settled a point: the agent alone does not make a question go away
         spoke = max((t["started"] for t in turns if t.get("human") is not False), default=0.0)

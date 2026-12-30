@@ -54,7 +54,7 @@ import { createUsage } from './usage.js';
 import { adviceFor, isLed, leadOf, leadSub } from './lead.js';
 import { createLead } from './leadview.js';
 import { createLines, lineBar, lineNews, lineStrip, seenAsks } from './lines.js';
-import { createTracks } from './tracks.js';
+import { createTracks, trackUses, type TrackUse } from './tracks.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -1966,7 +1966,7 @@ function railEntries(s: Session): MenuEntry[] {
       ? { label: ended ? 'Back to Ended' : 'Back to Running', icon: 'fi-later', run: () => setLater(s, false), title: ended ? 'Back to Ended without resuming the agent' : 'into Running again: ⌘1–9, the rail and Your turn' }
       : { label: 'Set aside for later', icon: 'fi-later', run: () => setLater(s, true),
         title: ended ? 'Move to Later without resuming the agent. Opening it shows Conversation.' : 'Keeps it running but out of the way: off the rail, ⌘1–9, the grid and Your turn, folded under Later in the Overview. Its finished turns and questions wait there quietly; approval cards and permission requests still reach you. A click on it there brings it back.' }) : false,
-    leadEntry(s),
+    ...watchEntries(s),
     leadAskEntry(s),
     s.kind !== 'advisor' ? { label: 'Rename…', icon: 'fi-pen', run: () => renameSession(s) } : false,
     null,
@@ -3651,6 +3651,28 @@ function leadEntry(s: Session): MenuEntry {
   const led = isLed(p, 'session', s.id);
   return { label: led ? 'Take from the lead' : 'Put under the lead', icon: 'fi-later', run: () => void leadView.member(p.project, 'session', s.id, !led),
     title: led ? 'the session goes on; the lead no longer watches it' : 'the lead reads its conversation and recommends the next step; it sends nothing by itself' };
+}
+const TRACK_USE: Record<TrackUse, { label: string; title: string }> = {
+  tracks: { label: 'Tracks', title: 'its questions wait for you in Tracks until you answer them; nothing steers the session' },
+  lead: { label: 'The project’s lead', title: 'the lead reads its conversation and recommends the next step; its new questions no longer go to Tracks' },
+  none: { label: 'Neither', title: 'nobody watches it; what it asked before stays in Tracks' },
+};
+/** a session's menu: who keeps an eye on it, Tracks or the project's lead, never both. Where Tracks is off: the lead's own switch */
+function watchEntries(s: Session): MenuEntry[] {
+  const project = s.project.split('@')[0]!, p = on('lead') && s.kind === 'project' ? leadOf(state.lead, s.project) : undefined;
+  const t = on('tracks') && s.kind === 'project' && !refHost(s.id) ? localState.tracks : null;
+  if (!t?.skip || t.skip.includes(project)) return [leadEntry(s)];
+  const choice = trackUses(t, s, p ? p.tasks.some((k) => k.sessions.includes(s.id)) : null);   // also a line's session
+  if (!choice) return [];
+  const use = (to: TrackUse): void => {
+    call('POST', '/api/tracks/use', { id: s.id, use: to }).then(() => { etag = ''; void poll(); },
+      (e) => toast(`Tracks: ${String(e instanceof Error ? e.message : e)}`));
+  };
+  if (choice.uses.length === 2) {
+    const kept = choice.now === 'tracks';
+    return [{ label: 'Keep its questions in Tracks', icon: 'fi-later', on: kept, run: () => use(kept ? 'none' : 'tracks'), title: kept ? TRACK_USE.none.title : TRACK_USE.tracks.title }];
+  }
+  return [null, { group: 'Who watches it' }, ...choice.uses.map((u): MenuItem => ({ ...TRACK_USE[u], icon: 'fi-later', on: u === choice.now, run: () => { if (u !== choice.now) use(u); } })), null];
 }
 /** Lines: its view, and the way from a queue row, a session's chip or the inbox to one line */
 const linesView = createLines({ projects: () => state.projects, forge: () => ({ any: on('gitlab') || on('github'), github: on('github') }), codex: () => on('codex'), phone: () => phoneShell(),

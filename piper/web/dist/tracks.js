@@ -78,6 +78,19 @@ export function scribeWords(s, when = agoText) {
     }
     return `The last search for unreported questions failed ${when(s.at)}: ${s.error}`;
 }
+/** What a session's menu offers: who keeps an eye on it, never two at once. null = nothing to choose here, because Tracks
+ *  is off for the project or the session goes with its line. `led`: under the project's lead; null = the project has none */
+export function trackUses(t, s, led) {
+    if (!t?.skip || t.skip.includes(s.project.split('@')[0]))
+        return null;
+    const line = s.origin === 'line';
+    if (line && led)
+        return null;
+    const uses = led === null || line ? ['tracks', 'none'] : ['tracks', 'lead', 'none'];
+    if (led)
+        return { now: 'lead', uses };
+    return { now: t.off.includes(s.id) ? 'none' : 'tracks', uses };
+}
 const GONE = 'A session no longer in Piper';
 const mark = (s) => h('span', { class: `st ${s?.glyph ?? 'off'}`, role: 'img', 'aria-label': s?.word ?? 'gone' });
 const errText = (e) => String(e instanceof Error ? e.message : e);

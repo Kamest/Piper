@@ -113,7 +113,8 @@ class TrackView:
     def tracks_summary(self) -> dict | None:
         """/api/state `tracks`: None while the module is off. The view reads its list again when `v` changes: with an
         event or a project shown or hidden, a log that cannot be read, what is said about the search, and settings that
-        cannot be read. Not with a reading of the scribe alone, nor with a line that is only damaged."""
+        cannot be read. `skip` and `off` are for a session's menu: the left-out projects (None: a damaged list, off
+        everywhere) and the sessions the user keeps out. Not with a reading of the scribe alone, nor with a line that is only damaged."""
         if not features.on(tracks.MODULE):
             return None
         shown, unread = self._tracks_shown()
@@ -123,7 +124,8 @@ class TrackView:
         if scribe["error"]:   # not `calls` itself: every reading would load the list again
             said += [scribe["at"], scribe["daily"], scribe["calls"] >= scribe["daily"]]
         seen = [[r["id"], r["project"], r["state"]["seq"], len(r["state"]["points"]), len(r["state"]["tracks"])] for r in shown]
-        return {"open": sum(c["open"] for c in counts), "blocking": sum(c["blocking"] for c in counts),
+        off = [s.id for s in list(self.sessions.values()) if s.tracks_off]
+        return {"skip": tracks.skipped(), "off": off, "open": sum(c["open"] for c in counts), "blocking": sum(c["blocking"] for c in counts),
                 "v": hashlib.sha1(json.dumps([seen, unread, said, tracks.skipped() is None]).encode()).hexdigest()[:12]}
 
     def tracks_list(self, repo: str = "") -> dict:

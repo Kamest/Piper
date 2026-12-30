@@ -489,7 +489,7 @@ class SwitchTest(ScribeBase):
     def test_the_human_alone_switches_it(self):
         for key in ("scribe", "scribe_daily"):
             self.assertIn(("tracks", key), settings.AGENT_DENY)
-        self.assertTrue(tracks.scribe_on("team-x/trackshop"))
+        self.assertTrue(self.m._scribe_on(self.s))
         self.assertEqual(tracks.scribe_daily(), tracks.SCRIBE_DAILY)
         self.assertTrue(features.on("tracks"))
 

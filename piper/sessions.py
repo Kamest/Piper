@@ -641,6 +641,7 @@ class Session:
               "review_pending", "review_summary", "reverts", "revert_note",
               "turn_failures",   # [{ts, event, reason}] turn snapshots that could not be taken (Review says so)
               "settings", "texts",   # the blocked settings files' hashes/texts: approve() after a restart
+              "tracks_off",    # tracks: the user keeps no questions of this session (Manager.track_use)
               "scribe_seen",   # tracks: hash of the last closing message that was read, given up, or whose turn asked
               "parent",   # handoff: id of the project session whose propose_session opened this one
               "handoff",  # handoff: {summary, reported, at, state, rc, facts} for the parent's handoff_result
@@ -734,6 +735,7 @@ class Session:
         self.hidden = kw.get("hidden", False)
         later = kw.get("later")
         self.later = float(later) if isinstance(later, (int, float)) and not isinstance(later, bool) and later > 0 else 0.0
+        self.tracks_off = kw.get("tracks_off") is True
         self.seen_since = 0.0   # the `since` of the finished turn somebody looked at (mobilepush.py); not saved
         self.notice = kw.get("notice", "")
         self.handed: dict | None = None   # hostenv.py: the values themselves, during a start only - never a FIELD
@@ -2272,8 +2274,35 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         """The tool `track` exists (piper-mcp --tracks): a session of a project not left out in Settings > Tracks."""
         return s.kind == "project" and tracks.enabled(s.project)
 
+    def _tracks_keep(self, s: Session) -> bool:
+        """New questions of this session go to Tracks: not when the user chose neither, nor while its project's lead has
+        it, so that one question never waits in two places. What it asked before stays, and its answers still arrive."""
+        return self._tracks_on(s) and not s.tracks_off and not self.lead_leads(s)
+
     def _tracks_md(self, s: Session) -> str:
-        return tracks.MD if self._tracks_on(s) else ""
+        return tracks.MD if self._tracks_keep(s) else ""
+
+    TRACK_USES = ("tracks", "lead", "none")
+
+    def track_use(self, sid: str, use: str) -> dict:
+        """POST /api/tracks/use: who keeps an eye on this session - Tracks, its project's lead, or neither. Never both."""
+        if use not in self.TRACK_USES:
+            raise ValueError("use must be one of %s" % ", ".join(self.TRACK_USES))
+        s = self.get(sid)
+        if not self._tracks_on(s):
+            raise ValueError("Tracks is off for this project (Settings › Tracks)")
+        led = self.lead_leads(s)
+        if s.origin == "line" and (led or use == "lead"):
+            raise ValueError("this session works for a line: put the line under the lead or take it out")
+        if led != (use == "lead"):
+            self.lead_member(lead.base(s.project), "session", s.id, use == "lead")   # may refuse: nothing changed yet
+        off = use == "none"
+        if s.tracks_off != off:
+            s.tracks_off = off
+            s.save()
+        self._tracks_audit("track-use", s.id, use)
+        self.bump()
+        return {"use": use}
 
     def _tracks_repo(self, s: Session) -> str:
         """The repository whose tracks this session reaches: from the host's record of its checkout, never from what
@@ -2304,6 +2333,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("only a project session has a repository to keep tracks of")
         if not self._tracks_on(s):   # also left out while the session runs
             raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
+        if args.get("op") in ("open", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
+            raise ValueError("the user does not keep this session in Tracks: write your question in your reply")
         op, out = tracks.agent(self._tracks_repo(s), s.id, args)
         if op == "read":
             told = [q["id"] for q in out["questions"] if "answer" in q]

@@ -186,9 +186,10 @@ Routes:
   GET  /api/feed                  open actions, events, seen, mutes   GET /api/feed/chat   the Global agent's chat
   POST /api/feed/seen {ts}        POST /api/feed/dismiss {key}   POST /api/feed/undismiss {}   POST /api/feed/mute {key, minutes} (0 = unmute)
   POST /api/feed/chat {text}      queue a message   POST /api/feed/chat/cancel {id}   POST /api/feed/chat/retry {id}   POST /api/feed/chat/start {}
-  Tracks (tracks.py, trackview.py; module off = 404 and no field; /api/state carries `tracks` {open, blocking, v}):
+  Tracks (tracks.py, trackview.py; module off = 404 and no field; /api/state carries `tracks` {open, blocking, v, skip, off}):
   GET  /api/tracks ?repo=         the repositories, and one of them: its questions, tracks and answered questions
   POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   off the list
+  POST /api/tracks/use {id, use}  who keeps an eye on a session: `tracks`, `lead` (its project's) or `none`
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
   GET  /api/mattermost            status (configured, quiet hours, GUI visible, last error)
   POST /api/mattermost/test {}    one test message   POST /api/presence {visible}   GUI heartbeat
@@ -1369,6 +1370,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.tracks_list(((q or {}).get("repo") or [""])[0]))
             elif body is not None and parts[2:] in (["answer"], ["dismiss"]):
                 self._json(200, MANAGER.tracks_post(parts[2], body))
+            elif body is not None and parts[2:] == ["use"]:
+                self._json(200, MANAGER.track_use(str(body.get("id") or ""), str(body.get("use") or "")))
             else:
                 self._err(404, "not found")
         except KeyError:

@@ -397,3 +397,15 @@ test('a question leaves Needs you by its answer, not by a dismissal', () => {
   assert.equal(canDismiss(row('track'), true), false);
   assert.equal(canDismiss(row('system'), true), true, 'the source is what decides');
 });
+
+test('a session has Tracks, the lead or neither, and only what is switched on is offered', () => {
+  const t = { skip: ['acme/blog'], off: ['s2'] }, s = (id, more) => ({ id, project: 'acme/shop@fix', ...more });
+  assert.deepEqual(T.trackUses(t, s('s1'), null), { now: 'tracks', uses: ['tracks', 'none'] });
+  assert.deepEqual(T.trackUses(t, s('s2'), null), { now: 'none', uses: ['tracks', 'none'] });
+  assert.deepEqual(T.trackUses(t, s('s1'), false), { now: 'tracks', uses: ['tracks', 'lead', 'none'] });
+  assert.equal(T.trackUses(t, s('s2'), true).now, 'lead', 'the lead wins, as in piperd');
+  assert.equal(T.trackUses(t, s('s1', { origin: 'line' }), true), null, 'the line decides');
+  assert.deepEqual(T.trackUses(t, s('s1', { origin: 'line' }), false).uses, ['tracks', 'none']);
+  assert.equal(T.trackUses(t, { id: 's1', project: 'acme/blog@fix' }, false), null);
+  for (const off of [null, undefined, { skip: null, off: [] }, {}]) assert.equal(T.trackUses(off, s('s1'), false), null);
+});

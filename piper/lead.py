@@ -621,6 +621,17 @@ class Lead:
         return next((s for s in self.sessions.values() if s.parent == sid and s.origin == "handoff" and s.kind == "project"
                      and not s.hidden and s.pid is not None and s.created >= since), None)
 
+    def lead_leads(self, s) -> bool:
+        """The project's lead has this session, or the line it works for."""
+        key = base(s.project)
+        if not features.on(MODULE) or key not in config()["projects"]:
+            return False
+        led = {m["id"] for m in (load().get(key) or _blank())["members"]}
+        if s.id in led:
+            return True
+        run = self.line_of_session(s.id) if s.origin == "line" else None
+        return run is not None and run["id"] in led
+
     @staticmethod
     def _lead_since(rec: dict, sid: str) -> float:
         return next((m["added"] for m in rec["members"] if m["id"] == sid), 0.0)

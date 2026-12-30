@@ -84,6 +84,19 @@ export function scribeWords(s: TracksList['scribe'], when: (ts: number) => strin
   return `The last search for unreported questions failed ${when(s.at)}: ${s.error}`;
 }
 
+export type TrackUse = 'tracks' | 'lead' | 'none';
+
+/** What a session's menu offers: who keeps an eye on it, never two at once. null = nothing to choose here, because Tracks
+ *  is off for the project or the session goes with its line. `led`: under the project's lead; null = the project has none */
+export function trackUses(t: TracksSummary | null | undefined, s: { id: string; project: string; origin?: string | undefined }, led: boolean | null): { now: TrackUse; uses: TrackUse[] } | null {
+  if (!t?.skip || t.skip.includes(s.project.split('@')[0]!)) return null;
+  const line = s.origin === 'line';
+  if (line && led) return null;
+  const uses: TrackUse[] = led === null || line ? ['tracks', 'none'] : ['tracks', 'lead', 'none'];
+  if (led) return { now: 'lead', uses };
+  return { now: t.off.includes(s.id) ? 'none' : 'tracks', uses };
+}
+
 export interface TracksDeps {
   /** the module is on; false = no request leaves this view */
   on(): boolean;

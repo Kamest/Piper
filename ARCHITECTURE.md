@@ -266,8 +266,11 @@ message, which the scribe reads, and the name of a claimed answer file. The repo
 the session's checkout, so its worktrees share one log and another repository is out of reach; the number, origin,
 time, author and session of an event come from the host; an answer can be written only as the human. A session closes
 only what it opened or what the scribe found in its messages. The module works in every project except those left out
-in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's start and on every call. The
-switch and all settings of Tracks are in `settings.AGENT_DENY`. `Manager._deliver_answers` (poll loop) hands an answer
+in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's start and on every call. New
+questions are kept only while `Manager._tracks_keep` holds: not for a session under its project's lead (`lead_leads`, also
+through its line) nor for one the human keeps out (`tracks_off`), so Tracks and the lead never watch the same session;
+reading, closing and the delivery of answers go on. `POST /api/tracks/use` moves a session between the two or out of both.
+The switch and all settings of Tracks are in `settings.AGENT_DENY`. `Manager._deliver_answers` (poll loop) hands an answer
 to the session that asked: as a file in `piper-mailbox/answers/`, which the hook `piper-event.py TrackAnswers` claims
 by renaming it, or at the prompt, after piperd removed that file. `delivered` is recorded only then, or when the
 session reads the answer with `track`; a crash of piperd while it types repeats an answer rather than losing it.
