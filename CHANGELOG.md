@@ -6,6 +6,12 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Leads no longer crowd the overview and the pane pickers.** Led projects had a row for every project with a lead, also
+  the idle ones, and a led session that waited stood there twice. Led work now stands once among the other sessions with
+  the mark "led" or the lead's recommendation; a lead has a row only while it needs you, and one line counts them all
+  (Open leads). "+ Add pane" and "Choose panes…" list first what waits for you, then your sessions with their project,
+  the steps of a line under its name, and the leads last; ⌘K has the leads in a group of their own near the end.
+  Verified by `lead.test.mjs`.
 - **A paused lead says so beside Send.** In the chat beside a line Send was grey without a reason once you typed; the
   line above it now says that the lead is paused and resumes it. Verified by `lead.test.mjs`.
 - **The conversation with the lead is a thread.** Your question is a heading and the answer is text over the whole width;

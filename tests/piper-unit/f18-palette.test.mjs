@@ -57,7 +57,7 @@ test('F18: groups - the four Queue rows are one with ›, views under Go to (Key
   assert.match(cmds, /go\(\{ label: 'Queue', hint: 'fold \/ focus',[^\n]*sub: qsub \}\);/);
   for (const l of ["'Keyboard shortcuts'", "'Settings'", "'Piper audit'", "'Database'", "'Recent alerts'", "'Git window'"]) assert.match(cmds, new RegExp(`go\\(\\{ label: ${l}`), l);
   assert.match(cmds, /\(c\.act === 'focus' \? go : /, 'the inbox under Go to, Refresh / automation are actions');
-  assert.match(cmds, /const actions = cmds\.filter\(\(c\) => c\.group !== 'Sessions'\)\.map\(\(c\) => \(\{ \.\.\.c, group: 'Actions' \}\)\);/);
+  assert.match(cmds, /const actions = cmds\.filter\(\(c\) => c\.group !== 'Sessions' && c\.group !== 'Leads'\)\.map\(\(c\) => \(\{ \.\.\.c, group: 'Actions' \}\)\);/);
   assert.match(cmds, /ended\.push\(\{ \.\.\.row, group: 'Ended', folded: true \}\)/, 'Z: the Ended group stays (9.136: folded)');
 });
 

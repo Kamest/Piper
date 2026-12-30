@@ -36,8 +36,8 @@ test('F14: the empty cell is "+ Add pane" (+ × and the count only near the limi
 
 test('F14: the popover - sessions, + New session, host shells with >_ (no HOST chip), Files / HTTP / Database beside, + Database pane; a search hint', () => {
   const e = fn('addPaneEntries');
-  const order = ["{ group: 'Sessions' }", "'+ New session…'", "{ group: 'Host shells' }", '`Host shell · ${x.title}`', '+ New host shell', "{ group: 'Beside the active session' }",
-    '`Files · ${pname}`', '`HTTP · ${pname}`', "'Database · this project'", "{ group: 'Database' }", "'+ Database pane'"];
+  const order = ["g.title !== 'Leads'", "'+ New session…'", "{ group: 'Host shells' }", '`Host shell · ${x.title}`', '+ New host shell', "{ group: 'Beside the active session' }",
+    '`Files · ${pname}`', '`HTTP · ${pname}`', "'Database · this project'", "{ group: 'Database' }", "'+ Database pane'", "g.title === 'Leads'"];
   const at = order.map((k) => e.indexOf(k));
   assert.ok(at.every((i) => i > 0), JSON.stringify(at));
   assert.deepEqual([...at].sort((a, b) => a - b), at);

@@ -251,7 +251,7 @@ test('Overview opens the queue; clicking its active icon folds it to the session
 test('D12: the palette - one row per session with its actions behind →, Ended last, Git window, no "New session in"', () => {
   assert.doesNotMatch(main.slice(main.indexOf('function commands()'), main.indexOf('function palette()')), /New session in \$\{/);
   assert.match(main, /ended\.push\(\{ \.\.\.row, group: 'Ended', folded: true \}\)/);
-  assert.match(main, /keepOn\(\[\.\.\.sessions, \.\.\.actions, \.\.\.goTo, \.\.\.ended\], on\)/, 'F18: Sessions · Actions · Go to · Ended');
+  assert.match(main, /keepOn\(\[\.\.\.sessions, \.\.\.actions, \.\.\.goTo, \.\.\.leads, \.\.\.ended\], on\)/, 'F18: Sessions · Actions · Go to · Leads · Ended');
   assert.match(main, /label: 'Git window', hint: .*git\.gitWindow\(cur\.project\)/);
   assert.doesNotMatch(main, /'Git: repository history'/);
   const gp = src('gitpanel.ts');

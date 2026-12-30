@@ -165,7 +165,7 @@ test('browser e2e fixes: a narrow pane title, a short Database pane, an ended sh
   assert.match(css, /\.term\.dbpane > \.dbview\.compact:not\(\.wide\) \{ grid-template-columns:/);
   assert.match(css, /\.term\.dbpane > \.dbview\.compact:has\(\.db-tab\):not\(\.db-treeon\) > \.db-left \{ visibility: hidden; border: 0; \}/);
   // the chooser: a host shell's cwd truncates, a session's state keeps its width
-  assert.match(main, /const item = \(id: string, name: string, note: string, max: boolean, path = false\) =>/);
+  assert.match(main, /const item = \(id: string, name: string \| HTMLElement, note: string, max: boolean, path = false\) =>/);
   assert.match(main, /false, !exitText\(x\)\);/);
   // ⤢ on a host pane: show() runs before setView renders the view into the page - focus once it is there
   assert.match(src('hostterm.ts'), /queueMicrotask\(\(\) => \{ if \(shown\) views\.get\(active\)\?\.focus\(\); \}\);/);
@@ -256,7 +256,7 @@ test('Single clears dimensions of hidden panes dropped from the remembered grid'
 test('database chooser names existing panes and adds only to its cancellable draft', () => {
   const compiled = readFileSync(new URL('../../piper/web/dist/main.js', import.meta.url), 'utf8');
   const section = compiled.slice(compiled.indexOf('function gridChooser(fromSingle = false)'));
-  const body = section.slice(section.indexOf("const dbs ="), section.indexOf("\n        }\n    };"));
+  const body = section.slice(section.indexOf("const dbs ="), section.indexOf("\n        }\n        list.append(...groups"));
   const h = (tag, props, ...children) => ({ tag, props, children });
   const render = new Function('chosen', 'dbPanes', 'paneKind', 'GRID_DB_MAX', 'GRID_MAX', 'h', 'list', 'item', 'nextDbPane', 'draw', "const DB_HERE = 'db:here';\n" + body);
   const chosen = ['db:1'];

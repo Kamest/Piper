@@ -1,4 +1,4 @@
-// Lead (module `lead`): the queue's group Led projects, the words of a recommendation, and the view's requests.
+// Lead (module `lead`): led work in the queue, the words of a recommendation, and the view's requests.
 import './_sandbox.mjs';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -37,7 +37,7 @@ globalThis.sessionStorage = globalThis.localStorage;
 globalThis.requestAnimationFrame = f => { f(); return 0; };
 
 const D = '../../piper/web/dist/';
-const { buildQueue, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
+const { buildQueue, isTurn, leadsLine, pickGroups, laterSessions, matchesText, rowSummary, menuSession, sessionOrder } = await import(D + 'queue.js');
 const M = await import(D + 'lead.js');
 const { createLead } = await import(D + 'leadview.js');
 const { createLineChat, createTalk, sentWord, sendPrepared } = await import(D + 'linechat.js');
@@ -58,32 +58,52 @@ const proj = (extra = {}) => ({ project: 'acme/shop', session: 'ld', state: 'wai
 const input = (over = {}) => ({ sessions: [], actions: [], events: [], seen: 0, board: new Map(), unseen: new Set(), pins: new Set(), order: [], label: s => s, now: NOW, ...over });
 const turn = sid => ({ key: 'w:' + sid, kind: 'action', level: 'waiting', source: 'session', title: sid, body: '', quote: null, subject: { type: 'session', key: sid, label: sid, session: sid }, since: NOW - 100, actions: [] });
 
-test('led work is under its lead and not in Running; the lead itself is no session row', () => {
+test('led work stands once among the others and is marked; a lead that asks nothing has no row', () => {
   const sessions = [sess('ld', { kind: 'lead', state: 'waiting' }), sess('s1'), sess('w1', { origin: 'line' }), sess('free')];
-  const lead = { projects: [proj({ tasks: [task('session', 's1', { compactions: 2 }), task('line', 'l1', { title: 'Add export', state: 'gate', at: 'G2', step: 'Scope', sessions: ['w1'], issue: 482, compactions: null })] })] };
+  const lead = { projects: [proj({ tasks: [task('session', 's1', { compactions: 2 }), task('line', 'l1', { title: 'Add export', state: 'gate', at: 'G2', step: 'Scope', sessions: ['w1'], issue: 482, compactions: null })] }), proj({ project: 'acme/blog' })] };
   const q = buildQueue(input({ sessions, lead }));
-  assert.deepEqual(q.led.map(x => [x.led.kind, x.title]), [['lead', 'Lead · acme/shop'], ['session', 's1'], ['line', 'Line · Add export']]);
-  assert.deepEqual(q.running.map(x => x.session), ['free']);
-  assert.equal(q.led[2].sub, 'Scope · waits for you');
-  assert.deepEqual([rowSummary(q.led[0]), rowSummary(q.led[2])], [q.led[0].sub, 'Scope · waits for you'], 'the row really shows it');
-  assert.deepEqual(q.led[1].chips.map(c => c.label).slice(0, 1), ['2 compactions']);
-  assert.ok(!q.led[2].chips.some(c => /compaction/.test(c.label)), 'not known is not said as 0');
-  assert.equal(new Set(Object.values(q).flat().filter(x => x?.key).map(x => x.key)).size, 4);
+  assert.deepEqual(q.needs, []);
+  assert.deepEqual(q.running.map(x => x.title).sort(), ['Line · Add export', 'free', 's1']);
+  const [line, s1, free] = ['Line · Add export', 's1', 'free'].map(t => q.running.find(x => x.title === t));
+  assert.equal(rowSummary(line), 'Scope · waits for you');
+  assert.deepEqual(line.chips.map(c => c.label), ['led', '#482'], 'compactions not known are not said as 0');
+  assert.deepEqual(s1.chips.map(c => c.label).slice(0, 2), ['led', '2 compactions']);
+  assert.ok(!free.chips.some(c => c.label === 'led'));
+  assert.deepEqual(q.led.map(x => x.title), ['Lead · acme/shop', 'Lead · acme/blog'], 'a search still finds them');
+  assert.equal(menuSession(q.led[0]), '');
+  assert.equal(new Set(Object.values(q).flat().filter(x => x?.key).map(x => x.key)).size, 5);
   assert.deepEqual(sessionOrder(sessions, new Set(), []).map(s => s.id).sort(), ['free', 's1', 'w1'], 'led sessions keep their ⌘1–9');
   assert.deepEqual(laterSessions(sessions, new Set(['ld'])), []);
-  assert.equal(menuSession(q.led[0]), '');
-  assert.equal(menuSession(q.led[1]), 's1');
-  assert.ok(matchesText(q.led[1], 's1'));
 });
 
-test('what waits for you stays in Your turn and says what the lead recommends; ended work leaves the group', () => {
+test('what waits for you is in Your turn once and says what the lead recommends', () => {
   const lead = { projects: [proj({ tasks: [task('session', 's1', { state: 'waiting' }), task('session', 's2', { state: 'exited' }), task('line', 'l2', { state: 'done' })], advice: [advice()] })] };
   const q = buildQueue(input({ sessions: [sess('s1', { state: 'waiting' }), sess('s2', { state: 'exited', pid: null })], actions: [turn('s1')], lead }));
   assert.deepEqual(q.needs.map(x => [x.session, x.chips[0].label]), [['s1', 'lead: continue']]);
-  assert.deepEqual(q.led.map(x => x.key), ['led:acme/shop', 'led:s:s1']);
-  assert.equal(q.led[0].glyph, 'wait');
-  assert.match(q.led[0].sub, /^1 recommendation for you/);
+  assert.deepEqual(q.running, []);
   assert.deepEqual(q.ended.map(x => x.session), ['s2']);
+});
+
+test('a lead has a row only while it needs you: it asks (Your turn) or could not start (Blocked); paused never', () => {
+  const lead = { projects: [proj({ project: 'a/asks', needs: 1 }), proj({ project: 'a/perm', asks: true }), proj({ project: 'a/bad', state: 'error' }), proj({ project: 'a/off', needs: 1, paused: true }), proj({ project: 'a/idle', advice: [advice()] })] };
+  const q = buildQueue(input({ lead }));
+  assert.deepEqual(q.needs.map(x => [x.project, isTurn(x), x.led.kind]), [['a/asks', true, 'lead'], ['a/perm', true, 'lead'], ['a/bad', false, 'lead']]);
+  assert.match(rowSummary(q.needs[0]), /^asks you something/);
+  assert.equal(leadsLine(lead.projects), '5 leads · 1 recommendation · 1 paused');
+  assert.equal(leadsLine([proj()]), '1 lead');
+});
+
+test('a picker groups sessions as the overview: what waits, yours with the project, the steps of a line, the leads last', () => {
+  const sessions = [sess('ld', { kind: 'lead', title: 'Lead · shop' }), sess('w1', { title: 'Build · Add export' }), sess('s1'), sess('r1'), sess('s2')];
+  const lines = [task('line', 'l1', { title: 'Add export', sessions: ['w1', 'r1'], labels: { w1: 'Build' } })];
+  const flat = g => g.map(x => [x.title, x.rows.map(r => [r.name, r.note])]);
+  assert.deepEqual(flat(pickGroups(sessions, lines, new Set(['s2', 'r1']))), [['Waits for you', [['r1', 'acme/shop'], ['s2', 'acme/shop']]], ['Sessions', [['s1', 'acme/shop']]],
+    ['Line · Add export', [['Build', '']]], ['Leads', [['Lead · shop', 'acme/shop']]]]);
+  assert.deepEqual(pickGroups(sessions, lines, new Set()).flatMap(g => g.rows).length, sessions.length, 'nobody is lost');
+  assert.deepEqual(flat(pickGroups([sess('s1')], [], new Set())), [['Sessions', [['s1', 'acme/shop']]]]);
+  const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
+  assert.equal(main.match(/= sessionPicks\(/g).length, 2, '+ Add pane and Choose panes… use the same groups');
+  assert.match(main, /return keepOn\(\[\.\.\.sessions, \.\.\.actions, \.\.\.goTo, \.\.\.leads, \.\.\.ended\], on\)/);
 });
 
 test('an open line is one row, wherever it stands, and its sessions are under it', () => {
@@ -99,10 +119,11 @@ test('an open line is one row, wherever it stands, and its sessions are under it
   assert.ok(matchesText(row, 'implementation'));
   assert.match(row.line.kids[1].status, /^turn finished /);   // the line goes on by itself: nobody waits for you there
   assert.deepEqual(row.chips.map(c => c.label), ['#482']);
-  // under its lead: there, and nowhere else
+  // led: marked, in the same one place
   const lead = { projects: [proj({ tasks: [line()] })] };
   q = buildQueue(input({ sessions, actions: [turn('w1')], lines: [line()], lead }));
-  assert.deepEqual(all(q).filter(x => /Line/.test(x[1])), [['led', 'Line · Add export']]);
+  assert.deepEqual(all(q).filter(x => /Line/.test(x[1])), [['running', 'Line · Add export']]);
+  assert.deepEqual(q.running.find(x => x.line).chips.map(c => c.label), ['led', '#482']);
   assert.equal(q.needs.length, 0);
   // at a gate: only among what waits for you
   const gate = { key: 'line:l1:g04', kind: 'action', level: 'confirm', source: 'line', title: 'Gate G4 · Review findings', body: 'x', quote: null, since: NOW - 60, subject: { type: 'line', key: 'l1', label: 'acme/shop', project: 'acme/shop' }, actions: [] };

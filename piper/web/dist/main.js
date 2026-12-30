@@ -50,7 +50,7 @@ import { LayerStack } from './layers.js';
 import { branchNameProblem, shortDir, worktreeLabel, worktreeNameProblem } from './gitwindow.js';
 import { createStack, createStackOverview } from './stack.js';
 import { createUsage } from './usage.js';
-import { adviceFor, isLed, leadOf } from './lead.js';
+import { adviceFor, isLed, leadOf, leadSub } from './lead.js';
 import { createLead } from './leadview.js';
 import { createLines, lineBar, lineNews, lineStrip, seenAsks } from './lines.js';
 import { createLimits } from './limits.js';
@@ -68,7 +68,7 @@ import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, lay
 import { openPalette } from './palette.js';
 import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows } from './inspector.js';
-import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder } from './queue.js';
+import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder } from './queue.js';
 import { NavHistory } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
@@ -4049,6 +4049,13 @@ function openLead(project) {
     if (view !== 'lead')
         setView('lead');
 }
+/** the overview's line of leads: the only one opens at once, several are a menu */
+function leadsMenu(at) {
+    const list = state.lead?.projects ?? [];
+    if (list.length === 1)
+        return openLead(list[0].project);
+    openMenu(at, list.map((p) => ({ label: markBidi(p.project), search: p.project, hint: leadSub(p), run: () => openLead(p.project) })), { label: 'Leads', back: () => at.focus() });
+}
 const leadFor = (s) => (on('lead') && s.kind === 'project' && !refHost(s.id) && s.origin !== 'line' ? leadOf(state.lead, s.project) : undefined);
 /** a session's menu: what the project's lead thinks of it, led or not. You write the question, the answer comes in the lead's view. */
 function leadAskEntry(s) {
@@ -4722,6 +4729,7 @@ const queue = createQueue({
         .catch((e) => toast(String(e instanceof Error ? e.message : e))),
     rebuildPending: () => rebuildArmed(),
     resumeConversations: (sid) => showResume(sid),
+    openLeads: leadsMenu,
     forget: (sid) => { const s = session(sid); if (s)
         void act(s, 'forget'); },
     menu: (sid, x, y) => { const s = session(sid); if (s)
@@ -8247,6 +8255,8 @@ function gridSlot(shown) {
     return slotEl;
 }
 let slotFresh = false;
+/** the sessions a picker offers, grouped as the overview has them */
+const sessionPicks = (list) => pickGroups(list, on('lines') ? localState.lines?.items ?? [] : [], new Set(queue.needs().map((x) => x.session).filter(Boolean)));
 /** F14: what "+ Add pane" offers - one list as in Beside ▾: sessions, host shells, the active session's Files /
  *  HTTP / Database, more Database panes; typing filters */
 function addPaneEntries() {
@@ -8260,9 +8270,12 @@ function addPaneEntries() {
     const ic = (name) => h('i', { class: `fi fi-${name}`, 'aria-hidden': 'true' }); // 9.120: line icons, as Beside ▾
     const shell = () => ic('term');
     const gp = gridProject();
+    const picks = sessionPicks(rest);
+    const group = (g) => [{ group: showBidi(g.title) }, ...g.rows.map(({ session: x, name, note }) => ({ id: x.id,
+            label: h('span', { class: 'ap-row' }, dot(x), ' ', markBidi(name), note ? h('span', { class: 'mut' }, ` — ${markBidi(note)}`) : null),
+            search: [g.title, name, note, x.title].join(' '), title: LABEL[x.state] ?? x.state, run: () => dispatch({ t: 'add', id: x.id }) }))];
     return [
-        { group: 'Sessions' },
-        ...rest.map((x) => ({ id: x.id, label: h('span', { class: 'ap-row' }, dot(x), ' ', markBidi(x.kind === 'advisor' ? 'Global agent' : x.title), h('span', { class: 'mut' }, ` — ${LABEL[x.state] ?? x.state}`)), search: x.kind === 'advisor' ? 'Global agent' : x.title, run: () => dispatch({ t: 'add', id: x.id }) })),
+        ...picks.filter((g) => g.title !== 'Leads').flatMap(group),
         { label: '+ New session…', run: () => newSessionDialog() },
         hosts ? { group: 'Host shells' } : false,
         ...(hosts ?? []).map((x) => ({ id: x.id, label: h('span', { class: 'ap-row' }, shell(), ' ', markBidi(`Host shell · ${x.title}`)), search: `host shell ${x.title}`,
@@ -8276,6 +8289,7 @@ function addPaneEntries() {
         on('db') ? { group: 'Database' } : false,
         on('db') ? { label: h('span', { class: 'ap-row' }, ic('db'), '+ Database pane'), search: 'database pane', title: 'a Database pane with its own connection, picked in the pane', hint: `${dbs} of ${GRID_DB_MAX}`,
             disabled: dbs >= GRID_DB_MAX ? `${GRID_DB_MAX} Database panes at most` : false, run: addDbPane } : false,
+        ...picks.filter((g) => g.title === 'Leads').flatMap(group),
     ];
 }
 function addPaneMenu(anchor) {
@@ -8341,7 +8355,11 @@ function gridChooser(fromSingle = false) {
             // a host shell's cwd gives way to its name (a path), a state / connection note keeps its width (N10-A-10)
             return h('label', { class: 'pitem' }, h('span', { class: 'name' }, cb, ' ', name), h('span', { class: path ? 'mut' : 'mut gstate', title: path ? note : undefined }, note));
         };
-        list.append(h('div', { class: 'mut small sgroup' }, 'Sessions'), ...(sessions.length ? sessions.map((x) => item(x.id, x.kind === 'advisor' ? 'Global agent' : x.title, LABEL[x.state] ?? x.state, false)) : [h('p', { class: 'mut small' }, 'No session')]));
+        const groups = sessionPicks(sessions);
+        const section = (g) => [h('div', { class: 'mut small sgroup' }, showBidi(g.title)), ...g.rows.map(({ session: x, name, note }) => item(x.id, h('span', {}, showBidi(name), note ? h('span', { class: 'mut' }, ` — ${showBidi(note)}`) : null), LABEL[x.state] ?? x.state, false))];
+        if (!sessions.length)
+            list.append(h('div', { class: 'mut small sgroup' }, 'Sessions'), h('p', { class: 'mut small' }, 'No session'));
+        list.append(...groups.filter((g) => g.title !== 'Leads').flatMap(section));
         if (hosts) {
             // D5: running shells (and chosen ones), the ended rest folded away
             const { live: up, ended } = splitHosts(hosts, chosen);
@@ -8372,6 +8390,7 @@ function gridChooser(fromSingle = false) {
                         list.querySelector(`input[data-id="${next}"]`)?.focus();
                     } }, h('span', { class: 'grid-db-add-icon', 'aria-hidden': 'true' }, '+'), ' Add database panel'));
         }
+        list.append(...groups.filter((g) => g.title === 'Leads').flatMap(section));
     };
     let version = JSON.stringify(state.sessions.map(x => [x.id, x.state, x.title, x.hidden]));
     list.addEventListener('session-state-changed', () => {
@@ -8587,7 +8606,7 @@ function shortcuts() {
 }
 function commands() {
     const cmds = [];
-    // F18: Sessions · Actions · Go to · Ended; a row without a group is an action
+    // F18: Sessions · Actions · Go to · Leads · Ended; a row without a group is an action
     const goTo = [];
     const go = (c) => goTo.push({ ...c, group: 'Go to' });
     // what you do most first: switch (the ones that wait for you on top), then views and actions; the ended sessions last
@@ -8615,7 +8634,7 @@ function commands() {
         else if (['exited', 'error'].includes(s.state))
             ended.push({ ...row, group: 'Ended', folded: true });
         else
-            cmds.push({ ...row, group: 'Sessions' });
+            cmds.push({ ...row, group: s.kind === 'lead' ? 'Leads' : 'Sessions' });
     }
     if (!mobileLimited() && !localMvp())
         cmds.push({ label: 'Server settings…', hint: 'SSH connections', run: () => { setView('settings'); settings.show('servers'); } });
@@ -8736,8 +8755,9 @@ function commands() {
         go({ label: 'Open the stacks dashboard', hint: dash, run: () => window.open(dash, 'dev-stacks', 'noopener'), module: 'stack' });
     // D12: no "New session in <project>" rows - New session… picks the project
     const sessions = cmds.filter((c) => c.group === 'Sessions');
-    const actions = cmds.filter((c) => c.group !== 'Sessions').map((c) => ({ ...c, group: 'Actions' }));
-    return keepOn([...sessions, ...actions, ...goTo, ...ended], on);
+    const leads = cmds.filter((c) => c.group === 'Leads');
+    const actions = cmds.filter((c) => c.group !== 'Sessions' && c.group !== 'Leads').map((c) => ({ ...c, group: 'Actions' }));
+    return keepOn([...sessions, ...actions, ...goTo, ...leads, ...ended], on);
 }
 function palette() {
     const cmds = commands();
