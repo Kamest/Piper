@@ -526,7 +526,7 @@ test('N10-A-9: grid - an empty slot\'s "Add to grid" button with a long session 
   for (const re of [/max-width:\s*100%/, /overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /white-space:\s*nowrap/]) assert.match(rules('.term.slot button'), re);
   const src = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
   // F14: the names live in the "+ Add pane" popover - one line, cut with an ellipsis, the menu at most 420 px
-  assert.match(src, /search: x\.kind === 'advisor' \? 'Global agent' : x\.title, run: \(\) => dispatch\(\{ t: 'add', id: x\.id \}\)/);
+  assert.match(src, /search: \[g\.title, name, note, x\.title\]\.join\(' '\), title: LABEL\[x\.state\] \?\? x\.state, run: \(\) => dispatch\(\{ t: 'add', id: x\.id \}\)/);
   for (const re of [/max-width:\s*min\(420px, 90vw\)/]) assert.match(rules('.cmenu.addpane'), re);
   for (const re of [/overflow:\s*hidden/, /text-overflow:\s*ellipsis/, /white-space:\s*nowrap/]) assert.match(rules('.cmenu.addpane button .grow'), re);
 });
@@ -582,7 +582,7 @@ test('N10-A-10: "Choose for grid…" keeps a long-named session\'s state ("ready
   assert.match(rules('.pitem:not(.col) > .name + .mut.gstate'), /flex:\s*none/);
   const src = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
   assert.match(src, /h\('span', \{ class: path \? 'mut' : 'mut gstate', title: path \? note : undefined \}, note\)/);   // W26: the chooser's item(); a session's note = LABEL[x.state]
-  assert.match(src, /item\(x\.id, x\.kind === 'advisor' \? 'Global agent' : x\.title, LABEL\[x\.state\] \?\? x\.state, false\)/);
+  assert.match(src, /item\(x\.id, h\('span', \{\}, showBidi\(name\), [^\n]*LABEL\[x\.state\] \?\? x\.state, false\)/);
 });
 
 // ---- N10 pass D (GUI): main.ts paths asserted on the source

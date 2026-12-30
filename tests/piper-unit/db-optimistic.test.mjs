@@ -46,6 +46,16 @@ test('grid text guards use dialect-specific exact comparisons while retaining in
   assert.match(change('oracle', 'Ann', 'NCLOB').sql, /DBMS_LOB\.COMPARE\(TO_NCLOB\("name"\), TO_NCLOB\(%s\)\) = 0/);
   for (const engine of ['mysql','postgres','mssql','oracle','sqlite']) {
     for (const type of ['decimal(18,2)', 'timestamp', 'date', 'uuid']) {
+      if (engine === 'oracle' && (type === 'timestamp' || type === 'date')) {
+        // dbseed/oracle.sql grid_guard. dbworker serializes Oracle DATE with its time too.
+        const original = '2026-01-02 03:04:05';
+        const stmt = change(engine, original, type);
+        const conversion = type === 'timestamp' ? 'TO_TIMESTAMP' : 'TO_DATE';
+        assert.ok(stmt.sql.endsWith('"name" = ' + conversion + "(%s, 'YYYY-MM-DD HH24:MI:SS')"));
+        assert.deepEqual(stmt.params, ['Local edit', 1, original]);
+        assert.throws(() => change(engine, '123.00', type), /Cannot safely compare/);
+        continue;
+      }
       assert.match(change(engine, '123.00', type).sql, /["`]name["`] = %s$/);
     }
   }

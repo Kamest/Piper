@@ -28,6 +28,7 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         self.addCleanup(_env.clear_sessions, self.manager)
         settings.update('interface', {'ui_font_size': '13'})
         self.manager.reload_policy()
+        self.addCleanup(common.write_json, common.PROJECTS_FILE, common.read_json(common.PROJECTS_FILE, {"projects": {}}))
         root = _env.make_project('approval-layout', {'README.md': 'Synthetic approval fixture\n'})
         _env.register('acme/shop', root)
         self.session = sessions.Session(project='acme/shop', path=root, title='Release checks', state='ready')
@@ -75,7 +76,7 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         for thread in self.threads:
             thread.join(3)
 
-    def ask(self, *, rows=None, state='ready', suffix='', kind='http_host', extra=None, summary=None, show=True, always=''):
+    def ask(self, *, rows=None, state='ready', suffix='', kind='http_host', extra=None, summary=None, show=True, always='', timeout=180):
         previous = {item['id'] for item in self.manager.pending_list()}
         requests = [{'method': 'GET', 'url': 'https://example.com/' + path} for path in
                     ('health', 'assets/nativefiles.js', 'assets/references.js', 'api/ping')]
@@ -90,7 +91,7 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         payload.update(extra or {})
         answer = {}
         thread = threading.Thread(target=lambda: self.answers.append((suffix, self.manager.ask(
-            kind, self.session, summary or payload['request_line'], payload, timeout=180, result=answer, always=always))), daemon=True)
+            kind, self.session, summary or payload['request_line'], payload, timeout=timeout, result=answer, always=always))), daemon=True)
         thread.start()
         self.threads.append(thread)
         deadline = time.monotonic() + 5
@@ -224,6 +225,39 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         self.assertEqual(self.answers, [('SELECT 1', True), ('SELECT 2', False)])
         self.assertEqual(menus, [False, False])
 
+    def test_required_approval_help_matches_the_available_decisions(self):
+        # The production read card above has no session option. The four locked
+        # controls correspond to the required approvals in the Security schema.
+        self.cli('set', 'viewport', '1440', '1000')
+        self.cli('click', '#actbar [aria-label="Settings"]')
+        self.ready('!!document.querySelector(\'nav.st-side button[data-nav="security"]\')?.checkVisibility()')
+        self.cli('click', '[data-nav="security"]')
+        for area, required in (('db', {'ask.db_read_prod', 'ask.db_write_prod'}),
+                               ('http', {'ask.http_prod', 'ask.http_host'})):
+            button = '[data-area="%s"] > .sc-area button' % area
+            self.ready('!!document.querySelector(%s)' % json.dumps(button))
+            self.cli('eval', '''(() => {
+                const button = document.querySelector(%s);
+                if (button.getAttribute("aria-expanded") !== "true") button.click();
+            })()''' % json.dumps(button))
+            self.ready('!!document.querySelector("[data-area=%s] [data-sec] input:disabled")' % area)
+            self.cli('eval', 'document.querySelector("[data-area=%s] [data-sec] input:disabled")'
+                     '.closest("[data-sec]").scrollIntoView({block:"center"});true' % area)
+            hints = self.cli('eval', '''Object.fromEntries([...document.querySelectorAll(
+                "[data-area=%s] [data-sec] input:disabled")].map(input => {
+                    const row = input.closest("[data-sec]");
+                    return [row.dataset.sec, row.querySelector(".st-help").innerText];
+                }))''' % area)
+            self.shot('required-approval-' + area)
+            self.assertEqual(set(hints), required)
+            for key, hint in hints.items():
+                with self.subTest(key=key):
+                    self.assertNotIn('for one session', hint)
+                    if key == 'ask.db_read_prod':
+                        self.assertIn('each production database read', hint.lower())
+                    else:
+                        self.assertIn('cannot be disabled globally', hint)
+
     def test_production_metadata_card_shows_exact_target_before_approval(self):
         connection = {
             'cls': 'prod', 'name': 'acme/shop/prod',
@@ -353,6 +387,20 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         self.ready('!document.querySelector("#pending .ppager") && !!document.querySelector("#pending .pending")')
         self.assertNotIn(first['id'], [p['id'] for p in self.manager.pending_list()])
 
+        # sessions.py surfaces a terminal permission prompt separately from approval cards.
+        other = sessions.Session(project=self.session.project, path=self.session.path,
+                                 title='Second project', state='attention', detail='permission')
+        self.manager.sessions[other.id] = other
+        other.save()
+        self.manager.bump()
+        self.ready('document.querySelector("#pending .ppager-n")?.textContent==="1 of 2"')
+        request = self.cli('eval', 'document.querySelector("#pending").dataset.request')
+        self.cli('click', '#pending [aria-label="next card"]')
+        self.assertEqual(self.cli('eval', 'document.querySelector("#pending").dataset.request'), 's:' + other.id)
+        self.shot('phone-permission-question')
+        self.cli('click', '#pending [aria-label="previous card"]')
+        self.assertEqual(self.cli('eval', 'document.querySelector("#pending").dataset.request'), request)
+
     def test_mobile_overview_keeps_long_approval_actions_below_facts(self):
         self.cli('set', 'viewport', '390', '844')
         self.ask(extra={'cls': 'prod', 'danger': True, '_force_approval': False}, always='Allow these hosts for this project', show=False)
@@ -370,6 +418,49 @@ class ApprovalCardBrowserTest(unittest.TestCase):
             self.assertTrue(all(layout['controls']), layout)
         self.cli('set', 'viewport', '390', '844')
         self.shot('mobile-overview-long-approval')
+
+    def test_push_card_scans_the_requested_branch_and_deny_sends_nothing(self):
+        from test_workbench97 import git
+        root = os.path.realpath(self.session.path)
+        git(root, 'init', '-qb', 'main')
+        git(root, 'config', 'user.name', 'Test')
+        git(root, 'config', 'user.email', 'test@example.com')
+        git(root, 'add', 'README.md')
+        git(root, 'commit', '-qm', 'initial')
+        git(root, 'remote', 'add', 'origin', 'https://example.com/acme/shop.git')
+        git(root, 'update-ref', 'refs/remotes/origin/topic', 'HEAD')
+        Path(root, 'README.md').write_text('17 units\n')
+        git(root, 'add', 'README.md')
+        future = git(root, 'commit-tree', git(root, 'write-tree').strip(), '-p', 'HEAD', '-m', 'Adjust units').strip()
+        git(root, 'branch', 'future', future)
+        self.manager.repo_top(root, record='start')
+        self.enterContext(mock.patch.dict(self.manager.policy, ask=['git_push'], security_scoped=True))
+        send = self.enterContext(mock.patch.object(sessions.gitops, 'session_push'))
+        results = []
+
+        def request():
+            try:
+                self.manager._git_run(self.session, root, lambda _: False,
+                                      ['push', 'origin', 'future:refs/heads/topic'], card=True)
+            except ValueError as exc:
+                results.append(str(exc))
+        thread = threading.Thread(target=request, daemon=True)
+        self.threads.append(thread)
+        thread.start()
+        self.ready('document.querySelector("#pending")?.innerText.includes("Adjust units")')
+        shown = self.cli('eval', 'document.querySelector("#pending").innerText')
+        self.assertIn('topic', shown)
+        self.assertIn(future[:7], shown)
+        self.assertNotIn('No outgoing file changes', shown)
+        item, = self.manager.pending_list()
+        self.assertNotIn('_push_inputs', item['payload'])
+        self.assertNotIn('_push_top', item['payload'])
+        self.assertIn('+17 units', item['payload']['evidence']['diff'])
+        self.shot('approved-source-before-deny')
+        self.cli('click', '#pending .pbtns > button:first-child')
+        thread.join(3)
+        self.assertTrue(results and 'declined' in results[0], results)
+        send.assert_not_called()
 
     def test_git_guard_explains_approvals_off_and_links_to_the_actual_rule(self):
         import guard
@@ -629,6 +720,118 @@ class ApprovalCardBrowserTest(unittest.TestCase):
                 self.cli('click', '#pending .pbtns > button:first-child')
                 self.ready('!document.querySelector("#pending .pending")')
         self.assertTrue(all(answer is False for _, answer in self.answers))
+
+    def test_disappearing_request_never_passes_keys_to_another_card(self):
+        self.cli('set', 'viewport', '1440', '960')
+        for surface, key in [('card', 'n'), ('queue', 'y')]:
+            with self.subTest(surface=surface):
+                first = self.ask(kind='edit_file', extra={'path': 'a.txt'}, suffix='first')
+                second = self.ask(kind='edit_file', extra={'path': 'b.txt'}, suffix='second', show=False)
+                try:
+                    self.ready('!!document.querySelector("#pending .pmore")')
+                    if surface == 'queue':
+                        self.cli('press', 'Meta+Shift+l' if self.cli('eval', 'navigator.platform.includes("Mac")') else 'Control+Shift+l')
+                        selector = '.qi[data-key="a:p:' + first['id'] + '"]'
+                    else:
+                        selector = '#pending .pending'
+                    self.ready('!!document.querySelector(%s)?.offsetWidth' % json.dumps(selector))
+                    self.cli('focus', selector)
+                    self.ready('document.activeElement===document.querySelector(%s)' % json.dumps(selector))
+                    self.manager.decide(first['id'], False)
+                    self.ready('document.querySelector("#pending")?.dataset.ids.split(" ")[0]===%s'
+                               % json.dumps(second['id']))
+                    self.cli('press', key)
+                    self.cli('wait', '350')
+                    self.assertEqual([p['id'] for p in self.manager.pending_list()], [second['id']])
+                    self.cli('focus', '#pending .pending')
+                    self.cli('press', 'y')
+                    self.ready('!document.querySelector("#pending .pending")')
+                    self.assertIn(('second', True), self.answers)
+                finally:
+                    self.finish_requests()
+                    self.ready('!document.querySelector("#pending .pending")')
+
+    def test_expired_focused_request_cannot_authorize_its_successor(self):
+        first = self.ask(kind='edit_file', extra={'path': 'a.txt'}, suffix='expired', timeout=5)
+        second = self.ask(kind='edit_file', extra={'path': 'b.txt'}, suffix='next', show=False)
+        self.ready('!!document.querySelector("#pending .pmore")')
+        self.cli('focus', '#pending .pending')
+        self.assertEqual(self.cli('eval', 'document.activeElement.parentElement.dataset.request'), first['id'])
+        self.ready('document.querySelector("#pending").dataset.request===%s' % json.dumps(second['id']))
+        self.cli('press', 'y')
+        self.cli('wait', '350')
+        self.assertEqual([p['id'] for p in self.manager.pending_list()], [second['id']])
+        self.assertIn(('expired', False), self.answers)
+
+    def test_opening_a_queue_request_overrides_the_prior_card_cycle(self):
+        self.cli('set', 'viewport', '1440', '960')
+        first = self.ask(kind='edit_file', extra={'path': 'a.txt'}, suffix='first')
+        second = self.ask(kind='edit_file', extra={'path': 'b.txt'}, suffix='second', show=False)
+        self.ready('!!document.querySelector("#pending .pmore")')
+        self.cli('click', '#pending .pmore')
+        self.ready('document.querySelector("#pending").dataset.request===%s' % json.dumps(second['id']))
+        modifier = 'Meta' if self.cli('eval', 'navigator.platform.includes("Mac")') else 'Control'
+        self.cli('press', modifier + '+Shift+l')
+        selector = '.qi[data-key="a:p:' + first['id'] + '"]'
+        self.ready('!!document.querySelector(%s)?.offsetWidth' % json.dumps(selector))
+        self.cli('click', selector + ' .qi-title')
+        self.cli('wait', '300')
+        self.cli('press', modifier + '+j')
+        self.cli('press', 'y')
+        self.cli('wait', '350')
+        self.assertEqual([p['id'] for p in self.manager.pending_list()], [second['id']])
+        self.assertIn(('first', True), self.answers)
+
+    def test_feed_button_never_restores_a_different_cards_shortcuts(self):
+        # Exercise the full Feed component, including the nested buttons in its tab order.
+        self.cli('eval', """(async()=>{
+          const {createFeed,feedApi}=await import('/piper/dist/feed.js');
+          window.decisions=[];
+          window.cards=['first','second'].map(id=>({
+            key:'p:'+id,title:id,level:'confirm',since:1,body:'',subject:{kind:'session',key:'test',label:'test'},
+            actions:[{op:'decide',args:{id,ok:true},label:'Allow'}]}));
+          feedApi.feed=async()=>({data:{on:true,actions:cards,events:[]}});
+          window.panel=createFeed({shown:()=>true,decide:async id=>decisions.push(id),title:()=>''});
+          document.body.replaceChildren(panel.el);
+          panel.reload();
+          return true;
+        })()""")
+        self.ready('document.querySelectorAll(".feed-card").length===2')
+        self.cli('focus', '.feed-card[data-key="p:second"]')
+        self.cli('press', 'Shift+Tab')
+        self.ready('document.activeElement.closest(".feed-card")?.dataset.key==="p:first"')
+        self.cli('eval', 'cards.shift();panel.reload();true')
+        self.ready('document.querySelectorAll(".feed-card").length===1')
+        self.cli('press', 'y')
+        self.assertEqual(self.cli('eval', 'decisions'), [])
+        self.cli('focus', '.feed-card')
+        self.cli('press', 'y')
+        self.assertEqual(self.cli('eval', 'decisions'), ['second'])
+
+    def test_runtime_code_preserves_entry_and_import_digests_only(self):
+        import hashlib
+        entry, dep = [hashlib.sha256(body).hexdigest() for body in (b'entry', b'import')]
+        card = self.ask(kind='http_runtime_code', extra={
+            'entry': {'file': 'main.js', 'sha256': entry},
+            'deps': [{'file': 'lib.js', 'sha256': dep}], 'preview': entry}, show=False)
+        self.assertEqual(card['payload']['entry']['sha256'], entry)
+        self.assertEqual(card['payload']['deps'][0]['sha256'], dep)
+        self.assertNotIn(entry, card['payload']['preview'])
+
+    def test_runtime_file_card_shows_only_its_exact_digest(self):
+        import hashlib
+        fingerprints = [hashlib.sha256(body).hexdigest() for body in (b'first', b'second')]
+        for i, digest in enumerate(fingerprints):
+            card = self.ask(kind='http_runtime_file', extra={'file': 'body.json', 'sha256': digest,
+                            'bytes': 5+i, 'preview': fingerprints[1-i]}, show=i == 0)
+            self.assertEqual(card['payload']['sha256'], digest)
+            self.assertIn(digest, card['summary'])   # Queue / Feed use the summary for the same decision
+            self.assertNotIn(fingerprints[1-i], card['payload']['preview'])
+        self.ready('!!document.querySelector("#pending .pmore")')
+        for i, digest in enumerate(fingerprints):
+            self.assertIn(digest, self.cli('eval', 'document.querySelector("#pending .pfact").textContent'))
+            if not i:
+                self.cli('click', '#pending .pmore')
 
     def test_more_cards_evidence_refresh_and_actual_allow_payload_keep_the_same_buttons(self):
         self.cli('set', 'viewport', '1024', '800')

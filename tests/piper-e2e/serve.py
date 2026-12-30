@@ -634,6 +634,47 @@ def seed_audit(sids: dict) -> None:
             f.write(json.dumps(r, sort_keys=True) + "\n")
 
 
+BRIEF = """# Brief: Paginate the customer list
+
+## Summary
+
+The customer list loads in pages of 50 instead of all at once.
+
+- **List:** next and previous page, the number of customers above the table.
+- **Search:** works over all pages, not only the one on screen.
+
+## Requirements
+
+1. The list shows 50 customers per page.
+2. `page` in the address opens that page.
+3. A search starts again at page 1.
+
+## Files expected to change
+
+- `src/customers/list.js` - paging
+- `src/customers/api.js` - `limit` and `offset`
+
+## How it will be verified
+
+1. **Unit tests:** paging at 0, 50 and 51 customers.
+2. **By hand:** the test shop has 1,240 customers.
+
+## Open questions
+
+1. **How many customers per page?**
+   Recommendation: 50, as the order list has.
+   A larger page is slow on a phone.
+2. **Does the export keep to the page?** Today it writes everything.
+   - The issue does not say.
+   - Recommendation: no, it exports all customers of the search.
+3. **Should the page size be a setting?** Nobody asked for it.
+
+## Notes
+
+- The issue names a file that no longer exists.
+"""
+
+
 def seed_lines() -> dict:
     """--lines: three lines of demo/plain played by run.py's scripted agent (the fake CLI only echoes) and a shadow one."""
     R.lines_setup("demo/plain", "demo/http")
@@ -653,8 +694,10 @@ def seed_lines() -> dict:
             R.line_play(j["id"], "G1")
             R.line_decide(j["id"])
             R.line_wait(j["id"], lambda x: x.get("status") == "active" and (x.get("current") or {}).get("session"), 60)
-        else:
+        else:   # a brief as an agent writes one, for the first gate's card
+            short, R.LINE_BRIEF = R.LINE_BRIEF, BRIEF
             R.line_play(j["id"], until)
+            R.LINE_BRIEF = short
     code, j, body = R.post("/api/lines", {"project": "demo/http", "text": "Rotate the API token of the ping check"})
     out["shadow"] = (j or {}).get("id")
     out["proposal"] = seed_line_proposal(out["g1"])

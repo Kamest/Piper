@@ -1659,7 +1659,15 @@ class ManagerHttpTest(unittest.TestCase):
                 release.set()
                 ready('document.querySelector("#http-audit-fixture .httprun")?.disabled===false && !!document.querySelector(".httphist")')
             # The actual JSON editor uses the main.ts beforeunload guard, even in a controlled pane.
-            click('Environment');cli('click', '#overlay .hed-seg [role=radio]:nth-child(2)');cli('click', '#overlay .hed-radios [role=radio]:nth-child(2)');click('Edit JSON')
+            click('Environment')
+            # envDialog fetches the stack targets before opening the dialog.
+            ready('!!document.querySelector("#overlay.open .hed-seg [role=radio]:nth-child(2)")')
+            cli('click', '#overlay .hed-seg [role=radio]:nth-child(2)')
+            ready('document.querySelector(".hed-seg [aria-checked=true]")?.textContent==="None"')
+            cli('click', '#overlay .hed-radios [role=radio]:nth-child(2)')
+            ready('document.querySelector(".hed-radios [aria-checked=true] strong")?.textContent==="Check the certificate"')
+            click('Edit JSON')
+            ready('!!document.querySelector("[data-http-env-editor]")')
             cli('fill', '[aria-label="Environment JSON"]', '{"dev":{"host":"https://draft.example.test"}}')
             self.assertTrue(cli('eval', '(()=>{const e=new Event("beforeunload",{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented})()'))
             screenshot('environment-json-draft')
@@ -1690,6 +1698,36 @@ class ManagerHttpTest(unittest.TestCase):
             cli('reload');ready('!!document.querySelector("#actbar")');cli('eval', mount)
             ready('!!document.querySelector("#http-audit-fixture .httphist")')
             count = len(self.runs())
+            hist = '#http-audit-fixture .httphist'
+            current = cli('eval', 'document.querySelector(".httphist").value')
+            self.assertNotEqual(current, old_record['id'])
+            self.assertEqual(cli('eval', 'document.querySelector(".httphist").options[1].value'), old_record['id'])
+            cli('focus', hist)
+            cli('press', 'ArrowDown')
+            cli('wait', '500')
+            with self.subTest("keyboard history"):
+                self.assertEqual(cli('eval', 'document.querySelector(".hpurl").textContent'), expected)
+                self.assertTrue(cli('eval', 'document.activeElement.matches(".httphist")'))
+            cli('press', 'Escape')
+            cli('select', hist, current)
+            ready('document.querySelector(".hpurl")?.textContent!==' + json.dumps(expected))
+            cli('eval', """(async()=>{
+                const {httpApi}=await import('/piper/dist/httpview.js');
+                const read=httpApi.run;
+                httpApi.run=async id=>{
+                    httpApi.run=read;
+                    const result=await read(id);
+                    await new Promise(resolve=>window.releaseRun=resolve);
+                    return result;
+                };return true})()""")
+            cli('select', hist, old_record['id'])
+            ready('!!window.releaseRun')
+            cli('select', hist, current)
+            cli('eval', 'releaseRun();true')
+            cli('wait', '400')
+            with self.subTest("late history response"):
+                self.assertEqual(cli('eval', 'document.querySelector(".httphist").value'), current)
+                self.assertNotEqual(cli('eval', 'document.querySelector(".hpurl").textContent'), expected)
             cli('select', '#http-audit-fixture .httphist', old_record['id'])
             ready('document.querySelector("#http-audit-fixture .hpurl")?.textContent===' + json.dumps(expected))
             self.assertEqual(cli('eval', 'document.querySelector("#http-audit-fixture .httphist").value'), old_record['id'])
@@ -3578,32 +3616,35 @@ class ManagerHttpTest(unittest.TestCase):
         self.assertTrue([e for e in ev if e.get("event") == "gui-write" and e.get("path") == rel and e.get("hidden")])
 
     def test_test_connection_needs_an_answer_from_behind_the_tunnel(self):
-        import socket
+        import socketserver
         import threading
         self.tunnel_project()
         env = next(iter(self.TUN_ENV))
 
         def server(reply: bytes):
-            so = socket.socket()
+            class Probe(socketserver.BaseRequestHandler):
+                def handle(self):
+                    self.request.settimeout(5)
+                    self.request.recv(64)
+                    if reply:
+                        self.request.sendall(reply)
+
             try:
-                so.bind(("127.0.0.1", 0))
+                srv = socketserver.TCPServer(("127.0.0.1", 0), Probe)
             except OSError as e:
                 self.skipTest("cannot bind a socket here: %s" % e)
-            so.listen(2)
+            self.addCleanup(srv.server_close)
+            # A TLS probe may finish without the second, plain HTTP request.
+            # Stop accepting before another test can reuse the listener's fd.
+            worker = threading.Thread(target=srv.serve_forever, args=(0.05,), daemon=True, name="tunnel-probe-test")
+            worker.start()
 
-            def serve():
-                for _ in range(2):
-                    try:
-                        c, _a = so.accept()
-                    except OSError:
-                        return
-                    c.recv(64)
-                    if reply:
-                        c.sendall(reply)
-                    c.close()
-            threading.Thread(target=serve, daemon=True).start()
-            self.addCleanup(so.close)
-            return so.getsockname()[1]
+            def stop():
+                srv.shutdown()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+            self.addCleanup(stop)
+            return srv.server_address[1]
         dead, alive = server(b""), server(b"HTTP/1.0 400 Bad Request\r\n\r\n")
         self.m._db_ssh_open = lambda c, session: dead      # ssh accepts locally, the forward goes nowhere
         r = self.m.http_gui_tunnel(self.key, "tun/http-client/t.http", env, "test")
@@ -3670,6 +3711,22 @@ X-Session: {{sessionId}}
         self.m.http_gui_run(self.key, rel, "dev", 0)
         with self.assertRaisesRegex(hc.HttpError, "inside the project"):
             self.m.http_gui_run(self.key, rel, "dev", None)
+
+    def test_non_overwriting_redirect_never_replaces_a_concurrent_creation(self):
+        from unittest.mock import patch
+        ctx = self.m._http_gui_ctx(self.key)
+        path = "development/new-response.xml"
+        self.dev_rm(path)
+        original = common.safe_write
+        def race(root, rel, data, **kwargs):
+            if rel == path:
+                self.write(path, "other")
+            return original(root, rel, data, **kwargs)
+        row = {"headers": [], "ok": True}
+        with patch.object(common, "safe_write", side_effect=race):
+            saved = self.m._save_response(ctx, path, row, b"reply", [], False, redirect=False)
+        self.assertFalse(row["ok"], saved)
+        self.assertEqual(common.safe_read(self.root, path), b"other")
 
     def test_redirect_targets_and_publication_keep_the_existing_file_guards(self):
         from unittest.mock import patch

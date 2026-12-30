@@ -72,6 +72,7 @@ MODULES: list[tuple[str, str, str]] = [
                                         "sandbox - a red card for every command, and only after Piper's own tools (git, "
                                         "databases, HTTP) could not do it. Needs Host shells."),
     ("lines", "Lines", "One task from an issue to a merge request in fixed steps with gates. Only for projects in Settings › Lines."),
+    ("lead", "Lead", "Watches the sessions and lines you put under it and recommends the next step. You decide."),
 ] + extensions.items("MODULES")   # an extension's modules
 IDS = [m[0] for m in MODULES]
 # Settings › Features in two groups (D10): what Piper itself does, and what talks to a service or your host
@@ -81,8 +82,8 @@ CORE = [m for m in IDS if m not in INTEGRATIONS]
 # open an unsandboxed shell (host_run: nor let a session ask for one); composer (9.44) - the terminal is the default way to type; stack_overview
 # adds global controls separately from a provider's per-session Stack inspector; notes - your own folder,
 # switched on by you, never by a preset or an update; lines - automation that starts sessions: your own
-# switch and a project list, never a preset's or an agent's (settings.AGENT_DENY).
-NO_PRESET = {"host", "host_run", "composer", "stack_overview", "notes", "lines"}
+# switch and a project list, never a preset's or an agent's (settings.AGENT_DENY); lead - the same.
+NO_PRESET = {"host", "host_run", "composer", "stack_overview", "notes", "lines", "lead"}
 
 PRESETS: dict[str, list[str]] = {
     "basic": ["diag", "quiet"] + [m for p in extensions.each("PRESETS") for m in p.get("basic", [])],
@@ -187,6 +188,10 @@ def _normalise(raw) -> dict:
 def load() -> dict:
     """{base, onboarded, modules: {id: bool}} - every id present. Creates the file on first use.
     Cached on the file's mtime: the loops ask every tick."""
+    if extensions.LOCAL_MVP:
+        # Never migrate, persist or use the overlay as a replacement for the user's preferences.
+        return {"base": "basic", "onboarded": True, "seen": list(NOTICES),
+                "modules": {k: k in ("codex", "grid") for k in IDS}}
     with _LOCK:
         try:
             st = os.stat(FILE)
@@ -261,6 +266,9 @@ def matching_preset(mods: dict) -> str:
 def summary() -> dict:
     """/api/state `features`: the GUI's one source of what to show."""
     d = load()
+    if extensions.LOCAL_MVP:
+        return {"local_mvp": True, "modules": d["modules"], "onboarded": True, "preset": "custom",
+                "list": [], "presets": [], "preset_modules": {}}
     return {"modules": d["modules"], "onboarded": d["onboarded"], "preset": matching_preset(d["modules"]),
             "list": [list(m) for m in MODULES], "presets": PRESET_LABELS,
             "preset_modules": {k: list(v) for k, v in PRESETS.items()}}   # the chips on a preset card
@@ -270,6 +278,8 @@ def save(modules: dict | None = None, onboarded: bool | None = None, preset_name
          seen: str | None = None) -> dict:
     """POST /api/features: a preset, single modules on top, the setup card's Done (marks every notice
     seen) and/or one notice dismissed. Unknown ids or non-bool values raise ValueError. Audited."""
+    if extensions.LOCAL_MVP:
+        raise ValueError("the local MVP module set is fixed")
     if preset_name is not None and preset_name not in PRESETS:
         raise ValueError("unknown preset %r" % preset_name)
     if seen is not None and seen not in NOTICES:

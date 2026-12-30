@@ -331,6 +331,21 @@ class FeaturesTest(unittest.TestCase):
         self.assertIs(f.default, False)
         self.assertIn("composer", features.CORE)
 
+    def test_local_mvp_overlays_full_preferences_without_changing_them(self):
+        import extensions
+        import guard
+        features.save(preset_name="all")
+        before = Path(features.FILE).read_bytes()
+        with mock.patch.object(extensions, "LOCAL_MVP", True, create=True):
+            self.assertTrue(features.summary()["local_mvp"])
+            self.assertEqual({k for k, v in features.summary()["modules"].items() if v}, {"codex", "grid"})
+            self.assertFalse(features.on("http"))
+            self.assertTrue(guard.load_policy(common.POLICY_FILE)["security_strict"])
+            with self.assertRaises(ValueError):
+                features.save({"db": True})
+        self.assertEqual(Path(features.FILE).read_bytes(), before)
+        self.assertTrue(features.on("db"))
+
     def test_modules_off_stop_their_work(self):
         features.save(preset_name="all")
         os.makedirs(os.path.dirname(feed.CONFIG_FILE), exist_ok=True)

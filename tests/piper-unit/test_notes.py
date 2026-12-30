@@ -429,7 +429,10 @@ class NotesTest(unittest.TestCase):
             return real_read(root, rel, *args, **kwargs)
 
         policy.setiopolicy_np.side_effect = set_policy
-        with mock.patch.object(sys, "platform", "darwin"), \
+        # Simulate File Provider only during reads. The subsequent atomic
+        # exchange must still use the real host's filesystem primitives.
+        cloud_read = mock.patch.object(sys, "platform", "darwin")(common.with_dataless_retry)
+        with mock.patch.object(common, "with_dataless_retry", cloud_read), \
                 mock.patch.object(common, "_dataless_iopolicy", return_value=policy, create=True), \
                 mock.patch.object(common, "safe_read", side_effect=read):
             code, editor = get("/api/fs/read?" + editor_query, gui)
@@ -585,6 +588,27 @@ class NotesAgentTest(unittest.TestCase):
 
     def granted(self, s) -> bool:
         return notes.access_scope(self.m) in s.approvals
+
+    def test_folder_change_requires_new_access_and_rejects_pending_old_card(self):
+        other = os.path.join(self.tmp, "other")
+        self.call(self.s, "notes_list", True)
+        common.write_json(notes.CONFIG_FILE, {"dir": other})
+        self.assertFalse(self.granted(self.s))
+        _, error, card = self.call(self.s, "notes_append", False, text="second")
+        self.assertIn("denied", error)
+        self.assertEqual(card["payload"]["folder"], notes.display(other))
+        self.assertFalse(os.path.exists(other))
+
+    def test_directory_switch_during_approval_does_not_redirect_a_write(self):
+        other = os.path.join(self.tmp, "other")
+        def switch(*args, **kwargs):
+            common.write_json(notes.CONFIG_FILE, {"dir": other})
+            return True
+        with mock.patch.object(self.m, "ask", side_effect=switch):
+            with self.assertRaisesRegex(ValueError, "folder changed"):
+                self.m.tool(self.s, "notes_append", {"text": "first"})
+        self.assertFalse(os.path.exists(other))
+        self.assertFalse(self.granted(self.s))
 
     def test_first_call_cards_allow_grants_the_session_then_no_card(self):
         for runtime in ("hole", "direct"):

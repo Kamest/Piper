@@ -186,6 +186,16 @@ class FilesOpsTest(unittest.TestCase):
             cli("eval", "window.fileRegression.open('src/recover.txt'); true")
             ready('document.querySelector(".files .cm-content")?.textContent.includes("ORIGINAL")===true')
             # A failed "Load from disk" (the conflict banner) must preserve the draft's dirty state too.
+            # Order the two real reads. A periodic stat can otherwise replace the reload error with
+            # the missing-file banner before we inspect it (or load REMOTE before we type the draft).
+            cli("eval", '''(async()=>{
+                const {api}=await import('/piper/dist/api.js');
+                const stat=api.fsStat, gate=new Promise(resolve=>{window.resumeFilePoll=()=>{
+                    api.fsStat=stat;resolve();window.dispatchEvent(new Event('focus'));
+                }});
+                api.fsStat=async(...args)=>{await gate;return stat(...args)};
+                return true;
+            })()''')
             write(self.root, "src/recover.txt", "REMOTE\n")
             cli("eval", '''(async()=>{
                 const cm=await (await import('/piper/dist/cmeditor.js')).loadCM();
@@ -201,12 +211,16 @@ class FilesOpsTest(unittest.TestCase):
             # the status bar names the stronger state (conflict / gone, filedoc.docState); the draft stays unsaved
             self.assertTrue(cli("eval", '!!document.querySelector(".files .ftab.on.dirty")'))
             self.assertTrue(cli("eval", 'document.querySelector(".files .cm-content").textContent.includes("DRAFT")'))
+            cli("eval", "window.resumeFilePoll(); true")
+            ready('document.querySelector(".files .b-missing")?.textContent.includes("Your text is still here.")===true')
+            self.assertTrue(cli("eval", '!!document.querySelector(".files .ftab.on.dirty")'))
             cli("click", ".files .ib.more")
             ready('Array.from(document.querySelectorAll("[role=menuitem]")).some(b=>b.textContent.includes("Reload from disk"))')
             cli("eval", 'Array.from(document.querySelectorAll("[role=menuitem]")).find(b=>b.textContent.includes("Reload from disk")).click(); true')
             ready('document.querySelector(".files .b-error")?.textContent.startsWith("Not reloaded:")===true')
             screenshot("reload-failed")
             self.assertTrue(cli("eval", 'document.querySelector(".files .cm-content").textContent.includes("ORIGINAL")'))
+            self.assertTrue(cli("eval", 'document.querySelector(".files .cm-content").textContent.includes("DRAFT")'))
             self.assertFalse(os.path.exists(os.path.join(self.root, "src/recover.txt")))
             write(self.root, "src/recover.txt", "RECREATED\n")
             cli("click", ".files .ib.more")
@@ -386,6 +400,35 @@ class FilesOpsTest(unittest.TestCase):
         w.state = "waiting"
 
     # ------------------------------------------------------------ delete / restore
+    def test_restore_and_symlink_rename_preserve_a_late_destination(self):
+        stat = self.m._ops_lstat
+        def intervene(dfd, name):
+            result = stat(dfd, name)
+            if name == destination and result is None:
+                write(self.root, name, "external\n")
+            return result
+        for action in ("restore", "rename"):
+            with self.subTest(action=action):
+                destination = "new" if action == "restore" else "moved"
+                if action == "restore":
+                    write(self.root, "new", "original\n")
+                    trash = self.m.fs_delete(self.key, "new")["trash"]
+                else:
+                    os.symlink("README.md", os.path.join(self.root, "linkdir"))
+                with mock.patch.object(self.m, "_ops_lstat", intervene), self.assertRaisesRegex(ValueError, "exists"):
+                    if action == "restore":
+                        self.m.fs_restore(self.key, trash)
+                    else:
+                        self.m.fs_rename(self.key, "linkdir", destination)
+                self.assertEqual(self._read(destination), b"external\n")
+                os.unlink(os.path.join(self.root, destination))
+                if action == "restore":
+                    self.m.fs_restore(self.key, trash)
+                    self.assertEqual(self._read("new"), b"original\n")
+                    os.unlink(os.path.join(self.root, "new"))
+                else:
+                    self.assertTrue(os.path.islink(os.path.join(self.root, "linkdir")))
+
     def test_delete_to_trash_and_restore(self):
         write(self.root, "src/T.java", "trash me\n")
         r = self.m.fs_delete(self.key, "src/T.java")
@@ -561,6 +604,49 @@ class FilesOpsTest(unittest.TestCase):
                                                          "kind": "file", "from": "git_run the original: s"})
         self.addCleanup(shutil.rmtree, d, True)
         return tid
+
+    def test_hidden_save_and_restore_refuse_an_open_writer_and_keep_the_trash(self):
+        rel = "config/secrets/db.properties"
+        self._session(state="working", coverage=self._cov(["config/secrets"]))
+        full = os.path.join(self.root, rel)
+        before = os.stat(full)
+        old = self._read(rel)
+        tid = self._net_entry(rel, b"restored\n")
+        with open(full, "r+b") as editor:
+            with self.assertRaises(projectfs.WriteConflict):
+                self.m.fs_write(self.key, rel, "mine", hashlib.sha256(old).hexdigest())
+            with self.assertRaises(common.NotPinned):
+                self.m.fs_restore(self.key, tid, replace=True)
+            self.assertEqual(editor.read(), old)
+            self.assertEqual(os.stat(full).st_mode, before.st_mode)
+            self.assertTrue(os.path.isfile(os.path.join(workbench.TRASH_DIR, tid, "item")))
+        self.assertEqual(self.m.fs_restore(self.key, tid, replace=True), {"path": rel, "replaced": True})
+        self.assertEqual(self._read(rel), b"restored\n")
+        self.assertTrue(os.path.samestat(before, os.stat(full)))
+
+    def test_hidden_save_keeps_both_mount_identities_during_a_new_preflight(self):
+        rel = "config/secrets/db.properties"
+        path = os.path.join(self.root, rel)
+        before = os.stat(path)
+        directory = self._session(state="working", coverage=self._cov(["config/secrets"]))
+        file = self._session(state="waiting", coverage=self._cov([rel]))
+        starting = self._session(state="preflight", coverage=[])
+        truncate = common._truncate_pinned
+
+        def preflight(fd):
+            if os.path.samestat(os.fstat(fd), before):
+                starting.coverage = self._cov([rel])
+                self.assertEqual(os.listdir(os.path.dirname(path)), ["db.properties"])
+            truncate(fd)
+
+        with mock.patch.object(common, "_truncate_pinned", side_effect=preflight):
+            self.m.fs_write(self.key, rel, "mine", self._sha(rel))
+        self.assertEqual(self._read(rel), b"mine\n")
+        self.assertTrue(os.path.samestat(before, os.stat(path)))
+        self.assertEqual(os.stat(path).st_mode, before.st_mode)
+        self.assertEqual(guard.intact_overmounts(directory.coverage[0]), {"config/secrets"})
+        for session in (file, starting):
+            self.assertEqual(guard.intact_overmounts(session.coverage[0]), {rel})
 
     def test_restore_replace_writes_the_original_over_the_file_in_place(self):
         """2026-10-10 (the net-failed row's Restore): fs_restore(replace) puts the trash item over the existing hidden

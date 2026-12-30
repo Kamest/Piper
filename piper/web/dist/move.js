@@ -1,7 +1,7 @@
 /** Move to Server: presentation of the durable backend state, never an automatic write retry. */
-import { call } from './api.js';
+import { api, call } from './api.js';
 import { hiddenPaths } from './convo.js';
-import { fi, h } from './dom.js';
+import { fi, h, keepPromptFocus } from './dom.js';
 import { hosts, refHost, scoped } from './environment.js';
 export const movedReason = (s) => s?.moved ? 'Locked here. This session continues on Server.' : '';
 export const moveServers = (rows = hosts.values()) => [...rows].filter(r => r.host.mode === 'service' && r.capabilities?.transfer === true);
@@ -166,8 +166,10 @@ export function createMoveUI(deps) {
             steps = h('ol', { class: 'move-steps', 'aria-label': 'Move progress' }, ...['Handoff', 'Stop', 'Commit', 'Push', 'Server'].map((label, i) => h('li', {
                 class: done[i] ? 'done' : i === v.step ? 'current' : '', 'aria-current': !done[i] && i === v.step ? 'step' : undefined,
             }, h('span', { class: 'move-dot', 'aria-hidden': 'true' }), label)));
-            if (v.action === 'send')
-                action = button('Send now', () => void run(s, () => call('POST', `/api/sessions/${encodeURIComponent(s.id)}/input-clear`, {})), true);
+            if (v.action === 'send') {
+                action = button('Send now', () => void run(s, () => api.inputClear(s.id, s.input_run, s.input_hold)), true);
+                action.addEventListener('pointerdown', keepPromptFocus(s.id));
+            }
             if (v.action === 'card')
                 action = button('Show card', () => deps.showCard(s.id));
             if (v.action === 'continue') {

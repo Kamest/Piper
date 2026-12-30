@@ -80,8 +80,27 @@ export function openPalette(mount, close, commands) {
         else
             c.run();
     };
-    const enter = (c) => { parent = c; input.value = ''; sel = 0; draw(); };
-    const back = () => { parent = null; input.value = ''; sel = 0; draw(); };
+    const history = [];
+    const enter = (c) => {
+        history.push({ parent, query: input.value, selected: items.indexOf(c),
+            start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 });
+        parent = c;
+        input.value = '';
+        sel = 0;
+        draw();
+        input.focus();
+    };
+    const back = () => {
+        const previous = history.pop();
+        if (!previous)
+            return;
+        parent = previous.parent;
+        input.value = previous.query;
+        sel = previous.selected;
+        draw();
+        input.focus();
+        input.setSelectionRange(previous.start, previous.end);
+    };
     const draw = () => {
         items = foldGroups(pick(parent?.sub ?? commands, input.value), !!input.value.trim(), unfolded);
         sel = Math.min(sel, Math.max(0, items.length - 1));
@@ -103,6 +122,7 @@ export function openPalette(mount, close, commands) {
         });
         if (!items.length)
             list.append(h('p', { class: 'mut' }, 'nothing found'));
+        list.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
     };
     input.addEventListener('input', () => { sel = 0; draw(); });
     input.addEventListener('keydown', (e) => {

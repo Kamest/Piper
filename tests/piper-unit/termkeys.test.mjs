@@ -55,7 +55,11 @@ class Socket {
   send(message) { this.sent.push(JSON.parse(message)); }
   close() { this.readyState = 3; }
   server(message) { this.onmessage({ data: JSON.stringify(message) }); }
-  open() { this.readyState = 1; this.onopen(); }
+  open() {
+    this.readyState = 1;
+    this.onopen();
+    this.server({ t: 'hello', info: { input_epoch: 'test-pty', bytes: 0 } });
+  }
   disconnect() { this.readyState = 3; this.onclose({ code: 1006 }); }
   input() { return this.sent.filter(m => m.t === 'in').map(m => m.d); }
 }
@@ -399,7 +403,7 @@ test('late clipboard reads never send after disconnect/reconnect, background or 
 test('Image opens a picker in the click, reuses upload, and never inserts on a disconnected terminal', async () => {
   const t = setup(); let picks = 0, finish; const files = [];
   t.keys.picker.addEventListener('click', () => picks++);
-  t.view.ev.onImage = file => { files.push(file); return new Promise(r => { finish=r; }); };
+  t.view.ev.onFile = file => { files.push(file); return new Promise(r => { finish=r; }); };
   tool(t, 'image'); assert.equal(picks, 1);
   const file = {type:'image/png',name:'screenshot.png'};
   t.keys.picker.files = [file]; t.keys.picker.dispatchEvent(new Event('change'));
@@ -429,7 +433,7 @@ test('bracketed paste accepts multiline clipboard text without an extra submissi
 test('an image finishing after disconnect/reconnect or a session switch is never replayed', async () => {
   for (const reason of ['disconnect', 'switch']) {
     const t = setup(); let finish;
-    t.view.ev.onImage = () => new Promise(r => {finish = r;});
+    t.view.ev.onFile = () => new Promise(r => {finish = r;});
     t.keys.picker.files = [{type:'image/png',name:'screenshot.png'}];
     t.keys.picker.dispatchEvent(new Event('change'));
     if (reason === 'disconnect') { t.socket.readyState=3; t.view.syncKeys(); t.socket.readyState=1; t.view.syncKeys(); }

@@ -103,6 +103,20 @@ class DigestTest(unittest.TestCase):
         self.assertEqual([r["text"] for r in seen], ["Message %d" % i for i in range(4000)])
         self.assertEqual(page["total"], 4001)
 
+    def test_conversation_preserves_long_tables_and_expandable_tool_arguments(self):
+        table = "| sku | amount |\n| --- | --- |\n" + "| test | 29 |\n" * 2100 + "| last-row | 18 |"
+        command = "echo " + "part " * 80 + "token=PLANTED_T final-argument"
+        self.write("long", [{"type": "assistant", "message": {"content": [
+            {"type": "text", "text": table},
+            {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}])
+        out = digest.digest(self.cfg, "long", tools=True, page=True)["turns"][0]
+        self.assertNotIn("PLANTED_T", json.dumps(out))
+        with self.subTest("table"):
+            self.assertEqual(out["text"], table + "\n[tool Bash]")
+        with self.subTest("argument"):
+            self.assertTrue(out["tools"][0]["arg"].endswith("final-argument"))
+        self.assertLessEqual(len(digest.digest(self.cfg, "long")[0]["text"]), digest.MAX_CHARS + 20)
+
     def test_turns_are_text_only_scrubbed_and_bounded(self):
         recs = [{"type": "user", "message": {"content": "fix it"}, "timestamp": "t1"},
                 {"type": "assistant", "message": {"content": [{"type": "text", "text": "done"},

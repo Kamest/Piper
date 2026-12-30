@@ -52,6 +52,33 @@ class GitOpsTest(unittest.TestCase):
             else:
                 os.environ[k] = v
 
+    def test_commit_identity_requires_the_actual_checkout_root(self):
+        self.assertEqual(gitops.commit_target(self.root)["ref"], "refs/heads/main")
+        with self.assertRaisesRegex(gitops.GitError, "root"):
+            gitops.commit_target(os.path.join(self.root, "src"))
+
+    def test_checkout_is_process_cwd_and_never_part_of_the_command_line(self):
+        import contextlib
+        top = self.root + " with spaces"
+        os.rename(self.root, top)
+        self.addCleanup(os.rename, top, self.root)
+        for gate in (None, contextlib.nullcontext):
+            with self.subTest(guarded=bool(gate)), mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch:
+                self.assertEqual(gitops._git(top, "rev-parse", "--show-toplevel", guard=gate).strip(), top)
+                result = gitops.session_run(top, ["rev-parse", "--show-toplevel"], lambda p: False, guard=gate)
+                self.assertEqual((result["rc"], result["output"].strip()), (0, top))
+                commands = [c for c in launch.call_args_list if c.args and c.args[0][-1:] == ["--show-toplevel"]]
+                self.assertGreaterEqual(len(commands), 2)
+                for call in commands:
+                    self.assertEqual(call.kwargs.get("cwd"), top)
+                    self.assertNotIn(top, call.args[0])
+
+    def test_changing_cwd_cannot_select_git_or_helpers_from_the_checkout(self):
+        search = os.pathsep.join((".", "", "tools", "/usr/bin", "/bin"))
+        self.assertEqual(gitops._closed_env({"PATH": search})["PATH"], os.pathsep.join(("/usr/bin", "/bin")))
+        with self.assertRaises(gitops.GitError):
+            gitops._closed_env({"PATH": "."})
+
     def change(self):
         write(self.root, "src/A.java", "class A { int x; }\n")
         write(self.root, "src/B.java", "class B {}\n")
@@ -628,6 +655,64 @@ class GitOpsTest(unittest.TestCase):
             gitops.refuse_exec_config(self.root)
             sh(self.root, "config", "filter.mine.smudge", "sh /opt/filter.sh smudge")
             self.assertRaises(gitops.GitError, gitops.refuse_exec_config, self.root)
+
+    def test_lfs_follows_push_remote_and_dry_run(self):
+        sh(self.root, "remote", "add", "backup", "https://example.com/acme/backup.git")
+        sh(self.root, "config", "remote.pushDefault", "backup")
+        with mock.patch.object(gitops, "FAIL_CLOSED", True), mock.patch.object(gitops, "_lfs_repo", return_value=True), \
+                mock.patch.object(gitops, "lfs_prepush", return_value="") as upload:
+            for flag in ("-n", "--dry-run", "-vn", "--dry", "-dn", "-vd"):
+                with self.subTest(flag=flag):
+                    self.assertIsNone(gitops._run_lfs_prepush(self.root, ["push", flag, "origin", "HEAD"]))
+                    upload.assert_not_called()
+            gitops._run_lfs_prepush(self.root, ["push"])
+            self.assertEqual(upload.call_args.args[1:], ("backup", ["HEAD"]))
+            gitops._run_lfs_prepush(self.root, ["push", "--repo=backup", "topic:other"])
+            self.assertEqual(upload.call_args.args[1:], ("backup", ["topic"]))
+
+    def test_lfs_matching_does_not_upload_unpublished_candidates(self):
+        sh(self.root, "remote", "add", "origin", "https://example.com/acme/shop.git")
+        sh(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.change()
+        sh(self.root, "commit", "-qam", "private work")
+        sh(self.root, "branch", "unpublished")
+        sh(self.root, "update-ref", "refs/heads/main", "refs/remotes/origin/main")
+        write(self.root, ".gitattributes", "*.bin filter=lfs\n")
+        gitops.FAIL_CLOSED = True
+        sh(self.root, "config", "push.default", "matching")
+        with mock.patch.object(gitops, "lfs_prepush", return_value="") as upload, \
+                mock.patch.object(gitops, "_session_process",
+                                  return_value=subprocess.CompletedProcess([], 1, b"", b"")) as transport:
+            for spec in ([], [":"], ["+:"], ["HEAD:release", ":"]):
+                args = ["push", "origin", *spec]
+                with self.subTest(spec=spec):
+                    approved = gitops.raw_push_inputs(self.root, args)
+                    self.assertIn("refs/heads/unpublished", approved["sources"])
+                    result = gitops.session_push(self.root, args, lambda p: False, approved, mock.MagicMock())
+                    upload.assert_not_called()
+                    transport.assert_not_called()
+                    self.assertNotEqual(result["rc"], 0)
+                    self.assertIn("matching", result["output"])
+            self.assertIsNone(gitops._run_lfs_prepush(self.root, ["push", "-n", "origin", ":"]))
+            gitops._run_lfs_prepush(self.root, ["push", "--all", "origin"])
+            self.assertEqual(set(upload.call_args.args[2]), {"refs/heads/main", "refs/heads/unpublished"})
+
+    def test_lfs_tags_keep_explicit_head_and_exclude_unrelated_branches(self):
+        sh(self.root, "remote", "add", "origin", "https://example.com/acme/shop.git")
+        sh(self.root, "branch", "unpublished")
+        write(self.root, ".gitattributes", "*.bin filter=lfs\n")
+        gitops.FAIL_CLOSED = True
+        with mock.patch.object(gitops, "lfs_prepush", return_value="") as upload:
+            for tags in ([], ["refs/tags/example"]):
+                if tags:
+                    sh(self.root, "tag", "example")
+                for src in ("HEAD", "+@"):
+                    args = ["push", "origin", src + ":refs/heads/release", "--tags"]
+                    for approved in (None, gitops.raw_push_inputs(self.root, args)):
+                        with self.subTest(src=src, tags=tags, reviewed=bool(approved)):
+                            upload.reset_mock()
+                            gitops._run_lfs_prepush(self.root, args, push=approved)
+                            upload.assert_called_once_with(self.root, "origin", ["HEAD", *tags])
 
     def test_fail_closed_keeps_git_lfs_usable(self):
         """`git lfs install --local` writes the standard filter into .git/config: allowed; a git-lfs key that

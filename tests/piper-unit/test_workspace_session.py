@@ -220,7 +220,7 @@ class WorkspaceStartDirectTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, s.dir, True)
         calls = {}
 
-        def prepare(sess, role, extra, add_dirs=None):
+        def prepare(sess, role, extra, add_dirs=None, options=None):
             calls.update(role=role, extra=extra, add_dirs=add_dirs)
             return ["/usr/bin/fake-agent", "--", sess.task], {}
 

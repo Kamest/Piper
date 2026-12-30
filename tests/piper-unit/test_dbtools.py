@@ -618,6 +618,74 @@ class DbManagerTest(DbBase):
         cell = self.q(session, "db_cell", result_id=result["result_id"], row=0, column="note")
         self.assertTrue(cell["cut"])
 
+    def _grid_sql(self, table, columns, pk, types, rows, edits, deleted):
+        """Pass worker results through the actual browser JSON and SQL generator."""
+        from pathlib import Path
+        module = (Path(HERE).parents[1] / "piper/web/dist/dbview.js").as_uri()
+        script = """
+import {changeStatements} from %s;
+import fs from 'node:fs';
+const [table, columns, pk, types, rows, edits, deleted] = JSON.parse(fs.readFileSync(0, 'utf8'));
+const changes = new Map(edits.map(([row, col, value]) => [row, new Map([[col, value]])]));
+console.log(JSON.stringify(changeStatements('sqlite', null, table, columns, pk, rows, changes, new Set(deleted), [], types)));
+""" % json.dumps(module)
+        return json.loads(subprocess.run(["node", "--input-type=module", "-e", script],
+                          input=json.dumps([table, columns, pk, types, rows, edits, deleted]),
+                          text=True, capture_output=True, check=True).stdout)
+
+    def test_sqlite_fixture_reports_foreign_keys_in_both_directions(self):
+        with contextlib.closing(sqlite3.connect(self.dbs["dev"])) as db:
+            db.execute("CREATE TABLE parcel(id INTEGER PRIMARY KEY, ref INTEGER REFERENCES customer(id))")
+            db.commit()
+        describe = lambda name: self.m.db_gui_meta(self.key, self.key + "/local", "describe", schema="main", name=name)
+        fk = describe("parcel")["foreign_keys"]
+        self.assertEqual([(r["column"], r["ref_table"], r["ref_column"]) for r in fk], [("ref", "customer", "id")])
+        refs = describe("customer")["referenced_by"]
+        self.assertEqual([(r["table"], r["column"], r["ref_column"]) for r in refs], [("parcel", "ref", "id")])
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed for the real grid SQL generator")
+    def test_grid_bigint_roundtrip_never_touches_a_composite_key_neighbour(self):
+        ids = [2**53-1, 2**53, 2**53+1, -2**53, -2**53-1, 2**63-1, -2**63]
+        expected = {(tenant, i): 42 for tenant in ("a", "b") for i in ids}
+        with contextlib.closing(sqlite3.connect(self.dbs["dev"])) as db:
+            db.execute("CREATE TABLE item(tenant TEXT,id BIGINT,amount INTEGER,PRIMARY KEY(tenant,id))")
+            db.executemany("INSERT INTO item VALUES(?,?,42)", expected.keys())
+            db.commit()
+        for delete in (False, True):
+            for i in (ids[2], ids[4], ids[5], ids[6], ids[0]):
+                with self.subTest(delete=delete, key=i):
+                    result = self.m.db_gui_query(self.key, self.key + "/local",
+                                                 "SELECT * FROM item WHERE tenant='a' AND id=?", params=[i])
+                    rows = self.m.db_gui_fetch(result["result_id"], 0, 1)["rows"]
+                    self.assertEqual(rows, result["rows"])
+                    sql = self._grid_sql("item", ["tenant", "id", "amount"], ["tenant", "id"],
+                                         ["text", "bigint", "integer"], rows,
+                                         [] if delete else [[0, 2, 73]], [0] if delete else [])
+                    self.assertIn(str(i), list(map(str, sql[0]["params"])))
+                    self.assertTrue(self.m.db_gui_execute(self.key, self.key + "/local", sql)["committed"])
+                    if delete:
+                        del expected["a", i]
+                    else:
+                        expected["a", i] = 73
+                    self.assertEqual({(t, k): v for t, k, v in self.rows("dev", "SELECT * FROM item")}, expected)
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed for the real grid SQL generator")
+    def test_grid_delete_conflict_rolls_back_siblings(self):
+        for external in ("UPDATE customer SET note='new' WHERE id=2", "DELETE FROM customer WHERE id=2",
+                         "DELETE FROM customer WHERE id=2; INSERT INTO customer VALUES(2,'Bob',NULL,'new')"):
+            with self.subTest(external=external):
+                with contextlib.closing(sqlite3.connect(self.dbs["dev"])) as db:
+                    db.executescript("DELETE FROM customer; INSERT INTO customer VALUES"
+                                     "(1,'Ann',NULL,'old'),(2,'Bob',NULL,'old');")
+                    rows = db.execute("SELECT * FROM customer ORDER BY id").fetchall()
+                    db.executescript(external)
+                    expected = db.execute("SELECT * FROM customer ORDER BY id").fetchall()
+                sql = self._grid_sql("customer", ["id", "name", "email", "note"], ["id"],
+                                     ["int", "text", "text", "text"], rows, [], [0, 1])
+                with self.assertRaisesRegex(ValueError, "changed.*reload|reload.*changed"):
+                    self.m.db_gui_execute(self.key, self.key + "/local", sql)
+                self.assertEqual(self.rows("dev", "SELECT * FROM customer ORDER BY id"), expected)
+
     def test_grid_edit_conflict_rolls_back_every_statement_and_keeps_external_value(self):
         statements = [
             {"sql": "UPDATE customer SET name=? WHERE id=? AND name=?", "params": ["pending-one", 1, "Ann"], "expect_rowcount": 1},
@@ -696,6 +764,48 @@ class DbManagerTest(DbBase):
         self.assertEqual(card["sample"]["rows"][0][1], {"v": "Ann", "to": "Z"})   # before -> after, rolled back
         self.assertEqual(card["reason"], "rename")
 
+    def _approve_after_external_sql(self, mutation, statement):
+        s = self.session()
+        ask = self.m.ask
+
+        def change(*args, **kw):
+            allowed = ask(*args, **kw)
+            c = sqlite3.connect(self.dbs["test"])
+            try:
+                c.execute(mutation)
+                c.commit()
+            finally:
+                c.close()
+            return allowed
+
+        self.m.ask = change
+        with self.assertRaisesRegex(ValueError, "approved preview|changed since"):
+            self.q(s, "db_execute", connection=self.key + "/test", sql=statement)
+        self.assertTrue(self.cards[0]["preview_ok"])
+
+    def test_approval_rechecks_record_identity_when_count_does_not_change(self):
+        self._approve_after_external_sql("UPDATE customer SET name=CASE id WHEN 1 THEN 'Bob' ELSE 'Ann' END",
+                                         "UPDATE customer SET note='sent' WHERE name='Ann'")
+        self.assertEqual(self.rows("test", "SELECT id FROM customer WHERE name='Ann'"), [(2,)])
+        self.assertFalse(self.rows("test", "SELECT id FROM customer WHERE note='sent'"))
+
+    def test_approval_rechecks_values_beyond_truncated_sample(self):
+        self._approve_after_external_sql("UPDATE customer SET note=note || 'edited' WHERE id=2",
+                                         "DELETE FROM customer WHERE id=2")
+        self.assertEqual(self.rows("test", "SELECT substr(note,-6) FROM customer WHERE id=2"), [("edited",)])
+
+    def test_approval_rechecks_all_rows_after_sample_limit(self):
+        c = sqlite3.connect(self.dbs["test"])
+        try:
+            c.executemany("INSERT INTO customer(id,name) VALUES(?,'pending')", [(i,) for i in range(3, 32)])
+            c.commit()
+        finally:
+            c.close()
+        self._approve_after_external_sql("UPDATE customer SET name='edited' WHERE id=30",
+                                         "UPDATE customer SET name='sent' WHERE id>0")
+        self.assertEqual(self.rows("test", "SELECT id FROM customer WHERE name='edited'"), [(30,)])
+        self.assertFalse(self.rows("test", "SELECT id FROM customer WHERE name='sent'"))
+
     def test_evidence_sqlite_dry_run_is_rolled_back_before_asking(self):
         s = self.session()
         conn = self.m._db_find(self.m._db_defs(self.key, self.root), self.key + "/test")
@@ -715,6 +825,31 @@ class DbManagerTest(DbBase):
         self.assertIn("1 of 2 rows change", json.dumps(facts))
         self.assertEqual(facts["preview"]["rows"][0][1], {"v": "Ann", "to": "Changed"})
         self.assertEqual(self.rows("test", "SELECT name FROM customer WHERE id=1"), [("Ann",)])
+
+    def test_delayed_sample_never_creates_a_late_grant_for_another_row(self):
+        s = self.session()
+        del self.m.ask
+        sql = "UPDATE customer SET name='Changed' WHERE id=1"
+        release = threading.Event()
+        original = self.m._db_card_data
+        def delayed(*args, **kwargs):
+            if args[2]:
+                release.wait(5)
+            return original(*args, **kwargs)
+        def wait_for_preview(item, timeout):
+            self.assertEqual(item["payload"]["evidence"]["state"], "checking")
+            release.set()
+            deadline = time.monotonic() + 4
+            while item["payload"]["evidence"]["state"] == "checking" and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertIn("preview", item["payload"]["evidence"])
+        with mock.patch.object(self.m, "_db_card_data", delayed), mock.patch.object(dbtools.evidence, "SECONDS", .25), \
+                mock.patch.object(self.m, "_wait_decision", wait_for_preview), \
+                mock.patch.dict(self.m.policy, ask=["db_write_test"]):
+            with self.assertRaisesRegex(ValueError, "nobody answered"):
+                self.q(s, "db_execute", connection=self.key + "/test", sql=sql)
+        self.assertEqual(self.rows("test", "SELECT name FROM customer WHERE id=1"), [("Ann",)])
+        self.assertFalse([p for p in self.m.pending_list() if p["session"] == s.id])
 
     def test_a_write_card_nobody_answered_can_be_allowed_late_for_the_repeated_call(self):
         """Log audit 2026-11-11: "nobody answered the approval card within 13 minutes" - the card was gone when
@@ -800,6 +935,19 @@ class DbManagerTest(DbBase):
         self.assertEqual([r[0] for r in before["rows"]], [2, 1])
         self.assertEqual([r[0] for r in after["rows"]], [2, 1])
         self.assertEqual(self.rows("test", "SELECT name FROM customer ORDER BY id"), [("Ann",), ("Bob",)])
+
+    def test_sample_marks_partial_cells_in_original_key_order(self):
+        s = self.session()
+        conn = self.m._db_find(self.m._db_defs(self.key, self.root), self.key + "/test")
+        w = self.m._db_worker(conn, "mcp", s, slot="evidence")
+        sample = {"select": "SELECT id, CASE WHEN id=2 THEN printf('%0400d', id) ELSE name END AS name "
+                            "FROM customer ORDER BY id DESC", "table": "customer",
+                  "pk_names": ["id"], "pk": ["id"], "update": True}
+        result = w.call("execute", 5, owner=s.id, statements=[{"sql": "UPDATE customer SET name=printf('%0400d', id) WHERE id=1"}],
+                        preview=True, sample=sample, timeout_s=2)
+        self.assertEqual(result["sample"]["before"].get("truncated_cells"), [[0, "name"]])
+        # customer.id=2 also has a long note in the shared fixture.
+        self.assertEqual(result["sample"]["after"].get("truncated_cells"), [[0, "note"], [1, "name"]])
 
     def test_production_write_never_previews_or_sends_sample_values(self):
         s = self.session()
@@ -906,6 +1054,35 @@ class DbManagerTest(DbBase):
             th.join(10)
         result = self.m.db_gui_query(self.key, conn, "SELECT name FROM customer", request_tag="readonly-b")
         self.assertEqual(len(self.m.db_gui_fetch(result["result_id"], 0, 1)["rows"]), 1)
+
+    def test_matching_console_tag_in_another_session_cannot_cancel_my_read(self):
+        conn = self.key + "/local"
+        first, second = self.session(), self.session()
+        out = {}
+
+        def read():
+            try:
+                self.m.db_gui_query(self.key, conn, self.LOOP, session=first.id, request_tag="tab")
+            except Exception as e:
+                out["error"] = e
+
+        th = threading.Thread(target=read)
+        th.start()
+        try:
+            deadline = time.time() + 15
+            while time.time() < deadline and not self.m.db_gui_running(self.key, conn)["running"]:
+                time.sleep(.05)
+            self.assertTrue(self.m.db_gui_running(self.key, conn)["running"], out)
+            wrong = self.m.db_gui_cancel(self.key, conn, session=second.id, request_tag="tab")
+            self.assertEqual(wrong["cancelled"], 0)
+            self.assertTrue(th.is_alive())
+            right = self.m.db_gui_cancel(self.key, conn, session=first.id, request_tag="tab")
+            self.assertEqual(right["cancelled"], 1)
+            th.join(10)
+            self.assertIn("cancelled", str(out.get("error")))
+        finally:
+            self.m.db_gui_cancel(self.key, conn)
+            th.join(10)
 
     def test_cancel_during_endpoint_preparation_never_dispatches_sql(self):
         """A09-14: Cancel reaches a request before a worker exists, including RW CSV."""
@@ -1210,6 +1387,17 @@ class DbManagerTest(DbBase):
         self.assertEqual(p["preview"]["results"][0]["rowcount"], 1)
         self.assertEqual(self.rows("dev", "SELECT COUNT(*) FROM customer")[0][0], 2)
         self.assertEqual(self.asked, [])
+
+    def test_gui_explain_pages_cover_the_complete_plan(self):
+        sql = "SELECT " + ", ".join("id AS n%d" % i for i in range(600)) + " FROM customer"
+        with sqlite3.connect(self.dbs["dev"]) as db:
+            plan = db.execute("EXPLAIN " + sql).fetchall()
+        self.assertGreater(len(plan), 501)
+        for offset in range(0, len(plan), 500):
+            page = self.m.db_gui_query(self.key, self.key + "/local", sql, explain=True, offset=offset, max_rows=500)
+            self.assertEqual(page["offset"], offset)
+            self.assertEqual([r[0] for r in page["rows"]], [r[0] for r in plan[offset:offset+500]])
+            self.assertEqual(page["more"], offset + 500 < len(plan))
 
     def test_gui_pages_fetch_only_the_page(self):
         # the GUI fetches its page (+1 to know `more`), never thousands of rows up front; the next page
@@ -2988,6 +3176,112 @@ class DbTunnelTest(DbBase):
         self.q(s, "db_query", connection=self.key + "/tun", sql="SELECT 1")
         self.m._db_reap(now=time.time() + 31 * 60)
         self.assertEqual(self.td.cancels, ["job1"])
+
+
+class WorkerProtocolTest(unittest.TestCase):
+    def setUp(self):
+        with mock.patch.object(subprocess, "Popen") as popen:
+            popen.return_value.stdout.__iter__.return_value = iter(())
+            self.worker = dbtools.WorkerProc("python", "protocol")
+            self.worker._reader.join(3)
+
+    def test_timeout_targets_only_the_original_statement(self):
+        worker = self.worker
+        writes = []
+        worker.owners["unrelated"] = "other"
+
+        def send(line):
+            req = json.loads(line)
+            writes.append(req)
+            if req["op"] == "cancel":
+                waiter = worker.waiters[writes[0]["id"]]
+                waiter[1] = {"ok": False, "error": "cancelled"}
+                waiter[0].set()
+
+        worker.p.stdin.write.side_effect = send
+        with self.assertRaisesRegex(dbtools.DbError, "cancelled"):
+            worker.call("query", 0, owner="mine", sql="SELECT 1")
+        self.assertEqual(writes[1].get("ids"), [writes[0]["id"]])
+
+    def test_cancel_between_registration_and_send_does_not_kill_the_worker(self):
+        record = {"event": mock.Mock(), "sent": False}
+        record["event"].is_set.side_effect = [False, True]
+        with self.assertRaises(dbtools.DbError) as raised:
+            self.worker.call("query", 0, owner="gui", _cancel_record=record)
+        self.worker.p.kill.assert_not_called()
+        self.assertEqual(raised.exception.code, "cancelled")
+        self.assertFalse(record["sent"])
+        self.worker.p.stdin.write.assert_not_called()
+        self.assertFalse(self.worker.waiters)
+
+    def test_timed_out_reader_does_not_stop_a_concurrent_write(self):
+        worker = self.worker
+        sent = threading.Event()
+        save, result = [], {}
+
+        def send(line):
+            req = json.loads(line)
+            if req["op"] == "execute":
+                save.append(worker.waiters[req["id"]])
+                sent.set()
+            elif req["op"] == "query":
+                # Both the normal timeout and the grace period elapse without a reply.
+                worker.waiters[req["id"]][0].wait = mock.Mock(return_value=False)
+
+        def write():
+            result.update(worker.call("execute", 10, owner="other"))
+
+        worker.p.stdin.write.side_effect = send
+        thread = threading.Thread(target=write)
+        thread.start()
+        try:
+            self.assertTrue(sent.wait(3))
+            with self.assertRaisesRegex(dbtools.DbError, "did not answer"):
+                worker.call("query", 0, owner="reader")
+            worker.p.kill.assert_not_called()
+            with self.assertRaisesRegex(dbtools.DbError, "timed out"):
+                worker.call("query", 0, owner="later")
+        finally:
+            if save:
+                save[0][1] = {"ok": True, "result": {"committed": True}}
+                save[0][0].set()
+            thread.join(5)
+        self.assertEqual(result, {"committed": True})
+        worker.p.kill.assert_called_once_with()
+
+    def test_interrupt_failure_is_not_the_statement_result(self):
+        worker = self.worker
+        result = worker.waiters["write"] = [threading.Event(), None]
+
+        def replies():
+            yield json.dumps({"id": "write", "event": "kill-failed", "error": "busy"})
+            self.assertFalse(result[0].is_set())
+            yield json.dumps({"id": "write", "ok": False, "code": "outcome_unknown"})
+
+        worker.p.stdout = replies()
+        worker._read()
+        self.assertTrue(result[0].is_set())
+        self.assertEqual(result[1]["code"], "outcome_unknown")
+
+    def test_cancel_counts_only_acknowledged_requests(self):
+        worker = self.worker
+        worker.owners.update(one="mine", two="mine", other="other")
+
+        def send(line):
+            req = json.loads(line)
+            self.assertEqual(req["ids"], ["one", "two"])
+            waiter = worker.waiters.get(req["id"])
+            if waiter:
+                waiter[1] = {"ok": True, "result": {"cancelled": 1}}
+                waiter[0].set()
+
+        worker.p.stdin.write.side_effect = send
+        self.assertEqual(worker.cancel("mine"), 1)
+        self.assertFalse(worker.waiters)
+        worker.p.stdin.write.side_effect = BrokenPipeError()
+        with self.assertRaisesRegex(dbtools.DbError, "acknowledged"):
+            worker.cancel("mine")
+        self.assertFalse(worker.waiters)
 
 
 class PureTest(unittest.TestCase):

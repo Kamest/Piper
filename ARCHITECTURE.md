@@ -11,6 +11,58 @@ The backend uses only the Python standard library; running Piper does not need N
 
 The PTY host owns live terminals independently of daemon and browser lifetimes: piperd can be
 restarted (`task piper:restart`) while sessions keep running. Stopping ptyhost ends every session.
+The PTY host assigns an input epoch per process and owns the input hold across connections.
+The daemon forwards write receipts. A receipt confirms that the PTY accepted the bytes.
+Command completion needs separate evidence. The browser records uncertainty before delivery
+and never resends unconfirmed input automatically. Automatic submissions require the PTY
+process identity and the input version to match at each write. Clearing a hold requires
+the same run, input version and pending message that the user reviewed.
+The PTY host reports the last two Enter boundaries without recording the input.
+When a delayed hook cannot identify one submission, automatic typing waits for
+the user's decision.
+
+The session manager associates mailbox workers and pending decisions with a specific run.
+A decision authorizes the frozen request. Its executor still has to check the run and resource
+version after waits. A local provider verifies that the remote daemon still owns the
+specific in-flight call and run through the authenticated environment connection.
+A new run receives a fresh local approval context. The manager checks the deadline
+under its decision lock. The client also binds a group send to the reviewed
+recipients and their runs across asynchronous deliveries.
+
+Native Git staging and commits isolate the index and new objects from the shared checkout.
+Git approvals render only the selected changes and identify hidden content by object ID.
+Commits publish through Git's prepared ref transaction while holding the real index lock.
+A pull keeps fetch metadata private until it selects the integration commit. Push runs
+with a snapshot of the approved refs and transport settings. It reconciles local tracking
+updates against the expected versions.
+For a versioned file replacement, the filesystem layer exchanges entries atomically.
+Before discarding a displaced file, it checks for open writers and verifies its
+identity and contents. The same check applies to a reversal and to Undo of a creation.
+A conflict restores the other version or identifies a retained file for recovery.
+A reader can see the new entry before a reversal.
+
+Hidden files keep their mounted inode. In-place updates pin the reviewed inode and
+content in a private redo journal. On Linux the writer takes a write lease and
+temporarily removes write permissions because the kernel can revoke a lease.
+A single-use process receives only the pinned file descriptor for truncation.
+It directs lease breaks to itself before checking the lease again. A break
+can then stop the truncate even if the process was suspended after the check.
+Without an acknowledgement the caller keeps the journal for inspection.
+The journal records the original mode, group, ACL fingerprints and the protected
+file's size and change time. After a crash, an unconfirmed truncation with the
+restriction still present requires manual recovery. A later empty save can have
+the same timestamps as a truncation. A lost lease blocks automatic replay.
+On macOS the writer temporarily denies new writes and appends through the file's
+extended ACL and checks for existing holders with libproc. The journal records
+permission fingerprints and a unique marker before the guard is installed.
+Recovery can remove only the matching pair of denials from the pinned inode.
+Both paths recheck identity and bytes with the guard in place and refuse a save
+when the guard cannot be established. Holder checks on macOS are snapshots.
+A process that can override permissions can defeat the guard. A vnode event or
+a lost lease can flag interference after truncation, when only the original
+and proposed versions remain. In-place writes remain non-atomic.
+Recovery preserves ambiguous prefixes under PIPER_HOME/recovered
+before resuming and sets detected conflicts aside for inspection.
 
 Runtime state lives in `PIPER_HOME` (default `~/.piper`). The checkout is self-contained:
 runtime paths resolve within it or through explicit user configuration.
@@ -24,7 +76,10 @@ Remote delegation (`piper/delegation.py`) links a project parent to one server s
 The parent controller owns the approval, frozen files and verified server identity. The SSH
 peer calls a dedicated loopback endpoint. The receiving controller verifies the repository and
 commit, prepares a linked worktree, and keeps the start and terminal delivery receipts outside
-the sandbox. The parent's normal tools read its own delegation results over the same SSH path.
+the sandbox. Stop can record a canceled request before start arrives. The same
+controller guards local worktree changes and session registration against that
+cancellation. The parent checks the returned target and output scope before
+unpacking a result received over the same SSH path.
 
 Environment files for a server session (`piper/hostenv.py`, opt-in per server) belong to the request that
 starts it. The user's computer reads them and announces them; the SSH peer verifies its identity and the
@@ -69,8 +124,9 @@ failure is rolled back.
 The Notes folder (module `notes`, `notes.py`) is one such human-chosen external root, never a project. The GUI
 reads and writes it through `/api/notes*` and the external Files routes. Agents reach it only through the MCP
 tools `notes_list`, `notes_read`, `notes_append` and `notes_write`, which piperd serves after a per-session card
-(`notes_access`): Allow grants that session until it ends or is revoked; the folder is never mounted into a
-sandbox or added to an agent's filesystem grants, and no tool deletes.
+(`notes_access`). Allow applies to the resolved folder until the session ends, access is revoked or the folder
+changes. Each tool checks the approved root again before file access. The folder is never mounted into a sandbox
+or added to an agent's filesystem grants, and no tool deletes.
 
 Host shells (module `host`, `hostterm.py`) are the human's own login shells on the host, opened only through the
 full GUI token. The opt-in module `host_run` (`hostrun.py`) is the one way an agent reaches them: the MCP tool
@@ -80,6 +136,10 @@ session. A command that a Piper tool covers (git, database clients, HTTP clients
 file readers) is refused until the session called that tool. The shell sees only `__piper_run 'CMD'`: a function
 sourced once from piperd's home prints the per-run OSC 133 markers that give the output's start and the exit code;
 the output is read from ptyhost's memory, returned as a scrubbed tail unless the human keeps it, and never stored.
+The daemon reserves a host shell on disk before asking the PTY host to start it.
+An unresolved start or close stays private and counts against the shell limit.
+Reconciliation matches the request and process before cleanup. A signal reply
+alone never releases a reservation.
 
 Lines (module `lines`, `lines.py`, off by default and in no preset) take one task from an issue to a merge request
 as a state machine of `agent`, `fixed` and gate steps. The automaton is pure; the Manager mixin persists one file per
@@ -89,14 +149,28 @@ full GUI token: the module switch and every Lines setting are in `settings.AGENT
 gates have their own route rather than a settings field. Gates G1, G5, G7 and G8 are not configurable. With the module
 off, or on without an enrolled project, no thread, file or `/api/state` field of Lines exists; off, its routes are 404.
 
+What a line works with (agents, runtime, Hole options, target) is the project's setting overlaid by the line's own
+`setup` (`lines.run_settings`), which only the GUI route writes; levels and gates are never part of it.
+
 The runner (`linerun.py`, a second Manager mixin) is the only writer of a line's record. Its thread `piper-lines`
 exists only while a line is queued, active or at a gate. An agent step is an ordinary session (`origin` `line`) in
 the line's own worktree `<project>@line-<id>`; what the step produced is read from the handoff directory
 `.piper-line/` and from the repository, never taken from the agent's word, and what a step did outside its scope
 (a push, a forge write, a prompt typed by hand) is read from the audit log and opens a gate. Fixed steps call the
 same host code a human's click does: the push is bound to what G5 showed, the merge request is created after G7.
+G7 and G8 stay on the path also when the human agreed to them at G5 (`values.then`, stored as `run["agreed"]` with the commit
+and the targets the card showed): a gate that stands exactly on that passes as `by: "agreed"`, anything else asks and drops the
+whole agreement (`lines.agreed_why`). The commit's pipeline is read anew there (`_line_ci_now`; one that runs again is waited
+for, up to `CI_MAX_S`), and a line that leaves the agreed way (G5, G6, by hand) opens that gate as `held`: never passed by a level,
+never answered by the lead. Only the human's answer at G5 writes it; levels, settings and the lead cannot.
 A line started from an inbox item takes the issue as the host read it and binds its sessions to it. Extensions
 reach a line only through `LINE_TEMPLATES`, `LINE_VERIFY`, `LINE_MR_TARGET` and `LINE_EVIDENCE`.
+The build step runs, in this order: an extension's `LINE_VERIFY`; the project's own command run by piperd itself
+(`linerun.run_command`: the user's login shell in the line's worktree, an environment without Piper's and the forge's
+secrets, its own process group, a time limit) when every session of the line ran without a sandbox (the sessions' own
+records, never the settings as they are now; an unknown one counts as sandboxed), where that adds nothing to what the line's agent may do already; the same command in the writer's sandbox, whose result is the agent's report; the isolated
+build. Only a result piperd or the host measured (`host_verified`) lets a green G3 be passed; the export
+(`/api/lines/export`, `builds`) says for every build who measured it, on which commit and how long it took.
 What an agent says about its work - a build it ran, the state of the brief's requirements (`status.md`) - is shown on
 the gate cards as its word and never decides about a gate. The model of a step is a property of its session
 (`Session.model`, the CLI's `--model`), set only by host code from the project's Lines settings. Tokens of a step come
@@ -146,6 +220,42 @@ once, the longest-waiting first), two free session slots for a step that needs i
 the step's agent from the cached numbers of `limits.py` / `codexlimits.py` (`scheduler_budget`; an unknown limit
 holds nothing) and a Quiet window. It is never on the path of a session the human starts. Off: it answers before
 reading anything.
+
+Lead (module `lead`, `lead.py`, a Manager mixin, off by default and in no preset) keeps a record of each project under
+`$PIPER_HOME/lead/`: the led sessions and lines, what was judged and the pairs recommendation x decision. It
+recommends, speaks first when something happens on a line, answers what the human says and hands work over; no path in it decides a gate, types into a
+session or stops one, except the text a human sends from its view or the chat (`lead_send`), which goes the way of any message of theirs, and what
+piperd carries out under a power. Powers (`lead.POWERS`: continue, return, fix, handover, start) are switches per project in the lead's own
+config, all off, written only by `POST /api/lead/powers` behind the GUI token and read anew at every act. `_lead_act` then does what the human's
+click does, behind the same guards (`_lead_type` never clears a prompt and never answers a dialog; `line_decide(by="lead")` takes Continue and
+Return at a gate that may be switched off, never at G1, G5, G7, G8 or an extra gate). `act_power` fixes in code which power covers which act;
+two returns or fixes in a row, or `ACT_RUN` acts without the human, leave the next one to them. An act is the outcome `acted` (outside the
+score), an entry of the conversation and the audit event `lead-act`. An order is another way in: `lead_line` moves a line (skip, again, resume,
+continue, return, takeover, finish, stop) only while the human's own chat message is open, so no text of an agent can cause it; it goes through the
+same `line_decide(by="order")`, `line_skip` and `line_resume` as a click, never Continue at `lines.OUT_GATES` (G5, G7, G8), and words of the lead
+reach an agent without a sandbox only under a power. Prepared words go the same way (`lead_recommend` with `question`, `lead_answer` with
+`send_now`): into a sandbox only, never counted as an act. An open recommendation is rewritten by its `key` under a new id, so a click on the
+older card sends nothing. What the lead writes for the merge request (`mr`) only fills the fields of the card. A message about
+one session outside a line (`lead_say` with `session`) lets the lead read just that session, led or not; its answer never acts by itself. `lead_start` starts a work session only in a sandbox. The lead's session (kind `lead`) runs in an empty
+folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
+not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from the led work of that
+project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and
+stand before `--`. A subject has a key (question, turn or gate); a recommendation whose key is no longer open is stale.
+With a recommendation for a line it stores a `summary` for the user; `lines_list` reads the last one per line from that
+record (`lead.line_notes`) for the head of the line, also after the line left the lead. Open lines of the project join the lead by
+themselves, as does a finished one whose sessions the human goes on in; a finished one stays until the human closes it. `_lead_watch` compares each led line and its sessions with what it
+counted last (`w` of the member, host facts only, no model) and leaves one entry `note` per line, which the lead turns into a
+message with `lead_tell` or lets go. `lead.waiting()` gives Needs you and Mattermost the fact that it asks, never its words. `lines_asks()` is the one
+list of what of a line is announced (an open gate, a stalled step, the lead's question), each once by its key: the client, mobile
+push and Mattermost read it. What the human sent to a line's session from the chat is followed to the end of that turn (`_lead_sent`). The same record holds the chat beside a line (`chat`): a
+question of the human, or Piper's own when a led line ends, and `lead_answer`. What must be looked at goes to a helper, a
+project session of origin `lead` in the line's worktree whose `report_result` is the answer (`lead_report`): the lead may
+start one (`lead_delegate`) only for a question that waits, with the runtime of the line. Without a sandbox it starts from
+`lead_check` alone, behind the GUI token and not under Strict security; with `about` it verifies an answer of the lead,
+which goes into its task quoted, as claims to check. A comment for the issue is
+the lead's draft only (`lead_message`, after the human said what they tried); it leaves Piper through `inbox_comment`, by the
+human's click. The lead session itself, which reads what agents and
+issues wrote, never gets more tools.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

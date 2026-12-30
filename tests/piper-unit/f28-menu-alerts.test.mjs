@@ -39,20 +39,27 @@ test('toasts stay above the inline approval through resize and restore their nor
   const box = { parentElement: body, scrollHeight: 500, classList: classes(), style: { setProperty: (k, v) => props.set(k, v), removeProperty: k => props.delete(k) } };
   const elements = { pending: card, toasts: box }, window = { innerWidth: 1024, innerHeight: 768 };
   const composer = { el: { getBoundingClientRect: () => ({ top: 650, height: 118 }) } };
+  const linesView = { field: { getBoundingClientRect: () => ({ top: 0, height: 0 }) } };
   const headEl = { getBoundingClientRect: () => ({ bottom: 80 }) };
-  const sync = new Function('main', 'document', 'window', 'observer', 'composer', 'headEl', `
+  const sync = new Function('main', 'document', 'window', 'observer', 'composer', 'headEl', 'linesView', `
     let toastPending = null, toastStack = null;
     const toastLayoutObserver = observer;
     ${fn(dist, 'syncToastPosition')}; return syncToastPosition;
   `)(main, { body, getElementById: id => elements[id] ?? null }, window,
-    { observe: element => observed.push(element), unobserve: element => removed.push(element) }, composer, headEl);
+    { observe: element => observed.push(element), unobserve: element => removed.push(element) }, composer, headEl, linesView);
   sync();
   assert.equal(body.classList.contains('pending-inline'), true);
   assert.equal(placement.get('--pending-bottom'), '118px', 'card stays above the visible composer');
   assert.equal(placement.get('--pending-top'), '48px', 'card stays below the session header');
+  assert.equal(placement.get('--pending-room'), '224px', 'the lead can scroll its field above the card');
   composer.el.getBoundingClientRect = () => ({ top: 0, height: 0 });
   sync();
   assert.equal(placement.get('--pending-bottom'), '0px', 'hidden composer leaves no empty strip');
+  linesView.field.getBoundingClientRect = () => ({ top: 668, height: 100 });
+  sync();
+  assert.equal(placement.get('--pending-bottom'), '100px', 'beside a line the card stays above the field of the lead');
+  linesView.field.getBoundingClientRect = () => ({ top: 0, height: 0 });
+  sync();
   assert.deepEqual(Object.fromEntries(props), { '--toast-inline-left': '398px', '--toast-inline-bottom': '288px', '--toast-inline-width': '644px', '--toast-inline-height': '440px' });
   assert.equal(box.classList.contains('toast-scroll'), true, 'long stacks scroll instead of covering approval controls');
   assert.equal(box.parentElement, body, 'alerts remain outside the modal-inert app');

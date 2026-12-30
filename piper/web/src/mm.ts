@@ -4,7 +4,7 @@
 
 import { api } from './api.js';
 import { ago, h } from './dom.js';
-import type { MattermostStatus } from './types.js';
+import type { MattermostStatus, Session } from './types.js';
 
 const BEAT_MS = 20000;   // piperd treats 60 s without a "visible" beat as "not visible"
 
@@ -15,6 +15,25 @@ export function startPresence(): void {
   window.addEventListener('pagehide', () => void api.presence(false).catch(() => undefined));
   window.setInterval(() => { if (document.visibilityState === 'visible') beat(); }, BEAT_MS);
   beat();
+}
+
+/** The sessions on screen whose finished turn the user has now looked at, each turn once (`told`: id -> its since). */
+export function newlySeen(shown: Pick<Session, 'id' | 'state' | 'since'>[], told: Map<string, number>): { id: string; since: number }[] {
+  const out = shown.filter((s) => (s.state === 'waiting' || s.state === 'attention') && told.get(s.id) !== s.since)
+    .map((s) => ({ id: s.id, since: s.since }));
+  for (const s of out) told.set(s.id, s.since);
+  return out;
+}
+
+/** Calls `seen` shortly after real input (the click that opens a session has opened it by then). A window merely left
+ *  open is nobody looking; Chrome also sends a pointermove without movement when the page changes under a still mouse. */
+export function onUserInput(seen: () => void): void {
+  let timer = 0;
+  const input = (e: Event) => {
+    if (timer || !e.isTrusted || (e instanceof PointerEvent && e.type === 'pointermove' && !e.movementX && !e.movementY)) return;
+    timer = window.setTimeout(() => { timer = 0; seen(); }, 400);
+  };
+  for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) window.addEventListener(type, input, { capture: true, passive: true });
 }
 
 export function statusLines(st: MattermostStatus): string[] {

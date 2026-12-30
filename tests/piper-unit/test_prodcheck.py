@@ -201,6 +201,20 @@ class ProdCheckTest(unittest.TestCase):
         self.assertEqual(r["saved"], 0)                         # its report is accepted, not refused
         self.assertEqual(prodcheck.read_last()[1], "done")
 
+    def test_a_report_right_after_a_restart_is_accepted_before_the_first_tick(self):
+        """2026-12-30: the report came 2 s after a piperd restart, the first tick 20 s after it - the day had no report."""
+        s = self._live_check()
+        with self.m._prod_lock:
+            run, self.m._prod_run = self.m._prod_run, None
+        common.write_json(prodcheck.RUN_FILE, dict(run, unmapped=sorted(run["unmapped"])))
+        with self.assertRaisesRegex(ValueError, "already running"):   # nor does Check now start a second one
+            self.m.prod_run_now()
+        with self.m._prod_lock:
+            self.m._prod_run = None
+        with mock.patch.object(self.m, "_prod_end"):
+            self.assertEqual(self.m.prod_tool(s, "report_production", {"items": []})["saved"], 0)
+        self.assertEqual(prodcheck.read_last()[1], "done")
+
     def test_a_malformed_run_record_is_dropped_not_adopted(self):
         s = self._live_check()
         with self.m._prod_lock:

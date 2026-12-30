@@ -39,7 +39,7 @@ const click = (mods = {}) => ({ metaKey: false, ctrlKey: false, shiftKey: false,
 function links(line, extra = {}) {
   const calls = [];
   const view = new TermView('s1', '/work/demo', {
-    onRefused() {}, onExit() {}, onConnection() {}, onImage: async () => '',
+    onRefused() {}, onExit() {}, onConnection() {}, onFile: async () => '',
     onOpenFile: (...a) => calls.push(['open', ...a]), onOutside: (...a) => calls.push(['outside', ...a]),
     onPathMenu: (_e, ...a) => calls.push(['menu', ...a]), ...extra,
   });

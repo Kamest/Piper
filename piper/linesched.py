@@ -102,7 +102,7 @@ class LineScheduler:
         if not lines.config()["scheduler"]:
             return ""
         import sessions   # noqa: PLC0415 - sessions imports this module
-        live = [s for s in list(self.sessions.values()) if s.state in sessions.ACTIVE]   # as the inbox automation counts
+        live = [s for s in list(self.sessions.values()) if sessions.takes_slot(s)]   # as the inbox automation counts
         free = self.max_sessions() - len(live)
         if free >= 2:
             return ""

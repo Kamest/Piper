@@ -107,7 +107,7 @@ class WorkbenchTest(unittest.TestCase):
         exact diff; declined -> nothing written; a change meanwhile -> refused. Walls that stay:
         own project, .git, hidden files, symlinks, a session working in that tree."""
         other = _env.make_project("home", {"src/H.java": "class H {}\n"})
-        s = self._session(kind="project", project="team-x/home", path=other)
+        s = self._session(kind="project", project="team-x/home", path=other, state="working")
         edit = {"project": self.key, "path": "src/A.java", "old_string": "int visible;", "new_string": "int edited;"}
         asked = []
 

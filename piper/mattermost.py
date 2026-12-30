@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from types import SimpleNamespace
 
 import common
 import digest
@@ -337,7 +338,7 @@ class Notifier:
         """Every prompt that waits for the human now; `key` identifies that one prompt."""
         out = []
         for s in list(self.m.sessions.values()):
-            if s.hidden or s.pid is None:
+            if s.hidden or s.pid is None or s.kind == "lead" and s.state == "waiting":   # an idle lead waits for an event
                 continue
             asked = getattr(s, "questions", None) or []
             if s.state == "attention" and not s.idle and s.detail == feed.QUESTION_DETAIL and asked:
@@ -350,6 +351,12 @@ class Notifier:
             elif s.state == "waiting" or (s.state == "attention" and s.idle):
                 out.append({"key": "wait:%s:%s" % (s.id, getattr(s, "stop_ts", 0.0)), "kind": "waiting",
                             "s": s, "since": s.since})
+        asks = getattr(self.m, "lines_asks", lambda: [])()
+        at_gate = {a["session"] for a in asks if a["kind"] == "line"}   # the gate says it; its session's finished turn is the same news
+        out = [w for w in out if not (w["kind"] == "waiting" and w["s"].id in at_gate)]
+        for a in asks:   # that it asks, never what: the words come from what agents wrote
+            out.append({"key": a["key"], "kind": a["kind"], "since": a["since"], "what": a["what"],
+                        "s": SimpleNamespace(id="%s-%s" % (a["kind"], a["line"] or a["session"]), project=a["project"], title=a["title"], kind=a["kind"])})
         for p in self.m.pending_list():
             s = self.m.sessions.get(p.get("session", ""))
             if s is not None:
@@ -363,6 +370,10 @@ class Notifier:
         where = "Global agent" if s.kind == "advisor" else s.project
         # none = only the project and the state: no title either (a proposed session's title comes from a sandbox)
         head = "**%s** (%s)" % (where, s.id) if cfg["detail"] == "none" else "**%s** (%s)" % (md_safe(s.title), where)
+        if w["kind"] == "line":
+            return "%s: %s · waiting %d min" % (head, w["what"], mins)
+        if w["kind"] == "lead":
+            return "%s: %s · waiting %d min" % (head, w["what"], mins)
         tool, answer = "", ""
         if cfg["detail"] != "none" and w["kind"] not in ("confirm", "question"):
             try:

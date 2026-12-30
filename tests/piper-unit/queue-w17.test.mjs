@@ -160,7 +160,7 @@ test('compact rows keep project metadata and important detail, without last-mess
   assert.match(rowSummary(stopped.ended[0]), /team-x\/demo.*Start failed/);
   assert.match(rowSummary(stopped.needs[0]), /ignores TERM/);
   const src = read('queue.ts');
-  assert.match(src, /box\.append\(\.\.\.sec\.running\.map\(item\)\)/);
+  assert.match(src, /box\.append\(\.\.\.sec\.running\.flatMap\(rowOf\)\)/);
   assert.match(src, /const summary = rowSummary\(it\)/);
   assert.match(src, /summary \|\| it\.session && refHost\(it\.session\) \? h\('span', \{ class: 'qi-sub'/);
   assert.doesNotMatch(src, /h\('pre', \{ class: 'qi-body' \}/, 'F01: the whole card is the floating one (⌘J)');

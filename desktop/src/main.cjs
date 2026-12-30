@@ -614,7 +614,25 @@ else {
   function announceWorkspaces() {
     for (const win of [main, ...extra.values()]) if (win && !win.isDestroyed()) win.webContents.send('workspace:changed', nativeWorkspaceSlots(win.webContents));
   }
-  ipcMain.handle('workspace:action', (event, action, slot) => {
+  // BrowserWindow.close starts an asynchronous, cancellable close. The renderer must
+  // not reclaim the workspace until the owner's 'closed' handler has removed it.
+  function closeWorkspace(win) {
+    return new Promise((resolve, reject) => {
+      const finish = error => {
+        clearTimeout(timeout);
+        win.removeListener('closed', closed);
+        if (!win.isDestroyed()) win.webContents.removeListener('will-prevent-unload', cancelled);
+        if (error) reject(error); else resolve();
+      };
+      const closed = () => finish();
+      const cancelled = () => finish(new Error('The workspace is still open in its window'));
+      const timeout = setTimeout(cancelled, 10000);
+      win.once('closed', closed);
+      win.webContents.once('will-prevent-unload', cancelled);
+      try { win.close(); } catch (error) { finish(error); }
+    });
+  }
+  ipcMain.handle('workspace:action', async (event, action, slot) => {
     if (!remoteSender(event) || !Number.isInteger(slot) || slot < 1 || slot > 99) throw new Error('Forbidden');
     if (action === 'state') return nativeWorkspaceSlots(event.sender);
     const owner = workspaceOwner(slot), sender = BrowserWindow.fromWebContents(event.sender);
@@ -631,7 +649,10 @@ else {
     if (action === 'open') { if (owner) focus(owner); else openWindow({ slot }); }
     else if (['bring', 'close'].includes(action)) {
       if (owner === main && owner.webContents !== event.sender) throw new Error('This workspace belongs to the main window; close or switch it there');
-      if (owner && owner !== main) owner.close();
+      if (owner && owner !== main) {
+        await closeWorkspace(owner);
+        if (workspaceOwner(slot)) throw new Error('Workspace ownership changed while closing');
+      }
     } else throw new Error('Unknown workspace action');
     return nativeWorkspaceSlots(event.sender);
   });

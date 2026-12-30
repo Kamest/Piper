@@ -177,6 +177,12 @@ class Split(unittest.TestCase):
 
 
 class GateHelpers(unittest.TestCase):
+    def test_postgres_in_predicate_does_not_skip_the_write_preview(self):
+        # tests/piper-e2e/dbprod.py, changing a matched record while the card is open.
+        self.assertEqual(dbsql.called("UPDATE customer SET note='sent' WHERE id IN (9,10)", "postgres"), set())
+        self.assertEqual(dbsql.called('SELECT "in"(9), other.in(9)', "postgres"), {"in", "other.in"})
+        self.assertEqual(dbsql.called("DELETE FROM t WHERE id IN (nextval('s'))", "postgres"), {"nextval"})
+
     def test_hint_and_qualified_calls(self):
         self.assertTrue(dbsql.has_hint("UPDATE t SET a = 1 /*!50000 + f(2) */ WHERE id = 1"))
         self.assertFalse(dbsql.has_hint("UPDATE t SET a = 1 WHERE id = 1"))

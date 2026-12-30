@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import gzip
 import hashlib
 import io
@@ -290,6 +291,7 @@ class Delegations:
             return self._delegate_start(parent, args)
         if action not in ("status", "followup", "stop", "result"):
             raise ValueError("unknown delegation action")
+        run = self._request_run(parent)
         root = self._delegation_dir("outgoing", parent.id)
         if action == "status" and not args.get("id"):
             if not os.path.isdir(root):
@@ -308,8 +310,11 @@ class Delegations:
         if action == "followup":
             request.update(message_id=_id(args.get("message_id")),
                            text=_text(args.get("text"), "follow-up", 20000, required=True))
+        if not self._run_current(parent, run):
+            raise ValueError("the requesting session ended before the delegation request")
         try:
             reply = remotes.delegation(entry, request)
+            self._check_delegation_reply(record, request, reply)
         except remotes.Unavailable:
             return {"id": tid, "status": "unavailable", "outcome": "unknown",
                     "note": "Check status or the existing message id before repeating a mutation."}
@@ -317,18 +322,34 @@ class Delegations:
             raw = _decode(reply.pop("archive"), reply["sha256"])
             files = _members(raw)
             rel = f'{parent.names["drop"]}/delegation-{tid}-{reply["sha256"][:16]}'
-            _mkdirs(parent.box, rel)
+            with self._execution_guard(parent, run):
+                _mkdirs(parent.box, rel)
             for name, (data, _mode) in files.items():
                 path = f"{rel}/{name}"
                 try:
-                    _write(parent.box, path, data, create=True)
+                    with self._execution_guard(parent, run):
+                        _write(parent.box, path, data, create=True)
                 except FileExistsError:
                     if common.safe_read(parent.box, path, len(data) + 1, single_link=True) != data:
                         raise ValueError("a local result already exists with different content") from None
             reply.update(directory=f"{self.box_in(parent)}/{rel}", files=sorted(files))
         return {"id": tid, **reply}
 
+    @staticmethod
+    def _check_delegation_reply(record, request, reply):
+        # Older peers omit the id but include its unique worktree in results.
+        # Never adopt contradictory fields or replay a write on a bad receipt.
+        expected = {k: record[k] for k in ("id", "environment", "agent", "runtime", "base", "worktree")}
+        expected["project"] = record["project"] + "@" + record["worktree"]
+        if (not isinstance(reply, dict) or any(k in reply and reply[k] != v for k, v in expected.items()) or
+                "delivery" in reply and (request["action"] != "followup" or reply.get("message_id") != request["message_id"])):
+            raise remotes.Unavailable("delegation receipt does not match the request")
+        if "archive" in reply and (request["action"] != "result" or record.get("output") == "" or
+                                   not ("id" in reply or "worktree" in reply)):
+            raise remotes.Unavailable("unexpected or unidentified delegation output")
+
     def _delegate_start(self, parent, args):
+        run = self._request_run(parent)
         self._refuse_moved(parent)
         if args.get("user_requested") is not True:
             raise ValueError("remote delegation needs an explicit user request")
@@ -413,17 +434,22 @@ class Delegations:
         if not self.ask(TOOL, parent, summary, card, timeout=780):
             raise ValueError("the user declined the remote delegation")
         self._refuse_moved(parent)
-        if self.sessions.get(parent.id) is not parent or parent.state in ENDED or parent.state == "stopping":
+        if not self._run_current(parent, run):
             raise ValueError("the requesting session ended before the delegation could start")
         current = remotes.get(server)
         if current.get("identity") != entry.get("identity") or current["mode"] != "service":
             raise ValueError("the approved server identity changed")
         root = self._delegation_dir("outgoing", parent.id, create=True)
         record = dict(id=tid, environment=server, peer=entry["identity"], project=project,
-                      agent=agent, runtime=runtime, worktree=worktree, base=base, status="requested")
-        self._delegation_save(root, tid + ".json", record)
+                      agent=agent, runtime=runtime, worktree=worktree, base=base, output=output, status="requested")
+        packet = dict(request, archive=base64.b64encode(raw).decode())
+        with self._execution_guard(parent, run):
+            self._delegation_save(root, tid + ".json", record)
         try:
-            reply = remotes.delegation(current, dict(request, archive=base64.b64encode(raw).decode()), offered)
+            if not self._run_current(parent, run):
+                raise ValueError("the requesting session ended before dispatch")
+            reply = remotes.delegation(current, packet, offered)
+            self._check_delegation_reply(record, request, reply)
         except remotes.Rejected as e:
             reply = {"status": "refused", "error": str(e)}
         except remotes.Unavailable:
@@ -434,33 +460,44 @@ class Delegations:
     def delegation_request(self, args):
         """The SSH peer calls this on its own controller, never from an agent mailbox."""
         tid = _id(args.get("id"))
+        return {**self._delegation_action(tid, args), "id": tid}
+
+    def _delegation_action(self, tid, args):
         action = args.get("action")
         if action == "start":
             return self._delegation_receive(tid, args)
         if action not in ("status", "followup", "stop", "result"):
             raise ValueError("unknown delegation action")
-        root = self._delegation_dir("incoming", tid)
-        record = self._delegation_load(root, "start.json")
-        child = self._delegated_child(tid, record)
+        root = self._delegation_dir("incoming", tid, create=action == "stop")
+        with self._delegation_lock:
+            record = self._delegation_load(root, "start.json")
+            child = self._delegated_child(tid, record)
+            active = tid in self._delegation_inflight
+            if action == "stop" and child is None and (not record or record["status"] == "starting"):
+                # SSH calls can arrive out of order. Remember Stop even if start is
+                # still in transit, and retain a known fingerprint across restarts.
+                self._delegation_save(root, "start.json", dict(record or {}, status="canceled"))
+                self._delegation_inflight.discard(tid)
+                common.audit({"event": "delegation-canceled", "delegation": tid})
+                return {"status": "canceled"}
         if child is None:
             if not record:
                 return {"status": "not_found"}
             if record.get("session"):
                 return {"status": "removed", "session": record["session"]}
-            with self._delegation_lock:
-                active = tid in self._delegation_inflight
             if active:
                 return {"status": "starting"}
             return {"status": record["status"] if record["status"] != "starting" else "unknown"}
+        run = child.request_run
         state = self._delegation_status(child)
         if action == "status":
             return state
         if action == "stop":
             if child.state not in ENDED and child.state != "stopping":
-                self.stop(child.id)
+                self.stop(child.id, expected_run=run)
             return self._delegation_status(child)
         if action == "followup":
-            return self._delegation_followup(root, child, args)
+            return self._delegation_followup(root, child, args, run)
         result = self._delegation_load(root, "result.json")
         if result is None:
             return {**state, "reported": False}
@@ -491,6 +528,8 @@ class Delegations:
         record = self._delegation_load(root, "start.json")
         if record is None:
             return None
+        if record["status"] == "canceled" and "fingerprint" not in record:
+            return {"status": "canceled"}
         if record["fingerprint"] != fingerprint:
             raise ValueError("this delegation id already belongs to different inputs")
         child = self._delegated_child(tid, record)
@@ -578,8 +617,11 @@ class Delegations:
             common.audit({"event": "delegation-started", "delegation": tid, "session": child.id})
             return self._delegation_status(child)
         except (OSError, ValueError, KeyError, gitops.GitError):
-            if self._delegated_child(tid, record) is None:
-                self._delegation_save(root, "start.json", dict(record, status="failed"))
+            with self._delegation_lock:
+                if tid not in self._delegation_inflight:
+                    return {"status": "canceled"}
+                if self._delegated_child(tid, record) is None:
+                    self._delegation_save(root, "start.json", dict(record, status="failed"))
             raise
         finally:
             with self._delegation_lock:
@@ -593,9 +635,18 @@ class Delegations:
         except gitops.GitError:
             return False
 
+    @contextmanager
+    def _delegation_change(self, tid):
+        """Publish one local change or honor Stop. Never hold the lock over a Git operation."""
+        with self._delegation_lock:
+            if tid not in self._delegation_inflight:
+                raise ValueError("the delegation was canceled before session creation")
+            yield
+
     def _delegation_worktree(self, project, top, path, name, base, base_tree, changes, deletes, inputs, output, tid):
         parents = os.path.relpath(os.path.dirname(path), top)
-        _mkdirs(top, parents)
+        with self._delegation_change(tid):
+            _mkdirs(top, parents)
         if os.path.realpath(os.path.dirname(path)) != os.path.dirname(path):
             raise ValueError("the server worktree parent changed")
         result = self.git_worktree_op(project["key"], {"action": "add", "name": name, "new": True, "start": base})
@@ -608,7 +659,8 @@ class Delegations:
         rule = self._delegation_rule(path, self.project_hidden(derived))
         for item in deletes:
             rule(item)
-            _delete(path, item)
+            with self._delegation_change(tid):
+                _delete(path, item)
         input_files = {f"piper-inputs-{tid}/{item}": data for item, data in inputs.items()}
         if changes.keys() & input_files.keys():
             raise ValueError("the patch overlaps the reserved attachment directory")
@@ -617,14 +669,15 @@ class Delegations:
             rule(item)
             if os.path.lexists(os.path.join(path, item)):
                 common.safe_stat(path, item)
-            _write(path, item, data, mode, create=item not in changes)
+            with self._delegation_change(tid):
+                _write(path, item, data, mode, create=item not in changes)
             if _read_file(path, item, rule, len(data)) != (data, mode):
                 raise ValueError("the applied worktree file differs from the approved patch")
         final_rule = self._delegation_rule(path, self.project_hidden(derived))
         for item in list(transfer) + deletes + ([output] if output else []):
             final_rule(item)
 
-    def _delegation_followup(self, root, child, args):
+    def _delegation_followup(self, root, child, args, run):
         mid = _id(args.get("message_id"))
         text = _text(args.get("text"), "follow-up", 20000, required=True)
         name = f"message-{mid}.json"
@@ -635,7 +688,7 @@ class Delegations:
                 if current["fingerprint"] != fingerprint:
                     raise ValueError("this message id already belongs to different text")
                 return {"delivery": current["delivery"], "message_id": mid}
-            if child.state in ENDED or child.state == "stopping":
+            if not self._run_current(child, run):
                 return {"delivery": "ended", "message_id": mid}
             if (self._dialog_up(child) or self._turn_running(child) or not self._istate_at_prompt(child) or
                     self.input_pending(child) is not False or self.quiet.blocked(child.id)):
@@ -644,7 +697,7 @@ class Delegations:
             self._delegation_save(root, name, {"fingerprint": fingerprint, "delivery": "unknown"})
             prompt = "Follow-up from the parent session:\n\n" + text
             try:
-                delivery = "sent" if self.type_text(child, prompt, idle_only=True) else "unknown"
+                delivery = "sent" if self.type_text(child, prompt, idle_only=True, expected_run=run) else "unknown"
             except (OSError, PtyHostError, ValueError):
                 delivery = "unknown"
             self._delegation_save(root, name, {"fingerprint": fingerprint, "delivery": delivery})
@@ -652,6 +705,7 @@ class Delegations:
             return {"delivery": delivery, "message_id": mid}
 
     def _delegation_report(self, child, summary, outputs):
+        run = self._request_run(child)
         info = child.delegated_from
         root = self._delegation_dir("incoming", info["id"])
         result = {"reported": True, "reported_at": time.time(),
@@ -668,8 +722,10 @@ class Delegations:
             files = _project_files(top, [folder], rule)
             raw = _archive({path[len(folder) + 1:]: file for path, file in files.items()})
             sha = _digest(raw)
-            common.safe_write(root, sha + ".tgz", raw, mode=0o600)
             result["sha256"] = sha
-        self._delegation_save(root, "result.json", result)
+        with self._execution_guard(child, run):
+            if outputs:
+                common.safe_write(root, sha + ".tgz", raw, mode=0o600)
+            self._delegation_save(root, "result.json", result)
         common.audit({"event": "delegation-reported", "session": child.id, "delegation": info["id"]})
         return {"reported": True}

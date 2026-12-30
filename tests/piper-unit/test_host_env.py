@@ -495,7 +495,10 @@ class HandOverTest(unittest.TestCase):
             s = ended()
             self.m.retry(s.id)
             started.append(("retry", s))
-            s = ended(coverage=[{"root": projects.find("handed-ways")["path"], "kind": "project", "uncovered": ["src/a.txt"]}])
+            root = projects.find("handed-ways")["path"]
+            path = os.path.join(root, ".hole", "settings.json")
+            s = ended(coverage=[{"root": root, "kind": "project", "uncovered": ["src/a.txt"]}],
+                      settings={path: guard.read_settings(path)[1]})
             self.m.fix_excludes(s.id)
             started.append(("fix-excludes", s))
             s = ended(coverage=[{"root": projects.find("handed-ways")["path"], "kind": "project", "uncovered": ["src/b.txt"]}])

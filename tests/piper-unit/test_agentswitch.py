@@ -88,6 +88,14 @@ class AgentSwitchTest(unittest.TestCase):
         return common.safe_read(child.dir, agentswitch.FILE, 4 << 20).decode()
 
     # ------------------------------------------------------------------ Manager.switch_agent
+    def test_switch_preserves_the_original_hole_cli_approvals(self):
+        s, _ = self.codex_session("sw-approval", [say("user", "Check the result")])
+        s.hole_cli_approvals = True
+        with mock.patch.object(sessions, "HOLE_CLI_APPROVALS", False):
+            child, _ = self.switch(s)
+        self.assertEqual((child.runtime, child.agent), ("hole", "claude"))
+        self.assertTrue(child.hole_cli_approvals)
+
     def test_the_new_session_gets_the_environment_its_request_handed_over(self):
         s, _ = self.codex_session("sw-handed", [say("user", "Connect the gallery")])
         handed = _env.handed(self)
