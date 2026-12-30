@@ -95,11 +95,11 @@ class CodexCfgTest(unittest.TestCase):
                 server = next(v for k, v in host["mcp_servers"].items() if k.startswith("piper_session_"))
                 self.assertEqual(private["mcp_servers"]["piper"]["args"], server["args"])
                 self.assertEqual("--github" in server["args"], want)
-                self.assertEqual("github_review_threads" in host["developer_instructions"], want)
+                self.assertEqual("github_run_jobs" in host["developer_instructions"], want)
                 if role == "session":
                     self.build()
                     with open(os.path.join(self.dir, "AGENTS.md")) as f:
-                        self.assertEqual("github_review_threads" in f.read(), want)
+                        self.assertEqual("github_run_jobs" in f.read(), want)
 
     def test_configuration_guidance_reaches_private_and_host_codex(self):
         import tomllib

@@ -669,8 +669,7 @@ def rewrite_host_paths(settings_path: str, real_claude: str, in_home_claude: str
 GITHUB_MD = """
 - GitHub is reachable the same way: `github_issue`, `github_pr`, `github_pr_create`, `github_inbox`, ... (repo
   `owner/repo`, or `host/owner/repo` for GitHub Enterprise) - scoped to this project's GitHub
-  repos. Piper uses the host gh login. Read review threads with `github_review_threads`,
-  reply with `github_review_reply` and resolve with `github_resolve`. Use `github_runs` and
+  repos. Piper uses the host gh login. Use `github_runs` (`head_sha`: only the runs of that commit) and
   `github_run_jobs` for Actions. Comments, issue / PR writes and PR creation follow their
   Security approval switches like the GitLab ones.
 """

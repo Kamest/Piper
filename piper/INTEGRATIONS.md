@@ -31,10 +31,7 @@ Check the service's PATH, HOME, GH_CONFIG_DIR and keychain access if only the te
 The module switch takes effect immediately on the daemon. Start a fresh session to refresh the MCP
 tool list. Neither a sandbox login nor an entry in `sandbox_env` is required.
 
-Use `github_pr` for conversation, reviews and inline comments. Page through `github_review_threads`
-with `next_cursor` to see which threads are resolved. Pass the PR number, thread ID and the same page
-cursor to `github_review_reply` (comment approval) or `github_resolve` (PR write approval).
-The daemon checks membership in that PR before requesting approval. For Actions, pass the PR's
+Use `github_pr` for conversation, reviews and inline comments. For Actions, pass the PR's
 `head_sha` to `github_runs`, then the run ID to `github_run_jobs`.
 
 The module is on in the Everything preset, off in Basic and Developer. GitHub works like GitLab through

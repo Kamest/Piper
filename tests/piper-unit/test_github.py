@@ -65,68 +65,7 @@ PR = {"number": 9, "title": "Fix", "state": "open", "body": "", "user": {"login"
       "html_url": "https://github.com/Kamest/app/pull/9"}
 
 
-class ReviewThreadTest(unittest.TestCase):
-    def setUp(self):
-        self.scope = ["acme/shop"]
-        self.args = dict(number=9, thread_id="thread-A", cursor="page2")
-        self.thread = dict(id="thread-A", path="src/file.py", line=4, isResolved=False, isOutdated=False,
-                           viewerCanReply=True, viewerCanResolve=True,
-                           comments={"nodes": [dict(fullDatabaseId="42", body="question", author={"login": "dev"})]})
-        page = dict(nodes=[self.thread], pageInfo=dict(hasNextPage=True, endCursor="page3"))
-        self.repo = dict(nameWithOwner="acme/shop", pullRequest=dict(reviewThreads=page))
-        self.read = {"data": {"repository": self.repo}}
-        self.client, self.op = gh({("POST", "/graphql"): self.read})
-
-    def test_read_and_plan_before_any_mutation(self):
-        result = github.call(self.client, "github_review_threads", self.args, self.scope, hidden)
-        self.assertEqual(result["next_cursor"], "page3")
-        row = result["threads"][0]
-        self.assertEqual((row["thread_id"], row["first_comment"]["id"], row["resolved"]), ("thread-A", 42, False))
-        self.assertEqual(self.op.sent[0]["body"]["variables"], dict(owner="acme", name="shop", number=9, cursor="page2"))
-        for tool, kind, mutation, payload in (
-            ("github_review_reply", "github_comment", "addPullRequestReviewThreadReply",
-             {"comment": {"id": "reply", "url": "https://example.com/reply"}}),
-            ("github_resolve", "github_pr_write", "resolveReviewThread",
-             {"thread": {"id": "thread-A", "isResolved": True}}),
-        ):
-            self.assertEqual(github.CARD_TOOLS[tool], kind)
-            self.op.routes["POST", "/graphql"] = self.read
-            before = len(self.op.sent)
-            plan = github.plan(self.client, tool, dict(self.args, body="Done."), self.scope)
-            self.assertEqual(len(self.op.sent), before + 1)
-            self.assertTrue(self.op.sent[-1]["body"]["query"].startswith("query"))
-            card = github.card_text(plan)
-            for value in ("acme/shop #9", "thread-A", "src/file.py"):
-                self.assertIn(value, card)
-            self.op.routes["POST", "/graphql"] = {"data": {mutation: payload}}
-            result = github.execute(self.client, plan)
-            sent = self.op.sent[-1]["body"]
-            self.assertIn(mutation, sent["query"])
-            self.assertEqual(sent["variables"]["id"], "thread-A")
-            if tool == "github_review_reply":
-                self.assertIn("Done.", card)
-                self.assertEqual(sent["variables"]["body"], "Done.")
-                self.assertEqual(result["comment_node_id"], "reply")
-            else:
-                self.assertTrue(result["resolved"])
-
-    def test_reject_foreign_thread_repo_denied_action_and_partial_data(self):
-        def refused(**changes):
-            with self.assertRaises(github.GitHubError):
-                github.plan(self.client, "github_resolve", dict(self.args, **changes), self.scope)
-        refused(repo="other/shop")
-        self.assertFalse(self.op.sent)
-        refused(thread_id="another")
-        self.thread["viewerCanResolve"] = False
-        refused()
-        self.thread["viewerCanResolve"] = True
-        self.repo["nameWithOwner"] = "other/shop"
-        refused()
-        self.repo["nameWithOwner"] = "acme/shop"
-        self.read["errors"] = [{"message": "partial"}]
-        refused()
-        self.assertTrue(all(r["body"]["query"].startswith("query") for r in self.op.sent))
-
+class HeadCommitTest(unittest.TestCase):
     def test_actions_for_exact_pr_head_and_job_results(self):
         sha = "a" * 40
         client, op = gh({
@@ -135,15 +74,10 @@ class ReviewThreadTest(unittest.TestCase):
                 {"id": 1, "conclusion": "failure", "steps": [{"name": "unit", "conclusion": "failure"}]}]},
         })
         pr = github._shape({"head": {"sha": sha}})
-        runs = github.call(client, "github_runs", {"head_sha": pr["head_sha"]}, self.scope, hidden)
+        runs = github.call(client, "github_runs", {"head_sha": pr["head_sha"]}, ["acme/shop"], hidden)
         self.assertEqual(op.sent[0]["query"]["head_sha"], sha)
-        jobs = github.call(client, "github_run_jobs", {"run_id": runs["runs"][0]["id"]}, self.scope, hidden)
+        jobs = github.call(client, "github_run_jobs", {"run_id": runs["runs"][0]["id"]}, ["acme/shop"], hidden)
         self.assertEqual(jobs["jobs"][0]["failed_steps"], ["unit"])
-
-    def test_enterprise_graphql_endpoint(self):
-        client, op = gh({("POST", "/api/graphql"): self.read}, host="ghe.example.com")
-        github.call(client, "github_review_threads", self.args, ["ghe.example.com/acme/shop"], hidden)
-        self.assertEqual(op.sent[0]["host"], "ghe.example.com")
 
 
 class ScopeTest(unittest.TestCase):
