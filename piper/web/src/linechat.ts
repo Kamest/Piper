@@ -2,6 +2,7 @@
 // (POST /api/lead/ask, lead.py); the lead answers it in its own session, so the answer comes with a later poll.
 
 import { ApiError, call } from './api.js';
+import { splitDetails, type RichNode } from './comment.js';
 import { clear, h } from './dom.js';
 import { checkRows } from './lineover.js';
 import { parseMarkdown, renderMarkdown } from './markdown.js';
@@ -70,15 +71,40 @@ export function createTalk(deps: TalkDeps) {
   const edits = new Map<string, string>();
   const typed = new Map<string, string>();
   let busy = '';
+  /** the message whose check waits for a second click: it starts a session without a sandbox */
+  let armed = '';
+
+  /** Markdown with <details> as real folds, as the comments have them; an opened one stays open in a redraw */
+  function rich(text: string, id = ''): HTMLElement {
+    const md = (t: string | string[]) => renderMarkdown(parseMarkdown(t), { openRel: () => undefined });
+    const nodes = splitDetails(text);
+    if (!nodes.some((n) => n.t === 'details')) return md(text);
+    const build = (n: RichNode, key: string): HTMLElement => {
+      if (n.t === 'md') return md(n.lines);
+      const fold = h('details', { class: 'mddetails', open: n.open || opened.has(key) }, h('summary', {}, n.summary || 'Details'), ...n.children.map((c, i) => build(c, `${key}.${i}`)));
+      if (id) fold.addEventListener('toggle', () => { if (fold.open) opened.add(key); else opened.delete(key); });
+      return fold;
+    };
+    return h('div', { class: 'mdv' }, ...nodes.map((n, i) => build(n, `${id}:${i}`)));
+  }
+
+  /** a check by a session without a sandbox: the first click says what starts, the second starts it */
+  function checkAgain(c: LeadChat, label: string, about?: string): HTMLElement {
+    const set = (id: string) => () => { armed = id; deps.redraw(); };
+    if (armed !== c.id) return h('button', { class: 'link small', onclick: set(c.id) }, label);
+    return h('div', { class: 'ln-arm small' }, h('span', {}, 'A Claude session without a sandbox starts. It gets your question and the answer, looks for itself, changes no code and reports here.'),
+      h('div', { class: 'ln-msgacts' }, h('button', { class: 'small primary', onclick: () => { armed = ''; deps.redraw(); deps.again!(c.text, 'check', about); } }, 'Start the check'),
+        h('button', { class: 'small ghost', onclick: set('') }, 'Cancel')));
+  }
 
   function bubble(who: 'you' | 'lead' | 'checked', ts: number, text: string, extra: { id?: string; head?: (Node | null)[]; more?: (Node | null)[] } = {}): HTMLElement {
     const long = who !== 'you' && text.length > LONG && !!extra.id;
     const folded = long && !opened.has(extra.id!);
-    const body = who === 'you' ? h('div', { class: 'feed-msg-text' }, showBidi(text)) : renderMarkdown(parseMarkdown(showBidi(text)), { openRel: () => undefined });
+    const body = who === 'you' ? h('div', { class: 'feed-msg-text' }, showBidi(text)) : rich(showBidi(text), extra.id);
     if (folded) body.classList.add('clamp');
     return h('div', { class: `feed-msg ${who === 'you' ? 'you' : 'agent'}` },
       h('div', { class: 'feed-msg-who mut' }, who === 'checked' ? 'lead, after a check' : who, h('span', { class: 'feed-time' }, ts ? time(ts) : ''), ...(extra.head ?? [])), body,
-      long ? h('button', { class: 'link small', 'aria-expanded': String(!folded), onclick: () => { if (folded) opened.add(extra.id!); else opened.delete(extra.id!); deps.redraw(); } }, folded ? 'Show all' : 'Show less') : null,
+      long ? h('div', { class: 'ln-msgacts' }, h('button', { class: 'link small', 'aria-expanded': String(!folded), onclick: () => { if (folded) opened.add(extra.id!); else opened.delete(extra.id!); deps.redraw(); } }, folded ? 'Show all' : 'Show less')) : null,
       ...(extra.more ?? []));
   }
 
@@ -118,17 +144,17 @@ export function createTalk(deps: TalkDeps) {
     if (c.state === 'done') {
       out.push(bubble(c.helper ? 'checked' : 'lead', c.answered ?? 0, c.answer ?? '', { id: c.id, head: [chip], more: [
         c.checks?.length ? h('div', { class: 'ln-chatchecks' }, ...checkRows(c.checks, !!c.helper)) : null, ...end,
-        c.helper || !deps.again ? null : h('button', { class: 'link small', title: 'a Claude session without a sandbox starts at once: it gets your question and this answer, looks for itself whether it holds, changes no code and reports here', onclick: () => deps.again!(c.text, 'check', c.id) }, 'Verify this answer')] }));
+        c.helper || !deps.again ? null : h('div', { class: 'ln-msgacts' }, checkAgain(c, 'Verify this answer', c.id))] }));
       return out;
     }
-    out.push(h('p', { class: 'mut small' }, showBidi(chatWaits(c, lead)), ' ',
+    out.push(h('div', { class: 'mut small ln-waits' }, showBidi(chatWaits(c, lead)), ' ',
       c.helper && deps.hasSession(c.helper) ? h('button', { class: 'link small', onclick: () => deps.open(c.helper!) }, ['trust', 'attention'].includes(deps.phase(c.helper)) ? 'It waits for you: open the session' : 'Open the session') : null, c.helper && c.state === 'failed' ? ' · ' : ' ',
-      c.state === 'failed' && deps.again ? h('button', { class: 'link small', onclick: () => deps.again!(c.text, c.by === 'direct' ? 'check' : 'ask', c.about ?? undefined) }, c.by === 'direct' ? 'Try again' : 'Ask again') : null,
+      c.state === 'failed' && deps.again ? c.by === 'direct' ? checkAgain(c, 'Try again', c.about ?? undefined) : h('button', { class: 'link small', onclick: () => deps.again!(c.text, 'ask', c.about ?? undefined) }, 'Ask again') : null,
       lead.asks && deps.hasSession(lead.session) ? h('button', { class: 'link small', onclick: () => deps.open(lead.session) }, 'Open its session') : null));
     return out;
   }
   /** what a redraw depends on besides the record */
-  const state = () => [[...opened], [...edits.keys()], [...typed], busy];
+  const state = () => [[...opened], [...edits.keys()], [...typed], busy, armed];
   return { entry, state };
 }
 

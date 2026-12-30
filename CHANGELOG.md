@@ -8,6 +8,9 @@ running sessions survive it.
 
 - **A paused lead says so beside Send.** In the chat beside a line Send was grey without a reason once you typed; the
   line above it now says that the lead is paused and resumes it. Verified by `lead.test.mjs`.
+- **Verify this answer asks first.** It stood right beside Show less, and one click started a session without a sandbox.
+  Now it has its own row and a second click (Start the check); Try again of such a check too. `<details>` in an answer of
+  the lead is a fold, not text. Verified by `lead.test.mjs`.
 - **A session's commit with a possible secret or a large diff asks you instead of being refused.** Since the commit card
   shows the exact content, a diff with something the masking hides or over 128 KB could not be committed at all. Now the
   card names the files, masks the values, shows a large file by its object ids only and always waits for your Allow;

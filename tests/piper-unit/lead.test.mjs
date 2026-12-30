@@ -240,11 +240,32 @@ test('Verify this answer sends the answer it stands under, and a failed one is t
   const sent = [];
   const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, again: (...a) => sent.push(a), send: async () => true, redraw() {} });
   const draw = (c) => { const el = new Element('div'); el.append(...talk.entry({ id: 'q1', kind: 'ask', text: 'Is it on test?', at: 1, state: 'done', answer: 'Yes.', answered: 2, ...c }, proj())); return el; };
+  const failed = { id: 'q2', state: 'failed', by: 'direct', about: 'q1', answer: 'No report.' };
   press(draw({}), 'Verify this answer');
-  press(draw({ id: 'q2', state: 'failed', by: 'direct', about: 'q1', answer: 'No report.' }), 'Try again');
+  assert.deepEqual(sent, [], 'one click starts no session without a sandbox');
+  assert.match(draw({}).textContent, /without a sandbox starts/);
+  press(draw({}), 'Cancel');
+  assert.doesNotMatch(draw({}).textContent, /without a sandbox starts/);
+  press(draw({}), 'Verify this answer');
+  press(draw({}), 'Start the check');
+  press(draw(failed), 'Try again');
+  assert.equal(sent.length, 1);
+  press(draw(failed), 'Start the check');
   assert.deepEqual(sent, [['Is it on test?', 'check', 'q1'], ['Is it on test?', 'check', 'q1']]);
   assert.match(draw({ id: 'q2', state: 'checking', by: 'direct', about: 'q1' }).textContent, /VERIFY THE ANSWER.*verifies the answer/);
   assert.equal(buttons(draw({ helper: 's9' })).filter(b => b.textContent === 'Verify this answer').length, 0, 'a check is not checked again');
+});
+
+test('the fold of a long answer is no neighbour of Verify, and <details> in an answer is a fold', () => {
+  const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, again() {}, send: async () => true, redraw() {} });
+  const el = new Element('div');
+  el.append(...talk.entry({ id: 'q1', kind: 'ask', text: 'Write the comment', at: 1, state: 'done', answered: 2, answer: `Summary.\n\n<details>\n<summary>Technical detail</summary>\n\n${'Long. '.repeat(300)}\n\n</details>\n\nEnd.` }, proj()));
+  const [fold, verify] = ['Show all', 'Verify this answer'].map(x => buttons(el).find(b => b.textContent === x));
+  assert.notEqual(fold.parent, verify.parent);
+  const details = walk(el).filter(e => e.tagName === 'details');
+  assert.equal(details.length, 1);
+  assert.match(details[0].textContent, /^Technical detail/);
+  assert.doesNotMatch(el.textContent, /<\/?(details|summary)>/);
 });
 
 test('under the sent words stands what became of them', () => {

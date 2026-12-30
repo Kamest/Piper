@@ -5807,6 +5807,11 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-chatchecks .pe-row { flex-wrap: nowrap; }
 .ln-chatchecks .pe-chip { flex: none; }
 .ln-chatchecks { margin-top: 6px; }
+.ln-msgacts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
+.ln-msgacts:has(> .ln-arm) { display: block; }
+.ln-arm { padding-left: 10px; border-left: 2px solid var(--warn); color: var(--fg); }
+.ln-waits { margin: 6px 0 12px; }
+.ln-chat .feed-compose > .row > button { flex: none; }
 .ln-chat .feed-msg .mdv > :last-child { margin-bottom: 0; }
 .ln-chat .mdv td, .ln-chat .mdv th { overflow-wrap: break-word; }
 .ln-chat .mdv.clamp { max-height: 22em; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent); mask-image: linear-gradient(to bottom, #000 80%, transparent); }
