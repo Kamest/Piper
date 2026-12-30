@@ -1,7 +1,7 @@
 // HTTP client for piperd's /api. The token arrives once in the URL fragment
 // (`task piper:open` builds it), moves to localStorage and the address bar is
 // scrubbed.
-import { assertHostWrite, hosts, routeRequest, scopeResponse } from './environment.js';
+import { assertHostWrite, hosts, refHost, routeRequest, scopeResponse } from './environment.js';
 import { transportFetch } from './transport.js';
 const KEY = 'piper.token';
 const responseTargets = new WeakMap();
@@ -126,6 +126,8 @@ export const api = {
     create: (project, task, title, opts, agent = 'claude', remember = false, imageRebuild = false, runtime = 'hole', images = []) => call('POST', '/api/sessions', { project, task, title, runtime, ...(images.length ? { images } : {}), ...(opts && Object.keys(opts).length ? { opts } : {}), ...(agent !== 'claude' ? { agent } : {}), ...(remember ? { remember_for_project: true } : {}), ...(imageRebuild ? { image_rebuild: true } : {}) }),
     act: (id, action, options = {}) => call('POST', `/api/sessions/${encodeURIComponent(id)}/${action}`, options),
     /** 9.157: set aside for later (true) / back into Running */
+    /** somebody looked at the session in the state that began at `since`: phones get no notification about that turn */
+    sessionSeen: (id, since) => call('POST', `/api/sessions/${encodeURIComponent(id)}/seen`, { since }),
     setLater: (id, on) => call('POST', `/api/sessions/${encodeURIComponent(id)}/later`, { on }),
     rename: (id, title) => call('POST', `/api/sessions/${encodeURIComponent(id)}/title`, { title }),
     decide: (id, approve, always = false, sessionAlways = false, secret, similarHour = false) => call('POST', `/api/pending/${encodeURIComponent(id)}`, { approve, ...(always ? { always } : {}), ...(sessionAlways ? { session_always: true } : {}), ...(secret !== undefined ? { secret } : {}), ...(similarHour ? { similar_hour: true } : {}) }),
@@ -185,7 +187,7 @@ export const api = {
     switchAgent: (id, confirmHidden = false) => call('POST', `/api/sessions/${encodeURIComponent(id)}/switch-agent`, confirmHidden ? { confirm_hidden: true } : {}),
     board: (host = '', gitSessions) => call('GET', '/api/board' + (gitSessions === undefined ? '' : `?${q({ git_sessions: JSON.stringify(gitSessions) })}`), undefined, undefined, 12000, host),
     audit: (session, limit = 300) => call('GET', `/api/audit?${q({ session, limit: String(limit) })}`),
-    send: (id, text) => call('POST', `/api/sessions/${encodeURIComponent(id)}/send`, { text }),
+    send: (id, text, run) => call('POST', `/api/sessions/${encodeURIComponent(id)}/send`, { text, run }),
     unlock: (id, what, on) => call('POST', `/api/sessions/${encodeURIComponent(id)}/unlock`, { what, on }),
     /** 9.54: arm / cancel `hole start -r` for the next start of any session */
     imageRebuild: (on) => call('POST', '/api/image/rebuild', { on }),
@@ -269,7 +271,7 @@ export const api = {
     mmStatus: () => call('GET', '/api/mattermost'),
     mmTest: () => call('POST', '/api/mattermost/test', {}),
     /** the prompt is empty: piperd may type its automatic text (a handoff line) again */
-    inputClear: (id) => call('POST', `/api/sessions/${encodeURIComponent(id)}/input-clear`, {}),
+    inputClear: (id, run, hold) => call('POST', `/api/sessions/${encodeURIComponent(id)}/input-clear`, { run, hold }),
 };
 const refreshing = new Map();
 let hostsChecked = 0;
@@ -387,9 +389,15 @@ export async function fsUpload(project, path, file, conflict = 'fail', host) {
         throw new ApiError(r.status, j.error ?? r.statusText, '', j);
     return { path: j.path, sha: j.sha ?? '', ...(j.trash ? { trash: j.trash } : {}) };
 }
-/** upload a pasted / dropped image; returns its path inside the sandbox */
-export async function dropImage(id, file) {
-    const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/drop`, {
+/** one file handed to a session, as piperd bounds it (sessions.FILE_DROP_MAX); a request to a server DROP_MAX */
+const FILE_DROP_MAX = 50 << 20;
+const REMOTE_DROP_MAX = 10 << 20;
+/** hand a pasted / dropped file to a session; returns the path its agent reads it at */
+export async function dropFile(id, file) {
+    const max = refHost(id) ? REMOTE_DROP_MAX : FILE_DROP_MAX;
+    if (file.size > max)
+        throw new Error(`${file.name} is larger than ${max >> 20} MiB`);
+    const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}/drop?${new URLSearchParams({ name: file.name })}`, {
         method: 'POST', body: file,
         headers: { Authorization: 'Bearer ' + token(), 'Content-Type': file.type || 'application/octet-stream' },
     });
@@ -462,7 +470,7 @@ export async function rawImage(project, path) {
     return URL.createObjectURL(await r.blob());
 }
 /** Files: the ⌘P index and the search, all=1 = the excluded tooling folders too */
-export const fsIndex = (project, all = false) => call('GET', `/api/fs/files?${q({ project, all: all ? '1' : '' })}`);
+export const fsIndex = (project, all = false, fresh = false) => call('GET', `/api/fs/files?${q({ project, all: all ? '1' : '', fresh: fresh ? '1' : '' })}`);
 /** a terminal link the exact path did not resolve: files and folders ending with `path` (`a/.../b` elides folders) */
 export const fsFind = (project, path) => call('GET', `/api/fs/find?${q({ project, path })}`);
 /** literal / word / perFile / path: the Files search panel's options (1d); without them `text` is a regex */

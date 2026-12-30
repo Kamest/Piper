@@ -681,12 +681,13 @@ export async function createEditor(h) {
             lineSets.http = new Set(lines);
             view.dispatch({ effects: setMarksFx.of(null) });
         },
-        reveal(line, select = true) {
+        reveal(line, select = true, column = 1) {
             const doc = view.state.doc;
             const ln = doc.line(Math.max(1, Math.min(line, doc.lines)));
+            const anchor = Math.min(ln.to, ln.from + Math.max(0, column - 1));
             view.dispatch({
-                selection: select ? { anchor: ln.from } : undefined,
-                effects: [EditorView.scrollIntoView(ln.from, { y: 'center' }), cm.unfoldEffect.of({ from: ln.from, to: ln.to })],
+                selection: select ? { anchor } : undefined,
+                effects: [EditorView.scrollIntoView(anchor, { y: 'center' }), cm.unfoldEffect.of({ from: ln.from, to: ln.to })],
             });
             // a folded range around the line opens
             const folded = cm.foldedRanges(view.state);
@@ -705,6 +706,17 @@ export async function createEditor(h) {
         selection: () => view.state.selection.ranges.filter((r) => !r.empty).map((r) => view.state.sliceDoc(r.from, r.to)).join('\n'),
         focus: () => view.focus(),
         key: (k) => {
+            // The phone's native caret can move before selectionchange reaches CodeMirror.
+            // Apply the toolbar key to the visible range, preserving any other editor's selection.
+            const content = view.contentDOM, selection = content.ownerDocument.getSelection();
+            if (view.hasFocus && selection?.rangeCount === 1 && selection.anchorNode && selection.focusNode &&
+                content.contains(selection.anchorNode) && content.contains(selection.focusNode)) {
+                const anchor = view.posAtDOM(selection.anchorNode, selection.anchorOffset);
+                const head = view.posAtDOM(selection.focusNode, selection.focusOffset);
+                const current = view.state.selection.main;
+                if (anchor !== current.anchor || head !== current.head)
+                    view.dispatch({ selection: { anchor, head } });
+            }
             const st = view.state, head = st.selection.main.head;
             if (k === 'left' || k === 'right') {
                 const at = Math.max(0, Math.min(st.doc.length, head + (k === 'left' ? -1 : 1)));

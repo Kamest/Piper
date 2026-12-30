@@ -165,7 +165,7 @@ export function createTurnReview(deps: ReviewDeps) {
       const project = deps.session(sid)?.path ?? '';
       const targets = sending.map(n => ({ ...n, path: projectRel(n.path, data?.root ?? project, project) }));
       const r = await api.reviewNotes(sid, notesMessage(targets), targets.map(n => ({ path: n.path, sha: n.sha })));
-      if (r.data?.sent && sid === id) { notes = notes.filter(n => !sending.includes(n)); save(); drawFoot(); void load(); }
+      if (r.data?.sent && sid === id) { notes = notes.filter(n => !sending.includes(n)); save(); drawNotes(); drawFoot(); void load(); }
       deps.changed();
     } catch (e) { deps.toast('Not sent: ' + message(e)); }
     finally { busy = false; drawFoot(); }

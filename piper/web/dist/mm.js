@@ -13,6 +13,26 @@ export function startPresence() {
         beat(); }, BEAT_MS);
     beat();
 }
+/** The sessions on screen whose finished turn the user has now looked at, each turn once (`told`: id -> its since). */
+export function newlySeen(shown, told) {
+    const out = shown.filter((s) => (s.state === 'waiting' || s.state === 'attention') && told.get(s.id) !== s.since)
+        .map((s) => ({ id: s.id, since: s.since }));
+    for (const s of out)
+        told.set(s.id, s.since);
+    return out;
+}
+/** Calls `seen` shortly after real input (the click that opens a session has opened it by then). A window merely left
+ *  open is nobody looking; Chrome also sends a pointermove without movement when the page changes under a still mouse. */
+export function onUserInput(seen) {
+    let timer = 0;
+    const input = (e) => {
+        if (timer || !e.isTrusted || (e instanceof PointerEvent && e.type === 'pointermove' && !e.movementX && !e.movementY))
+            return;
+        timer = window.setTimeout(() => { timer = 0; seen(); }, 400);
+    };
+    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel'])
+        window.addEventListener(type, input, { capture: true, passive: true });
+}
 export function statusLines(st) {
     const out = [st.configured ? 'Set up: incoming webhook (notifications only).' : `Not set up: ${st.webhook_file} is missing.`];
     if (!st.configured)

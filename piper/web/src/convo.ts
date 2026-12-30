@@ -233,6 +233,7 @@ export function resumePicker(deps: ResumeDeps, initial = ''): void {
   let previewFor = '';
   let previewVersion = '';
   let loading = false;
+  let stale = false;
 
   function drawProjects(): void {
     clear(projectOptions);
@@ -286,18 +287,18 @@ export function resumePicker(deps: ResumeDeps, initial = ''): void {
     const choice = local && row ? importChoice(row, targets, importTo) : null;
     const importReady = !!choice?.target;
     const blocked = row ? deps.resumeBlocked?.(row.session) || '' : '';
-    resume.disabled = !!blocked || busy || loading || offline() || ssh() || !row || (!live && !valid) || (local && !importReady);
+    resume.disabled = !!blocked || busy || loading || stale || offline() || ssh() || !row || (!live && !valid) || (local && !importReady);
     // a grey button always says why, right above it (ssh has its own panel, a search in flight its own status)
     const why = resume.disabled && !busy && !loading && !ssh() ? resumeReason({ selected: !!row, blocked, offline: offline(),
       previewing: !live && previewFor !== selected, unavailable: !live && previewFor === selected && !preview?.available, importHint: choice?.hint ?? '' }) : '';
     reason.textContent = markBidi(why);
     reason.classList.toggle('hidden', !why);
     resume.title = markBidi(why);
-    fork.disabled = busy || loading || offline() || ssh() || !row || !valid || local;
+    fork.disabled = busy || loading || stale || offline() || ssh() || !row || !valid || local;
     const to = row && row.source === 'piper' && !row.closed ? deps.switchTo?.(row.session) ?? null : null;
     handOver.classList.toggle('hidden', !to);
     handOver.textContent = markBidi(`Continue with ${to ?? '…'}`);
-    handOver.disabled = !!blocked || busy || loading || offline() || ssh() || !valid;
+    handOver.disabled = !!blocked || busy || loading || stale || offline() || ssh() || !valid;
     handOver.title = markBidi(blocked || 'Stops the session if it runs and hands its conversation to the other agent as a file.');
     syncHost();
     resume.replaceChildren(busy ? 'Opening…' : local ? 'Import and continue ' : live ? 'Open running session ' : 'Resume ', h('kbd', {}, '⏎'));
@@ -397,13 +398,15 @@ export function resumePicker(deps: ResumeDeps, initial = ''): void {
         }
       }
       const r = await api.conversationHistory(search.value, project, agent.value, period.value, append ? page : 0, external.checked, host);
-      if (n !== generation || !root.isConnected || !r.data) return;
+      if (n !== generation || !root.isConnected) return;
+      if (!r.data) throw new Error('No search results received');
       const data = r.data;
       projects = data.projects;
       targets = data.targets;
       rows = append ? [...rows, ...data.items] : data.items;
       if (!append) page = 0;
       clear(status);
+      stale = false;
       resumeBody.classList.remove('stale');
       if (data.index.error) status.append(h('span', { class: 'bad' }, data.index.error));
       else if (data.index.busy && !data.index.total) status.append(h('span', { class: 'spinner' }), ' Checking history for changes…');
@@ -439,6 +442,8 @@ export function resumePicker(deps: ResumeDeps, initial = ''): void {
       // A failed search must not look like its answer: the list still holds the previous query's rows.
       status.textContent = markBidi(`Search failed (${String(e instanceof Error ? e.message : e)}). The list shows the previous results.`);
       status.classList.add('bad');
+      stale = true;
+      more.classList.add('hidden');
       resumeBody.classList.toggle('stale', rows.length > 0);
       status.append(' ', h('button', { class: 'mini', onclick: () => void load() }, 'Retry'));
     } finally {

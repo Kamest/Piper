@@ -149,7 +149,7 @@ def path_arg(value) -> str:
     return value
 
 
-def read(root: str, rel: str) -> tuple[bytes, int]:
+def read(root: str, rel: str) -> tuple[bytes, os.stat_result]:
     try:
         st = common.safe_stat(root, rel)
         if st.st_nlink != 1:
@@ -159,7 +159,7 @@ def read(root: str, rel: str) -> tuple[bytes, int]:
         raw = common.safe_read(root, rel, MAX_FILE + 1, single_link=True)
         if len(raw) > MAX_FILE:
             raise PropertiesError("properties file is too large")
-        return raw, st.st_mode & 0o7777
+        return raw, st
     except OSError:
         raise PropertiesError("cannot access a regular properties file inside this project") from None
 
@@ -175,7 +175,8 @@ def tool(manager, session, name: str, args: dict) -> dict:
     if encoding not in ("utf-8", "iso-8859-1"):
         raise PropertiesError("encoding must be utf-8 or iso-8859-1")
     root = session.path
-    raw, mode = read(root, rel)
+    raw, expected = read(root, rel)
+    mode = expected.st_mode & 0o7777
     try:
         text = raw.decode(encoding)
     except UnicodeError:
@@ -198,20 +199,25 @@ def tool(manager, session, name: str, args: dict) -> dict:
     top = manager._session_top(session)
     hidden = top is None or manager.hidden_for(session)(os.path.relpath(os.path.join(os.path.realpath(root), rel), top))
     with manager._write_lock:
-        current, current_mode = read(root, rel)
-        if current != raw or current_mode != mode:
+        manager._check_request()
+        current, current_stat = read(root, rel)
+        if current != raw or common.file_version(current_stat) != common.file_version(expected):
             raise PropertiesError("properties file changed while awaiting approval; retry")
-        try:
-            # A fresh human approval authorizes this exact update like a manual Files save.
-            # Retain the inode for existing over-mounts; coverage is not a second approval gate.
-            if hidden:
-                common.overwrite_in_place(root, rel, data, raw, mode=mode, exact_mode=True)
-            else:
-                common.safe_write(root, rel, data, mode=mode, exact_mode=True)
-        except PermissionError:
-            raise PropertiesError("properties write failed: permission denied on the host; check file permissions") from None
-        except (OSError, ValueError):
-            raise PropertiesError("properties write failed: file identity or host filesystem changed; retry") from None
+        with manager._request_guard():
+            try:
+                # A fresh human approval authorizes this exact update like a manual Files save.
+                # Retain the inode for existing over-mounts; coverage is not a second approval gate.
+                if hidden:
+                    common.overwrite_in_place(root, rel, data, raw, mode=mode, exact_mode=True, expected=expected)
+                else:
+                    common.safe_write(root, rel, data, mode=mode, exact_mode=True, expected=expected)
+            except PermissionError:
+                raise PropertiesError("properties write failed: permission denied on the host; check file permissions") from None
+            except common.WriteInterference:
+                raise PropertiesError("An external edit may have been lost. "
+                                      "Check the properties file and Piper recovery before retrying.") from None
+            except (OSError, ValueError):
+                raise PropertiesError("properties write failed: file identity or host filesystem changed; retry") from None
     common.audit({"event": "properties-write", "project": session.project, "path": rel, "by": session.id})
     manager.bump()
     return {"ok": True}

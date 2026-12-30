@@ -133,10 +133,8 @@ export function renderSideDiff(rows, lang, onLine) {
             const l = r.left;
             const rt = r.right;
             const rk = r.kind;
-            frag.append(h('div', { class: 'sbs-row ' + rk }, h('span', { class: 'no' + (l && rk !== 'ctx' ? ' del' : '') }, l ? String(l.no) : ''), l ? h('span', { class: 'cell' + (rk === 'ctx' ? '' : ' del') }, text(left[i] ?? null, l.text)) : h('span', { class: 'cell void' }), h('span', {
-                class: 'no' + (rt && rk !== 'ctx' ? ' add' : '') + (rt ? ' go' : ''), title: rt ? 'open at the line' : undefined,
-                onclick: rt ? () => onLine(rt.no) : undefined,
-            }, rt ? String(rt.no) : ''), rt ? h('span', { class: 'cell' + (rk === 'ctx' ? '' : ' add') }, text(right[i] ?? null, rt.text)) : h('span', { class: 'cell void' })));
+            frag.append(h('div', { class: 'sbs-row ' + rk }, h('span', { class: 'no' + (l && rk !== 'ctx' ? ' del' : '') }, l ? String(l.no) : ''), l ? h('span', { class: 'cell' + (rk === 'ctx' ? '' : ' del') }, text(left[i] ?? null, l.text)) : h('span', { class: 'cell void' }), rt ? h('button', { class: 'no go' + (rk === 'ctx' ? '' : ' add'), title: 'open at the line',
+                'aria-label': `Open line ${rt.no}`, onclick: () => onLine(rt.no) }, String(rt.no)) : h('span', { class: 'no' }), rt ? h('span', { class: 'cell' + (rk === 'ctx' ? '' : ' add') }, text(right[i] ?? null, rt.text)) : h('span', { class: 'cell void' })));
         }
         box.append(frag);
         if (i < rows.length)

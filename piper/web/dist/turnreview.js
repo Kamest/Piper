@@ -149,6 +149,7 @@ export function createTurnReview(deps) {
             if (r.data?.sent && sid === id) {
                 notes = notes.filter(n => !sending.includes(n));
                 save();
+                drawNotes();
                 drawFoot();
                 void load();
             }

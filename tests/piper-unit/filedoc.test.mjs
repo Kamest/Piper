@@ -30,6 +30,7 @@ test('stateText (S1): "saves in" only while the autosave timer runs; every state
 
 test('saveFailure (B3): piperd\'s code decides; a vanished file is never a conflict', () => {
   assert.equal(saveFailure(409, 'conflict'), 'conflict');
+  assert.equal(saveFailure(409, 'write_interference'), 'write_interference');
   assert.equal(saveFailure(410, 'missing'), 'missing');
   assert.equal(saveFailure(413, 'too_large'), 'too_large');
   assert.equal(saveFailure(422, 'unsupported'), 'unsupported');
@@ -70,10 +71,11 @@ test('movedPaths (1b): changed, gone and back - an unknown token reads once, a k
 test('wiring: files.ts routes save, reread, banners and status through the document model', () => {
   const files = src('files.ts');
   // B4: every save goes through the tab's queue; the write's answer moves the epoch (B10) and the version (1b)
-  assert.match(files, /const run = q\.run\(\(\) => saveNow\(force, sure, t, auto, key\)\);/);
+  assert.match(files, /const run = q\.run\(\(\) => saveNow\(force, overwrite, t, auto, key\)\);/);
   assert.match(files, /t\.epoch\+\+;   \/\/ a read begun before this write is older than it \(B10\)\n\s*t\.version = wrote\?\.version \|\| undefined;/);
-  // B10: a read answered after a save / a newer read is dropped
-  assert.match(files, /if \(t\.epoch !== epoch \|\| saveQueue\(t\)\.busy\) return;/);
+  // B10: a dropped read must tell Notes to retry rather than acknowledge an unseen version.
+  assert.match(files, /if \(t\.epoch !== epoch \|\| saveQueue\(t\)\.busy\) return false;/);
+  assert.match(files, /applied = await rereadOnce\(t, nextForce, nextBySession, key, path\);/);
   // B3 / K4: a vanished file has Save as… / Create again / Close and no Overwrite anywhere in the project banners
   const banners = files.slice(files.indexOf('function drawBanners('), files.indexOf('function extBanners('));
   for (const label of ["'Save as…'", "'Create again'", "'Close'", "'Compare'", "'Keep mine'", "'Load from disk'"]) assert.ok(banners.includes(label), label);
@@ -99,7 +101,7 @@ test('wiring: files.ts routes save, reread, banners and status through the docum
   // review 2: once the queue is idle the status is redrawn (no "saving…" left behind)
   assert.match(files, /return run\.then\(\(\) => \{ if \(key === project && cur\(\) === t && !q\.busy\) drawStatus\(\); \}\);/);
   // review 4: a queued save writes into the project it was asked for in
-  assert.match(files, /q\.run\(\(\) => saveNow\(force, sure, t, auto, key\)\)/);
+  assert.match(files, /q\.run\(\(\) => saveNow\(force, overwrite, t, auto, key\)\)/);
   assert.doesNotMatch(files.slice(files.indexOf('async function saveNow('), files.indexOf('async function saveNow(') + 400), /const key = project;/);
   // review 5: a hidden parent (session view) stops the poll, not only a detached element
   assert.match(files, /!el\.getClientRects\(\)\.length/);

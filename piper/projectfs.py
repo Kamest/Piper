@@ -91,8 +91,8 @@ class Unsupported(ValueError):
 
 def version(st: os.stat_result) -> str:
     """The GUI's cheap change token of a file or folder (POST /api/fs/stat, list, read, write):
-    mtime_ns:size:inode - an atomic replace changes the inode, an in-place write the mtime."""
-    return "%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino)
+    mtime_ns:size:inode:write bits - also notice a change to read-only without changed bytes."""
+    return "%d:%d:%d:%d" % (st.st_mtime_ns, st.st_size, st.st_ino, st.st_mode & 0o222)
 
 
 def editable_text(raw: bytes, rel: str) -> str:
@@ -210,6 +210,7 @@ def read_file(root: str, rel: str, hidden, offset: int = 0, limit: int = 2000) -
     limit = max(1, min(int(limit), 5000))
     eol, final = eol_info(raw)
     return {"path": base, "total_lines": len(lines), "offset": offset,
+            **({"read_only": True} if not st.st_mode & 0o222 else {}),
             "lines": ["%d\t%s" % (offset + i + 1, l) for i, l in enumerate(lines[offset:offset + limit])],
             # the optimistic lock of the GUI's save (9.7 #6): sha256 of the whole file as read;
             # eol / final_newline: what the save writes back (the GUI edits with \n only)

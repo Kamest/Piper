@@ -298,8 +298,13 @@ def run_dir() -> str:
     return os.path.join(common.PIPER_HOME, "host-run")
 
 
-def setup_script(shell: str, nonce_file: str) -> str:
-    """The shell function `__piper_run CMD` a host shell gets once (sourced): it prints a start marker, runs CMD as
+def checkout_identity(path: str) -> tuple[str, str]:
+    st = os.stat(path)
+    return os.path.realpath(path), "%d:%d" % (st.st_dev, st.st_ino)
+
+
+def setup_script(shell: str, nonce_file: str, *, cwd: str = "") -> str:
+    """The shell function `__piper_run CMD` a host shell sources for this command: it prints a start marker, runs CMD as
     ONE eval argument, then the end marker with its exit code (OSC 133 C / D - invisible in the terminal). The
     per-run nonce is read from (and removed with) a 0600 file piperd writes before it types, so the visible line is
     just `__piper_run 'CMD'`. eval keeps the typed line complete whatever CMD is: a trailing ; or &, an unterminated
@@ -309,29 +314,44 @@ def setup_script(shell: str, nonce_file: str) -> str:
     eval is fine as it is. `command cat` / `command rm`: the user's aliases (rm -i) do not apply."""
     name = os.path.basename(shell)
     f = _quote(nonce_file, name == "fish")
+    # Check inside the actual interactive process. A prior cd, a shell rc
+    # or a replacement directory must not redirect the approved command.
+    guard = ""
+    if cwd:
+        path, identity = checkout_identity(cwd)
+        path = _quote(path, name == "fish")
+        stat = "command /usr/bin/stat %s '%%d:%%i' ." % ("-f" if os.uname().sysname == "Darwin" else "-c")
+        if name == "fish":
+            guard = ("  if not test (pwd -P) = %s; or not test (%s) = '%s'\n"
+                     "    printf '\\033]133;D;256;piper-%%s\\007' $__piper_n; return 1\n"
+                     "  end\n" % (path, stat, identity))
+        else:
+            guard = ("  if [ \"$(pwd -P)\" != %s ] || [ \"$(%s)\" != '%s' ]; then\n"
+                     "    printf '\\033]133;D;256;piper-%%s\\007' \"$__piper_n\"; return 1\n"
+                     "  fi\n" % (path, stat, identity))
     if name == "fish":
         return ("function %s\n"
                 "  set -l __piper_n (command cat %s 2>/dev/null); command rm -f %s\n"
                 "  printf '\\033]133;C;piper-%%s\\007' $__piper_n\n"
-                "  eval $argv[1]\n"
+                "%s  eval $argv[1]\n"
                 "  set -l __piper_rc $status\n"
                 "  printf '\\033]133;D;%%s;piper-%%s\\007' $__piper_rc $__piper_n\n"
-                "end\n" % (FN, f, f))
+                "end\n" % (FN, f, f, guard))
     ev = "eval" if name == "zsh" else "command eval"
     return ("%s() {\n"
             "  __piper_n=$(command cat %s 2>/dev/null); command rm -f %s\n"
             "  printf '\\033]133;C;piper-%%s\\007' \"$__piper_n\"\n"
-            "  %s \"$1\"\n"
+            "%s  %s \"$1\"\n"
             "  set -- \"$?\" \"$__piper_n\"; unset __piper_n\n"
             "  printf '\\033]133;D;%%s;piper-%%s\\007' \"$1\" \"$2\"\n"
-            "}\n" % (FN, f, f, ev))
+            "}\n" % (FN, f, f, guard, ev))
 
 
 def typed_line(cmd: str, shell: str, setup: str = "") -> str:
     """The line piperd types: a leading space (kept out of the history where the shell does that), the setup file
-    sourced the first time in this shell, then `__piper_run 'CMD'`."""
+    sourced before this invocation, then `__piper_run 'CMD'`."""
     fish = os.path.basename(shell) == "fish"
-    pre = (". %s; " % _quote(setup, fish)) if setup else ""
+    pre = (". %s && " % _quote(setup, fish)) if setup else ""
     return " %s%s %s\r" % (pre, FN, _quote(cmd, fish))
 
 
@@ -379,6 +399,8 @@ class HostRun:
             raise Refused("the session checkout changed; ask the user to open a terminal from the current project")
         p = dict(p, path=s.path, title=s.title)
         existing = self._host_run_shell(s)
+        checkout = checkout_identity(s.path)
+        keys = self._host_input_identity(existing["id"]) if existing else None
         tried = sorted({t for c in cats for t in self._host_run_tried(s, c)})
         summary = "\n".join(["Run on this Mac without a sandbox:", "$ " + cmd, "in " + s.path, "Why: " + reason]
                             + (["⚠ Piper's own tool covers this (%s); the agent tried %s and says: %s"
@@ -402,7 +424,14 @@ class HostRun:
         if not lock.acquire(timeout=max(1.0, min(IDLE_WAIT, t0 + CALL_BUDGET - time.time() - 30))):
             raise ValueError("Another host_run of this session is still running; nothing ran. Try again later.")
         try:
-            return self._host_run(s, p, cmd, keep, t0)
+            self._check_request()
+            current = self._host_run_shell(s)
+            if (current or {}).get("id") != (existing or {}).get("id"):
+                raise ValueError("The host shell changed since approval; nothing ran. Request a new approval.")
+            if (s.path != p["path"] or s.project != p["key"] or checkout_identity(s.path) != checkout or
+                    existing and self._host_input_identity(existing["id"]) != keys):
+                raise ValueError("The host shell, input or checkout changed. Request a new approval.")
+            return self._host_run(s, p, cmd, keep, t0, current, keys, checkout)
         finally:
             lock.release()
 
@@ -425,6 +454,14 @@ class HostRun:
         except (OSError, subprocess.SubprocessError, ValueError):
             return True
         return len(out) != 2 or out[0] == out[1]
+
+    def _host_input_identity(self, tid: str) -> dict:
+        k = self.pty.call("pending", id=tid, versioned=True)
+        if k.get("ok") and "input_epoch" not in k and isinstance(k.get("key_at"), (int, float)):
+            return {}   # a ptyhost from before v10 (it outlives piperd's updates): the checks of _host_busy are what it can tell
+        if not k.get("ok") or not k.get("input_epoch") or type(k.get("input_version")) is not int:
+            raise ValueError("Cannot verify the host shell. Check the terminal and its host version.")
+        return {"input_epoch": k["input_epoch"], "input_version": k["input_version"]}
 
     def _host_busy(self, tid: str) -> str:
         """'' when the allowed command may be typed now, else why not."""
@@ -453,8 +490,8 @@ class HostRun:
                 return
             time.sleep(0.1)
 
-    def _host_run_files(self, tid: str, nonce: str) -> str:
-        """The nonce file for this run; returns the setup file to source when this shell has no __piper_run yet."""
+    def _host_run_files(self, tid: str, nonce: str, cwd: str) -> str:
+        """Refresh the guarded function on each run, even after an exec or unset."""
         d = run_dir()   # piperd's home: no agent sandbox writes there; a planted link is never followed
         os.makedirs(d, mode=0o700, exist_ok=True)
         if os.path.islink(d):
@@ -464,9 +501,6 @@ class HostRun:
         fd = os.open(nfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(nonce)
-        ready = self.__dict__.setdefault("_host_run_ready", set())
-        if tid in ready:
-            return ""
         with self.hosts.lock:
             alive = {x.get("id") for x in self.hosts.items if x.get("alive")}
         for name in os.listdir(d):   # the files of closed shells
@@ -478,13 +512,15 @@ class HostRun:
         setup = os.path.join(d, tid + ".sh")
         fd = os.open(setup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
-            f.write(setup_script(self.hosts.shell_of(tid), nfile))
+            f.write(setup_script(self.hosts.shell_of(tid), nfile, cwd=cwd))
         return setup
 
-    def _host_run(self, s, p: dict, cmd: str, keep: bool, t0: float) -> dict:
-        item = self._host_run_shell(s)
+    def _host_run(self, s, p: dict, cmd: str, keep: bool, t0: float, item, keys, checkout) -> dict:
         if item is None:
             item = self.hosts.open(p, session=s.id)
+            keys = self._host_input_identity(item["id"])
+            if keys.get("input_version"):
+                raise ValueError("Input in the new shell changed. Request a new approval.")
             self._host_first_prompt(item["id"])
         tid = item["id"]
         self.hosts.mark_run(tid)   # the GUI puts the shell beside the session
@@ -495,16 +531,12 @@ class HostRun:
             why = self._host_busy(tid)
         if why:
             raise ValueError("Allowed, but not run: %s. Nothing was typed; ask the user." % why)
-        ready = self.__dict__.setdefault("_host_run_ready", set())
-        for attempt in (1, 2):
-            started, rc_box, buf, nonce = self._host_run_once(tid, cmd, t0)
-            if started or attempt == 2:
-                break
-            ready.discard(tid)   # __piper_run is gone (`exec zsh`, unset): nothing ran, source it again
+        started, rc_box, buf, nonce = self._host_run_once(tid, cmd, t0, keys, checkout)
         if not started:
-            raise ValueError("Allowed, but the host shell did not start the command; nothing ran. Ask the user.")
-        ready.add(tid)
+            raise ValueError("Host command delivery uncertain. Check the shell before retrying.")
         rc = rc_box[0] if rc_box else None
+        if rc == 256:
+            raise ValueError("The shell working directory changed. Nothing ran. Request a new approval.")
         text, cut = output_text(bytes(buf), nonce)
         common.audit({"event": "host-run", "session": s.id, "project": s.project, "cwd": s.path, "terminal": tid,
                       "command": common.scrub(cmd)[:2048], "rc": rc, "running": rc is None, "output_to_agent": not keep})
@@ -521,9 +553,9 @@ class HostRun:
                 out["truncated"] = "only the last %d kB" % (OUT_TAIL >> 10)
         return out
 
-    def _host_run_once(self, tid: str, cmd: str, t0: float) -> tuple[bool, list, bytearray, str]:
+    def _host_run_once(self, tid: str, cmd: str, t0: float, keys, checkout) -> tuple[bool, list, bytearray, str]:
         """Type the line and read the shell until the end marker. Returns (started, [rc], output): not started =
-        no start marker while the shell went back to its prompt - the line did not reach __piper_run."""
+        a missing start marker leaves delivery uncertain, including when output was lost."""
         info = self._host_pty_info(tid) or {}
         nonce = secrets.token_hex(6)
         done, began = threading.Event(), threading.Event()
@@ -547,12 +579,18 @@ class HostRun:
             elif len(buf) > CAPTURE_MAX:   # the head (the typed line's echo) and the newest output stay
                 del buf[64 << 10:len(buf) - CAPTURE_MAX // 2]
 
-        setup = self._host_run_files(tid, nonce)
+        setup = self._host_run_files(tid, nonce, checkout[0])
         self.hosts.capture(tid, feed, lambda: done.set())
         try:
             self.pty.call("subscribe", id=tid, **{"from": int(info.get("bytes") or 0)})
-            r = self.pty.call("input", id=tid, data=base64.b64encode(
-                typed_line(cmd, self.hosts.shell_of(tid), setup).encode()).decode(), auto=True)
+            self._check_request()
+            if checkout_identity(checkout[0]) != checkout:
+                raise ValueError("The checkout changed since approval; nothing ran.")
+            line = typed_line(cmd, self.hosts.shell_of(tid), setup)
+            with self._request_guard():
+                r = self.pty.call("input", id=tid, data=base64.b64encode(line.encode()).decode(), auto=True, **keys)
+            if r.get("uncertain") or keys and r.get("ok") and not r.get("written"):
+                raise ValueError("Host command delivery uncertain. Check the shell before retrying.")
             if not r.get("ok"):
                 raise ValueError("Allowed, but the shell did not take the command (%s); nothing ran." % r.get("error"))
             typed = time.time()

@@ -86,6 +86,22 @@ def rec_result(tid, text, ts="2026-09-24T10:00:00Z", as_list=False):
 
 
 class FromRecordsTest(unittest.TestCase):
+    def test_successful_rerun_clears_previous_diagnostics(self):
+        for cmd, success in (("mvn test", "[INFO] BUILD SUCCESS"), ("./gradlew build", "BUILD SUCCESSFUL in 3s"),
+                             ("tsc --noEmit", "")):
+            with self.subTest(command=cmd):
+                recs = [rec_use("a", cmd), rec_result("a", "[ERROR] /p/A.java:[1,1] old"),
+                        rec_use("b", cmd), rec_result("b", success, "t2"),
+                        rec_use("c", "ls"), rec_result("c", "src")]
+                self.assertEqual(diagnostics.from_records(recs), {"source": cmd, "at": "t2", "items": []})
+
+    def test_denied_rerun_does_not_clear_a_build_failure(self):
+        run = [rec_use("a", "mvn test"), rec_result("a", "[ERROR] /p/A.java:[1,1] old", "t1")]
+        denied = rec_result("b", "Permission denied", "t2")
+        denied["message"]["content"][0]["is_error"] = True
+        self.assertEqual(diagnostics.from_records(run + [rec_use("b", "mvn test"), denied]),
+                         diagnostics.from_records(run))
+
     def test_most_recent_bash_result_with_items(self):
         recs = [rec_use("a", "mvn -q compile\nmore"), rec_result("a", "[ERROR] /p/A.java:[1,1] old", "t1"),
                 rec_use("b", "tsc --noEmit"), rec_result("b", "src/a.ts(2,3): error TS1: new", "t2", as_list=True),

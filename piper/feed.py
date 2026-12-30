@@ -218,6 +218,8 @@ def derive_actions(sessions: list[dict], pending: list[dict], inbox_items: list[
         if s["kind"] == "advisor":
             continue   # the agent waiting at its prompt is its normal state; the chat shows it
         why = reason_waiting(s)
+        if s["kind"] == "lead" and why != "permission":
+            continue   # it waits for the next event, not for the human
         if why == "permission":
             add("perm:%s:%d" % (s["id"], int(s["since"])), "permission", "session",
                 "%s asks for permission" % s["title"], subj, s["since"], open_, body=_clip(s["detail"], 200))
@@ -377,7 +379,7 @@ def diff_events(prev: dict | None, cur: dict, now: float) -> list[dict]:
 
     ps, cs = prev.get("sessions") or {}, cur.get("sessions") or {}
     for sid, s in cs.items():
-        if s["hidden"] or s["kind"] == "prodcheck":
+        if s["hidden"] or s["kind"] in ("prodcheck", "lead"):
             continue
         subj = _subject_session(s)
         was = ps.get(sid)

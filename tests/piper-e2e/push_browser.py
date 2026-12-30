@@ -17,6 +17,12 @@ async def verify(js, until, ab, out, origin, fixture, work):
     from websockets.asyncio.client import connect
     import mobilepush
 
+    async def open_settings():
+        if await js("!!document.querySelector('.ph-back')"):
+            await ab('click', '.ph-back')
+        await ab('click', '#actbar [aria-label="More"]')
+        await ab('find', 'role', 'button', 'click', '--name', 'Settings', '--exact')
+
     await until("!!document.getElementById('mobile-push-welcome')")
     assert await js("!document.getElementById('app').inert && Notification.permission==='default'")
     assert await js("[...document.querySelectorAll('#mobile-push-welcome .fi-bell')].every(i=>getComputedStyle(i).maskImage!=='none')"), 'welcome bell rendered as a square'
@@ -89,7 +95,7 @@ async def verify(js, until, ab, out, origin, fixture, work):
             # Resolve the fixture's unrelated approval through its actual GUI before screenshots.
             await js("(()=>{document.querySelector('.mobile-paired-toast')?.remove();const deny=[...document.querySelectorAll('.pending button')].find(b=>b.textContent.trim().startsWith('Deny'));deny?.click();return true})()")
             await until("!document.querySelector('.pending')")
-            await ab('find', 'role', 'button', 'click', '--name', 'Settings', '--exact')
+            await open_settings()
             await until("!!document.querySelector('[data-nav=\"mobile\"]')")
             await js("document.querySelector('[data-nav=\"mobile\"]').click()")
             await until("document.querySelector('.mobile-push')?.dataset.state==='off'")
@@ -113,7 +119,7 @@ async def verify(js, until, ab, out, origin, fixture, work):
             assert await js('fixturePushCalls===0')
             await ab('click', '#mobile-push-welcome button.primary')
             await until("!document.getElementById('mobile-push-welcome') && fixturePushCalls===1")
-            await ab('find', 'role', 'button', 'click', '--name', 'Settings', '--exact')
+            await open_settings()
             await until("!!document.querySelector('[data-nav=\"mobile\"]')")
             await js("document.querySelector('[data-nav=\"mobile\"]').click()")
             await until("document.querySelector('.mobile-push')?.dataset.state==='on'")
@@ -186,7 +192,7 @@ async def verify(js, until, ab, out, origin, fixture, work):
                 # Navigate away: no Piper page or QUIC GUI connection remains in this browser.
                 await ab('open', 'about:blank')
                 hook('Stop')
-                deadline = time.monotonic() + 15
+                deadline = time.monotonic() + mobilepush.HOLD_SECONDS + 15   # nobody opens it: sent after the wait
                 while 'attention' not in delivered and time.monotonic() < deadline: await asyncio.sleep(.1)
                 assert 'attention' in delivered, 'closed app did not get a background event from piperd/bridge'
                 workers = (await command('Target.getTargets'))['targetInfos']

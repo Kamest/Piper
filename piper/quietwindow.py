@@ -30,6 +30,12 @@ MAX_EVENTS = 500
 MAX_WINDOW_EVENTS = 200
 SCOPE = "Piper only asks its own sessions to wait. Apps and processes outside Piper may keep running."
 
+def takes_part(s) -> bool:
+    """Who a window waits for. Not a project's lead: it can touch nothing, has no tool to confirm with, and
+    is not woken while a window is on."""
+    return s.state in LIVE and getattr(s, "kind", "") != "lead"
+
+
 
 def check_feature_change(modules: dict) -> None:
     """Do not hide a coordinator with outstanding holds, including after a daemon restart."""
@@ -248,7 +254,7 @@ class Coordinator:
         s = rows.get(req["owner"])
         if not s or s.state not in LIVE or self.generation(s) != req["generation"]:
             return False
-        req.update(phase="draining", participants=[self._participant(x) for x in rows.values() if x.id != s.id and x.state in LIVE],
+        req.update(phase="draining", participants=[self._participant(x) for x in rows.values() if x.id != s.id and takes_part(x)],
                    problem="", work=False, selected=self.wall(), lease_until=self.wall() + LEASE_S)
         self.doc["active"] = req
         self.lease, self.settle, self.deadline = self.clock() + LEASE_S, 0, 0
@@ -561,7 +567,7 @@ class Coordinator:
             if a["phase"] != "recovering" and (not owner or owner.state not in LIVE or self.generation(owner) != a["generation"] or now >= self.lease):
                 a.update(phase="recovering", problem="The owner stopped responding. Verify that its work has ended before releasing.")
             for s in rows.values():
-                if s.id != a["owner"] and s.state in LIVE and not any(p["id"] == s.id for p in a["participants"]):
+                if s.id != a["owner"] and takes_part(s) and not any(p["id"] == s.id for p in a["participants"]):
                     a["participants"].append(self._participant(s))
                     self.settle = 0
                     if a["phase"] in ("ready", "working"):

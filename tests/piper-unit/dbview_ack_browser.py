@@ -27,7 +27,14 @@ store['connections'] = [dict(c, engine='postgres') for c in store['connections']
 manager._db_save(store)
 dbtools.write_secret(connection, 'fixture-only')
 with contextlib.closing(sqlite3.connect(case.dbs['dev'])) as db:
+    db.executescript("CREATE TABLE race_item(id INTEGER PRIMARY KEY, label INTEGER);"
+                     "INSERT INTO race_item VALUES(1,'111'),(2,'222'),(3,'333');")
     db.execute('CREATE TABLE ack_item(id INTEGER PRIMARY KEY,label TEXT)')
+    db.execute('CREATE TABLE long_item(id INTEGER PRIMARY KEY, label TEXT)')
+    db.executemany("INSERT INTO long_item VALUES(?, ?)", [(i, 'ok' if i != 501 else 'x' * 1048577) for i in range(1, 502)])
+    db.execute('CREATE TABLE bulk_item(id INTEGER PRIMARY KEY, label TEXT)')
+    db.executemany("INSERT INTO bulk_item VALUES(?, 'original')", [(i,) for i in range(1, 1202)])
+    db.commit()
 driver = Path(_env.ROOT) / 'ack-driver.py'
 driver.write_text("import sys\nsys.path.insert(0," + repr(str(ROOT / 'tests/piper-unit')) + ")\nfrom dbfake_sqlite import SQLite\nDRIVERS={'postgres':SQLite}\n")
 os.environ['PIPER_DB_TEST_DRIVERS'] = str(driver)
@@ -36,12 +43,23 @@ HTML = '''<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/pip
 <div id="fixture"></div><div id="toast" role="status"></div><script>window.startupErrors=[];window.addEventListener("error",e=>startupErrors.push(e.message||e.target?.src));</script><script type="module">
 import {createDbView,dbApi} from '/piper/dist/dbview.js';
 window.errors=[];window.requests=[];window.lost=[];window.drop='';window.closedCommit=false;
+window.api=dbApi;
 window.addEventListener('error',e=>errors.push(e.message+' '+(e.error?.stack??'')));
 const request=async(name,args)=>{
   requests.push({name,args});
   const r=await fetch('/fixture/'+name,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(args)});
   const data=await r.json();
   if(!r.ok)throw new Error(data.error);
+  if(name==='query' && window.shortPage) {
+    window.shortPage=false;
+    data.rows=data.rows.slice(0,2);data.more=true;data.truncated_cells=[[0,'label']];
+  }
+  if(name==='query' && window.failRead){ window.failRead=false;throw new Error('Synthetic reload failure'); }
+  if(window.hold===name){
+    window.hold=null;
+    await new Promise(resolve=>window.release=resolve);
+    window.release=null;
+  }
   if(data.committed===true && (drop==='grid' && name==='execute' || drop==='commit' && name==='tx' && args[0].op==='commit')) {
     lost.push({name,args,status:r.status,data});drop='';throw new TypeError('Synthetic lost acknowledgement after completed HTTP 200');
   }
@@ -50,7 +68,7 @@ const request=async(name,args)=>{
 for(const name of ['all','meta','connections','history'])dbApi[name]=(...args)=>request(name,args);
 for(const name of ['query','execute','tx'])dbApi[name]=b=>request(name,[b]);
 dbApi.running=async()=>({data:{running:[]}});
-window.view=createDbView({toast:t=>document.querySelector('#toast').textContent=t,modal:()=>{},closeModal:()=>{},projects:()=>[{key:'__KEY__',title:'Synthetic acknowledgements'}],pending:()=>[]});
+window.view=createDbView({toast:t=>document.querySelector('#toast').textContent=t,modal:(title,...nodes)=>{const modal=document.createElement('div');modal.id='dialog';modal.append(title,...nodes);document.body.append(modal)},closeModal:()=>document.querySelector('#dialog')?.remove(),projects:()=>[{key:'__KEY__',title:'Synthetic acknowledgements'}],pending:()=>[]});
 view.el.style.cssText='width:100%;height:100%;min-width:0';document.querySelector('#fixture').append(view.el);view.show();window.addEventListener('keydown',e=>view.onKey(e));window.ready=true;
 </script>'''.replace('__KEY__', key)
 
@@ -136,6 +154,143 @@ def run(sql):
     ab('press', 'Control+Enter')
     wait('requests.filter(r=>r.name==="tx"&&r.args[0].op==="exec").length>' + str(before) + '&&!document.querySelector(".db-bar button[aria-label=cancel]")')
 
+def grid_races():
+    """Only delivery is delayed. Both queries and the write are real."""
+    def where(condition):
+        ab('fill', '.db-where-in', condition)
+        ab('press', 'Enter')
+
+    def edit(row, value, column=1):
+        cell = f'.db-gc[data-r="{row}"][data-c="{column}"]'
+        ab('click', cell)
+        ab('press', 'F2')
+        ab('fill', '.db-cedit', value)
+        ab('press', 'Enter')
+        if row:
+            ab('click', cell)
+
+    def hold(method):
+        js('window.hold=' + json.dumps(method))
+
+    def release():
+        js('release();true')
+        wait('!window.release&&!document.querySelector(".db-count").innerText.includes("loading")')
+
+    js('view.openReference(' + json.dumps(key) + ',' + json.dumps(connection) + ',"main","race_item")')
+    wait('document.querySelector(".db-gr .db-gc")?.textContent==="1" && !document.querySelector(".db-count").innerText.includes("loading")')
+    hold('query')
+    where('id=1')
+    wait('!!window.release')
+    where('id=2')
+    wait('document.querySelector(".db-gr .db-gc")?.textContent==="2" && !document.querySelector(".db-count").innerText.includes("loading")')
+    edit(0, '444')
+    release()
+    latest = js('document.querySelector(".db-where-in").value==="id=2" && document.querySelector(".db-gr .db-gc").textContent==="2"')
+    draft = js('!!document.querySelector(".db-pending")?.innerText.includes("444")')
+    if js('!!document.querySelector(".db-pending")'):
+        ab('click', '.db-pending .db-pend-h > button:nth-last-child(2)')
+        wait('!document.querySelector(".db-pending")')
+    where('id>0')
+    wait('document.querySelector(".db-grid")?.innerText.includes("333")')
+    ab('click', 'xpath=//*[contains(@class,"db-ghn") and text()="label"]')
+    wait('!document.querySelector(".db-count").innerText.includes("loading")')
+    edit(1, '555')
+    hold('execute')
+    submit()
+    wait('!!window.release')
+    ab('click', '.db-gc[data-r="0"][data-c="1"]')
+    ab('press', 'F2')
+    accepted = js('!!document.querySelector(".db-cedit")')
+    if accepted:
+        ab('fill', '.db-cedit', '666')
+        ab('press', 'Enter')
+    release()
+    wait('document.querySelector(`.db-gc[data-r="2"][data-c="1"]`)?.textContent==="555"')
+    kept = not accepted or js('!!document.querySelector(".db-pending")?.innerText.includes("666")')
+    selected = js('document.querySelector(".db-gc.sel")?.textContent??null')
+    with contextlib.closing(sqlite3.connect(case.dbs['dev'])) as db:
+        check(db.execute('SELECT * FROM race_item ORDER BY id').fetchall() ==
+              [(1, 111), (2, 555), (3, 333)], 'only the approved row changed')
+    check((latest, draft, kept, selected) == (True, True, True, '555'),
+          f'latest filter={latest}, draft={draft}, pending save protected={kept}, selected={selected}')
+
+    # In one batch, a different row can take over the selected row's old key.
+    edit(1, '4', 0)
+    edit(2, '3', 0)
+    ab('click', '.db-gc[data-r="1"][data-c="1"]')
+    submit()
+    wait('document.querySelector(`.db-gc[data-r="1"][data-c="0"]`)?.textContent==="4"')
+    with contextlib.closing(sqlite3.connect(case.dbs['dev'])) as db:
+        check(db.execute('SELECT * FROM race_item ORDER BY id').fetchall() ==
+              [(1, 111), (3, 555), (4, 333)], 'key reassignment changed just the selected keys')
+    check(js('document.querySelector(".db-gc.sel")?.textContent??null') in (None, '333'),
+          'reusing a primary key cannot transfer selection to its new owner')
+
+    # Sort descending and remove the selected row from the filter by editing it.
+    ab('click', 'xpath=//*[contains(@class,"db-ghn") and text()="label"]')
+    wait('document.querySelector(`.db-gc[data-r="0"][data-c="1"]`)?.textContent==="555"')
+    where('label < 600')
+    wait('!document.querySelector(".db-count").innerText.includes("loading")')
+    edit(0, '777')
+    submit()
+    wait('document.querySelector(`.db-gc[data-r="0"][data-c="1"]`)?.textContent==="333"')
+    ab('focus', '.db-grid')
+    ab('press', 'Control+Alt+n')
+    check(js('!document.querySelector(".db-gc.sel,.db-pending")'), 'a filtered-out row leaves no shortcut target')
+
+    def writes():
+        return js('requests.filter(r=>r.name==="execute").length')
+
+    before = writes()
+    edit(0, '451')
+    with contextlib.closing(sqlite3.connect(case.dbs['dev'])) as db:
+        db.execute('UPDATE race_item SET label=452 WHERE id=4')
+        db.commit()
+    submit()
+    wait('document.querySelector("#toast").textContent.includes("Not saved")')
+    check(writes() == before + 1 and js('document.querySelector(".db-pending")?.innerText.includes("451")'),
+          'conflict retains the draft and never retries automatically')
+    ab('click', '.db-pending .db-pend-h > button:nth-last-child(2)')
+    where('id=4')
+    wait('document.querySelector(".db-grid")?.innerText.includes("452")')
+    edit(0, '453')
+    js('window.failRead=true')
+    submit()
+    wait('document.querySelector(".db-err")?.textContent.includes("Synthetic reload failure")')
+    ab('press', 'Control+s')
+    check(writes() == before + 2 and js('!document.querySelector(".db-pending,.db-gc[data-r],.db-gc.sel,.db-cedit")'),
+          'a failed read after commit cannot rearm a stale write')
+    with contextlib.closing(sqlite3.connect(case.dbs['dev'])) as db:
+        check(db.execute('SELECT * FROM race_item ORDER BY id').fetchall() ==
+              [(1, 111), (3, 777), (4, 453)], 'other rows survive conflict, reload and retry')
+
+        db.executemany('INSERT INTO race_item VALUES(?,0)', [(i,) for i in range(5, 506)])
+        db.commit()
+    where('label=0')
+    wait('document.querySelector(".db-gr .db-gc")?.textContent==="5"')
+    ab('click', '.db-gc[data-r="0"][data-c="1"]')
+    ab('click', '.db-page button[aria-label="next page"]')
+    wait('document.querySelector(".db-gr .db-gc")?.textContent==="505"')
+    ab('focus', '.db-grid')
+    ab('press', 'Control+Alt+n')
+    check(writes() == before + 2 and js('!document.querySelector(".db-gc.sel,.db-pending")'),
+          'page change with equal sort values uses key order and leaves no stale selection')
+    js('window.shortPage=true')
+    ab('click', '.db-page button[aria-label="previous page"]')
+    wait('document.querySelector(".db-gr .db-gc")?.textContent==="5"')
+    check(js('!!document.querySelector(\'.db-page [aria-label="next page"]:enabled\')'), 'byte-budget limited page still has more rows')
+    js('document.querySelector(".db-gr .db-gc").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}))')
+    js('[...document.querySelectorAll("[data-menu-id]")].find(e=>e.dataset.menuId==="Clone row").click()')
+    check(js('!document.querySelector(".db-pending")&&document.querySelector("#toast").textContent.includes("incomplete")'),
+          'cannot clone an incomplete cell into a new row')
+    js('localStorage.setItem("piper.db.page","100")')
+    ab('click', '.db-page button[aria-label="next page"]')
+    wait('document.querySelector(".db-gr .db-gc")?.textContent==="7"')
+    ab('click', '.db-page button[aria-label="previous page"]')
+    wait('document.querySelector(".db-gr .db-gc")?.textContent==="5"')
+    js('localStorage.removeItem("piper.db.page")')
+
+
 checks, screens, error = [], {}, None
 try:
     ab('open', f'http://127.0.0.1:{server.server_port}/'); ab('set', 'viewport', '1440', '1000')
@@ -143,6 +298,22 @@ try:
     wait('document.querySelector(".db-tree")?.innerText.includes("ack_item")')
     js('view.openReference(' + json.dumps(key) + ',' + json.dumps(connection) + ',"main","ack_item")')
     wait('!![...document.querySelectorAll("button")].find(b=>b.textContent==="+ Row")')
+    button('new console')
+    ab('fill','textarea[aria-label=SQL]','-- DRAFT-781\nselect 7;')
+    check(js('view.hasUnsaved()'), 'SQL draft participates in unload and navigation guards')
+    js('view.refresh()')
+    wait('document.querySelector("textarea[aria-label=SQL]")?.value.includes("DRAFT-781")')
+    ab('click','.db-tab.on .db-tab-x')
+    wait('!!document.querySelector("#dialog")')
+    button('Keep')
+    check('DRAFT-781' in js('document.querySelector("textarea[aria-label=SQL]").value'), 'declining discard preserves the SQL')
+    ab('click','.db-tab.on .db-tab-x')
+    js('document.querySelector("textarea[aria-label=SQL]").value="select 123";document.querySelector("textarea[aria-label=SQL]").dispatchEvent(new Event("input"));true')
+    button('Discard')
+    check(js('document.querySelector("textarea[aria-label=SQL]")?.value==="select 123"'), 'old discard never deletes newer SQL')
+    ab('click','.db-tab.on .db-tab-x')
+    button('Discard')
+    check(js('!view.hasUnsaved() && !requests.some(r=>JSON.stringify(r).includes("DRAFT-781"))'), 'explicitly discarded SQL never executes')
     row('grid-lost'); js('window.drop="grid"'); submit()
     wait('document.querySelector("#toast").textContent.includes("Save outcome unknown")')
     check(count('grid-lost') == 1, 'lost grid HTTP200 acknowledgement follows one durable generated row')
@@ -177,6 +348,43 @@ try:
     check(count('tx-lost') == 2, 'new transaction in same console commits intentional same SQL')
     check(js('(()=>{const a=requests.filter(r=>r.name==="tx"&&r.args[0].op==="commit");return a[0].args[0].tx===a.at(-1).args[0].tx&&a[0].args[0].operation_id!==a.at(-1).args[0].operation_id})()'), 'reused console txId has a distinct new Commit operation id')
     screen('db-ack-commit-confirmed.png')
+
+    def blocked_export(label):
+        js('document.querySelector("#toast").textContent=""')
+        button('Export')
+        check(js('document.body.innerText.includes("incomplete values") && ![...document.querySelectorAll("[data-menu-id]")].some(e=>e.dataset.menuId.startsWith("Copy as "))'), label)
+        ab('press', 'Escape')
+
+    for in_tx in (False, True):
+        if in_tx:
+            run("UPDATE long_item SET label='changed' WHERE id IN (1,501)")
+            wait('!!document.querySelector(".db-tx")')
+            blocked_export('sampled before value truncated by worker cannot be exported')
+            button('Rollback')
+            wait('!document.querySelector(".db-tx")')
+            run("UPDATE long_item SET label='changed' WHERE id=1")
+            wait('!!document.querySelector(".db-tx")')
+        run("SELECT id, label FROM long_item ORDER BY id")
+        wait('!!document.querySelector(\'.db-rhead [aria-label="next page"]:enabled\')')
+        ab('click', '.db-rhead [aria-label="next page"]')
+        wait('document.querySelector(".db-gr .db-gc")?.textContent==="501"')
+        blocked_export('second page of read-write SELECT retains truncation information, open transaction=' + str(in_tx))
+        if in_tx:
+            button('Rollback')
+            wait('!document.querySelector(".db-tx")')
+
+
+    for sql in ("UPDATE bulk_item SET label='new'", "DELETE FROM bulk_item"):
+        run(sql + " WHERE id BETWEEN 1 AND 1201")
+        wait('!!document.querySelector(".db-tx")')
+        header = js('document.querySelector(".db-rhead").innerText')
+        check('1201 affected' in header and 'sample' in header.lower() and '20' in header,
+              sql + ': distinguish the 20 sampled rows from 1201 affected')
+        ab('click', '.db-tx button:first-of-type')
+        wait('!document.querySelector(".db-tx")')
+        with contextlib.closing(sqlite3.connect(case.dbs['dev'])) as db:
+            check(db.execute("SELECT COUNT(*) FROM bulk_item WHERE label='original'").fetchone()[0] == 1201,
+                  sql + ': rollback preserved all rows')
     # A genuinely absent worker is UNKNOWN, including the secondary result note.
     run("UPDATE ack_item SET label=label WHERE 0=1"); wait('!!document.querySelector(".db-tx")')   # a plain SELECT opens none (2026-12-16)
     tx = js('requests.filter(r=>r.name==="tx"&&r.args[0].op==="exec").at(-1).args[0].tx')
@@ -185,6 +393,27 @@ try:
     check('its outcome could not be confirmed' in js('document.querySelector(".db-err").innerText'), 'closed transaction error says outcome unknown')
     check('Transaction committed' not in js('document.querySelector(".db-result")?.innerText??document.querySelector(".db-body").innerText'), 'unknown result note does not falsely claim committed')
     screen('db-ack-closed-unknown.png')
+    grid_races()
+    # Data is available even if its description is not. Never claim that it is still loading.
+    js("""window.meta=api.meta;api.meta=(...a)=>a[2]==='describe'
+        ?Promise.reject(new Error('metadata unavailable')):meta(...a);true""")
+    js('view.openReference(' + json.dumps(key) + ',' + json.dumps(connection) + ',"main","customer")')
+    wait('document.querySelector(".db-rscroll")?.innerText.includes("customer") && !document.querySelector(".db-count")?.innerText.includes("loading")')
+    missing = js('document.querySelector(".db-rscroll").innerText')
+    js("api.meta=meta;true")
+    ab('click', '.db-rfoot button')
+    wait('!!document.querySelector(".db-hi")')
+    first = js('document.querySelector(".db-hi").innerText')
+    js("window.hist=api.history;api.history=()=>new Promise((_,no)=>window.rejectHistory=no);view.refresh();true")
+    wait('!!window.rejectHistory')
+    loading = js('document.querySelector(".db-rscroll").innerText')
+    js("rejectHistory(new Error('history unavailable'));true")
+    failed = js('document.querySelector(".db-rscroll").innerText')
+    check('failed' in missing.lower() and 'loading' not in missing.lower(), 'metadata error ends loading and disables editing')
+    check('loading' in loading.lower() and first in loading, 'refresh keeps SQL history visible')
+    check('failed' in failed.lower() and first in failed and 'No queries yet' not in failed, 'failed refresh keeps previous history')
+    js("api.history=hist;view.refresh();true")
+    wait('!document.querySelector(".db-rscroll").innerText.includes("failed") && !!document.querySelector(".db-hi")')
     check(not js('errors.length'), 'no browser JavaScript errors')
 except Exception:
     error = traceback.format_exc() + '\nHTTP ' + str(http_events)

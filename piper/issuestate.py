@@ -344,7 +344,7 @@ class IssueState:
                 os.mkdir(os.path.join(root, "development"), 0o755)
             data = new.encode("utf-8") if now is None else \
                 with_facts(now.decode("utf-8", "surrogateescape"), facts).encode("utf-8", "surrogateescape")   # a cp1250 prose keeps its bytes
-            common.safe_write(root, rel, data,
+            common.safe_write(root, rel, data, expected=st, create=st is None,
                               mode=(st.st_mode & 0o7777) if st is not None else 0o644, exact_mode=st is not None)
         audit({"event": "issue-state-write", "session": s.id, "project": p["key"], "path": rel, "summary": bool(summary)})
         self._files_cache.pop(p["key"], None)
@@ -381,6 +381,7 @@ class IssueState:
         """Board card "Update issue status": a live session at its prompt gets one prompt;
         an ended one gets piperd's summary of its last turns (under the Edit guard)."""
         s = self.get(sid)
+        run = s.request_run
         if s.kind != "project" or not isinstance(s.issue, dict):
             raise ValueError("session %s was not opened from an issue" % s.id)
         p = self.gui_project(s.project)
@@ -391,8 +392,8 @@ class IssueState:
         if s.pid is not None and at_prompt:
             if not self.auto_type_ok(s):   # a canned prompt must not take the human's half-written one with it
                 raise ValueError("you typed in the session's terminal since the last prompt - send or delete it, or click Send now on the card")
-            self.type_text(s, "Update the work status in %s (sections Status, Done, Decisions, Remaining, Waiting on; "
-                              "create it when it does not exist). Do not change the piperd:facts block." % loc[1])
+            self._submit_prompt(s, "Update the work status in %s (sections Status, Done, Decisions, Remaining, Waiting on; "
+                                   "create it when it does not exist). Do not change the piperd:facts block." % loc[1], run)
             audit({"event": "gui-issue-state-prompt", "session": s.id})
             return {"sent": True, "path": loc[1]}
         import sessions   # noqa: PLC0415 - sessions imports this module

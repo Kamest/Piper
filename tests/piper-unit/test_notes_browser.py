@@ -32,6 +32,9 @@ class NotesBrowserTest(unittest.TestCase):
     def setUp(self):
         self.manager = _env.manager(self, background=True)
         self.addCleanup(_env.clear_sessions, self.manager)
+        # A previous test can leave a synthetic session whose restart notice would cover the activity bar.
+        if previous := self.manager.interrupted_notice():
+            self.manager.interrupted_seen(previous['id'])
         settings.update('interface', {'ui_font_size': '13'})
         self.manager.reload_policy()
         _env.set_modules(self, notes=True)
@@ -131,6 +134,73 @@ class NotesBrowserTest(unittest.TestCase):
         self.js('document.querySelector(".modal .qn-text").value="call the client back about the export";'
                 'document.querySelector(".modal .qn-text").dispatchEvent(new Event("input",{bubbles:true}));true')
         self.shot('02-quick-note')
+
+    def test_first_quick_note_opens_and_follows_external_edits(self):
+        self.open(1280, 800)
+        self.cli("click", '#actbar [aria-label="Notes"]')
+        self.ready("!!document.querySelector('.notes .nt-first-card')")
+        self.cli("click", ".head .nt-quick")
+        self.cli("fill", ".modal .qn-text", "daily first note")
+        self.cli("press", "Meta+Enter")
+        self.ready("!!document.querySelector('.notes .nt-row')")
+        content = "document.querySelector('.notes .cm-content')?.textContent"
+        self.cli("wait", "1500")
+        with self.subTest("first note"):
+            self.assertIn("daily first note", self.js(content) or "",
+                          self.js("document.querySelector('.notes').innerText.slice(-450)"))
+        if not self.js(content):
+            self.cli("click", ".notes .nt-name")
+            self.ready("!!document.querySelector('.notes .cm-content')")
+        path = Path(self.dir, 'notes.md')
+        with path.open('a') as f:
+            f.write("- second client edit\n")
+        self.ready(content + "?.includes('second client edit')")
+        self.assertIn("daily first note", self.js(content))
+        self.js("""(async()=>{
+          const {api}=await import('/piper/dist/api.js'), read=api.read;
+          window.readFailure=false;
+          api.read=(...args)=>{
+            if(!args[1].endsWith('notes.md'))return read(...args);
+            api.read=read;window.readFailure=true;throw Error('503');
+          };return true})()""")
+        with path.open('a') as f:
+            f.write("- after interrupted read\n")
+        self.ready("window.readFailure===true")
+        self.ready(content + "?.includes('after interrupted read')")
+        self.assertIn("second client edit", self.js(content))
+        self.shot("notes-retry-after-read-failure")
+
+    def test_click_survives_main_note_loading(self):
+        self.seed()
+        self.open(1280, 800)
+        # Hold only the first real read of the main note from seed() until the pointer is down.
+        self.js("""(async()=>{
+          const {api}=await import('/piper/dist/api.js'), read=api.read;
+          const gate=new Promise(resolve=>window.releaseRead=resolve);
+          api.read=async(...args)=>{
+            const result=await read(...args);
+            if(args[1]==='notes.md'){
+              api.read=read;window.heldRead=true;await gate;
+            }
+            return result;
+          };return true})()""")
+        self.cli('click', '#actbar [aria-label="Notes"]')
+        self.ready("window.heldRead && !!document.querySelector('.notes .nt-row[title=\"standup.md\"]')")
+        x, y = self.js("""(()=>{
+          const row=document.querySelector('.notes .nt-row[title="standup.md"]'), b=row.getBoundingClientRect();
+          window.rowClicks=0;
+          row.addEventListener('click',e=>{if(e.isTrusted)window.rowClicks++});
+          return [Math.round(b.x+b.width/2),Math.round(b.y+b.height/2)]})()""")
+        active = "document.querySelector('.notes .nt-row.on')?.title"
+        self.cli('mouse', 'move', str(x), str(y))
+        self.cli('mouse', 'down', 'left')
+        try:
+            self.js("window.releaseRead();true")
+            self.ready(active + "==='notes.md'")
+        finally:
+            self.cli('mouse', 'up', 'left')
+        self.assertEqual(self.js('window.rowClicks'), 1)
+        self.ready(active + "==='standup.md' && document.querySelector('.notes .files .cm-content')?.textContent.includes('Standup')")
 
     @unittest.skipUnless(sys.platform == 'darwin', 'uses the native macOS File Provider I/O policy')
     def test_desktop_opens_cloud_note(self):

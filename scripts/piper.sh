@@ -201,8 +201,8 @@ PY_OLD
 # Linux-B1 (9.172): the old service's baked-in variables (the extension's, PIPER_PORT, PIPER_ALLOWED_HOSTS,
 # DOCKER_CONFIG, ...) are not in the env of the desktop app or a non-login shell - the CLI that replaces it keeps
 # every one (a value this shell sets wins - PROJECT_PATH only when set, not this script's default; PATH, HOME, USER, PIPER_HOME and PIPER_EXTENSIONS stay this script's)
-old_service_env() {   # old_service_env <service file> -> `K=v; export K` for the unset ones, SVC_CARRIED=<all names>
-  PIPER_PROJECT_PATH_DEFAULT="${PIPER_PROJECT_PATH_DEFAULT:-}" python3 - "$1" <<'PY_ENV' 2>/dev/null || true
+old_service_env() {   # old_service_env <service file> [names...] -> shell assignments for unset values
+  PIPER_PROJECT_PATH_DEFAULT="${PIPER_PROJECT_PATH_DEFAULT:-}" python3 - "$@" <<'PY_ENV' 2>/dev/null
 import os, plistlib, re, shlex, sys
 path = sys.argv[1]
 try:
@@ -215,6 +215,8 @@ except Exception:
 skip = {"PATH", "HOME", "USER", "PIPER_HOME", "PIPER_EXTENSIONS", "PIPER_SERVICE_LABEL"}
 names = []
 for k, v in (env.items() if isinstance(env, dict) else ()):
+    if sys.argv[2:] and k not in sys.argv[2:]:
+        continue
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) and k not in skip and isinstance(v, str) and v:
         if not os.environ.get(k) or (k == "PROJECT_PATH" and os.environ.get("PIPER_PROJECT_PATH_DEFAULT") == "1"):
             print("%s=%s; export %s" % (k, shlex.quote(v), k))
@@ -232,6 +234,23 @@ legacy_installed() {   # the first old service label (not $LABEL) installed here
 
 install_service() {
   python3 "$PIPER/codebuild.py" validate || return 1
+  # A GUI reinstall has no shell environment. Preserve protection switches
+  # without carrying over arbitrary variables from the current service.
+  for _label in "$LABEL" $LEGACY_LABEL; do
+    if svc_installed "$_label"; then
+      _guards=$(old_service_env "$(svc_file "$_label")" PIPER_HOLE_CLI_APPROVALS PIPER_LOCAL_MVP) || {
+        echo "piper: cannot read the service protection settings of $_label" >&2; return 1
+      }
+      eval "$_guards"
+    fi
+  done
+  case ${PIPER_HOLE_CLI_APPROVALS-0} in
+    0|1) ;; *) echo "piper: PIPER_HOLE_CLI_APPROVALS must be 0 or 1" >&2; return 1 ;;
+  esac
+  case ${PIPER_LOCAL_MVP-0} in
+    0|1) ;; *) echo "piper: PIPER_LOCAL_MVP must be 0 or 1" >&2; return 1 ;;
+  esac
+  export PIPER_HOLE_CLI_APPROVALS PIPER_LOCAL_MVP
   home
   if ! command -v hole >/dev/null 2>&1; then
     for old_label in $LEGACY_LABEL; do
@@ -283,7 +302,7 @@ install_service() {
   fi
   # an own PIPER_HOME is baked in; the default is not, so the service follows the migration.
   # PIPER_EXTENSIONS is never baked in (9.167): piperd reads the trust file, so the GUI can change it
-  SVC_ENV="HOME USER PATH PROJECT_PATH PIPER_HOME PIPER_PORT PIPER_ALLOWED_HOSTS PIPER_ALLOWED_TS_USERS DOCKER_CONFIG ${PIPER_SERVICE_ENV:-} $EXT_SERVICE_ENV $_carried" \
+  SVC_ENV="HOME USER PATH PROJECT_PATH PIPER_HOME PIPER_PORT PIPER_ALLOWED_HOSTS PIPER_ALLOWED_TS_USERS DOCKER_CONFIG PIPER_HOLE_CLI_APPROVALS PIPER_LOCAL_MVP ${PIPER_SERVICE_ENV:-} $EXT_SERVICE_ENV $_carried" \
     svc_install "$LABEL" "$HOME_DIR/piperd.log" "$py" "$PIPER/piperd.py"
   echo "piperd now starts at login and is restarted when it dies" >&2
   wait_up && echo "piperd is up on $BASE" >&2

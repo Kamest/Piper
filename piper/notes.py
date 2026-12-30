@@ -285,10 +285,12 @@ def _mkdirs(real: str) -> None:
     common.audit({"event": "notes-folder-created", "path": display(real)})
 
 
-def _root(m, create: bool = False) -> tuple[str, dict, bool]:
+def _root(m, create: bool = False, expected: str | None = None) -> tuple[str, dict, bool]:
     """(real folder, config, exists); create: make the folder now (the first note)."""
     cfg = config()
     real = check_dir(m, cfg["dir"])
+    if expected is not None and real != expected:
+        raise ValueError("Notes folder changed - request access again")
     exists = _probe(real)
     if not exists and create:
         _mkdirs(real)
@@ -380,17 +382,17 @@ def _last_line(real: str, row: dict) -> str:
     return ""
 
 
-def list_files(m) -> dict:
+def list_files(m, *, expected: str | None = None) -> dict:
     """{path, key, files, truncated} for an agent tool (phase 4): Denied / Refused raised."""
-    real, cfg, exists = _root(m)
+    real, cfg, exists = _root(m, expected=expected)
     files, truncated = _list(m, real, cfg["main"]) if exists else ([], False)
     return {"path": real, "key": key_of(real) if exists else None, "files": files, "truncated": truncated}
 
 
 # ------------------------------------------------------------------ read
-def read(m, name) -> dict:
+def read(m, name, *, expected: str | None = None) -> dict:
     """{name, text, sha, size, mtime} of one note (READ_MAX); FsError / TooLarge / Binary like Files."""
-    real, _, exists = _root(m)
+    real, _, exists = _root(m, expected=expected)
     name = _target(m, real, name)
     if not exists:
         raise projectfs.FsError("%s does not exist (no note yet)" % name)
@@ -441,14 +443,14 @@ def _entry(text: str, stamp: str, now: datetime) -> list[str]:
     return ["- " + prefix + lines[0]] + [("  " + line) if line else "" for line in lines[1:]]
 
 
-def append(m, text, name: str | None = None, now: datetime | None = None) -> dict:
+def append(m, text, name: str | None = None, now: datetime | None = None, *, expected: str | None = None) -> dict:
     """POST /api/notes/append: one entry at the end of the main note (or `name`), newest at the bottom; with the
     stamp `time` the heading `## YYYY-MM-DD` first when the last heading of the file is not today's. Creates the
     folder and the file when missing. Returns {name, sha, size, heading, line, key, path}."""
     text = _note_text(text)
     now = now or datetime.now()
     with m._write_lock:   # Files' ext_write holds it from its read to its rename
-        real, cfg, _ = _root(m, create=True)
+        real, cfg, _ = _root(m, create=True, expected=expected)
         name = _target(m, real, name if name else cfg["main"])
         try:
             dfd = common._open_dir(real, [])
@@ -498,7 +500,7 @@ def append(m, text, name: str | None = None, now: datetime | None = None) -> dic
 
 
 # ------------------------------------------------------------------ create / write
-def create(m, text, name: str = "", ext: str = "", now: datetime | None = None, line: bool = False) -> dict:
+def create(m, text, name: str = "", ext: str = "", now: datetime | None = None, line: bool = False, *, expected: str | None = None) -> dict:
     """POST /api/notes/file: a new file from `text`, never over an existing one (O_EXCL): `name` taken -> name-2,
     name-3 ... The extension: `ext`, else the name's own, else json for a JSON object/array, else md. No name:
     note-YYYY-MM-DD-HHMM. line: also append "Stashed <file>" to the main note. Returns {name, sha, size, key, path,
@@ -520,7 +522,7 @@ def create(m, text, name: str = "", ext: str = "", now: datetime | None = None, 
     ext = ext or infer_ext(text)
     stem = stem or now.strftime("note-%Y-%m-%d-%H%M")
     with m._write_lock:
-        real, cfg, _ = _root(m, create=True)
+        real, cfg, _ = _root(m, create=True, expected=expected)
         for i in range(1, 101):
             cand = _target(m, real, "%s%s.%s" % (stem, "" if i == 1 else "-%d" % i, ext))
             try:
@@ -536,14 +538,14 @@ def create(m, text, name: str = "", ext: str = "", now: datetime | None = None, 
     out = {"name": cand, "sha": hashlib.sha256(data).hexdigest(), "size": len(data), "key": key_of(real),
            "path": os.path.join(real, cand), "renamed": cand != "%s.%s" % (stem, ext)}
     if line:
-        out["line"] = append(m, "Stashed " + cand, now=now)
+        out["line"] = append(m, "Stashed " + cand, now=now, expected=real)
     return out
 
 
-def write(m, name, text, sha) -> dict:
+def write(m, name, text, sha, *, expected: str | None = None) -> dict:
     """POST /api/notes/write: rewrite an existing note only when `sha` is the sha256 it was read with (Files'
     ext_write: the lock, its line endings and mode, atomic). Returns {name, sha, total_lines}."""
-    real, _, exists = _root(m)
+    real, _, exists = _root(m, expected=expected)
     name = _target(m, real, name)
     if not exists:
         raise projectfs.FsError("%s does not exist (no note yet)" % name)
@@ -614,18 +616,30 @@ ACCESS_WHY = {"group": "", "label": "Notes are yours: a session reads them only 
 _ASKING: dict = {}   # session id -> lock: concurrent first calls of one session wait for the one card
 
 
-def access_scope(m) -> str:
-    """The Session.approvals entry of a granted session (approval_scope of ACCESS)."""
-    return m.approval_scope(ACCESS, {})
+def access_scope(m, real: str | None = None) -> str:
+    """Bind the session grant to the resolved folder without publishing a private path."""
+    folder = real if real is not None else os.path.realpath(expand(config()["dir"]))
+    scope = json.loads(m.approval_scope(ACCESS, {}))
+    return json.dumps([*scope, hashlib.sha256(os.fsencode(folder)).hexdigest()], separators=(",", ":"))
 
 
-def drop_access(m, s) -> bool:
-    """End a session's grant (the session ended). True when there was one; the caller saves the session."""
+def drop_access(m, s, keep: str | None = None) -> bool:
+    """Forget obsolete grants, including pre-folder session grants. The caller saves the session."""
+    prefix = m.approval_scope(ACCESS, {})[:-1]
+    stale = [item for item in s.approvals or [] if item.startswith(prefix) and item != keep]
+    for item in stale:
+        s.approvals.remove(item)
+    return bool(stale)
+
+
+def folder_changed(m) -> None:
+    """Retire old grants immediately when the user switches the Notes destination."""
     scope = access_scope(m)
-    if scope in (s.approvals or []):
-        s.approvals.remove(scope)
-        return True
-    return False
+    with m.lock:
+        for session in m.sessions.values():
+            if drop_access(m, session, keep=scope):
+                session.save()
+    m.bump()
 
 
 def _state_error(e: Exception) -> ValueError:
@@ -648,15 +662,18 @@ def _wants(tool: str, args: dict, main: str) -> str:
     return ("Wants to change %s." if args.get("sha") else "Wants to write %s.") % name
 
 
-def _grant(m, s, tool: str, args: dict, shown: str, main: str) -> None:
+def _grant(m, s, tool: str, args: dict, real: str, main: str) -> None:
     """A card unless this session holds the grant. Always the human's: no Security switch, scoped profile or hour
     grant approves it (_force_approval); Allow keeps the grant for the session, Deny ends the call."""
     import evidence
-    scope = access_scope(m)
+    scope = access_scope(m, real)
+    shown = display(real)
     with m.lock:
         lock = _ASKING.setdefault(s.id, threading.Lock())
     with lock:
         with m.lock:
+            if scope != access_scope(m):
+                raise ValueError("Notes folder changed - request access again")
             if scope in s.approvals:
                 return
         summary = "%s · %s\n%s Allowing lets this session list, read, add and change files in your Notes until it " \
@@ -675,6 +692,9 @@ def _grant(m, s, tool: str, args: dict, shown: str, main: str) -> None:
             raise ValueError("the user denied this session access to Notes - nothing was read or written. Do not "
                              "retry, and never reach the folder another way (shell, file tools).")
         with m.lock:
+            if scope != access_scope(m):
+                raise ValueError("Notes folder changed - request access again")
+            drop_access(m, s, keep=scope)
             if scope not in s.approvals:
                 s.approvals.append(scope)
                 s.approvals.sort()
@@ -717,28 +737,28 @@ def tool(m, s, name: str, args: dict):
     except (Denied, Refused) as e:
         raise _state_error(e) from None
     shown = display(real)
-    _grant(m, s, name, args, shown, cfg["main"])
+    _grant(m, s, name, args, real, cfg["main"])
     try:
         if name == "notes_list":
-            out = list_files(m)
+            out = list_files(m, expected=real)
             return {"folder": shown, "files": out["files"], "truncated": out["truncated"]}
         if name == "notes_read":
-            r = read(m, args["name"])
+            r = read(m, args["name"], expected=real)
             return {k: r[k] for k in ("name", "text", "sha", "size", "mtime")}
         if name == "notes_append":
-            r = append(m, args["text"], str(args.get("name") or "") or None)
+            r = append(m, args["text"], str(args.get("name") or "") or None, expected=real)
             return {k: r[k] for k in ("name", "sha", "size", "heading", "line")}
         if args.get("sha"):
             text = args["text"]   # Files' ext_write keeps the file's own final newline and line endings:
             text = text[:-2] if text.endswith("\r\n") else text[:-1] if text.endswith("\n") else text   # read -> write
             try:
-                return write(m, args["name"], text, str(args["sha"]))
+                return write(m, args["name"], text, str(args["sha"]), expected=real)
             except ValueError as e:
                 if "changed since" not in str(e):
                     raise
                 raise ValueError("%s changed since you read it (the user or another session wrote it) - nothing was "
                                  "written. Read it again with notes_read and reapply your change." % args["name"]) from None
-        r = create(m, args["text"], args["name"])
+        r = create(m, args["text"], args["name"], expected=real)
         return {k: r[k] for k in ("name", "sha", "size", "renamed")}
     except Denied as e:
         raise _state_error(e) from None

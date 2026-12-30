@@ -3,7 +3,7 @@ import './_sandbox.mjs';   // only inside the test sandbox
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MM_AFTER, MM_DETAIL, mmAdvancedSummary, mmStatusLine, statusLines } from '../../piper/web/dist/mm.js';
+import { MM_AFTER, MM_DETAIL, mmAdvancedSummary, mmStatusLine, newlySeen, onUserInput, statusLines } from '../../piper/web/dist/mm.js';
 
 const base = {
   configured: false, mode: 'webhook', replies: false, detail: 'command', quiet: false, visible: true,
@@ -68,4 +68,28 @@ test('F22 Settings › Mattermost: status + Send test on top, segments, one quie
   assert.match(st, /await req\('GET', '\/api\/mattermost'\);   \/\/ a failed test answers 4xx/);
   assert.match(mm, /export function startPresence\(\): void \{/);   // the presence heartbeat is unchanged (DRUHY-PRUCHOD: Zachovat)
   assert.match(css, /\/\* ==== 9\.(?:XX|\d+) F22 [^\n]*==== \*\/[\s\S]*\.mm-status \{[\s\S]*\/\* ==== end F22 ==== \*\//);
+});
+
+test('a finished turn on screen is told once, the next turn again, a working session never', () => {
+  const told = new Map();
+  const row = (state, since) => [{ id: 's', state, since }];
+  assert.deepEqual(newlySeen(row('working', 1), told), []);
+  assert.deepEqual(newlySeen(row('waiting', 2), told), [{ id: 's', since: 2 }]);
+  assert.deepEqual(newlySeen(row('waiting', 2), told), []);
+  assert.deepEqual(newlySeen(row('waiting', 3), told), [{ id: 's', since: 3 }]);
+});
+
+test('only real input counts as looking: not a scripted event, not a pointermove without movement', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const on = {};
+  class PointerEvent { constructor(type, x = 0, isTrusted = true) { Object.assign(this, { type, movementX: x, movementY: 0, isTrusted }); } }
+  Object.assign(globalThis, { PointerEvent, window: { setTimeout, addEventListener: (type, f) => { on[type] = f; } } });
+  t.after(() => { delete globalThis.PointerEvent; delete globalThis.window; });
+  let seen = 0;
+  onUserInput(() => { seen++; });
+  const after = (e) => { on[e.type](e); t.mock.timers.tick(400); return seen; };
+  assert.equal(after(new PointerEvent('pointermove')), 0);
+  assert.equal(after(new PointerEvent('pointerdown', 0, false)), 0);
+  assert.equal(after(new PointerEvent('pointermove', 3)), 1);
+  assert.equal(after(new PointerEvent('pointerdown')), 2);
 });

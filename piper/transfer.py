@@ -351,7 +351,10 @@ class Transfers:
     def _transfer_commit(self, s) -> None:
         top = self._turn_top(s)
         msg = message(s.id)
+        target = gitops.commit_target(top)
         st = gitops.session_status(top, self.hidden_for(s))
+        if gitops.commit_target(top) != target:
+            raise ValueError("the checkout changed while preparing the move")
         if not st.get("branch"):
             raise ValueError("the checkout is on a detached HEAD; check out a branch, then move again")
         last = (gitops.log(top, 1) or [""])[0]
@@ -365,8 +368,9 @@ class Transfers:
             self._transfer_done(s, "committed", commit=last, branch=st["branch"], committed_files=0,
                                 handoff_file=handoff)
             return
+        reviewed = gitops.prepare_paths(top, target, files, self._snap_objects(s), force)
         self._transfer_set(s, committing=True)
-        r = self.git_commit(s.id, msg, files, agent=True, force_add=force)
+        r = self.git_commit(s.id, msg, files, reviewed, agent=True, force_add=force)
         self._transfer_done(s, "committed", commit=r["commit"], branch=st["branch"],
                             committed_files=len(files) + len(force), handoff_file=handoff)
 
@@ -383,7 +387,7 @@ class Transfers:
                 pass
         self._transfer_set(s, pushing=True)
         try:
-            self.push_with_card(s, top)
+            self.push_with_card(s, top, transfer_id=t["id"])
         except ValueError as e:   # declined card, protected branch, hidden deletions: nothing is replayed
             return self._transfer_halt(s, "committed", str(e), pushed=False, pushing=False)
         except gitops.GitError as e:

@@ -116,7 +116,7 @@ const FILES_BASE: KeyRow[] = [
 export const SHORTCUTS: KeyGroup[] = [
   { title: 'Navigation', rows: [
     { k: '⌘K', d: 'search & commands' },
-    { k: '⌘B', d: 'queue: whole ↔ strip (outside the Files editor)' },
+    { k: '⌘B', d: 'queue or lines: whole ↔ strip (outside the Files editor)' },
     { k: '⌘⇧L', d: 'keyboard into the queue' },
     { k: '⌘J', d: 'next item that needs you' },
     { k: '⌘⇧J', d: 'quick note (a line in notes.md, a pasted file)', gate: 'notes' },
@@ -147,7 +147,7 @@ export const SHORTCUTS: KeyGroup[] = [
   { title: 'Session', rows: [
     { k: '⌘E', d: 'Composer: open, full, collapse (outside Files)', gate: 'composer' },
     { k: '⌘F', d: 'find in the terminal / the open file' },
-    { k: 'click on a path', d: 'menu: Files, beside, IntelliJ, copy (⌘/⇧-click: IntelliJ)' },
+    { k: 'click on a path', d: 'open beside · ⌘-click in Files · ⇧-click in IntelliJ' },
     { k: 'Shift/⌥+Enter', d: 'new line in Claude Code' },
     { k: 'Esc, Ctrl+C, Ctrl+K', d: 'belong to the terminal' }] },
   { title: 'Files', rows: filesRows('intellij') },

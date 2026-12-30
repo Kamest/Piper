@@ -58,7 +58,7 @@ class FakeSocket {
 f.opened=[];window.open=(...args)=>{f.opened.push(args);return {}};
 f.terminal=async()=>{
   f.clearMobileState();f.convo.hide();f.convo.el.remove();
-  f.term=new TermView('fixture','/synthetic',{onRefused:message=>{f.refused=message},onConnection(){},onExit(){},onImage(file){f.uploaded=file.name;return Promise.resolve('/synthetic/screenshot.png')},onUrl(uri){if(uri.includes('?session=')){f.internal=uri;return true}return false}});
+  f.term=new TermView('fixture','/synthetic',{onRefused:message=>{f.refused=message},onConnection(){},onExit(){},onFile(file){f.uploaded=file.name;return Promise.resolve('/synthetic/screenshot.png')},onUrl(uri){if(uri.includes('?session=')){f.internal=uri;return true}return false}});
   installTransport({visibleTerminalsOnly:true,socket(){return new FakeSocket()},fetch(){throw Error('unexpected host-browser request')}});
   f.term.setInputState(true,true,'Mobile fixture');
   f.mount.classList.add('hidden');f.term.mount(document.querySelector('#main > .body'));while(!f.socket)await f.frame();f.socket.onopen();

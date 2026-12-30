@@ -48,6 +48,41 @@ class AgentWriteWorktreeTest(unittest.TestCase):
             "project": self.key, "path": ".claude/worktrees/" + name + "/file.txt",
             "content": "updated\n", **extra})
 
+    def test_replaced_worktree_file_with_identical_bytes_is_a_new_target(self):
+        path = os.path.join(self.mine, "file.txt")
+        def approve(*args, **kwargs):
+            os.rename(path, path + ".prior")
+            with open(path, "w") as stream:
+                stream.write("base\n")
+            return True
+        self.m.ask.side_effect = approve
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.write()
+        with open(path) as stream:
+            self.assertEqual(stream.read(), "base\n")
+
+    def test_concurrent_file_create_is_not_overwritten_at_publication(self):
+        import common
+        path = os.path.join(self.mine, "new.txt")
+        original = common.safe_write
+        def race(root, rel, data, **kwargs):
+            if rel == "new.txt":
+                with open(path, "w") as stream:
+                    stream.write("external")
+            return original(root, rel, data, **kwargs)
+        with mock.patch.object(common, "safe_write", side_effect=race):
+            with self.assertRaises((ValueError, FileExistsError)):
+                self.m.tool(self.caller, "write_file", {"project": self.key + "@mine",
+                                                        "path": "new.txt", "content": "mine"})
+        with open(path) as stream:
+            self.assertEqual(stream.read(), "external")
+
+    def test_unavailable_exact_preview_refuses_instead_of_truncating_the_card(self):
+        with mock.patch("workbench.CARD_DIFF_MAX", 8):
+            with self.assertRaisesRegex(ValueError, "preview|diff"):
+                self.write()
+        self.m.ask.assert_not_called()
+
     def test_gui_listing_returns_real_derived_root_without_registering_worktree(self):
         self.assertNotIn(self.key + "@mine", sessions.projects.load())
         listing = self.m.fs(self.key + "@mine", "list", {"path": "."})

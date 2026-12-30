@@ -100,7 +100,7 @@ test('9.54 the armed note: the next start, then the start that builds', () => {
 
 test('9.54 while a start builds the image, the GUI offers no arm / cancel and no "at this start"', () => {
   const main = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
-  assert.match(main, /if \(!rebuildState\(\)\.by\) cmds\.push\(rebuildArmed\(\)/);
+  assert.match(main, /if \(!localMvp\(\) && !rebuildState\(\)\.by\) cmds\.push\(rebuildArmed\(\)/);
   assert.match(main, /function rebuildArmed\(\): boolean \{[^}]*return r\.pending && !r\.by;/);
   assert.match(main, /const armed = rebuildArmed\(\)/);   // the dialog's summary
   assert.match(main, /rebuildPending: \(\) => rebuildArmed\(\)/);

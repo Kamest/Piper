@@ -697,6 +697,21 @@ def _open_dir_at(dfd: int, name: str) -> int:
 
 def safe_read(root: str, rel: str, max_bytes: int = 1 << 20, offset: int = 0, *, single_link: bool = False) -> bytes:
     """Read a regular file below `root` without following any symlink."""
+    return _read_regular(root, rel, max_bytes, offset, single_link, complete=False)[0]
+
+
+_EDIT_LIMIT = 1 << 20
+
+
+def read_for_update(root: str, rel: str) -> tuple[bytes, os.stat_result | None]:
+    """Whole contents and their version from the same descriptor. Only absence permits creation."""
+    try:
+        return _read_regular(root, rel, _EDIT_LIMIT, 0, True, complete=True)
+    except FileNotFoundError:
+        return b"", None
+
+
+def _read_regular(root, rel, max_bytes, offset, single_link, *, complete):
     parts = _parts(rel)
     dfd = _open_dir(root, parts[:-1])
     try:
@@ -711,7 +726,12 @@ def safe_read(root: str, rel: str, max_bytes: int = 1 << 20, offset: int = 0, *,
             raise UnsafePath("multiple hard links are not allowed")
         if offset:
             os.lseek(fd, offset, os.SEEK_SET)
-        return os.read(fd, max_bytes)
+        if complete and st.st_size > max_bytes:
+            raise ValueError("%s exceeds %d bytes" % (rel, max_bytes))
+        data = os.read(fd, max_bytes)
+        if complete and (len(data) != st.st_size or file_version(os.fstat(fd)) != file_version(st)):
+            raise NotPinned("%s changed while reading" % rel)
+        return data, st
     finally:
         os.close(fd)
 
@@ -762,11 +782,584 @@ def safe_unlink(root: str, rel: str) -> None:
 
 
 class NotPinned(ValueError):
-    """A write's `pin` refused the fd it would go through (N10): nothing was written."""
+    """The write was refused before mutation or the displaced entry was restored."""
+
+
+class WriteInterference(ValueError):
+    """The destructive step ran and another writer may have lost data."""
+
+
+def _lock_writer(fd: int) -> None:
+    """Coordinate cooperating writers without blocking a session on a busy file."""
+    import fcntl
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        raise NotPinned("cannot lock the file for writing") from exc
+
+
+def file_version(st: os.stat_result | None) -> tuple | None:
+    """Identity and change token for an expected file at publication, including chmod and inode reuse."""
+    return None if st is None else (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _renameat(sfd: int, src: str, dfd: int, dst: str, *, exchange: bool) -> None:
+    """Atomic rename with either swap or no-replace semantics. Never fall back to replacement."""
+    import ctypes
+    if "\0" in src or "\0" in dst:
+        raise ValueError("invalid file name")
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename = getattr(libc, "renameatx_np", None)
+        flags = 2 if exchange else 4  # sys/stdio.h: RENAME_SWAP, RENAME_EXCL
+    else:
+        rename = getattr(libc, "renameat2", None) if sys.platform.startswith("linux") else None
+        flags = 2 if exchange else 1  # linux/fs.h: RENAME_EXCHANGE, RENAME_NOREPLACE
+    if rename is None:
+        raise OSError(errno.ENOTSUP, "safe rename unavailable; save to a new file")
+    if rename(sfd, os.fsencode(src), dfd, os.fsencode(dst), flags):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def rename_exclusive(sfd: int, src: str, dfd: int, dst: str) -> None:
+    """Move exactly one directory entry, refusing a concurrent creation at dst."""
+    _renameat(sfd, src, dfd, dst, exchange=False)
+
+
+def _exchange(dfd: int, left: str, right: str) -> None:
+    """Swap existing entries atomically, retaining the actual displaced file."""
+    _renameat(dfd, left, dfd, right, exchange=True)
+
+
+def _file_digest(fd: int, size: int) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    offset = 0
+    while offset < size:
+        chunk = os.pread(fd, min(size - offset, 1 << 20), offset)
+        if not chunk:
+            return ""
+        digest.update(chunk)
+        offset += len(chunk)
+    return digest.hexdigest()
+
+
+def _matches_entry(dfd, path, fd, version, digest):
+    """A rename can change ctime. Check the actual inode and bytes, then recheck the full token."""
+    before = os.fstat(fd)
+    return (file_version(before)[:-1] == file_version(version)[:-1]
+            and _file_digest(fd, before.st_size) == digest
+            and file_version(os.stat(path, dir_fd=dfd, follow_symlinks=False)) == file_version(before))
+
+
+def _linux_lease(fd: int, kind: int) -> None:
+    import fcntl
+    import signal
+    # Keep lease notifications local to this fd. Default SIGIO would kill piperd.
+    if signal.getsignal(signal.SIGURG) not in (signal.SIG_DFL, signal.SIG_IGN):
+        raise NotPinned("cannot safely request exclusive file access")
+    fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, kind)
+
+
+def _mac_sole_read_open(fd: int) -> bool:
+    """A positive answer rules out another open on the displaced inode.
+
+    Duplicates share an open file description, so only take this shortcut for
+    a read-only fd. Busy includes event observers. Let the usual holder check
+    distinguish those from writers, also on systems without this selector.
+    """
+    import ctypes
+    import fcntl
+    if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE:
+        return False
+    ffsctl = getattr(ctypes.CDLL(None), "ffsctl", None)
+    if ffsctl is None:
+        return False
+    # XNU bsd/sys/fsctl.h: FSIOC_FD_ONLY_OPEN_ONCE = _IOWR('A', 21, uint32_t).
+    return ffsctl(fd, ctypes.c_ulong(0xC0044115), ctypes.byref(ctypes.c_uint32()), 0) == 0
+
+
+def _can_discard(dfd, path, fd, version, digest):
+    """After displacement, a writer that opened the public name can still have this inode.
+    Check for holders *before* validating its final bytes. Keep any lease until close."""
+    import fcntl
+    try:
+        if not os.path.samestat(version, os.stat(path, dir_fd=dfd, follow_symlinks=False)):
+            return False
+        if sys.platform.startswith("linux"):
+            kind = fcntl.F_WRLCK if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE else fcntl.F_RDLCK
+            _linux_lease(fd, kind)
+        elif sys.platform == "darwin":
+            if not _mac_sole_read_open(fd):
+                # F_GETPATH on the directory also works after an atomic swap.
+                parent = fcntl.fcntl(dfd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]
+                _mac_check_holders(os.fsdecode(os.path.join(parent, os.fsencode(path))), fd, version)
+        else:
+            return False
+        return (_matches_entry(dfd, path, fd, version, digest)
+                and (sys.platform == "darwin" or fcntl.fcntl(fd, fcntl.F_GETLEASE) == kind))
+    except (OSError, NotPinned, AttributeError, NotImplementedError):
+        return False
+
+
+def remove_checked(root: str, rel: str, expected: os.stat_result, *, hidden: bool) -> None:
+    """Revert a creation only if the displaced file matches the reviewed one.
+    Never stage hidden data next to a mount. Reversal cannot replace a third writer."""
+    parts = _parts(rel)
+    dfd = _open_dir(root, parts[:-1])
+    name = parts[-1]
+    tmp = ".piperd-%s.tmp" % secrets.token_hex(16)
+    stage = dfd
+    try:
+        if hidden:
+            os.makedirs(RECOVERED_DIR, mode=0o700, exist_ok=True)
+            stage = os.open(RECOVERED_DIR, _DIRFLAGS)
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW, dir_fd=dfd)
+        try:
+            _lock_writer(fd)
+            if file_version(os.fstat(fd)) != file_version(expected):
+                raise NotPinned("the file changed before removal")
+            original = _file_digest(fd, expected.st_size)
+            if not original or file_version(os.fstat(fd)) != file_version(expected):
+                raise NotPinned("the file changed before removal")
+            rename_exclusive(dfd, name, stage, tmp)
+            try:
+                if _can_discard(stage, tmp, fd, expected, original):
+                    os.unlink(tmp, dir_fd=stage)
+                    return
+                rename_exclusive(stage, tmp, dfd, name)
+            except OSError as exc:
+                where = "Piper's recovery directory" if hidden else "the file's directory"
+                raise ValueError("Check %s in %s before retrying the removal." % (tmp, where)) from exc
+            raise NotPinned("the file changed during removal and was restored")
+        finally:
+            os.close(fd)
+    finally:
+        if stage != dfd:
+            os.close(stage)
+        os.close(dfd)
+
+
+def _publish_checked(dfd, name, tmp, new_fd, expected, data):
+    """Never discard an unknown version, including during conflict recovery."""
+
+    def matches(path, fd, version, digest):
+        return _matches_entry(dfd, path, fd, version, digest)
+
+    new = os.fstat(new_fd)
+    swapped = False
+    try:
+        old_fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW, dir_fd=dfd)
+        try:
+            _lock_writer(old_fd)
+            if file_version(os.fstat(old_fd)) != file_version(expected):
+                raise NotPinned("the file changed before writing")
+            original = _file_digest(old_fd, expected.st_size)
+            replacement = _sha(data)
+            if (not original or not matches(tmp, new_fd, new, replacement)
+                    or file_version(os.stat(name, dir_fd=dfd, follow_symlinks=False)) != file_version(expected)):
+                raise NotPinned("the file changed before writing")
+            _exchange(dfd, tmp, name)
+            swapped = True
+            if not matches(name, new_fd, new, replacement):
+                raise OSError(errno.EBUSY, "another save followed the exchange")
+            if not _can_discard(dfd, tmp, old_fd, expected, original):
+                # Only reverse our own publication. A racing third save during
+                # reversal must also survive at tmp, never fall through cleanup.
+                if matches(name, new_fd, new, replacement):
+                    _exchange(dfd, tmp, name)
+                    if _can_discard(dfd, tmp, new_fd, new, replacement):
+                        swapped = False
+                        raise NotPinned("the file changed during save; the other version was restored")
+                raise OSError(errno.EBUSY, "another save prevented rollback")
+            os.unlink(tmp, dir_fd=dfd)
+        finally:
+            os.close(old_fd)
+    except (OSError, NotPinned) as exc:
+        if swapped:
+            raise WriteInterference("Concurrent save or filesystem error. Check both the file and %s in its directory "
+                                    "before retrying." % tmp) from exc
+        if isinstance(exc, FileNotFoundError):
+            raise NotPinned("the file was removed before writing") from exc
+        raise
+
+
+class _MacACL:
+    """Edit a Darwin extended ACL only through the pinned file descriptor."""
+
+    def __init__(self, fd: int):
+        import ctypes as c
+        self.fd = fd
+        self.version = file_version(os.fstat(fd))
+        lib = c.CDLL(None, use_errno=True)
+        p, i = c.c_void_p, c.c_int
+
+        def bind(name, result, *args):
+            fn = getattr(lib, name)
+            fn.restype, fn.argtypes = result, args
+            return fn
+
+        # sys/acl.h and membership.h. Resolve all symbols before allocating.
+        get = bind("acl_get_fd", p, i)
+        init = bind("acl_init", p, i)
+        self._free = bind("acl_free", i, p)
+        self._set = bind("acl_set_fd", i, i, p)
+        self._copy = bind("acl_copy_ext", c.c_ssize_t, p, p, c.c_ssize_t)
+        self._create = bind("acl_create_entry_np", i, p, p, i)
+        self._tag = bind("acl_set_tag_type", i, p, i)
+        self._permissions = bind("acl_set_permset_mask_np", i, p, c.c_uint64)
+        self._qualifier = bind("acl_set_qualifier", i, p, p)
+        self._uuid = bind("mbr_gid_to_uuid", i, c.c_uint, p)
+        self._entry = bind("acl_get_entry", i, p, i, p)
+        self._delete = bind("acl_delete_entry", i, p, p)
+        self._dup = bind("acl_dup", p, p)
+        c.set_errno(0)
+        self.acl = p(get(fd))
+        self.present = bool(self.acl)
+        if not self.present:
+            if c.get_errno() != errno.ENOENT:
+                raise OSError("cannot read file permissions")
+            self.acl = p(init(2))
+            if not self.acl:
+                raise OSError("cannot initialize file permissions")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self._free(self.acl)
+
+    def digest(self) -> str:
+        import ctypes as c
+        buf = c.create_string_buffer(8192)  # Darwin ACL_MAX_ENTRIES = 128
+        size = self._copy(buf, self.acl, len(buf))
+        if not 0 < size <= len(buf):
+            raise OSError("cannot verify file permissions")
+        return _sha(buf.raw[:size])
+
+    def deny_writes(self, marker: str, index: int = 0) -> None:
+        import ctypes as c
+        import grp
+        everyone = c.create_string_buffer(16)
+        try:
+            gid = grp.getgrnam("everyone").gr_gid
+        except KeyError as exc:
+            raise OSError("cannot resolve the everyone group") from exc
+        if self._uuid(gid, everyone):
+            raise OSError("cannot resolve the everyone group")
+        # A second deny makes this exact guard unique across crashes. Neither
+        # entry grants access. Prepend both before any existing allow entries.
+        for principal in (bytes.fromhex(marker), everyone):
+            entry = c.c_void_p()
+            if (self._create(c.byref(self.acl), c.byref(entry), index)
+                    or self._tag(entry, 2)   # ACL_EXTENDED_DENY
+                    or self._permissions(entry, (1 << 2) | (1 << 5))  # WRITE_DATA | APPEND_DATA
+                    or self._qualifier(entry, principal)):
+                raise OSError("cannot protect file permissions")
+
+    def _drop_pair(self, index: int) -> None:
+        import ctypes as c
+        for _ in range(2):
+            entry = c.c_void_p()
+            if self._entry(self.acl, index, c.byref(entry)) or self._delete(self.acl, entry):
+                raise OSError("cannot restore file permissions")
+
+    def drop_denials(self, marker: str) -> None:
+        """A concurrent rule can shift the pair. Prove its identity on a copy
+        by reconstructing both deny entries, including the per-write marker."""
+        import ctypes as c
+        original = self.acl
+        digest = self.digest()
+        for index in range(127):   # at most ACL_MAX_ENTRIES - 1 possible pairs
+            copy = c.c_void_p(self._dup(original))
+            if not copy:
+                raise OSError("cannot check file permissions")
+            try:
+                self.acl = copy
+                self._drop_pair(index)
+                self.deny_writes(marker, index)
+                matches = self.digest() == digest
+            finally:
+                self._free(self.acl)
+                self.acl = original
+            if matches:
+                self._drop_pair(index)
+                return
+        raise OSError("cannot identify temporary file permissions")
+
+    def apply(self, *, remove=False) -> None:
+        import ctypes as c
+        if file_version(os.fstat(self.fd)) != self.version:
+            raise OSError("the file changed while checking permissions")
+        # sys/fcntl.h: _FILESEC_REMOVE_ACL. An absent ACL is distinct from an empty one.
+        if self._set(self.fd, c.c_void_p(1) if remove else self.acl):
+            raise OSError("cannot update file permissions")
+
+
+def _mac_restore_acl(fd: int, guard: dict) -> bool:
+    """Never install permissions from a journal. Remove only our two exact denials."""
+    with _MacACL(fd) as current:
+        digest = current.digest()
+        if digest == guard["before"] and current.present == guard["present"]:
+            return True  # interrupted before applying the guard or after releasing it
+        if not current.present:
+            raise OSError("file permissions changed during the save")
+        unchanged = digest == guard["protected"]
+        current.drop_denials(guard["marker"])
+        restored_digest = current.digest()
+        if unchanged and restored_digest != guard["before"]:
+            raise OSError("cannot identify the original permissions")
+        remove = not guard["present"] and restored_digest == guard["before"]
+        current.apply(remove=remove)
+    with _MacACL(fd) as restored:
+        if restored.digest() != restored_digest or restored.present == remove:
+            raise OSError("cannot confirm restored permissions")
+    return unchanged
+
+
+def _mac_check_holders(path: str, fd: int, st: os.stat_result) -> None:
+    """Once new write opens are blocked, refuse an already open file, including another fd here."""
+    import ctypes
+    import fcntl
+    # libproc.h: PROC_ALL_PIDS, PROC_LISTPIDSPATH_EXCLUDE_EVTONLY. We need only
+    # distinguish our own reference from any second holder. Never report pids.
+    holders = (ctypes.c_int * 2)()
+    size = ctypes.CDLL(None).proc_listpidspath(1, 0, os.fsencode(path), 2, holders, ctypes.sizeof(holders))
+    if size != ctypes.sizeof(ctypes.c_int) or holders[0] != os.getpid():
+        raise NotPinned("cannot confirm exclusive access to the open file")
+    for entry in os.listdir("/dev/fd"):
+        if not entry.isdecimal() or int(entry) == fd:
+            continue
+        other = int(entry)
+        try:
+            if os.path.samestat(st, os.fstat(other)) and fcntl.fcntl(other, fcntl.F_GETFL) & os.O_ACCMODE:
+                raise NotPinned("another writer has the file open")
+        except OSError as exc:
+            if exc.errno != errno.EBADF:   # a descriptor can close during enumeration
+                raise
+
+
+def _linux_acl(fd: int) -> bytes:
+    """The access ACL includes named principals whose rights depend on the group mask."""
+    try:
+        return os.getxattr(fd, "system.posix_acl_access")
+    except OSError as exc:
+        if exc.errno not in (errno.ENODATA, errno.ENOTSUP):
+            raise
+        return b""
+
+
+def _linux_restricted_acl(acl: bytes) -> bytes:
+    """Predict chmod's changes before applying them. A concurrent ACL is never our baseline."""
+    import struct
+    if not acl:
+        return acl
+    # Linux UAPI linux/posix_acl_xattr.h and linux/posix_acl.h. The mode maps
+    # to USER_OBJ, MASK (GROUP_OBJ without a mask) and OTHER. Leave named entries alone.
+    if acl[:4] != struct.pack("<I", 2) or (len(acl) - 4) % 8:
+        raise OSError(errno.ENOTSUP, "unsupported access ACL")
+    entries = list(struct.iter_unpack("<HHI", acl[4:]))
+    group = 0x10 if any(tag == 0x10 for tag, _, _ in entries) else 0x04
+    result = bytearray(acl)
+    for index, (tag, bits, _) in enumerate(entries):
+        if tag in (0x01, group, 0x20):
+            struct.pack_into("<H", result, 4 + 8 * index + 2, bits & ~2)
+    return bytes(result)
+
+
+def _linux_restore_mode(fd: int, guard: dict, *, truncated: bool = False) -> bool:
+    """Restore only our own restriction on the pinned inode. An ambiguous chmod needs review."""
+    st = os.fstat(fd)
+    mode = guard["mode"]
+    if st.st_uid != os.geteuid() or st.st_gid != guard["gid"]:
+        return False
+    if _stat.S_IMODE(st.st_mode) == mode:
+        return _sha(_linux_acl(fd)) == guard["before"]
+    if (_stat.S_IMODE(st.st_mode) != mode & ~0o222 or "ctime" not in guard
+            or _sha(_linux_acl(fd)) != guard["protected"]):
+        return False
+    # Only the live holder knows ftruncate returned. After a crash, touch or a
+    # second truncate can also leave an empty file with identical mtime and ctime.
+    if truncated:
+        if st.st_size or not st.st_mtime_ns == st.st_ctime_ns >= guard["ctime"]:
+            return False
+    elif st.st_ctime_ns != guard["ctime"] or st.st_size != guard["size"]:
+        return False
+    if file_version(os.fstat(fd)) != file_version(st):
+        return False
+    os.fchmod(fd, mode)
+    return _stat.S_IMODE(os.fstat(fd).st_mode) == mode and _sha(_linux_acl(fd)) == guard["before"]
+
+
+# A blocked open can outlast the lease if the writer is stopped immediately
+# after F_GETLEASE. Deliver the break notification to a single-use process
+# that cannot resume the truncate with SIGIO pending. Only this process may
+# opt into a fatal signal, and only after verifying ownership of the lease fd.
+_LINUX_TRUNCATE = """
+import fcntl, os, signal, sys
+fd = int(sys.argv[1])
+pid = os.getpid()
+if pid <= 1:
+    sys.exit(1)
+fcntl.fcntl(fd, fcntl.F_SETOWN, pid)
+if fcntl.fcntl(fd, fcntl.F_GETOWN) != pid:
+    sys.exit(1)
+signal.signal(signal.SIGIO, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGIO])
+fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGIO)
+if os.getppid() != int(sys.argv[2]) or fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+    sys.exit(1)
+os.ftruncate(fd, 0)
+os.write(1, b'done')
+"""
+
+
+def _truncate_pinned(fd: int) -> None:
+    if not sys.platform.startswith("linux"):
+        os.ftruncate(fd, 0)
+        return
+    import subprocess
+    # No path lookup, project code or inherited environment in the helper.
+    # A missing acknowledgement can also mean it died just after truncating.
+    try:
+        result = subprocess.run([sys.executable, "-ISB", "-c", _LINUX_TRUNCATE, str(fd), str(os.getpid())],
+                                pass_fds=(fd,), env={}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=5)
+        if result.returncode == 0 and result.stdout == b"done":
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    raise WriteInterference("Exclusive file access changed or the protected save was interrupted. "
+                            "Check the file and Piper recovery before retrying.")
+
+
+def _truncate_checked(dfd: int, name: str, path: str, fd: int, expected: os.stat_result, digest: str,
+                      on_guard=None) -> None:
+    """Protect the destructive step itself. Never replace a sandbox's over-mounted inode."""
+    import fcntl
+    lease = False
+    truncated = False
+    guard = None
+    restriction = None
+    transient = None
+    changes = None
+    try:
+        try:
+            if sys.platform.startswith("linux"):
+                # F_SETLEASE excludes existing holders, but a blocked open can break
+                # the lease while this thread is suspended just before ftruncate.
+                _linux_lease(fd, fcntl.F_WRLCK)
+                lease = True
+                mode = _stat.S_IMODE(expected.st_mode)
+                if mode & 0o222:
+                    if mode & ~0o777 or expected.st_uid != os.geteuid():
+                        raise NotPinned("cannot safely protect the file permissions")
+                    acl = _linux_acl(fd)
+                    intent = {"mode": mode, "gid": expected.st_gid, "size": expected.st_size, "before": _sha(acl),
+                              "protected": _sha(_linux_restricted_acl(acl))}
+                    transient = on_guard(linux_guard=intent)
+                    if file_version(os.fstat(fd)) != file_version(expected):
+                        raise NotPinned("the file changed before protecting it")
+                    os.fchmod(fd, mode & ~0o222)
+                    restriction = intent
+                    fenced = os.fstat(fd)
+                    intent["ctime"] = fenced.st_ctime_ns
+                    if (fenced.st_mode != expected.st_mode & ~0o222 or fenced.st_size != expected.st_size
+                            or fenced.st_mtime_ns != expected.st_mtime_ns or fenced.st_gid != expected.st_gid
+                            or _sha(_linux_acl(fd)) != intent["protected"]):
+                        raise NotPinned("cannot verify protected permissions")
+                    on_guard(linux_guard=intent)
+                    expected = fenced
+            elif sys.platform == "darwin":
+                import select
+                # chmod alone lets a second editor restore owner-write and
+                # overwrite the file between the last check and ftruncate.
+                with _MacACL(fd) as access:
+                    if access.version != file_version(expected):
+                        raise NotPinned("the file changed before protecting it")
+                    intent = {"before": access.digest(), "present": access.present, "marker": secrets.token_hex(16)}
+                    access.deny_writes(intent["marker"])
+                    intent["protected"] = access.digest()
+                    transient = on_guard(intent)  # durable before altering access
+                    access.apply()
+                    guard = intent
+                with _MacACL(fd) as actual:
+                    if actual.digest() != guard["protected"]:
+                        raise NotPinned("cannot verify protected permissions")
+                fenced = os.fstat(fd)
+                if (fenced.st_mode != expected.st_mode or fenced.st_size != expected.st_size
+                        or fenced.st_mtime_ns != expected.st_mtime_ns or not os.path.samestat(fenced, expected)
+                        or os.access(name, os.W_OK, dir_fd=dfd, effective_ids=True, follow_symlinks=False)):
+                    raise NotPinned("cannot protect the file against other writers")
+                _mac_check_holders(path, fd, fenced)
+                # Watch also for writes through a descriptor authorized earlier.
+                changes = select.kqueue()
+                changes.control([select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                                               flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                               fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)], 0, 0)
+                expected = fenced   # our own access change updated ctime
+            else:
+                raise NotPinned("exclusive in-place writes are unavailable")
+            if (_file_digest(fd, expected.st_size) != digest
+                    or file_version(os.fstat(fd)) != file_version(expected)
+                    or file_version(os.stat(name, dir_fd=dfd, follow_symlinks=False)) != file_version(expected)
+                    or changes is not None and changes.control(None, 1, 0)
+                    or lease and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK):
+                raise NotPinned("the file changed before truncation")
+        except (AttributeError, NotImplementedError, OSError) as exc:
+            raise NotPinned("cannot obtain exclusive access to the file") from exc
+        _truncate_pinned(fd)
+        truncated = True
+        if changes is not None:
+            # APFS reports the shrink as NOTE_ATTRIB. A concurrent write is
+            # distinct even if it ended with our mode and the same byte count.
+            # Past the truncate we must retain the journal, never auto-replay.
+            try:
+                interference = changes.control(None, 1, 0) or os.fstat(fd).st_mode != expected.st_mode
+            except OSError:
+                interference = True
+            if interference:
+                raise WriteInterference("The file changed during truncation. An external edit may have been lost. "
+                                        "Check the file and Piper recovery before retrying.")
+    finally:
+        if lease:
+            try:
+                if restriction is not None and not _linux_restore_mode(fd, restriction, truncated=truncated):
+                    raise WriteInterference("File permissions changed during the save. "
+                                            "Check the file and Piper recovery before retrying.")
+            except OSError as exc:
+                raise WriteInterference("File permissions could not be restored. "
+                                        "Check the file and Piper recovery before retrying.") from exc
+            finally:
+                try:
+                    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                except OSError as exc:
+                    # The kernel can revoke a lease. An ordinary I/O error here
+                    # would let recovery treat a known conflict as a partial write.
+                    raise WriteInterference("The file lease was lost during the save. "
+                                            "Check the file and Piper recovery before retrying.") from exc
+        try:
+            if changes is not None:
+                changes.close()
+        finally:
+            if guard is not None:
+                try:
+                    unchanged = _mac_restore_acl(fd, guard)
+                except (OSError, AttributeError) as exc:
+                    raise WriteInterference("File permissions could not be restored. "
+                                            "Check the file and Piper recovery before retrying.") from exc
+                if not unchanged:
+                    raise WriteInterference("File permissions changed during the save. "
+                                            "Check the file and Piper recovery before retrying.")
+            if transient is not None:
+                os.unlink(transient)
 
 
 def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: bool = False,
-               in_place: bool = False, create: bool = False, pin=None) -> None:
+               in_place: bool = False, create: bool = False, pin=None, expected: os.stat_result | None = None,
+               expected_sha: str | None = None, on_guard=None) -> None:
     """Atomically replace `rel` below `root`: random tmp name, O_EXCL|O_NOFOLLOW, rename in the dir fd.
 
     A symlink planted at the final name is replaced (rename does not follow it), never written through.
@@ -776,93 +1369,175 @@ def safe_write(root: str, rel: str, data: bytes, mode: int = 0o644, exact_mode: 
     visible to a sandbox that sees the directory, and a rename over the path a sandbox over-mounts can
     drop that over-mount on Linux (d_invalidate detaches mounts of the replaced dentry). Not atomic.
     create: the name must not exist (FileExistsError), it is never replaced.
+    expected: exchange and check the displaced version, or guard an in-place truncate.
+    expected_sha: digest of the bytes pinned by the in-place journal, including during recovery.
+    on_guard: record a temporary ACL or owner-write grant before changing permissions.
     pin (in_place, a file hidden from Claude - N10): pin(dir fd, file fd) checks the very fds the write goes
     through, after they are open and before a byte is written (a new file: pin(dir fd, None) before it is
     created; an existing one is never created then); it raises NotPinned to refuse.
     """
-    parts = _parts(rel)
-    dfd = _open_dir(root, parts[:-1])
+    if not isinstance(rel, str) or os.path.isabs(rel) or "\0" in rel:
+        raise UnsafePath("a relative file name is required")
+    # Check the whole path with a directory boundary, including the separator.
+    # Never use the normalized path for I/O. Walk the original components
+    # without following links and reject '..' even if it stays under root.
+    base = os.path.join(os.path.abspath(root), "")
+    target = os.path.normpath(os.path.join(base, rel))
+    if not target.startswith(base):
+        raise UnsafePath("file must be inside the destination directory")
+    name = os.path.basename(target)
+    if not name or name != os.path.basename(rel):
+        raise UnsafePath("a relative file name is required")
+    parents = _parts(os.path.dirname(rel))
+    dfd = _open_dir(root, parents)
     try:
+        def verify(fd=None):
+            if expected is None:
+                return
+            try:
+                current = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                raise NotPinned("the file was removed before writing") from None
+            if (file_version(current) != file_version(expected) or
+                    fd is not None and file_version(os.fstat(fd)) != file_version(expected)):
+                raise NotPinned("the file changed before writing")
+
         if in_place:
-            restore = None   # the original mode of a read-only file opened by _open_unwritable
+            if expected is None and not create:
+                try:
+                    expected = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    if pin is not None:
+                        raise
+                    create = True
             if pin is not None and create:
                 pin(dfd, None)
+            if not create and on_guard is None:
+                # Reserved replies have no payload journal. Persist only the
+                # permissions if an operation actually needs to change them.
+                on_guard = _journal_guard(None, {"root": os.path.realpath(root), "rel": rel,
+                                                 "id": [expected.st_dev, expected.st_ino], "guard_only": True})
             try:
-                fd = os.open(parts[-1], os.O_WRONLY | _NOFOLLOW | (os.O_EXCL if create else 0) |
-                             (os.O_CREAT if create or pin is None else 0), mode, dir_fd=dfd)
+                # After the truncate (or exclusive create) start at EOF for each
+                # write. A racing writer's bytes must survive for reconciliation.
+                fd = os.open(name, os.O_RDWR | os.O_APPEND | _NOFOLLOW | os.O_NONBLOCK |
+                             (os.O_CREAT | os.O_EXCL if create else 0), mode, dir_fd=dfd)
             except PermissionError:
                 if create:
                     raise
-                fd, restore = _open_unwritable(dfd, parts[-1], rel)
+                fd, expected = _open_unwritable(dfd, name, rel, expected, on_guard)
             try:
                 if not _stat.S_ISREG(os.fstat(fd).st_mode):
                     raise OSError(errno.EINVAL, "%s is not a regular file" % rel)
                 if pin is not None and not create:
                     pin(dfd, fd)
-                os.ftruncate(fd, 0)
-                if exact_mode:
+                _lock_writer(fd)
+                verify(fd)
+                # A fresh, empty reply reservation only needs an append. Do not
+                # change its permissions or risk truncating a late reply.
+                if not create and (expected_sha is not None or expected.st_size):
+                    digest = expected_sha if expected_sha is not None else _file_digest(fd, expected.st_size)
+                    _truncate_checked(dfd, name, os.path.join(root, *parents, name), fd, expected, digest, on_guard)
+                if os.fstat(fd).st_size:
+                    raise WriteInterference("the file changed before the in-place write; check recovery before retrying")
+                if exact_mode and _stat.S_IMODE(os.fstat(fd).st_mode) != mode & 0o7777:
                     os.fchmod(fd, mode & 0o7777)
-                    restore = None
                 _write_all(fd, data)
                 os.fsync(fd)
-            finally:
+                # Bytes have already been written. Preserve the redo journal
+                # for reconciliation on failure, even if the name vanished.
+                written = os.fstat(fd)
                 try:
-                    if restore is not None:
-                        os.fchmod(fd, restore)
-                finally:
-                    os.close(fd)
-            return
-        tmp = ".piperd-%s.tmp" % secrets.token_hex(8)
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, mode, dir_fd=dfd)
-            try:
-                if exact_mode:
-                    os.fchmod(fd, mode & 0o7777)
-                _write_all(fd, data)
+                    if (written.st_size != len(data) or _file_digest(fd, len(data)) != _sha(data)
+                            or file_version(written) != file_version(os.stat(name, dir_fd=dfd, follow_symlinks=False))):
+                        raise WriteInterference("the file changed during the in-place write and may contain mixed content; "
+                                                "check the file and recovery before retrying")
+                except FileNotFoundError as exc:
+                    raise WriteInterference("the file disappeared during the in-place write; "
+                                            "check recovery before retrying") from exc
             finally:
                 os.close(fd)
+            return
+        tmp = ".piperd-%s.tmp" % secrets.token_hex(8)
+        fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW, mode, dir_fd=dfd)
+        try:
+            if exact_mode:
+                os.fchmod(fd, mode & 0o7777)
+            _write_all(fd, data)
             if create:   # link, not rename: fails when the name appeared meanwhile
-                os.link(tmp, parts[-1], src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+                os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
                 os.unlink(tmp, dir_fd=dfd)
+            elif expected is not None:
+                _publish_checked(dfd, name, tmp, fd, expected, data)
             else:
-                os.replace(tmp, parts[-1], src_dir_fd=dfd, dst_dir_fd=dfd)
-        except OSError:
+                os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except (OSError, NotPinned):
             try:
-                os.unlink(tmp, dir_fd=dfd)
+                if os.path.samestat(os.fstat(fd), os.stat(tmp, dir_fd=dfd, follow_symlinks=False)):
+                    os.unlink(tmp, dir_fd=dfd)
             except OSError:
                 pass
             raise
+        finally:
+            os.close(fd)
     finally:
         os.close(dfd)
 
 
-def _open_unwritable(dfd: int, name: str, rel: str) -> tuple[int, int]:
+def write_updated(root: str, rel: str, data: bytes, previous: os.stat_result | None) -> None:
+    """Publish a read_for_update edit, preserving permissions and any competing save."""
+    if len(data) > _EDIT_LIMIT:
+        raise ValueError("%s would exceed %d bytes" % (rel, _EDIT_LIMIT))
+    try:
+        safe_write(root, rel, data, expected=previous, create=previous is None,
+                   mode=previous.st_mode & 0o777 if previous is not None else 0o644, exact_mode=previous is not None)
+    except FileExistsError as e:
+        raise NotPinned("%s was created during the edit" % rel) from e
+
+
+def _open_unwritable(dfd: int, name: str, rel: str, expected: os.stat_result, on_guard) -> tuple[int, os.stat_result]:
     """A write fd of an existing regular file of ours that lacks owner-write (0444): a hidden file is
     rewritten in place, so the tmp+rename that never needed the file's own write bit is out. The very
     inode throughout, never through a link: opened read-only (O_NOFOLLOW, O_NONBLOCK - a FIFO does not
     hang it) and checked (regular, ours, no owner-write), u+w set on that fd, opened for writing again
-    and refused unless it is the same (st_dev, st_ino). Returns (fd, original mode) - the caller puts
-    the mode back; on failure it is put back here. PermissionError when the file is not such a case."""
+    and refused unless it is the same (st_dev, st_ino). Restore the mode before releasing the lock or
+    attempting a write. The returned descriptor stays writable. A chmod changes ctime."""
     ro = os.open(name, os.O_RDONLY | _NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     try:
         st = os.fstat(ro)
         if not _stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & _stat.S_IWUSR:
             raise PermissionError(errno.EACCES, "%s is not writable" % rel)
+        if file_version(st) != file_version(expected):
+            raise NotPinned("the read-only file changed before writing")
+        _lock_writer(ro)  # never reopen a temporarily guarded inode for a competing write
         orig = _stat.S_IMODE(st.st_mode)
-        os.fchmod(ro, orig | _stat.S_IWUSR)
+        fd = None
         try:
-            fd = os.open(name, os.O_WRONLY | _NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            transient = on_guard(write_mode=orig)
+            granted = False
             try:
-                st2 = os.fstat(fd)
-                if (st2.st_dev, st2.st_ino) != (st.st_dev, st.st_ino):
-                    raise OSError(errno.EBUSY, "%s was replaced while being written" % rel)
-            except BaseException:
-                os.close(fd)
-                raise
+                if file_version(os.fstat(ro)) != file_version(st):
+                    raise NotPinned("the read-only file changed before chmod")
+                os.fchmod(ro, orig | _stat.S_IWUSR)
+                granted = True
+                fd = os.open(name, os.O_RDWR | os.O_APPEND | _NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+            finally:
+                # Retire an unused intent too, without undoing an external chmod.
+                if granted and os.fstat(ro).st_mode == st.st_mode | _stat.S_IWUSR:
+                    os.fchmod(ro, orig)
+                if transient is not None:
+                    os.unlink(transient)
+                else:
+                    on_guard()   # retire the grant before any destructive step
+            current = os.fstat(fd)
+            if (not os.path.samestat(current, st) or current.st_mode != st.st_mode
+                    or current.st_size != st.st_size or current.st_mtime_ns != st.st_mtime_ns):
+                raise NotPinned("the read-only file changed during chmod")
+            return fd, current
         except BaseException:
-            os.fchmod(ro, orig)
+            if fd is not None:
+                os.close(fd)
             raise
-        return fd, orig
     finally:
         os.close(ro)
 
@@ -896,10 +1571,14 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _journal_ident(root: str, rel: str, create: bool) -> list[int]:
+def _journal_ident(root: str, rel: str, create: bool, expected: os.stat_result | None = None) -> list[int]:
     """(st_dev, st_ino) the redo journal pins: the file itself, or for a create its directory. A recovery
     writes only where that identity still holds - not into a stand-in a sandbox put at the same path
     (an empty file, a re-created directory: the move-parent trick)."""
+    if not create and expected is not None:
+        # Journal the version that was reviewed, even if the name now refers
+        # to a stand-in. The open descriptor and coverage pin still have to match.
+        return [expected.st_dev, expected.st_ino]
     parts = _parts(rel)
     dfd = _open_dir(root, parts[:-1])
     try:
@@ -919,8 +1598,92 @@ def _identity_pin(ident: list[int]):
     return pin
 
 
+def _journal_guard(base: str | None, meta: dict):
+    """Keep the previous record until the next permissions intent is durable."""
+    name = base or os.path.join(JOURNAL_DIR, secrets.token_hex(16))
+    def remember(guard: dict | None = None, *, write_mode: int | None = None, linux_guard: dict | None = None) -> str | None:
+        if base is None:
+            os.makedirs(JOURNAL_DIR, mode=0o700, exist_ok=True)
+        updated = {k: v for k, v in meta.items() if k not in ("write_mode", "acl_guard", "linux_guard")}
+        if guard is not None:
+            updated["acl_guard"] = guard
+        if linux_guard is not None:
+            updated["linux_guard"] = linux_guard
+            updated.setdefault("before_mode", linux_guard["mode"])
+        if write_mode is not None:
+            updated["write_mode"] = write_mode
+        _durable(name + ".guard", json.dumps(updated).encode())
+        os.replace(name + ".guard", name + ".json")
+        directory = os.open(JOURNAL_DIR, _DIRFLAGS)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        return name + ".json" if base is None else None
+    return remember
+
+
+def _recover_permissions(meta: dict) -> bool | None:
+    """A crash can leave a guard on an empty or conflicted file. None means busy."""
+    guard = meta.get("acl_guard")
+    mode = meta.get("write_mode")
+    restriction = meta.get("linux_guard")
+    if "linux_guard" in meta:
+        if (not sys.platform.startswith("linux") or not isinstance(restriction, dict)
+                or "write_mode" in meta or "acl_guard" in meta
+                or type(restriction.get("mode")) is not int or not 0 <= restriction["mode"] <= 0o777
+                or not restriction["mode"] & 0o222 or restriction["mode"] != meta.get("before_mode")
+                or type(restriction.get("gid")) is not int or type(restriction.get("ctime")) is not int
+                or type(restriction.get("size")) is not int or restriction["size"] < 0
+                or not all(isinstance(restriction.get(k), str) and re.fullmatch("[0-9a-f]{64}", restriction[k])
+                           for k in ("before", "protected"))):
+            return False
+    elif "write_mode" in meta:
+        # Recovery may only take away the temporary owner-write bit.
+        if (not isinstance(mode, int) or not 0 <= mode <= 0o7777 or mode & _stat.S_IWUSR
+                or "acl_guard" in meta or mode != meta.get("before_mode", mode)):
+            return False
+    elif "acl_guard" not in meta:
+        return True
+    elif (sys.platform != "darwin" or not isinstance(guard, dict)
+            or not isinstance(guard.get("present"), bool)
+            or not isinstance(guard.get("marker"), str) or not re.fullmatch("[0-9a-f]{32}", guard["marker"])
+            or not all(isinstance(guard.get(k), str) and re.fullmatch("[0-9a-f]{64}", guard[k])
+                       for k in ("before", "protected"))):
+        return False
+    try:
+        parts = _parts(meta["rel"])
+        if not parts:
+            return False
+        dfd = _open_dir(meta["root"], parts[:-1])
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW, dir_fd=dfd)
+            try:
+                st = os.fstat(fd)
+                if not _stat.S_ISREG(st.st_mode) or meta.get("id") != [st.st_dev, st.st_ino]:
+                    return False
+                _lock_writer(fd)
+                if restriction is not None:
+                    return _linux_restore_mode(fd, restriction)
+                if mode is not None:
+                    if st.st_uid != os.getuid() or file_version(os.fstat(fd)) != file_version(st):
+                        return False
+                    if _stat.S_IMODE(st.st_mode) == mode | _stat.S_IWUSR:
+                        os.fchmod(fd, mode)
+                    return _stat.S_IMODE(os.fstat(fd).st_mode) == mode
+                return _mac_restore_acl(fd, guard)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dfd)
+    except NotPinned:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def overwrite_in_place(root: str, rel: str, data: bytes, old: bytes, mode: int = 0o644,
-                       exact_mode: bool = False, create: bool = False, pin=None) -> None:
+                       exact_mode: bool = False, create: bool = False, pin=None, expected: os.stat_result | None = None) -> None:
     """safe_write(in_place=True) with a redo journal: after a crash journal_recover() finishes the write
     (the file holds the old content or a beginning of the new one) or keeps both versions in
     RECOVERED_DIR (someone changed the file meanwhile). `old`: the content being replaced (b"" for create).
@@ -928,24 +1691,37 @@ def overwrite_in_place(root: str, rel: str, data: bytes, old: bytes, mode: int =
     the write is still pinned to the identity the journal records (the file, for a create its directory):
     an existing file is never created anew and a parent a sandbox swapped for a stand-in meanwhile is
     refused (N10) - a human-authorized write skips the coverage veto, never this check (review 2026-10-31)."""
+    if not create and expected is None:
+        expected = safe_stat(root, rel)
+        if expected.st_size != len(old) or safe_read(root, rel, len(old) + 1) != old:
+            raise NotPinned("the file changed before journaling")
     os.makedirs(JOURNAL_DIR, mode=0o700, exist_ok=True)
     base = os.path.join(JOURNAL_DIR, time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(6))
     _durable(base + ".new", data)
     _durable(base + ".old", old)
     meta = {"root": os.path.realpath(root), "rel": rel, "new": _sha(data), "old": _sha(old), "mode": mode,
             "exact": bool(exact_mode), "at": time.time(), "create": bool(create),
-            "id": _journal_ident(root, rel, create)}
+            "id": _journal_ident(root, rel, create, expected)}
+    if expected is not None:
+        meta["before_mode"] = _stat.S_IMODE(expected.st_mode)
     _durable(base + ".json", json.dumps(meta).encode())   # the commit record: from here on the write counts
     if pin is None:
         pin = _identity_pin(meta["id"])
+    on_guard = _journal_guard(base, meta) if expected is not None else None
     try:
-        safe_write(root, rel, data, mode=mode, exact_mode=exact_mode, in_place=True, create=create, pin=pin)
-    except (NotPinned, FileNotFoundError):   # refused at the open: no byte written, nothing to redo
-        for ext in (".json", ".new", ".old"):
+        safe_write(root, rel, data, mode=mode, exact_mode=exact_mode, in_place=True, create=create, pin=pin,
+                   expected=expected, expected_sha=meta["old"], on_guard=on_guard)
+    except (NotPinned, FileNotFoundError, FileExistsError):   # no byte written, nothing to redo
+        for ext in (".json", ".new", ".old", ".guard"):
             try:
                 os.unlink(base + ext)
             except OSError:
                 pass
+        raise
+    except ValueError:
+        # A known conflict is never a crash to resume. The other writer's
+        # bytes may coincidentally be a prefix of our intended content.
+        os.replace(base + ".json", base + ".conflict")
         raise
     for ext in (".json", ".new", ".old"):
         try:
@@ -962,10 +1738,32 @@ def journal_recover() -> list[dict]:
     except FileNotFoundError:
         return out
     for n in names:
-        if not n.endswith(".json"):
+        if n.endswith(".guard"):   # interrupted before replacing the commit record, no truncate yet
+            try:
+                os.unlink(os.path.join(JOURNAL_DIR, n))
+            except OSError:
+                pass
+    for n in names:
+        stem, record = os.path.splitext(n)
+        if record not in (".json", ".conflict"):
             continue
-        base = os.path.join(JOURNAL_DIR, n[:-5])
-        meta = read_json(base + ".json", None)
+        base = os.path.join(JOURNAL_DIR, stem)
+        meta = read_json(base + record, None)
+        permissions_ok = isinstance(meta, dict) and _recover_permissions(meta)
+        has_guard = isinstance(meta, dict) and any(k in meta for k in ("acl_guard", "write_mode", "linux_guard"))
+        if permissions_ok is None:
+            # A reader's shared lock can be transient. Keep the intent for
+            # the next startup, but never let a delayed recovery write data.
+            if record == ".json":
+                os.replace(base + record, base + ".conflict")
+            ev = {"event": "gui-write-recovered", "path": meta.get("rel"), "outcome": "kept",
+                  "journal": stem, "permissions_pending": True}
+            audit(ev)
+            out.append(ev)
+            continue
+        if permissions_ok and has_guard and meta.get("guard_only"):
+            os.unlink(base + record)
+            continue
         try:
             with open(base + ".new", "rb") as f:
                 new = f.read()
@@ -973,35 +1771,64 @@ def journal_recover() -> list[dict]:
                 old = f.read()
         except OSError:
             new = old = None
-        outcome = "kept"
-        if isinstance(meta, dict) and new is not None and _sha(new) == meta.get("new"):
+        outcome, partial = "kept", False
+        if (record == ".json" and permissions_ok and new is not None and _sha(new) == meta.get("new")
+                and old is not None and _sha(old) == meta.get("old")):
             root, rel = str(meta.get("root") or ""), str(meta.get("rel") or "")
             try:
+                expected = safe_stat(root, rel)
                 cur = safe_read(root, rel, max(len(new), len(old or b"")) + 1)
-            except FileNotFoundError:
-                cur = None
             except OSError:
-                cur = b"\0unreadable"
+                cur = None
             try:   # the same file (or, for a create, the same directory) as when the write began
                 same = meta.get("id") == _journal_ident(root, rel, bool(meta.get("create")))
             except OSError:
                 same = False
-            if cur == new and same:
+            # A crash in an older version can leave a mode guard in place. Its chmod has a
+            # recorded ctime, a following APFS truncate changes mtime and
+            # ctime together. A subsequent chmod alone changes only ctime.
+            guarded = (cur is not None and same and isinstance(meta.get("guard_mode"), int)
+                       and _stat.S_IMODE(expected.st_mode) == meta["guard_mode"] & ~0o222
+                       and (expected.st_ctime_ns == meta.get("guard_ctime")
+                            or cur == b"" and expected.st_ctime_ns == expected.st_mtime_ns))
+            mode_changed = (cur is not None and "before_mode" in meta
+                            and _stat.S_IMODE(expected.st_mode) != meta["before_mode"])
+            if cur == new and same and not guarded:
                 outcome = "done"
-            elif cur is not None and same and (cur == old or new.startswith(cur)):   # untouched or cut short: ours
+            # A create pinned only the directory. An empty file (or a prefix)
+            # might belong to another writer. Keep both versions for a human.
+            elif (cur is not None and same and not meta.get("create") and (guarded or not mode_changed)
+                  and (cur == old or new.startswith(cur))):
                 try:
-                    safe_write(root, rel, new, mode=int(meta.get("mode") or 0o644),
-                               exact_mode=bool(meta.get("exact")), in_place=True)
+                    # A prefix can also be a successful, independent edit after the crash.
+                    # Never discard it just because the bytes would allow a replay.
+                    if cur != old and cur != new:
+                        os.makedirs(RECOVERED_DIR, mode=0o700, exist_ok=True)
+                        _durable(os.path.join(RECOVERED_DIR, stem + ".partial"), cur)
+                        partial = True
+                    original_mode = meta["guard_mode"] if guarded else _stat.S_IMODE(expected.st_mode)
+                    mode = int(meta.get("mode", 0o644)) if meta.get("exact") else original_mode
+                    safe_write(root, rel, new, mode=mode, exact_mode=bool(meta.get("exact")) or guarded,
+                               in_place=True, expected=expected, expected_sha=_sha(cur),
+                               on_guard=_journal_guard(base, meta))
                     outcome = "completed"
-                except OSError:
+                except (OSError, ValueError):
                     outcome = "kept"
         if outcome == "kept":   # changed by someone else, gone or unreadable: both versions for the human
             os.makedirs(RECOVERED_DIR, mode=0o700, exist_ok=True)
-            for ext in (".json", ".new", ".old"):
-                try:
-                    os.replace(base + ext, os.path.join(RECOVERED_DIR, os.path.basename(base) + ext))
-                except OSError:
-                    pass
+            # Mark before moving any bytes. Move the record last so that
+            # interrupted recovery cannot turn either payload into an orphan.
+            try:
+                if record == ".json":
+                    os.replace(base + record, base + ".conflict")
+                for ext in (".new", ".old"):
+                    try:
+                        os.replace(base + ext, os.path.join(RECOVERED_DIR, stem + ext))
+                    except FileNotFoundError:
+                        pass  # missing or already moved on the previous attempt
+                os.replace(base + ".conflict", os.path.join(RECOVERED_DIR, stem + ".json"))
+            except OSError:
+                pass  # keep the record and remaining payloads for the next start
         else:
             for ext in (".json", ".new", ".old"):
                 try:
@@ -1010,10 +1837,15 @@ def journal_recover() -> list[dict]:
                     pass
         ev = {"event": "gui-write-recovered", "path": (meta or {}).get("rel") if isinstance(meta, dict) else None,
               "outcome": outcome, "journal": os.path.basename(base)}
+        if partial:
+            ev["partial"] = True
+        if not permissions_ok and has_guard:
+            ev["permissions_unconfirmed"] = True
         audit(ev)
         out.append(ev)
     for n in os.listdir(JOURNAL_DIR):   # no commit record: the write never started - the file is untouched
-        if n.endswith((".new", ".old")) and not os.path.exists(os.path.join(JOURNAL_DIR, n[:-4] + ".json")):
+        if n.endswith((".new", ".old")) and not any(
+                os.path.lexists(os.path.join(JOURNAL_DIR, n[:-4] + ext)) for ext in (".json", ".conflict")):
             try:
                 os.unlink(os.path.join(JOURNAL_DIR, n))
             except OSError:

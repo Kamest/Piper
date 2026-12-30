@@ -181,6 +181,39 @@ class PropertiesToolTest(unittest.TestCase):
             self.assertNotIn('comment-secret', output)
         self.assertNotIn('newValue', str(audit.call_args_list))
 
+    def test_hidden_read_only_approved_write_restores_mode(self):
+        self.file.chmod(0o444)
+        self.assertTrue(self.call(values={'password': 'replacement'})["ok"])
+        self.assertNotEqual(self.file.read_bytes(), self.original)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o444)
+
+    def test_requester_exits_during_final_read(self):
+        self.s.state = "ready"
+        self.m._db_req.request_run = (self.s, self.s.request_run)
+        self.addCleanup(setattr, self.m._db_req, "request_run", None)
+        original = pf.read
+
+        def read(*a, **k):
+            result = original(*a, **k)
+            if self.m.ask.called and len(a) > 1 and a[1] == self.rel:
+                self.s.state = "exited"
+            return result
+        with mock.patch.object(pf, "read", read), self.assertRaises(ValueError):
+            self.call(values={'password': 'replacement'})
+        self.assertEqual(self.s.state, "exited")
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_same_content_replaced_during_approval_is_a_new_target(self):
+        def replace(*args, **kwargs):
+            other = self.file.with_suffix(".pending")
+            other.write_bytes(self.original)
+            os.replace(other, self.file)
+            return True
+        self.m.ask.side_effect = replace
+        with self.assertRaises(ValueError):
+            self.call(values={'password': 'replacement'})
+        self.assertEqual(self.file.read_bytes(), self.original)
+
     def test_denial_and_timeout_never_write(self):
         self.m.ask.return_value = False
         with self.assertRaisesRegex(pf.PropertiesError, 'not approved'):
@@ -280,7 +313,16 @@ class PropertiesToolTest(unittest.TestCase):
             self.assertNotIn('private diagnostic', str(error.exception))
             self.assertEqual(self.file.read_bytes(), self.original)
 
+    def test_interference_after_truncation_requires_inspection_without_private_details(self):
+        with mock.patch.object(common, 'overwrite_in_place', side_effect=common.WriteInterference('private diagnostic')):
+            with self.assertRaisesRegex(pf.PropertiesError, 'lost.*recovery') as error:
+                self.call(values={'password': 'replacement'})
+        self.assertNotIn('private diagnostic', str(error.exception))
+        self.assertNotIn('replacement', str(error.exception))
+        self.m.ask.assert_called_once()
+
     def test_real_cards_ignore_security_off_and_old_grants_and_deny_forged_always(self):
+        self.s.state = 'ready'  # a real request must belong to a live CLI
         self.m.ask = sessions.Manager.ask.__get__(self.m)
         self.m.policy['ask'] = []
         self.m.policy['auto_approve'] = ['properties_set']

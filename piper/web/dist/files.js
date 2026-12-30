@@ -571,9 +571,9 @@ export function createFiles(deps) {
         }
     }
     function newTab(path) {
-        return { path, file: null, text: '', image: '', mode: 'code', marks: null, problems: null, ed: null, edLoading: false,
+        return { path, file: null, text: '', image: '', mode: 'code', marks: null, problems: null, ed: null,
             dirty: false, caret: null, used: ++useClock, scroll: 0, claude: [], remote: null, banner: null, blame: null, blameLoading: false,
-            md: null, http: null, hidden: false, epoch: 0 };
+            md: null, http: null, hidden: false, epoch: 0, revision: 0 };
     }
     function dropEditor(t) {
         if (t.ed) {
@@ -698,7 +698,14 @@ export function createFiles(deps) {
             if (v.scope === 'all' && !v.filter)
                 reveal(path, false);
         }
-        drawRight(line);
+        // Keep the active CodeMirror DOM attached when jumping within the same document.
+        // Removing it while returning focus from a diff can reset the browser selection to line 1.
+        if (line && t.mode === 'code' && t.ed && bodyEl.contains(t.ed.dom)) {
+            gotoLineNum(line);
+            drawPanel();
+        }
+        else
+            drawRight(line);
         drawLeft();
         if (t.file && fresh) {
             void loadMarks(t);
@@ -812,12 +819,21 @@ export function createFiles(deps) {
                 void loadDir(d);
         }
     }
+    function invalidateIndex(v) {
+        delete v.indexRequest;
+        v.indexStale = true;
+        v.index = null;
+    }
     /** the ⌘P index; all = with the excluded tooling folders (K1), kept until it expires */
     async function index(all = false) {
         const v = view();
         if (v.index && Date.now() - v.index.at < 30000 && (v.index.all || !all))
             return v.index.files;
-        const r = await fsIndex(project, all);
+        const request = v.indexRequest = Symbol();
+        const r = await fsIndex(project, all, v.indexStale);
+        if (v.indexRequest !== request)
+            return v.index?.files ?? [];
+        delete v.indexStale;
         v.index = { at: Date.now(), files: r.data?.files ?? [], all };
         const hid = new Set(r.data?.hidden ?? []);
         for (const p of v.index.files)
@@ -1178,12 +1194,12 @@ export function createFiles(deps) {
                 return;
             }
             deps.closeModal();
-            gotoLineNum(Math.max(1, Math.min(lc.line, n)));
+            gotoLineNum(Math.max(1, Math.min(lc.line, n)), lc.col);
         });
         deps.modal(kbd('Go to line ⌘L', 'Ctrl'), input);
         input.focus();
     }
-    function gotoLineNum(n) {
+    function gotoLineNum(n, column = 1) {
         const t = cur();
         if (!t?.file)
             return;
@@ -1194,17 +1210,13 @@ export function createFiles(deps) {
             best?.scrollIntoView({ block: 'start' });
             return;
         }
-        if (t.mode !== 'code') {
+        if (t.mode !== 'code' || !t.ed) {
             t.mode = 'code';
-            drawRight(n);
+            drawRight(n, column);
             return;
         }
-        if (t.ed) {
-            t.ed.reveal(n);
-            t.ed.focus();
-        }
-        else
-            drawRight(n);
+        t.ed.reveal(n, true, column);
+        t.ed.focus();
     }
     async function gotoDefinition(name, fromLine) {
         const t = cur();
@@ -1649,7 +1661,7 @@ export function createFiles(deps) {
         const dirs = [...new Set(done.map(parentOf))];
         for (const d of dirs)
             await refreshDir(d);
-        v.index = null;
+        invalidateIndex(v);
         setSel(new Set(), '');
         deps.gitChanged?.(key);
         drawRight();
@@ -1716,7 +1728,7 @@ export function createFiles(deps) {
         }
         if (!made.length || key !== project)
             return;
-        view().index = null;
+        invalidateIndex(view());
         for (const d of new Set(made.map((r) => parentOf(r.path))))
             await refreshDir(d);
         for (const r of made)
@@ -1807,7 +1819,7 @@ export function createFiles(deps) {
         }
         if (key !== project)
             return;
-        view().index = null;
+        invalidateIndex(view());
         await refreshDir(dir);
         if (made[0])
             reveal(made[0], items.find((x) => !x.rel.includes('/'))?.dir ?? false);
@@ -1890,7 +1902,7 @@ export function createFiles(deps) {
             v.extError = ''; // a stale "Refused: …" of the External group: this action went through
             const dest = r.path;
             if (key === project) {
-                v.index = null;
+                invalidateIndex(v);
                 await refreshDir(parentOf(dest));
                 reveal(dest, r.kind === 'dir');
             }
@@ -2597,7 +2609,7 @@ export function createFiles(deps) {
         if (key !== project)
             return;
         v.edit = null;
-        v.index = null;
+        invalidateIndex(v);
         drawLeft();
         if (!typing)
             focusRow(target, target ? parentOf(target) : null, ed.from ?? ed.at ?? ed.dir);
@@ -2624,7 +2636,7 @@ export function createFiles(deps) {
         await refreshDir(parentOf(from));
         if (parentOf(to) !== parentOf(from))
             await refreshDir(parentOf(to));
-        v.index = null;
+        invalidateIndex(v);
         if (!quiet)
             deps.toast(`Renamed to ${to}`);
         drawRight();
@@ -2658,7 +2670,7 @@ export function createFiles(deps) {
                 to = `${base} copy ${i}${ext}`;
             await api.fsCreate(project, to, 'file', fileContent(textOf(f), f.eol ?? '\n', f.final_newline ?? true));
             await refreshDir(parentOf(to));
-            view().index = null;
+            invalidateIndex(view());
             startRename(to);
         }
         catch (e) {
@@ -2681,7 +2693,7 @@ export function createFiles(deps) {
             if (open_.some((x) => x.path === v.active))
                 v.active = v.tabs[0]?.path ?? '';
             await refreshDir(parentOf(path));
-            v.index = null;
+            invalidateIndex(v);
             deps.gitChanged?.(key);
             drawRight();
             // N10-B-2: the keyboard was on the deleted row - the row in its place (it fell to <body>)
@@ -3164,7 +3176,10 @@ export function createFiles(deps) {
             const b = t.banner;
             const box = h('div', { class: 'fbanner b-' + b.kind }, h('span', { class: 'grow' }, b.text));
             if (b.kind === 'conflict' || (b.kind === 'claude' && t.remote)) {
-                box.append(h('button', { class: 'mini', onclick: () => void reread(t, true) }, 'Reload (drop mine)'), h('button', { class: 'mini danger', onclick: () => void save(true) }, 'Overwrite'));
+                box.append(h('button', { class: 'mini', onclick: () => void loadFromDisk(t) }, 'Reload (drop mine)'), h('button', { class: 'mini danger', onclick: () => void save(true) }, 'Overwrite'));
+            }
+            else if (t.undo != null) {
+                box.append(h('button', { class: 'mini', onclick: () => undoLoad(t) }, 'Undo'));
             }
             else
                 box.append(h('button', { class: 'mini icon', 'aria-label': 'dismiss', title: 'dismiss', onclick: () => { t.banner = null; drawBanners(); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' })));
@@ -3207,8 +3222,8 @@ export function createFiles(deps) {
             bits.push(h('span', { class: 'sstate wstate ro' }, '🔒 read-only review'));
         }
         else if (f) {
-            const why = roWhy(t);
-            const st = tabState(t);
+            const why = f.read_only ? 'Read-only on disk. Change file permissions before saving.' : roWhy(t);
+            const st = f.read_only && !t.remote ? 'readonly' : tabState(t);
             // the words say what really happens next: "saves in 2 s" only while the timer runs (S1)
             bits.push(h('span', { class: 'sstate wstate ' + STATE_CLASS[st], title: why || kbd(`edits save themselves ${AUTOSAVE_MS / 1000} s after the last keystroke, or now with ⌘S (sha lock, audit gui-write); not while a banner asks`, 'Ctrl') }, st === 'readonly' && t.dirty ? '● unsaved · read-only now' : kbd(stateText(st, t.autoTimer ? AUTOSAVE_MS / 1000 : 0), 'Ctrl')));
         }
@@ -3231,7 +3246,7 @@ export function createFiles(deps) {
                 ['diag', 'Diagnostics', ''],
                 ['turns', 'Turns', ''],
             ].filter(([k]) => (k !== 'diag' || !!deps.diagOn?.()) && (k !== 'usages' || !!v.usages || (v.panel.open && v.panel.tab === k))
-                && (k !== 'turns' || (v.panel.open && v.panel.tab === k)));
+                && (k !== 'turns' || (!isExt(t) && !!deps.sessionOf?.(project)) || (v.panel.open && v.panel.tab === k)));
             for (const [k, l, n] of pts) {
                 const on = v.panel.open && v.panel.tab === k;
                 bits.push(h('button', { class: 'pt' + (on ? ' on' : '') + (k === 'problems' && probs ? ' warn' : ''), 'data-panel': k,
@@ -3243,7 +3258,7 @@ export function createFiles(deps) {
             }
         }
         if (c && f) {
-            bits.push(h('span', { class: 'pos', title: kbd('Go to line ⌘L', 'Ctrl'), onclick: () => gotoLine() }, c.cursors > 1 ? `${c.cursors} cursors · ${kbd('⌘D', 'Ctrl')} next · Esc one` : `Ln ${c.line}, Col ${c.col}`));
+            bits.push(h('span', { class: 'pos', title: kbd('Go to line ⌘L', 'Ctrl'), onclick: () => gotoLine() }, c.cursors > 1 ? `${c.cursors} cursors · ${kbd(FILE_KEYS[FILES_FLAGS.keymap].find(r => r.id === 'nextOccurrence').k, 'Ctrl')} next · Esc one` : `Ln ${c.line}, Col ${c.col}`));
             if (c.sel[1] > c.sel[0])
                 bits.push(h('span', {}, `${c.sel[1] - c.sel[0] + 1} lines`));
         }
@@ -3286,7 +3301,7 @@ export function createFiles(deps) {
                 setTree(true); startCreate('.', 'file'); } }, fi('new'), 'New file'))
             : !changed.length && !recent.length ? h('p', { class: 'mut small' }, 'Pick a file in the tree') : null));
     }
-    function drawRight(line = 0) {
+    function drawRight(line = 0, column = 1) {
         const t = cur();
         closeMenu();
         drawTabs();
@@ -3372,7 +3387,7 @@ export function createFiles(deps) {
             httpCur.draw();
             void httpCur.load();
         }
-        void mountEditor(t, host, line);
+        void mountEditor(t, host, line, column);
     }
     /** an External file without an inline view: binary, or past the preview limit (design 08) */
     function extCard(t) {
@@ -3388,77 +3403,89 @@ export function createFiles(deps) {
         return h('div', { class: 'fempty fext-card' }, h('div', { class: 'fe-in' }, h('h3', { class: 'fe-title' }, h('span', { class: 'fext-glyph', 'aria-hidden': 'true' }, '↗'), ' ', showBidi(baseName(x.rel))), h('p', { class: 'mut small' }, [c.size !== null ? sizeText(c.size) : '', langOf(t.path)].filter((x) => x && x !== 'plain').join(' · ')), h('p', {}, !c.large ? 'No inline preview for this file type.' : c.size !== null && c.size <= 10 * 1024 * 1024
             ? 'Larger than the 2 MiB text preview limit.' : 'Larger than the 10 MiB preview and download limit.'), h('p', { class: 'mut small' }, 'PDF, Office, archive and binary files open outside Piper.'), h('div', { class: 'fe-acts' }, h('button', { disabled: c.size !== null && c.size > 10 * 1024 * 1024, onclick: () => void downloadFile(x.root, x.rel).catch(err) }, 'Download'), reveal_), h('p', { class: 'mut small' }, nativeFiles(project) ? 'Download saves a copy through the browser.' : 'Download saves a copy through the browser. Open it from the desktop app or your file manager.')));
     }
-    async function mountEditor(t, host, line) {
-        if (!t.ed) {
-            if (t.edLoading)
-                return;
-            t.edLoading = true;
+    async function prepareEditor(t) {
+        const epoch = t.epoch;
+        const key = project;
+        const ed = await createEditor({
+            path: t.path, text: t.text, readOnly: !writable(t), wrap: !!deps.phone?.() || matchMedia('(max-width: 480px)').matches, // layout C: a phone-wide window wraps too
+            onDirty: (d) => { t.dirty = d; drawTabs(); drawStatus(); if (deps.working(key))
+                drawBanners(); },
+            onCaret: (c) => {
+                const prevLine = t.caret?.line;
+                t.caret = c;
+                if (cur() === t) {
+                    scheduleChrome();
+                    if (blameOn && !t.blame && prevLine !== c.line)
+                        void loadBlame(t);
+                }
+            },
+            onEdit: () => {
+                t.revision++;
+                if (t.undo != null) {
+                    t.undo = null; // a later edit must not be overwritten by the old banner
+                    if (cur() === t)
+                        drawBanners();
+                }
+                schedule(t);
+            },
+            onSave: () => void save(),
+            onDefinition: (w, ln) => { t.caret = t.ed?.caret() ?? t.caret; void gotoDefinition(w, ln); },
+            onMenu: (e, c) => { t.caret = c; codeMenu(t, e, c); },
+            onNote: (ln) => noteAt(t, ln),
+            blame: (ln) => (blameOn && !isExt(t) && t.blame ? blameText(t.blame[ln - 1]) : null),
+            httpRun: (ln) => { const idx = requestAt(t.http?.info ?? null, ln); if (idx >= 0 && cur() === t)
+                void httpCur?.run(idx); },
+            extraKeys: [
+                { key: 'Mod-l', run: () => { gotoLine(); return true; } },
+                { key: 'Mod-i', run: () => true }, // ⌘I is Piper's context panel, not selectParentSyntax
+                { key: 'Mod-Alt-ArrowDown', run: () => { togglePanel(); return true; } }, // the tool panel, not addCursorBelow
+                { key: 'Mod-[', run: () => { if (!back())
+                        deps.nav?.(-1); return true; } },
+                { key: 'Mod-]', run: () => { if (!forward())
+                        deps.nav?.(1); return true; } },
+                { key: 'Mod-Shift-d', preventDefault: true, run: () => { toggleDiff(); return true; } },
+                { key: 'Alt-Enter', run: () => { insertRef(); return true; } },
+                { key: 'Mod-Alt-[', run: () => { t.ed?.foldAll(); return true; } },
+                { key: 'Mod-Alt-]', run: () => { t.ed?.unfoldAll(); return true; } },
+            ],
+        });
+        if (t.epoch !== epoch || !views.get(key)?.tabs.includes(t)) {
+            ed.destroy();
+            return;
+        }
+        t.ed = ed;
+        ed.setMarks(t.marks);
+        ed.setProblems(t.problems);
+        if (!isExt(t))
+            ed.setNotes(notesOf(t.path).map((n) => n.line));
+        if (t.claude.length)
+            ed.setClaude(t.claude, false);
+        // a few live editors stay for quick tab switches; the least recently used others are rebuilt on demand
+        const live = view().tabs.filter((x) => x.ed && x !== t && !x.dirty).sort((a, b) => a.used - b.used);
+        while (live.length >= EDITORS_MAX)
+            dropEditor(live.shift());
+    }
+    async function mountEditor(t, host, line, column) {
+        // The pane can redraw while CodeMirror loads. Share the editor, but mount only in the current host.
+        while (!t.ed) {
             try {
-                const key = project;
-                const ed = await createEditor({
-                    path: t.path, text: t.text, readOnly: !writable(t), wrap: !!deps.phone?.() || matchMedia('(max-width: 480px)').matches, // layout C: a phone-wide window wraps too
-                    onDirty: (d) => { t.dirty = d; drawTabs(); drawStatus(); if (deps.working(key))
-                        drawBanners(); },
-                    onCaret: (c) => {
-                        const prevLine = t.caret?.line;
-                        t.caret = c;
-                        if (cur() === t) {
-                            scheduleChrome();
-                            if (blameOn && !t.blame && prevLine !== c.line)
-                                void loadBlame(t);
-                        }
-                    },
-                    onEdit: () => schedule(t),
-                    onSave: () => void save(),
-                    onDefinition: (w, ln) => { t.caret = t.ed?.caret() ?? t.caret; void gotoDefinition(w, ln); },
-                    onMenu: (e, c) => { t.caret = c; codeMenu(t, e, c); },
-                    onNote: (ln) => noteAt(t, ln),
-                    blame: (ln) => (blameOn && !isExt(t) && t.blame ? blameText(t.blame[ln - 1]) : null),
-                    httpRun: (ln) => { const idx = requestAt(t.http?.info ?? null, ln); if (idx >= 0 && cur() === t)
-                        void httpCur?.run(idx); },
-                    extraKeys: [
-                        { key: 'Mod-l', run: () => { gotoLine(); return true; } },
-                        { key: 'Mod-i', run: () => true }, // ⌘I is Piper's context panel, not selectParentSyntax
-                        { key: 'Mod-Alt-ArrowDown', run: () => { togglePanel(); return true; } }, // the tool panel, not addCursorBelow
-                        { key: 'Mod-[', run: () => { if (!back())
-                                deps.nav?.(-1); return true; } },
-                        { key: 'Mod-]', run: () => { if (!forward())
-                                deps.nav?.(1); return true; } },
-                        { key: 'Mod-Shift-d', preventDefault: true, run: () => { toggleDiff(); return true; } },
-                        { key: 'Alt-Enter', run: () => { insertRef(); return true; } },
-                        { key: 'Mod-Alt-[', run: () => { t.ed?.foldAll(); return true; } },
-                        { key: 'Mod-Alt-]', run: () => { t.ed?.unfoldAll(); return true; } },
-                    ],
-                });
-                t.ed = ed;
-                ed.setMarks(t.marks);
-                ed.setProblems(t.problems);
-                if (!isExt(t))
-                    ed.setNotes(notesOf(t.path).map((n) => n.line));
-                if (t.claude.length)
-                    ed.setClaude(t.claude, false);
-                // a few live editors stay for quick tab switches; the least recently used others are rebuilt on demand
-                const live = view().tabs.filter((x) => x.ed && x !== t && !x.dirty).sort((a, b) => a.used - b.used);
-                while (live.length >= EDITORS_MAX)
-                    dropEditor(live.shift());
+                t.edLoading ??= prepareEditor(t).finally(() => { delete t.edLoading; });
+                await t.edLoading;
             }
             catch (e) {
                 host.append(h('p', { class: 'bad' }, `The editor did not load: ${msg(e)}`));
                 return;
             }
-            finally {
-                t.edLoading = false;
-            }
+            if (cur() !== t || !bodyEl.contains(host))
+                return;
         }
-        if (cur() !== t || !host.isConnected)
-            return;
         host.append(t.ed.dom);
         if (deps.phone?.() && writable(t))
             host.append(editKeys(t));
         changesPill(t);
         t.ed.setReadOnly(!writable(t));
         if (line) {
-            t.ed.reveal(line);
+            t.ed.reveal(line, true, column);
             t.ed.focus();
         }
         else if (t.scroll)
@@ -3769,22 +3796,26 @@ export function createFiles(deps) {
             // refresh of an External file (fresh) must read once more afterwards, with at most one queued read.
             if (force || bySession || fresh) {
                 pending.again = true;
-                pending.force ||= force;
+                if (force)
+                    pending.force = t.revision;
                 pending.bySession ||= bySession;
             }
             return pending.promise;
         }
         const key = project, path = t.path;
-        const run = { promise: Promise.resolve(), again: false, force, bySession };
+        const run = { promise: Promise.resolve(false), again: false, force: force ? t.revision : null, bySession };
         run.promise = Promise.resolve().then(async () => {
+            let applied = false;
             try {
                 do {
                     if (key !== project || path !== t.path || !views.get(key)?.tabs.includes(t))
                         break;
                     const nextForce = run.force, nextBySession = run.bySession;
-                    run.again = run.force = run.bySession = false;
-                    await rereadOnce(t, nextForce, nextBySession, key, path);
+                    run.again = run.bySession = false;
+                    run.force = null;
+                    applied = await rereadOnce(t, nextForce, nextBySession, key, path);
                 } while (run.again);
+                return applied;
             }
             finally {
                 reading.delete(t);
@@ -3793,7 +3824,8 @@ export function createFiles(deps) {
         reading.set(t, run);
         return run.promise;
     }
-    async function rereadOnce(t, force, bySession, key, path) {
+    async function rereadOnce(t, requested, bySession, key, path) {
+        const force = requested !== null;
         const epoch = t.epoch;
         let f;
         try {
@@ -3802,8 +3834,10 @@ export function createFiles(deps) {
         catch (e) {
             const here = key === project && path === t.path && views.get(key)?.tabs.includes(t);
             // a project file that reads as absent is gone for Files (deleted, moved, another branch) - K4 / B3
-            if (here && !externalSplit(path) && e instanceof ApiError && (e.status === 404 || e.status === 410))
-                return markGone(t);
+            if (here && !externalSplit(path) && e instanceof ApiError && (e.status === 404 || e.status === 410)) {
+                markGone(t);
+                return true;
+            }
             if (force && here) {
                 t.banner = { kind: 'error', text: `Not reloaded: ${msg(e)}` };
                 if (cur() === t) {
@@ -3811,13 +3845,24 @@ export function createFiles(deps) {
                     drawStatus();
                 }
             }
-            return; // preserve the editor and any draft when reading the source failed
+            return false; // preserve the editor and any draft when reading the source failed
         }
         if (!f || key !== project || path !== t.path || !views.get(key)?.tabs.includes(t))
-            return;
+            return false;
         // B10: a save or a newer read moved the baseline while this one ran - its answer is older; the poll looks again
         if (t.epoch !== epoch || saveQueue(t).busy)
-            return;
+            return false;
+        if (force && requested !== t.revision) {
+            // The consent to replace a draft only covers the version at the click.
+            t.remote = f;
+            t.banner = { kind: 'conflict', text: 'Your text changed while loading. Compare again before replacing it.' };
+            unschedule(t);
+            if (cur() === t) {
+                drawBanners();
+                drawStatus();
+            }
+            return true;
+        }
         const next = textOf(f);
         if (t.version === '' || t.banner?.kind === 'missing') { // back on disk (Create again, a branch switched back)
             if (t.banner?.kind === 'missing')
@@ -3841,6 +3886,11 @@ export function createFiles(deps) {
             }
         }
         if (t.file?.sha && f.sha && t.file.sha === f.sha && !force) {
+            if (t.file.read_only !== f.read_only) {
+                t.file = f;
+                if (cur() === t)
+                    drawStatus();
+            }
             // S3: the poll saw the change first ("on disk"); the agent's edit signal names who made it
             if (bySession && t.banner && t.banner.kind !== 'error' && t.banner.text.startsWith('Changed on disk') && !t.banner.text.includes('by Claude')) {
                 t.banner = { ...t.banner, text: t.banner.kind === 'conflict' ? t.banner.text.replace('Changed on disk', 'Changed on disk by Claude')
@@ -3848,11 +3898,15 @@ export function createFiles(deps) {
                 if (cur() === t)
                     drawBanners();
             }
-            return;
+            return true;
         }
         if (t.dirty && !force) {
             if (next !== t.text) {
                 t.remote = f;
+                // Keep Compare current without replacing an interrupted-write warning
+                // with a claim that nothing was overwritten.
+                if (t.banner?.recovery)
+                    return true;
                 // design a.html #s3; the origin is the agent's only with its edit signal (S3) - a poll sees "the disk"
                 const who = bySession ? 'Changed on disk by Claude' : 'Changed on disk';
                 t.banner = { kind: 'conflict', text: `${who} while you were typing. Nothing was overwritten, autosave is paused.` };
@@ -3862,7 +3916,7 @@ export function createFiles(deps) {
                     drawStatus();
                 }
             }
-            return;
+            return true;
         }
         const prev = (t.ed ? t.ed.text() : t.text).split('\n');
         t.epoch++;
@@ -3873,8 +3927,12 @@ export function createFiles(deps) {
             t.banner = null;
         t.md = null;
         if (t.ed) {
+            // Internal refreshes also fire onEdit. Keep the discarded draft available
+            // until the user actually edits, dismisses the banner or restores it.
+            const undo = t.undo;
             t.ed.replace(next);
             t.ed.setBaseline(next);
+            t.undo = undo ?? null;
         }
         t.dirty = false;
         if (!force && prev.join('\n') !== next) {
@@ -3897,12 +3955,15 @@ export function createFiles(deps) {
         }
         void loadMarks(t);
         void loadProblems(t);
+        return true;
     }
     /** "Load from disk" - the banner, the ⋯ menu, Discard mine: the file's text replaces the editor's; unsaved text
      *  is kept for Undo (B18), so the choice can be taken back */
     async function loadFromDisk(t) {
         const mine = t.dirty && t.ed ? t.ed.text() : null;
         await reread(t, true);
+        if (t.banner?.kind === 'conflict' && t.remote && t.dirty)
+            return;
         if (mine !== null && t.ed && t.dirty && t.ed.text() === mine && t.banner?.kind !== 'error' && t.banner?.kind !== 'missing') {
             return deps.toast('Not loaded: a save of this file was running - try again'); // the read was dropped (B10)
         }
@@ -3951,8 +4012,9 @@ export function createFiles(deps) {
     function undoLoad(t) {
         if (t.undo == null || !t.ed)
             return;
-        t.ed.replace(t.undo);
+        const mine = t.undo;
         t.undo = null;
+        t.ed.replace(mine);
         t.dirty = t.ed.dirty();
         if (t.dirty && t.file) {
             // the disk's text is still the newer change: the conflict is back, autosave paused, ⌘S asks first
@@ -4055,7 +4117,7 @@ export function createFiles(deps) {
         t.autoTimer = window.setTimeout(() => {
             t.autoTimer = 0;
             if (key === project && cur() === t && autoOk(t))
-                void save(false, false, t, true);
+                void save(false, null, t, true);
         }, AUTOSAVE_MS);
         if (cur() === t && !statusEl.textContent?.includes('saves in'))
             drawStatus(); // S1: the promise appears with the timer
@@ -4064,28 +4126,28 @@ export function createFiles(deps) {
     function flush() {
         const t = cur();
         if (t?.autoTimer && autoOk(t))
-            void save(false, false, t, true);
+            void save(false, null, t, true);
         else if (t)
             unschedule(t);
     }
-    async function save(force = false, sure = false, t = cur(), auto = false) {
+    async function save(force = false, overwrite = null, t = cur(), auto = false) {
         if (t)
             unschedule(t);
         if (!t?.file || !t.ed)
             return;
-        if (t.version === '' && !sure)
+        if (t.version === '')
             return markGone(t); // K4: no write to a vanished file - its banner offers Save as…
         // B4: one write at a time - a save asked for meanwhile runs after it, with the sha that write answered
         const q = saveQueue(t);
         const first = !q.busy;
         const key = project; // a queued save writes where it was asked for, not into a project switched to meanwhile
-        const run = q.run(() => saveNow(force, sure, t, auto, key));
+        const run = q.run(() => saveNow(force, overwrite, t, auto, key));
         if (first && project && cur() === t)
             drawStatus(); // "saving…"
         return run.then(() => { if (key === project && cur() === t && !q.busy)
             drawStatus(); }); // the queue is idle: no "saving…" left
     }
-    async function saveNow(force, sure, t, auto, key) {
+    async function saveNow(force, overwrite, t, auto, key) {
         if (!t.file || !t.ed)
             return;
         const text = t.ed.text();
@@ -4093,17 +4155,32 @@ export function createFiles(deps) {
             return;
         const xs = externalSplit(t.path);
         const wkey = xs ? xs.root : key, wpath = xs ? xs.rel : t.path;
-        let sha = t.file.sha ?? '';
-        if (force || t.remote) {
-            if (!sure) {
-                return xs ? ask(`Overwrite ${externalAbsolute(t.path)} on disk?`, 'Your text replaces the other change, which is lost.', 'Overwrite', () => void save(force, true, t))
-                    : ask(`Overwrite ${t.path} on disk?`, 'Your text replaces the other change, which is lost (git still has the last commit).', 'Overwrite', () => void save(force, true, t));
+        if (!overwrite && (force || t.remote || t.banner?.recovery)) {
+            if (auto || key !== project || cur() !== t)
+                return;
+            // Pin the disk version before showing the dialog. A second external edit
+            // while it is open must fail the same SHA check as an ordinary save.
+            const pin = { sha: t.remote?.sha ?? '', path: t.path, revision: t.revision, epoch: t.epoch };
+            if (!pin.sha || t.remote === t.file) {
+                try {
+                    pin.sha = (await api.read(wkey, wpath, 0)).data?.sha ?? '';
+                }
+                catch (e) {
+                    return err(e);
+                }
             }
-            try {
-                sha = (await api.read(wkey, wpath, 0)).data?.sha ?? sha;
+            if (!pin.sha || key !== project || cur() !== t || pin.path !== t.path || pin.revision !== t.revision) {
+                return deps.toast('Not saved: compare the file again before overwriting.');
             }
-            catch { /* the write reports it */ }
+            const confirm = () => { if (key === project && cur() === t)
+                void save(force, pin, t); };
+            return xs ? ask(`Overwrite ${externalAbsolute(t.path)} on disk?`, 'Your text replaces the other change, which is lost.', 'Overwrite', confirm)
+                : ask(`Overwrite ${t.path} on disk?`, 'Your text replaces the other change, which is lost (git still has the last commit).', 'Overwrite', confirm);
         }
+        if (overwrite && (overwrite.path !== t.path || overwrite.epoch !== t.epoch || overwrite.revision !== t.revision)) {
+            return deps.toast('Not saved: compare the file again before overwriting.');
+        }
+        const sha = overwrite?.sha ?? t.file.sha ?? '';
         let wrote = null;
         try {
             // lines joined by LF, no final newline: piperd restores the file's own eol + final newline
@@ -4112,7 +4189,13 @@ export function createFiles(deps) {
         catch (e) {
             const code = e instanceof ApiError ? String(e.json?.code ?? '') : '';
             const why = e instanceof ApiError ? saveFailure(e.status, code) : 'error';
-            if (why === 'missing' && !xs)
+            if (why === 'conflict' || why === 'write_interference')
+                t.remote = null; // never reuse a stale version for Compare
+            if (why === 'write_interference') {
+                unschedule(t);
+                t.banner = { kind: 'conflict', text: msg(e), recovery: true };
+            }
+            else if (why === 'missing' && !xs)
                 markGone(t);
             else
                 t.banner = why === 'conflict'
@@ -4222,9 +4305,10 @@ export function createFiles(deps) {
         const v = view();
         v.panel.open = true;
         v.panel.tab = tab;
-        drawPanel();
         if (tab === 'turns')
             void loadTurns();
+        else
+            drawPanel();
     }
     function togglePanel() {
         const v = view();
@@ -4302,9 +4386,19 @@ export function createFiles(deps) {
         }
         drawPanel();
     }
+    let diagnostic = '';
     /** F4 / ⇧F4: the next / previous result of the panel's list */
     function step(d) {
         const v = view();
+        if (v.panel.open && v.panel.tab === 'diag') {
+            const buttons = Array.from(el.querySelectorAll('.diagbody .ditem:enabled'));
+            if (!buttons.length)
+                return;
+            const at = buttons.findIndex(b => b.title === diagnostic);
+            const next = buttons[at < 0 ? (d > 0 ? 0 : buttons.length - 1) : (at + d + buttons.length) % buttons.length];
+            next.click();
+            return;
+        }
         const list = v.panel.tab === 'search' ? v.search.result?.matches ?? [] : v.panel.tab === 'usages' ? v.usages?.hits ?? [] : [];
         if (!list.length)
             return;
@@ -4326,13 +4420,17 @@ export function createFiles(deps) {
             v.turns = { path: t?.path ?? '', rows: [], diffPath: '', note: sid ? '' : 'no session of this project' };
             return drawPanel();
         }
-        v.turns = { path: t.path, rows: null, diffPath: '', note: '' };
+        const pending = v.turns = { path: t.path, rows: null, diffPath: '', note: '' };
         drawPanel();
         try {
             const r = (await api.fileTurns(sid, t.path)).data;
+            if (v.turns !== pending)
+                return;
             v.turns = { path: t.path, rows: r?.turns ?? [], diffPath: r?.diff_path ?? t.path, note: '' };
         }
         catch (e) {
+            if (v.turns !== pending)
+                return;
             v.turns = { path: t.path, rows: [], diffPath: '', note: msg(e) };
         }
         drawPanel();
@@ -4478,12 +4576,17 @@ export function createFiles(deps) {
             body.append(h('p', { class: 'mut pad' }, h('span', { class: 'spinner' }), ' reading the last build output…'));
             const key = project;
             api.diagnostics(sid).then((r) => {
-                if (v.panel.tab !== 'diag' || key !== project)
+                if (v.panel.tab !== 'diag' || key !== project || !el.contains(body))
                     return;
                 clear(body);
                 const items = r.data?.items ?? [];
                 if (!items.length)
                     return void body.append(h('p', { class: 'mut pad' }, r.data?.note || 'No errors in the last build output of the session.'));
+                body.addEventListener('click', e => {
+                    const item = e.target.closest('.ditem');
+                    if (item)
+                        diagnostic = item.title;
+                }, true);
                 // the Git panel's Diagnostics section, same groups and the same "Send to Claude" (K9)
                 const send = deps.send;
                 body.append(h('div', { class: 'phead' }, h('span', { class: 'mut small grow' }, r.data?.source ? `from ${r.data.source}` : ''), send ? h('button', { class: 'mini', title: 'send the error list to the session', onclick: () => confirmDiagSend(deps, (text) => send(key, text), items, r.data?.source ?? '') }, 'Send to Claude') : null), h('div', { class: 'diagbody pad' }, ...diagGroupsEl(items, key, (_p, path, line) => jump(path, line))));
@@ -4506,18 +4609,30 @@ export function createFiles(deps) {
             const sid = deps.sessionOf?.(project) ?? '';
             for (const r of tt.rows) {
                 const first = (r.prompt.split('\n').find((l) => l.trim()) ?? '').trim();
-                body.append(h('button', { class: 'hit', title: r.prompt, onclick: () => void showTurnDiff(sid, r, tt.diffPath, t.path) }, h('span', { class: 'lno mono' }, `#${r.n}`), r.add === null ? h('span', { class: 'mut' }, 'binary') : h('span', { class: 'add' }, `+${r.add}`), r.del === null ? null : h('span', { class: 'del' }, `−${r.del}`), h('span', { class: 'mut small' }, `${new Date(r.at * 1000).toLocaleString()}${r.to === null ? ' · running' : ''}`), h('span', { class: 'tx' }, first.length > 90 ? cutText(first, 89) + '…' : first)));
+                body.append(h('button', { class: 'hit', title: r.prompt, onclick: (event) => void showTurnDiff(sid, r, tt.diffPath, t.path, event.currentTarget) }, h('span', { class: 'lno mono' }, `#${r.n}`), r.add === null ? h('span', { class: 'mut' }, 'binary') : h('span', { class: 'add' }, `+${r.add}`), r.del === null ? null : h('span', { class: 'del' }, `−${r.del}`), h('span', { class: 'mut small' }, `${new Date(r.at * 1000).toLocaleString()}${r.to === null ? ' · running' : ''}`), h('span', { class: 'tx' }, first.length > 90 ? cutText(first, 89) + '…' : first)));
             }
         }
     }
-    async function showTurnDiff(sid, r, diffPath, path) {
+    let turnRequest;
+    async function showTurnDiff(sid, r, diffPath, path, button) {
+        const current = turnRequest = Symbol();
+        const waiting = h('span', { role: 'status' }, h('span', { class: 'spinner' }), ' loading…');
+        button.append(waiting);
+        button.disabled = true;
         try {
             const text = await turnDiff(sid, r.from, r.to ?? '', diffPath);
+            if (current !== turnRequest || !button.isConnected)
+                return;
             const rows = pairDiff(text);
             deps.modal(`Turn ${r.n} · ${path.split('/').pop()}`, rows.length ? renderSideDiff(rows, langOf(path), (n) => { deps.closeModal(); jump(path, n); }) : h('p', { class: 'mut' }, 'no change'));
         }
         catch (e) {
-            err(e);
+            if (current === turnRequest && button.isConnected)
+                err(e);
+        }
+        finally {
+            waiting.remove();
+            button.disabled = false;
         }
     }
     /** ⌘⇧E: the keyboard to the tree (the active row, else the first) */
@@ -4709,7 +4824,9 @@ export function createFiles(deps) {
             return;
         const v = view(), key = project;
         const dirs = [...v.dirs.keys()].filter((d) => d === '.' || v.expanded.has(d));
-        const tabs = v.tabs.filter((t) => t.file && !t.image && !externalSplit(t.path));
+        if (force)
+            invalidateIndex(v);
+        const tabs = v.tabs.filter((t) => (t.file || t.image) && !externalSplit(t.path));
         if (!dirs.length && !tabs.length)
             return;
         // a compacted row (src/main/java) lists only its last folder: a file dropped into a folder in between
@@ -4752,6 +4869,8 @@ export function createFiles(deps) {
         for (const p of reparent)
             void loadDir(p);
         const d = movedPaths((p) => v.dirs.get(p)?.version, Object.fromEntries(dirs.filter((p) => p in got).map((p) => [p, got[p] ?? null])));
+        if (d.changed.length || d.back.length || d.gone.length || reparent.size)
+            invalidateIndex(v);
         for (const p of force ? dirs : [...d.changed, ...d.back])
             if (r.dirs[p] !== null)
                 void loadDir(p);
@@ -4759,6 +4878,33 @@ export function createFiles(deps) {
         for (const t of tabs) {
             if (!v.tabs.includes(t))
                 continue;
+            if (t.image) {
+                const path = t.path, version = r.files[path];
+                if (version === null) {
+                    t.version = '';
+                    t.banner = { kind: 'missing', text: 'Image no longer on disk. Showing the last loaded version.' };
+                    if (cur() === t)
+                        drawBanners();
+                }
+                else if (version && (force || version !== t.version)) {
+                    const epoch = ++t.epoch;
+                    void rawImage(key, path).then(url => {
+                        if (t.epoch !== epoch || !v.tabs.includes(t) || t.path !== path) {
+                            URL.revokeObjectURL(url);
+                            return;
+                        }
+                        if (t.image)
+                            URL.revokeObjectURL(t.image);
+                        t.image = url;
+                        t.version = version;
+                        t.banner = null;
+                        if (cur() === t)
+                            drawRight();
+                    }).catch(e => { if (force && cur() === t)
+                        err(e); });
+                }
+                continue;
+            }
             if (f.gone.includes(t.path))
                 markGone(t);
             else if (force || f.changed.includes(t.path) || f.back.includes(t.path))
@@ -4783,7 +4929,7 @@ export function createFiles(deps) {
         for (const p of paths)
             if (key !== project || p !== v.active)
                 v.agent.add(p);
-        v.index = null;
+        invalidateIndex(v);
         if (key !== project) {
             v.dirs = new Map();
             return;
@@ -4905,7 +5051,7 @@ export function createFiles(deps) {
         async flushNow() {
             const t = cur();
             if (t?.autoTimer && autoOk(t))
-                await save(false, false, t, true);
+                await save(false, null, t, true);
             else if (t)
                 unschedule(t);
         },
@@ -4930,6 +5076,10 @@ export function createFiles(deps) {
         },
         /** Notes: the id of the shown tab ('' = none) */
         activeId: () => cur()?.path ?? '',
+        async refreshExternal(id) {
+            const t = cur();
+            return t?.path === id && t.file && isExt(t) ? reread(t, false, false, true) : false;
+        },
         /** a text file (not an image) is shown: ⌘F / ⌘L belong to the file pane */
         hasFile: () => !!cur()?.file,
         /** unsaved edits anywhere (the page asks before it unloads) */
