@@ -514,7 +514,7 @@ export function createLines(deps: LinesDeps) {
     if (!run || run.status === 'shadow' || !deps.leader?.(run.project)) return;
     if (deps.pref?.get('piper.lines.chat') !== 'closed' && !deps.phone() && el.clientWidth >= 1200) { pane = LEAD; paneOf = run.id; }
   }
-  const chat = createLineChat({ lead: (p) => deps.leader?.(p), toast: deps.toast, select: deps.select, open: (id) => openPane(id), phase: (id) => deps.phase?.(id) ?? '', hasSession: deps.hasSession,
+  const chat = createLineChat({ lead: (p) => deps.leader?.(p), toast: deps.toast, select: deps.select, open: (id) => openPane(id), phase: (id) => deps.phase?.(id) ?? '', hasSession: deps.hasSession, stop: deps.stopSession,
     openSettings: () => (deps.leadSettings ?? deps.openSettings)(), reload: () => load() });
   function closePane(): void {
     if (pane === LEAD) deps.pref?.set('piper.lines.chat', 'closed');

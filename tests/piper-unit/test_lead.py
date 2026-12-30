@@ -1317,7 +1317,7 @@ class LineTest(LeadBase):
         with self.assertRaisesRegex(ValueError, "without a sandbox"):
             self.tool(ld, "lead_delegate", question=q, say="I let it be looked at.", task="Look.")
         self.assertEqual(len(self.started), before)
-        self.tool(ld, "lead_answer", question=q, text="Press Check it yourself.")   # the question still waits for it
+        self.tool(ld, "lead_answer", question=q, text="Press Have it checked.")   # the question still waits for it
 
     def test_the_user_reads_the_lead_at_once_when_it_hands_a_question_over(self):
         self.at("G1")
@@ -1370,7 +1370,11 @@ class LineTest(LeadBase):
         for token in ("x" * 40, ""):
             self.assertIn(post("/api/lead/check", {"project": KEY, "line": self.rid, "text": "x"}, token=token)[0], (401, 403))
         h.state, h.detail = "exited", ""
+        talked = lambda: next(p["talked"] for p in self.m.lead_summary()["projects"] if p["project"] == KEY)   # noqa: E731
+        before = talked()
+        self.assertEqual(before, talked())
         self.m.lead_tick()
+        self.assertNotEqual(before, talked(), "the state poll must not answer 304 when only the conversation changed")
         self.assertEqual((self.chat()[-1]["state"], self.chat()[-1]["answer"]), ("failed", "The session ended without a report."))
         with mock.patch.dict(self.m.policy, {"security_strict": True}):
             self.api("check", line=self.rid, text="Open the page", code=409)

@@ -8,9 +8,14 @@ running sessions survive it.
 
 - **A paused lead says so beside Send.** In the chat beside a line Send was grey without a reason once you typed; the
   line above it now says that the lead is paused and resumes it. Verified by `lead.test.mjs`.
-- **Verify this answer asks first.** It stood right beside Show less, and one click started a session without a sandbox.
-  Now it has its own row and a second click (Start the check); Try again of such a check too. `<details>` in an answer of
-  the lead is a fold, not text. Verified by `lead.test.mjs`.
+- **The conversation with the lead is a thread.** Your question is a heading and the answer is text over the whole width;
+  only what waits for your word is a card. One Send with a choice of who answers (Ask the lead / Have it checked, which
+  was Check it yourself), chosen anew for every question; a running check can be stopped there.
+- **An answer of the lead shows at once.** While nothing else changed in Piper, `/api/state` stayed the same (304) and the
+  chat beside a line went on saying that the answer is awaited. Verified by `test_lead.py`.
+- **Verify asks first.** It stood right beside Show less, and one click started a session without a sandbox. Now a second
+  click starts it (Start the check); Try again of such a check too. `<details>` in an answer of the lead is a fold, not
+  text. Verified by `lead.test.mjs`.
 - **A session's commit with a possible secret or a large diff asks you instead of being refused.** Since the commit card
   shows the exact content, a diff with something the masking hides or over 128 KB could not be committed at all. Now the
   card names the files, masks the values, shows a large file by its object ids only and always waits for your Allow;

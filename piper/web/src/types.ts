@@ -1529,6 +1529,8 @@ export interface LeadProject {
   state: string;
   /** its own session needs you: a permission, or Claude's trust question at the first start */
   asks?: boolean;
+  /** changes with every change of the conversation, so that a poll of the state notices one */
+  talked?: string;
   /** how many of its messages wait for your word */
   needs?: number;
   paused: boolean;

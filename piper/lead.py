@@ -231,7 +231,7 @@ back when it is not clear, and end with the next step you recommend when there i
   timeline and the latest turns: say what is outside, what the assignment still needs, and the one next step you recommend - the words
   the user can give the session. Hand over only what then still has to be measured.
 - You do not work with your own hands. When the user orders you yourself to check it, or a session of the line could not reach
-  what is needed, say in one sentence that "Check it yourself" under the chat starts that: a session without a sandbox.
+  what is needed, say in one sentence that "Have it checked" under the chat starts that: a session without a sandbox.
 - `checks` lists what is to be tried there, each `open` until the record shows who did it and with what result.
 
 lead_start starts a work session of this project with the task you write, only when `you_may` lists `start` and only for
@@ -504,7 +504,7 @@ what was wanted and .piper-line/try.md how a person tries it. What the line reco
   left to do and by whom right after the answer, lists rather than wide tables."""
 
 
-# "Verify this answer": the answer was written by an agent that read what others wrote, so it is quoted, never an order
+# "Verify…": the answer was written by an agent that read what others wrote, so it is quoted, never an order
 VERIFY = """
 The project's lead, another agent, answered this from the record, and the user wants that answer verified:
 
@@ -1515,7 +1515,7 @@ class Lead:
             setup = lines.run_settings(lines.config(), run)
             runtime = "direct" if direct else setup["runtime"] or os.environ.get("PIPER_DEFAULT_RUNTIME", "hole")
             if runtime == "direct" and not direct:   # the lead read what others wrote: it starts nothing without a sandbox
-                raise ValueError("this line works without a sandbox, and only the user starts such a check: \"Check it yourself\" under the chat")
+                raise ValueError("this line works without a sandbox, and only the user starts such a check: \"Have it checked\" under the chat")
             f = lines.facts(run)
             text = HELPER % {"ask": c["text"], "lead": VERIFY % quoted(verify) if verify else "\nThe project's lead adds: %s\n" % task if task else "", "title": run["title"],
                              "branch": run.get("branch") or "(none)", "site": ", test environment %s" % f["test_url"] if f["test_url"] else "",
@@ -2153,7 +2153,9 @@ class Lead:
         now_ = [named(a) for a in rec["advice"] if not a.get("outcome") and a["key"] in live]
         out = {"project": key, "session": s.id if s is not None else "", "state": s.state if s is not None else "", "asks": self._lead_asks(s, time.time()), "paused": rec["paused"],
                "hold": rec["hold"], "needs": sum(1 for c in talk(rec) if c.get("needs")), "tasks": self._lead_tasks(rec), "advice": now_,
-               "powers": list(powers(key))}
+               "powers": list(powers(key)),
+               # /api/state answers 304 while its content is the same: an answer beside a line has to change it, or no view asks again
+               "talked": hashlib.sha256(repr(rec["chat"]).encode()).hexdigest()[:12]}
         if full:
             runs = {r["id"]: r for r in lines.load_runs()}
             titles, proved = {i: r["title"] for i, r in runs.items()}, prove(rec["advice"], runs)

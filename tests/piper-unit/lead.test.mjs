@@ -225,8 +225,11 @@ test('a paused lead: the chat says why Send is off also while you type, and resu
   input.value = 'What is left?';
   input.listeners.input();
   assert.equal(button('Send').disabled, true);
-  assert.equal(button('Check it yourself').disabled, false);
   assert.doesNotMatch(note().className, /hidden/);
+  button('Have it checked').listeners.click();   // a check needs no lead
+  assert.equal(button('Start the check').disabled, false);
+  assert.match(note().className, /hidden/);
+  button('Ask the lead').listeners.click();
   asked.length = 0;
   button('Resume the lead').listeners.click();
   await settle();
@@ -241,27 +244,64 @@ test('Verify this answer sends the answer it stands under, and a failed one is t
   const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, again: (...a) => sent.push(a), send: async () => true, redraw() {} });
   const draw = (c) => { const el = new Element('div'); el.append(...talk.entry({ id: 'q1', kind: 'ask', text: 'Is it on test?', at: 1, state: 'done', answer: 'Yes.', answered: 2, ...c }, proj())); return el; };
   const failed = { id: 'q2', state: 'failed', by: 'direct', about: 'q1', answer: 'No report.' };
-  press(draw({}), 'Verify this answer');
+  press(draw({}), 'Verify…');
   assert.deepEqual(sent, [], 'one click starts no session without a sandbox');
   assert.match(draw({}).textContent, /without a sandbox starts/);
   press(draw({}), 'Cancel');
   assert.doesNotMatch(draw({}).textContent, /without a sandbox starts/);
-  press(draw({}), 'Verify this answer');
+  press(draw({}), 'Verify…');
   press(draw({}), 'Start the check');
-  press(draw(failed), 'Try again');
+  press(draw(failed), 'Try again…');
   assert.equal(sent.length, 1);
   press(draw(failed), 'Start the check');
   assert.deepEqual(sent, [['Is it on test?', 'check', 'q1'], ['Is it on test?', 'check', 'q1']]);
   assert.match(draw({ id: 'q2', state: 'checking', by: 'direct', about: 'q1' }).textContent, /VERIFY THE ANSWER.*verifies the answer/);
-  assert.equal(buttons(draw({ helper: 's9' })).filter(b => b.textContent === 'Verify this answer').length, 0, 'a check is not checked again');
+  assert.equal(buttons(draw({ helper: 's9' })).filter(b => b.textContent === 'Verify…').length, 0, 'a check is not checked again');
 });
 
-test('the fold of a long answer is no neighbour of Verify, and <details> in an answer is a fold', () => {
+test('who answers is chosen anew for every question: after a check the field asks the lead again', async () => {
+  const chat = createLineChat({ lead: () => proj(), toast: t => assert.fail(t), open() {}, select() {}, phase: () => '', hasSession: () => true, openSettings() {}, reload: async () => {} });
+  const button = text => buttons(chat.field).find(b => b.textContent === text);
+  const input = walk(chat.field).find(e => e.tagName === 'textarea');
+  const type = text => { input.value = text; input.listeners.input(); };
+  chat.draw({ id: 'l1', project: 'acme/shop', lead_chat: [] });
+  button('Have it checked').listeners.click();
+  assert.match(chat.field.textContent, /without a sandbox starts/);
+  type('Look at the issue');
+  asked.length = 0;
+  button('Start the check').listeners.click();
+  await settle();
+  type('And now?');
+  input.listeners.keydown({ key: 'Enter', preventDefault() {} });
+  await settle();
+  assert.deepEqual(asked.map(a => [a[1], a[2].text]), [['/api/lead/check', 'Look at the issue'], ['/api/lead/ask', 'And now?']]);
+});
+
+test('a running check is stopped from its question; a finished one offers no Stop', () => {
+  const stopped = [];
+  const talk = createTalk({ hasSession: () => true, phase: () => 'working', open() {}, again() {}, stop: sid => stopped.push(sid), send: async () => true, redraw() {} });
+  const draw = (c) => { const el = new Element('div'); el.append(...talk.entry({ id: 'q1', kind: 'ask', text: 'Look', at: 1, by: 'direct', helper: 's9', ...c }, proj())); return el; };
+  press(draw({ state: 'checking' }), 'Stop');
+  assert.deepEqual(stopped, ['s9']);
+  assert.equal(buttons(draw({ state: 'done', answer: 'Yes.', answered: 2 })).filter(b => b.textContent === 'Stop').length, 0);
+});
+
+test('one question is one entry; what waits for you is a card with its three answers in one row', () => {
+  const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, again() {}, send: async () => true, redraw() {} });
+  const done = talk.entry({ id: 'q1', kind: 'ask', text: 'On test?', at: 1, state: 'done', said: 'I do not know, a session looks.', helper: 's9', answer: 'Yes.', answered: 2 }, proj());
+  assert.equal(done.length, 1);
+  assert.doesNotMatch(done[0].textContent, /do not know/, 'the word in between is gone once the answer is there');
+  const [card] = talk.entry({ id: 'n1', kind: 'note', text: '', at: 1, state: 'done', answer: 'Run it again?', answered: 2, needs: true, send: 'Run it.', to: 's1' }, proj());
+  assert.match(card.className, /needs/);
+  const row = buttons(card).find(b => b.textContent === 'Send to the session').parent;
+  assert.deepEqual(buttons(row).map(b => b.textContent), ['Send to the session', 'Edit', 'Leave it be']);
+});
+
+test('the fold of a long answer and Verify are two buttons, and <details> in an answer is a fold', () => {
   const talk = createTalk({ hasSession: () => true, phase: () => '', open() {}, again() {}, send: async () => true, redraw() {} });
   const el = new Element('div');
   el.append(...talk.entry({ id: 'q1', kind: 'ask', text: 'Write the comment', at: 1, state: 'done', answered: 2, answer: `Summary.\n\n<details>\n<summary>Technical detail</summary>\n\n${'Long. '.repeat(300)}\n\n</details>\n\nEnd.` }, proj()));
-  const [fold, verify] = ['Show all', 'Verify this answer'].map(x => buttons(el).find(b => b.textContent === x));
-  assert.notEqual(fold.parent, verify.parent);
+  assert.deepEqual(buttons(el).map(b => [b.textContent, b.className]), [['Show all', 'small'], ['Verify…', 'small ghost']]);
   const details = walk(el).filter(e => e.tagName === 'details');
   assert.equal(details.length, 1);
   assert.match(details[0].textContent, /^Technical detail/);

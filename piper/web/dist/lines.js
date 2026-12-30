@@ -475,7 +475,7 @@ export function createLines(deps) {
             paneOf = run.id;
         }
     }
-    const chat = createLineChat({ lead: (p) => deps.leader?.(p), toast: deps.toast, select: deps.select, open: (id) => openPane(id), phase: (id) => deps.phase?.(id) ?? '', hasSession: deps.hasSession,
+    const chat = createLineChat({ lead: (p) => deps.leader?.(p), toast: deps.toast, select: deps.select, open: (id) => openPane(id), phase: (id) => deps.phase?.(id) ?? '', hasSession: deps.hasSession, stop: deps.stopSession,
         openSettings: () => (deps.leadSettings ?? deps.openSettings)(), reload: () => load() });
     function closePane() {
         if (pane === LEAD)

@@ -608,7 +608,7 @@ REGISTRY: list[Section] = [
     Section("lead", "Lead", "One lead per project watches the sessions and lines you put under it and recommends what to do when a "
             "turn ends or a gate waits. It decides no gate: every decision stays yours, and Piper shows how often you "
             "agreed. Beside a line you can ask it anything; the lead itself sees that work's conversation and Markdown "
-            "documents only. Work your question needs it hands to a session of the line, and \"Check it yourself\" starts "
+            "documents only. Work your question needs it hands to a session of the line, and \"Have it checked\" starts "
             "one without a sandbox (not under Strict security). Set by you only.", [
         Field("projects", "Projects with a lead", "list", store=lead.STORE, default=[], apply="now",
               help="Project keys, one per line. Nothing runs until you put a session or a line under the lead."),

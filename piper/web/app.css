@@ -5794,7 +5794,7 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-fold > summary { cursor: pointer; color: var(--mut); }
 .ln-fold[open] > summary { margin-bottom: 8px; }
 .ln-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.ln-chat > .feed-scroll { padding: 10px 14px; }
+.ln-chat > .feed-scroll { padding: 0 16px 12px; }
 .ln-chat > .feed-compose { flex: none; }
 .ln-chat .feed-input { width: 100%; }
 .ln-try .mdv > :first-child { margin-top: 0; }
@@ -5807,15 +5807,30 @@ body.pending-inline #toasts .toast { flex: none; }
 .ln-chatchecks .pe-row { flex-wrap: nowrap; }
 .ln-chatchecks .pe-chip { flex: none; }
 .ln-chatchecks { margin-top: 6px; }
-.ln-msgacts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
-.ln-msgacts:has(> .ln-arm) { display: block; }
-.ln-arm { padding-left: 10px; border-left: 2px solid var(--warn); color: var(--fg); }
-.ln-waits { margin: 6px 0 12px; }
+.ln-arm { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--warn); color: var(--fg); }
+.ln-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.ln-acts > .grow, .ln-state > .grow, .ln-q > :first-child { flex: 1; min-width: 0; }
+/* the conversation with the lead: your question is a heading, the answer is text; only what waits for you is a card */
+.ln-qa { padding: 16px 0; border-top: 1px solid var(--line); }
+.ln-qa:first-child, .ln-qa.needs + .ln-qa { border-top: 0; }
+.ln-qa.needs { margin: 4px 0 8px; padding: 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: var(--r-lg); background: var(--card); }
+.ln-qa.note .mdv { color: var(--mut); }
+.ln-qa .mdv { max-width: none; }
+.ln-qa .mdv > :last-child, .ln-qa .mdv > .mdv:last-child > :last-child { margin-bottom: 0; }
+.ln-q { display: flex; gap: 12px; align-items: baseline; }
+.ln-q > b { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln-q + .mdv, .ln-state { margin-top: 8px; }
+.ln-when { flex: none; white-space: nowrap; }
+.ln-tags { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; margin-bottom: 4px; }
+.ln-tags > .pe-chip { padding: 0; }
+.ln-chat .feed-compose .ln-acts > button { margin-left: auto; }
+.ln-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--mut); }
+.ln-state > .spinner, .ln-state > .dot { flex: none; }
+.ln-state > .grow { flex-basis: 180px; }
+.ln-hint { margin-top: 6px; }
 .ln-chat .feed-compose > .row > button { flex: none; }
-.ln-chat .feed-msg .mdv > :last-child { margin-bottom: 0; }
 .ln-chat .mdv td, .ln-chat .mdv th { overflow-wrap: break-word; }
 .ln-chat .mdv.clamp { max-height: 22em; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent); mask-image: linear-gradient(to bottom, #000 80%, transparent); }
-.ln-chat .feed-msg-who > * + * { margin-left: 8px; }
 .ln-send { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--line); }
 .ln-send .row { margin-top: 6px; justify-content: flex-start; }
 .ln-send .feed-msg-who > button { white-space: nowrap; }
