@@ -30,8 +30,6 @@ QUESTION = {"point": "q1", "kind": "decision", "title": "Which currency for the 
 VALID = [
     event("track.opened", {"title": "Invoices"}, track="t1", session="s1"),
     event("track.opened", {"title": "Rounding found on the way", "parent": "t1"}, by="human", track="t2"),
-    event("track.opened", {"title": "Coupons", "branch": "feat/coupons"}, track="t3", session="s1"),
-    event("track.linked", {"branch": "fix/rounding#2"}, track="t1", session="s1"),
     event("track.closed", {"outcome": "done", "note": "merged"}, track="t1"),
     event("point.opened", QUESTION, track="t1", session="s1"),
     event("point.opened", {"point": "q2", "kind": "action", "title": "Rotate the key", "context": "It expires."}, by="scribe"),
@@ -100,8 +98,8 @@ class Schema:
         return sum(self.ok(v, sub) for sub in arg) == 1
 
 
-ODD = [None, True, False, 0, -1, 2, 1.5, "", " ", "\n", "x", "a\nb", "a\n", "a\tb", "a\x1b[2Jb", "-x", "a..b", "a:b", "a[b", "a\\b", "a~1",
-       *("x" * n for limit in (40, 80, 160, 200, 300, 2000, 4000) for n in (limit, limit + 1)),   # each limit from both sides
+ODD = [None, True, False, 0, -1, 2, 1.5, "", " ", "\n", "x", "a\nb", "a\n", "a\tb", "a\x1b[2Jb",
+       *("x" * n for limit in (40, 80, 160, 300, 2000, 4000) for n in (limit, limit + 1)),   # each limit from both sides
        [], [1], {}, {"id": "a"}, "t1", "t0", "t1\n", "t9999999", "t10000000", "q1", "q01", "q9999999", "q10000000", "a", "f",
        "agent", "host", "human", "scribe", "root", "open", "answered", "resolved", "done", "2026-12-26T10:00:00Z",
        "2026-12-26"]

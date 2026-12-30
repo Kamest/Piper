@@ -284,11 +284,8 @@ shares the repository, or no repository is known for it, the questions of sessio
 well, and in the second case also the repositories without a name. A log that cannot be read is counted and said, and
 holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
 list only while its view is open, when the version changed or the last reading failed. A question that blocks an
-agent is a row of Needs you (`feed._queue_all`) until it is answered. `trackwork.py` says how far the work on a
-track's branch is: the agent names the branch (`track.linked`), and `GET /api/tracks/work` reads commits, changed files,
-worktrees, the newest pull request and its pipeline from git and the forge, through the guarded readers of the Git window
-(`git_branches`, `project_git_status`). It runs only while the view is open, stores nothing and is apart from the list, so
-a slow forge never holds up a question. The view shows the work and sends nothing but an answer or a dismissal. Not built yet: the side conversation about a question.
+agent is a row of Needs you (`feed._queue_all`) until it is answered. The view shows the work and sends nothing but an
+answer or a dismissal. Not built yet: the side conversation about a question.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

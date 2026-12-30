@@ -763,8 +763,8 @@ def ask(key, ident, title, context, ago, by="agent", track="", options=(), **mor
         data["options"] = [{"id": "abcde"[n], "text": o} for n, o in enumerate(options)]
     write(key, by, "point.opened", data, ago, track)
 d = "grp/demo"
-write(d, "agent", "track.opened", {"title": "Checkout with a coupon", "branch": "feat/demo"}, 15000, "t1")
-write(d, "agent", "track.opened", {"title": "Coupon lock", "parent": "t1", "branch": "fix/coupon-lock"}, 14800, "t2")
+write(d, "agent", "track.opened", {"title": "Checkout with a coupon"}, 15000, "t1")
+write(d, "agent", "track.opened", {"title": "Coupon lock", "parent": "t1"}, 14800, "t2")
 write(d, "agent", "track.opened", {"title": "Rounding on invoices"}, 9000, "t3")
 ask(d, "q1", "Which currency does the export use?", "The export has one column for the amount.", 14000, track="t1", options=["EUR", "CZK"])
 write(d, "human", "point.message", {"point": "q1", "text": "CZK, and add the code to the header.", "option": "b"}, 13000)

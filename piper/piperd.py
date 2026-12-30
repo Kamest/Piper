@@ -188,7 +188,6 @@ Routes:
   POST /api/feed/chat {text}      queue a message   POST /api/feed/chat/cancel {id}   POST /api/feed/chat/retry {id}   POST /api/feed/chat/start {}
   Tracks (tracks.py, trackview.py; module off = 404 and no field; /api/state carries `tracks` {open, blocking, v, skip, off}):
   GET  /api/tracks ?repo=         the repositories, and one of them: its questions, tracks and answered questions
-  GET  /api/tracks/work ?repo=    what git and the forge say about the branches of its open tracks (trackwork.py)
   POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   off the list
   POST /api/tracks/use {id, use}  who keeps an eye on a session: `tracks`, `lead` (its project's) or `none`
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
@@ -1369,8 +1368,6 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if body is None and len(parts) == 2:
                 self._json(200, MANAGER.tracks_list(((q or {}).get("repo") or [""])[0]))
-            elif body is None and parts[2:] == ["work"]:
-                self._json(200, MANAGER.tracks_work(((q or {}).get("repo") or [""])[0]))
             elif body is not None and parts[2:] in (["answer"], ["dismiss"]):
                 self._json(200, MANAGER.tracks_post(parts[2], body))
             elif body is not None and parts[2:] == ["use"]:

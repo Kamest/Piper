@@ -41,12 +41,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 globalThis.sessionStorage = globalThis.localStorage;
 let list, refuse = 0, broken = false, hold = null;   // list: what is answered, or a function of the asked repository
 const asked = [];
-let work = null, workAsked = 0;   // GET /api/tracks/work
 globalThis.fetch = async (url, init = {}) => {
-  if (String(url).includes('/api/tracks/work')) {
-    workAsked++;
-    return new Response(JSON.stringify(work ?? { repo: new URL(String(url), 'http://127.0.0.1:1').searchParams.get('repo'), branches: {}, loose: [], more: 0, error: '', forge_error: '' }), { status: 200, headers: { 'content-type': 'application/json' } });
-  }
   asked.push([init.method ?? 'GET', String(url).replace('http://127.0.0.1:1', ''), init.body ? JSON.parse(init.body) : null]);
   if (hold) await hold;
   if (broken && init.method !== 'POST') return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } });
@@ -413,37 +408,4 @@ test('a session has Tracks, the lead or neither, and only what is switched on is
   assert.deepEqual(T.trackUses(t, s('s1', { origin: 'line' }), false).uses, ['tracks', 'none']);
   assert.equal(T.trackUses(t, { id: 's1', project: 'acme/blog@fix' }, false), null);
   for (const off of [null, undefined, { skip: null, off: [] }, {}]) assert.equal(T.trackUses(off, s('s1'), false), null);
-});
-
-const BRANCH = { found: true, worktree: '', main: false, sessions: [], dirty: 0, only_here: 0, pr: null, ci: null };
-const PR = { iid: 32, title: 'Coupons', state: 'opened', web_url: 'https://example.com/pull/32', forge: 'github' };
-test('a branch is told by what git and the forge say', () => {
-  const said = more => T.workFacts({ ...BRANCH, ...more }).map(f => f.text + (f.cls && ` (${f.cls})`));
-  assert.deepEqual(said({}), []);
-  assert.deepEqual(said({ found: false }), ['No such branch here']);
-  assert.deepEqual(said({ dirty: 1, only_here: 2 }), ['1 file not committed', '2 commits only here']);
-  assert.deepEqual(said({ dirty: null, only_here: null }), [], 'not known is not said as zero or as something to do');
-  assert.deepEqual(said({ pr: PR, ci: { status: 'failed', web_url: '', sha: '' } }), ['PR #32 open', 'CI failed (bad)']);
-  assert.deepEqual(said({ only_here: 3, pr: { ...PR, state: 'merged' } }), ['PR #32 merged (ok)'], 'squashed commits are not lost');
-  assert.deepEqual(said({ found: false, pr: { ...PR, state: 'closed', forge: 'gitlab' } }), ['MR !32 closed']);
-  assert.equal(T.workFacts({ ...BRANCH, pr: { ...PR, web_url: 'javascript:alert(1)' } })[0].href, undefined);
-});
-
-test('a track shows its branch, and a worktree without a track is not forgotten', async () => {
-  list = LIST([], { tracks: [{ id: 't1', title: 'Coupons', parent: '', branch: 'feat/coupons', state: 'open', session: 's1', opened: at(1) }] });
-  work = { repo: 'r1', branches: { 'feat/coupons': { ...BRANCH, worktree: 'coupons', dirty: 4, pr: PR } }, more: 0, error: '', forge_error: 'no login',
-    loose: [{ ...BRANCH, branch: 'try/old', worktree: 'old', only_here: 2, sessions: ['s1'] }] };
-  const { v, text } = view();
-  v.sync({ open: 0, blocking: 0, v: 'a' }); v.show(); await later();
-  assert.match(text(), /Coupons.*feat\/coupons.*in coupons.*4 files not committed.*PR #32 open/s);
-  assert.match(text(), /Belongs to no track.*try\/old.*in old.*2 commits only here.*Checkout, working/s);
-  assert.match(text(), /could not be read: no login/);
-  const n = workAsked;
-  v.sync({ open: 0, blocking: 0, v: 'a' }); await later();
-  assert.equal(workAsked, n, 'not with every poll');
-  const now = Date.now;
-  Date.now = () => now() + 31000;
-  try { v.sync({ open: 0, blocking: 0, v: 'a' }); await later(); assert.equal(workAsked, n + 1); v.hide(); Date.now = () => now() + 90000; v.sync({ open: 0, blocking: 0, v: 'a' }); await later(); } finally { Date.now = now; }
-  assert.equal(workAsked, n + 1, 'nothing is read for a closed view');
-  work = null;
 });

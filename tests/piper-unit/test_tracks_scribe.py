@@ -42,13 +42,6 @@ class ScribeBase(TrackToolBase):
         self.addCleanup(p.stop)
         self.repo = self.m._tracks_repo(self.s)
         os.makedirs(self.s.box, exist_ok=True)
-        self.addCleanup(self.snapshots_done)
-
-    def snapshots_done(self):
-        """The snapshots of the turns: one that still prints when the interpreter ends would crash it."""
-        for t in threading.enumerate():
-            if t.name.startswith("snap-"):
-                t.join(10)
 
     def claude(self, prompt, system, model, more=()):
         self.calls.append(prompt)
