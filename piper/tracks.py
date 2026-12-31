@@ -9,7 +9,8 @@ piperd. state.json next to it is the state computed from the log, a cache: with 
 does not fit the log it is ignored and computed again. tracks.schema.json documents a line (nothing reads it at
 run time; test_tracks.py compares it with `check`).
 
-A track is one piece of work: a title and the track it was found in. A point is a question for the human:
+A track is one piece of work: a title, the track it was found in and the branch it is done on. What is on that branch
+is never the agent's word: trackwork.py reads it from git and the forge. A point is a question for the human:
 
   open > answered (point.message, only the human) > delivered (the host) > resolved (the agent took it over)
   open > answered > resolved (taken over before it was delivered)
@@ -44,7 +45,7 @@ ORIGIN_FILE = os.path.join(DIR, "origin")   # this home's random name in its eve
 STORE = "json:tracks/config"   # settings.py: created by the first save
 CONFIG_FILE = os.path.join(DIR, "config.json")
 V = 1         # the format of a line
-STATE_V = 3   # how the state is computed: raise it whenever `apply` gives another result for the same log
+STATE_V = 4   # how the state is computed: raise it whenever `apply` gives another result for the same log
 
 REPO_RX = re.compile(r"[0-9a-f]{24}")
 ORIGIN_RX = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -58,6 +59,8 @@ OPTION_RX = re.compile(r"[a-e]")
 # not blank, no control characters; a text may have line breaks and tabs
 LINE_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x1f\x7f-\x9f]+")
 TEXT_RX = re.compile(r"(?=[\s\S]*\S)[^\x00-\x08\x0b-\x1f\x7f-\x9f]+")
+BRANCH_RX = re.compile(r"(?!-)[^\x00-\x20\x7f-\x9f~^:?*\[\\]+")   # what git takes for a name, roughly: it is only looked up
+BRANCH_MAX = 200
 LINE_MAX, OPTION_MAX, CONTEXT_MAX, ANSWER_MAX = 160, 300, 2000, 4000
 LOG_MAX = 16 << 20   # a session writes no further than this; the human, the host and the scribe still do
 SCRIBE_DAILY = 200   # replies read a day, unless Settings say otherwise
@@ -190,10 +193,12 @@ def _fields(v, spec: dict, optional: tuple, at: str) -> None:
 _track, _point = _matching(TRACK_RX, "a track id (t1)"), _matching(POINT_RX, "a question id (q1)")
 _option = _matching(OPTION_RX, "the letter of an option")
 _line = _matching(LINE_RX, "one line of text", LINE_MAX)
+_branch = _matching(BRANCH_RX, "the name of a branch", BRANCH_MAX)
 
 # type -> (who may write it, the fields of `data`, which of them are optional)
 EVENTS = {
-    "track.opened": (("agent", "human"), {"title": _line, "parent": _track}, ("parent",)),
+    "track.opened": (("agent", "human"), {"title": _line, "parent": _track, "branch": _branch}, ("parent", "branch")),
+    "track.linked": (("agent", "human"), {"branch": _branch}, ()),
     "track.closed": (("agent", "human"), {"outcome": _one_of(OUTCOMES), "note": _line}, ("note",)),
     "point.opened": (("agent", "host", "scribe"),
                      {"point": _point, "kind": _one_of(KINDS), "title": _line,
@@ -273,13 +278,17 @@ def _fold(state: dict, event: dict) -> None:
         _free(tracks, ident)
         if parent:
             _known(tracks, parent, "track")
-        tracks[ident] = dict(made, id=ident, title=data["title"], parent=parent, state="open")
+        tracks[ident] = dict(made, id=ident, title=data["title"], parent=parent, branch=data.get("branch", ""),
+                             state="open")
         state["last"]["t"] = max(state["last"]["t"], int(ident[1:]))
-    elif kind == "track.closed":
+    elif kind in ("track.linked", "track.closed"):
         track = _known(tracks, event["track"], "track")
         if track["state"] != "open":
             raise TrackError("%s is closed already" % track["id"])
-        track.update(state="closed", outcome=data["outcome"], note=data.get("note", ""), changed=at)
+        if kind == "track.linked":
+            track["branch"] = data["branch"]
+        else:
+            track.update(state="closed", outcome=data["outcome"], note=data.get("note", ""), changed=at)
     elif kind == "point.opened":
         ident, track, options = data["point"], event.get("track", ""), data.get("options", [])
         _free(points, ident)
@@ -485,7 +494,8 @@ def record(repo: str, by: str, make, *, project: str = "", session: str = "", no
 # ------------------------------------------------------------------ the tool `track` of a session
 TOOL = "track"
 OPS = {   # op -> (required, optional) arguments; anything else is refused, not ignored
-    "open": (("title",), ("parent",)),
+    "open": (("title",), ("parent", "branch")),
+    "branch": (("id", "branch"), ()),
     "ask": (("title", "context"), ("track", "kind", "options", "recommend", "blocking", "meanwhile")),
     "close": (("id",), ("outcome", "note")),
     "read": ((), ()),
@@ -496,11 +506,11 @@ REST_MAX = 50   # questions it only names, and open tracks
 AWAITED = ("open", "answered", "delivered")   # a question that is not over yet
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 MD = """
-- `track` keeps your questions for the user, so that none is lost in a long conversation. Need a decision? Call op `ask`
-  with a title and a context that is clear without this conversation, go on with what does not depend on the answer, and
-  still write the question in your reply. The answer comes to you by itself; once you have taken it over, op `close`.
-  After a compaction, op `read` lists what is open. Side work worth following: op `open`. Finished work, or a question
-  you no longer have: op `close`.
+- `track` keeps your questions for the user, so that none is lost. Need a decision? Op `ask` with a title and a context
+  clear without this conversation; go on with what does not depend on it, and still write the question in your reply. The
+  answer comes to you by itself; then op `close`. After a compaction, op `read` lists what is open. Each piece of work, also
+  one found on the way: op `open` with its git branch, or op `branch` later (Piper reads commits, PR and CI), then `close`.
+  Tag a tool description with the track id, for example [t3], to show where it runs.
 """
 
 
@@ -551,18 +561,38 @@ def _open_track(repo: str, project: str, session: str, args: dict) -> dict:
     if "parent" in args:
         _track(args["parent"], "parent")
         data["parent"] = args["parent"]
+    if "branch" in args:
+        data["branch"] = _clean(args["branch"], "branch", BRANCH_MAX)
     out = {}
 
     def make(state):
         mine = _own_open(state["tracks"], session)
         same = next((t for t in mine if t["title"] == data["title"] and t["parent"] == data.get("parent", "")), None)
         out["id"] = same["id"] if same else next_id(state, "t")
-        if same:   # a call repeated after a timeout
-            return None
+        if same:   # a call repeated after a timeout, or now with its branch
+            new = data.get("branch", same["branch"])
+            return None if new == same["branch"] else ("track.linked", same["id"], {"branch": new})
         _room(mine, "tracks")
         return "track.opened", out["id"], data
     record(repo, "agent", make, project=project, session=session)
     return dict(out, state="open")
+
+
+def _link_track(repo: str, session: str, args: dict) -> dict:
+    ident, branch = args["id"], _clean(args["branch"], "branch", BRANCH_MAX)
+    _track(ident, "id")
+
+    def make(state):
+        track = _known(state["tracks"], ident, "track")
+        _own(track, session)
+        return None if track["branch"] == branch and track["state"] == "open" else ("track.linked", ident, {"branch": branch})
+    record(repo, "agent", make, session=session)
+    return {"id": ident, "branch": branch}
+
+
+def _own(row: dict, session: str) -> None:
+    if row["session"] != session:
+        raise TrackError("%s belongs to another session: leave it to that session or to the user" % row["id"])
 
 
 def _question(args: dict) -> dict:
@@ -627,8 +657,7 @@ def _close(repo: str, session: str, args: dict) -> dict:
 
     def make(state):
         row = _known(state["points" if is_point else "tracks"], ident, "question" if is_point else "track")
-        if row["session"] != session:
-            raise TrackError("%s belongs to another session: leave it to that session or to the user" % ident)
+        _own(row, session)
         if not is_point:
             out.update(state="closed", outcome=args.get("outcome", OUTCOMES[0]))
             return "track.closed", ident, dict(note, outcome=out["outcome"])
@@ -789,7 +818,7 @@ def _overview(repo: str, session: str) -> dict:
             "other_questions": [{"id": p["id"], "title": p["title"], "state": p["state"], "yours": p["session"] == session}
                                 for p in rest[:REST_MAX]],
             "tracks": [dict({"id": t["id"], "title": t["title"], "yours": t["session"] == session},
-                            **({"parent": t["parent"]} if t["parent"] else {})) for t in tracks[:REST_MAX]],
+                            **{k: t[k] for k in ("parent", "branch") if t[k]}) for t in tracks[:REST_MAX]],
             "not_listed": max(0, len(rest) - REST_MAX) + max(0, len(tracks) - REST_MAX)}
 
 
@@ -800,6 +829,6 @@ def agent(repo: str, project: str, session: str, args: dict) -> tuple[str, dict]
         out = _overview(repo, session)
         delivered(repo, session, [q["id"] for q in out["questions"] if q["state"] == "answered"])
         return op, out
-    if op == "close":
-        return op, _close(repo, session, given)
+    if op in ("branch", "close"):   # the event takes the project of the row it is about
+        return op, {"branch": _link_track, "close": _close}[op](repo, session, given)
     return op, {"open": _open_track, "ask": _ask}[op](repo, project, session, given)

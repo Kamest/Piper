@@ -104,6 +104,7 @@ class McpTest(unittest.TestCase):
                 tools = {t["name"]: t for t in self.run_mcp(role, [lst], extra=extra)[0]["result"]["tools"]}
                 self.assertEqual("track" in tools, listed)
                 if listed:
+                    self.assertIn("[t3]", tools["track"]["description"].split("op=open:")[1].split("op=branch:")[0])
                     props = tools["track"]["inputSchema"]["properties"]   # a copy by hand of what the daemon takes
                     self.assertEqual(set(props), {"op"} | {a for need, may in tracks.OPS.values() for a in need + may})
                     for name, values in (("op", tracks.OPS), ("kind", tracks.KINDS), ("outcome", tracks.OUTCOMES)):

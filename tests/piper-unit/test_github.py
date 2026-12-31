@@ -125,6 +125,27 @@ class ScopeTest(unittest.TestCase):
 
 
 class ReadTest(unittest.TestCase):
+    def test_branch_pull_requests_can_check_the_signed_in_fork(self):
+        def pulls(req):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(req.full_url).query))
+            return [dict(PR, html_url="https://example.com/pull/9")] if query["head"] == "contributor:fix-1" else []
+
+        routes = {("GET", "/repos/acme/shop/pulls"): pulls, ("GET", "/user"): {"login": "contributor"}}
+        g, op = gh(routes)
+        with mock.patch.object(github, "_ME", {}):
+            self.assertEqual(github.branch_mrs(g, "acme/shop", "fix-1", ["acme/shop"]), [])
+            self.assertEqual(len(op.sent), 1)
+            for _ in range(2):
+                result = github.branch_mrs(g, "acme/shop", "fix-1", ["acme/shop"], forks=True)
+                self.assertEqual([(r["iid"], r["source_branch"]) for r in result], [(9, "fix-1")])
+            self.assertEqual([r["query"].get("head") for r in op.sent],
+                             ["acme:fix-1", "acme:fix-1", None, "contributor:fix-1", "acme:fix-1", "contributor:fix-1"])
+        g, op = gh(routes.copy())
+        op.routes[("GET", "/user")] = {"login": "Acme"}
+        with mock.patch.object(github, "_ME", {}):
+            self.assertEqual(github.branch_mrs(g, "acme/shop", "fix-1", ["acme/shop"], forks=True), [])
+            self.assertEqual([r["path"] for r in op.sent], ["/repos/acme/shop/pulls", "/user"])
+
     def test_issue_with_comments_in_gitlab_words(self):
         g, op = gh({("GET", "/repos/Kamest/app/issues/7"): ISSUE,
                     ("GET", "/repos/Kamest/app/issues/7/comments"): [{"id": 1, "body": "hi", "user": {"login": "bob"}}]})

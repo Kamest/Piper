@@ -89,6 +89,7 @@ import tracks
 import trackexplain
 import trackscribe
 import trackview
+import trackwork
 import transfer
 import workbench
 from common import audit, read_json, write_json
@@ -999,7 +1000,7 @@ def _unseen_warnings(preview: str, message: str, unshown: list[str]) -> list[str
 
 
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, lead.Lead, prodcheck.ProdCheck, timesheet.Timesheet,
-              trackscribe.TrackScribe, trackexplain.TrackExplain, trackview.TrackView, feed.Feed, httpclient.HttpRunner, dbtools.DbTools,
+              trackscribe.TrackScribe, trackexplain.TrackExplain, trackview.TrackView, trackwork.TrackWork, feed.Feed, httpclient.HttpRunner, dbtools.DbTools,
               transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
@@ -2346,7 +2347,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("Tracks does not watch the sessions of a line or the lead: write your question in your reply")
         if not self._tracks_on(s):   # also left out while the session runs
             raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
-        if args.get("op") in ("open", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
+        if args.get("op") in ("open", "branch", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
             raise ValueError("the user does not keep this session in Tracks: write your question in your reply")
         op, out = tracks.agent(self._tracks_repo(s), lead.base(s.project), s.id, args)
         if op == "read":
@@ -8869,7 +8870,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if not src:
             return
         rx = self.progress_rx()
-        key = (*src, s.background_since, rx)   # a changed pattern re-reads the transcript
+        watch = s.kind == "project" and not s.hidden and tracks.enabled(s.project)
+        key = (*src, s.background_since, rx)   # a changed index re-reads the transcript
         c = self._background_cache.get(s.id)
         if not c or c["key"] != key:
             rel = digest.transcript(*src)
@@ -8878,10 +8880,14 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             c = self._background_cache[s.id] = {"key": key, "rel": rel, "off": 0, "ino": None,
                                                "tasks": {}, "done": set(), "stops": {}, "pending": {}, "labels": {},
                                                "progress": {}}
+        if c["ino"] is not None and (c.get("runs") is not None) != watch:
+            # Tracks joins at the shared cursor so switching it cannot replay session activity.
+            c.update(runs=digest.CommandRuns() if watch else None, old_stops=None, running=None)
         try:
             st = common.safe_stat(src[0], c["rel"])
             if c["ino"] != st.st_ino or st.st_size < c["off"]:
-                c.update(off=0, ino=st.st_ino, tasks={}, done=set(), stops={}, pending={}, labels={}, progress={})
+                c.update(off=0, ino=st.st_ino, tasks={}, done=set(), stops={}, pending={}, labels={}, progress={},
+                         runs=digest.CommandRuns() if watch else None, old_stops={} if watch else None, running=None)
             raw = common.safe_read(src[0], c["rel"], 1 << 20, c["off"]) if st.st_size > c["off"] else b""
         except OSError:
             return
@@ -8890,17 +8896,28 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             c["off"] += len(raw)   # malformed oversized record must not stall polling
             return
         c["off"] += cut
+        runs = c.get("runs")
         for line in raw[:cut].splitlines():
             try:
                 rec = json.loads(line)
                 if not isinstance(rec, dict) or rec.get("sessionId", s.claude_session) != s.claude_session:
                     continue
-                if s.background_since:
-                    ts = rec.get("timestamp")
-                    if not isinstance(ts, str) or datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() < s.background_since:
-                        continue
-            except (ValueError, TypeError):
+            except (ValueError, RecursionError):
                 continue
+            at = digest._record_ts(rec) if s.background_since else 0
+            if s.background_since and (not at or at < s.background_since):
+                old = c["old_stops"]
+                if runs is not None and old is not None:
+                    runs.record(rec, s.claude_session, digest.background_events(rec, old), self._claude_interrupt(rec))
+                continue
+            events = digest.background_events(rec, c["stops"])
+            if runs is not None:
+                if c["old_stops"] is not None:
+                    # Completed runs survive a resume. In-flight calls from before it do not.
+                    runs.pending.clear()
+                    runs.background.clear()
+                    c["old_stops"] = None
+                runs.record(rec, s.claude_session, events, self._claude_interrupt(rec))
             for tid, label, started in digest.background_starts(rec, c["pending"]):
                 if tid not in c["done"] and len(c["labels"]) < 256:
                     c["labels"][tid] = {"label": label, "since": started}
@@ -8911,7 +8928,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             line = digest.line_progress(said[0], rx) if said else None
             if line:   # the latest of a TodoWrite list and a progress line wins
                 c["progress"] = dict(line, src="line", since=said[1])
-            for tid, kind in digest.background_events(rec, c["stops"]):
+            for tid, kind in events:
                 if kind == "done":
                     c["tasks"].pop(tid, None)
                     c["labels"].pop(tid, None)
@@ -8921,6 +8938,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     c["tasks"][tid] = kind
         if c["off"] < st.st_size:
             return   # rebuild the index before inferring activity from a partial history
+        if runs is not None and (cut or c["running"] is None):
+            c["running"] = (runs.pending.copy(), runs.background.copy(), runs.finished.copy())
         before = self._activity_facts(s)
         detail = {tid: dict(c["labels"][tid]) for tid in c["tasks"] if tid in c["labels"]}
         changed = s.background_tasks != c["tasks"] or s.background_detail != detail or s.progress != c["progress"]

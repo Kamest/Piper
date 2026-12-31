@@ -20,6 +20,7 @@
   },
   "oneOf": [
     {"properties": {"type": {"const": "track.opened"}, "by": {"enum": ["agent", "human"]}, "data": {"$ref": "#/$defs/trackOpened"}}, "required": ["track"]},
+    {"properties": {"type": {"const": "track.linked"}, "by": {"enum": ["agent", "human"]}, "data": {"$ref": "#/$defs/trackLinked"}}, "required": ["track"]},
     {"properties": {"type": {"const": "track.closed"}, "by": {"enum": ["agent", "human"]}, "data": {"$ref": "#/$defs/trackClosed"}}, "required": ["track"]},
     {"properties": {"type": {"const": "point.opened"}, "by": {"enum": ["agent", "host", "scribe"]}, "data": {"$ref": "#/$defs/pointOpened"}}},
     {"properties": {"type": {"const": "point.message"}, "by": {"enum": ["human"]}, "data": {"$ref": "#/$defs/pointMessage"}}},
@@ -30,12 +31,18 @@
     "pointId": {"type": "string", "pattern": "^q[1-9][0-9]{0,6}$"},
     "optionId": {"type": "string", "pattern": "^[a-e]$"},
     "line": {"type": "string", "maxLength": 160, "pattern": "^(?=[\\s\\S]*\\S)[^\\x00-\\x1f\\x7f-\\x9f]+$", "description": "One line, not blank, no control characters."},
+    "branch": {"type": "string", "maxLength": 200, "pattern": "^(?!-)[^\\x00-\\x20\\x7f-\\x9f~^:?*\\[\\\\]+$", "description": "The branch the work is done on. Its commits, pull request and CI are read from git and the forge, never from here."},
     "trackOpened": {
       "type": "object", "additionalProperties": false, "required": ["title"],
       "properties": {
         "title": {"$ref": "#/$defs/line"},
-        "parent": {"$ref": "#/$defs/trackId", "description": "The track in which this work was found. Any depth."}
+        "parent": {"$ref": "#/$defs/trackId", "description": "The track in which this work was found. Any depth."},
+        "branch": {"$ref": "#/$defs/branch"}
       }
+    },
+    "trackLinked": {
+      "type": "object", "additionalProperties": false, "required": ["branch"],
+      "properties": {"branch": {"$ref": "#/$defs/branch"}}
     },
     "trackClosed": {
       "type": "object", "additionalProperties": false, "required": ["outcome"],

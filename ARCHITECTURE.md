@@ -290,7 +290,14 @@ another project's is shown, because the left-out one may have been renamed. A lo
 holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
 list only while its view is open, when the version changed or the last reading failed. A question that blocks an
 agent is a row of Needs you (`feed._queue_all`) until it is answered. Unread replies from a stop or a repeated
-failure have one computer-wide row.
+failure have one computer-wide row. `trackwork.py` says how far the work on a
+track's branch is: the agent names the branch (`track.linked`), and `GET /api/tracks/work` reads git and forge facts only
+when the current project is recorded for that repository. It uses the Git window's verified roots and checks for executable
+Git configuration before counting changed files. It runs only while the view is open, stores nothing and is apart from the list, so
+a slow forge never holds up a question. Live subagents come from session hooks and bounded transcript reads through no-follow I/O.
+The existing background poll also indexes Claude commands and recent durations in memory while Tracks is on. Turning
+Tracks on or off leaves the shared cursor in place.
+The index keeps scrubbed descriptions and command hashes. A session's track tag or a lexical worktree match places a running row.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

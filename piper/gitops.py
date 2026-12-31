@@ -2474,6 +2474,11 @@ def branches(top: str) -> dict:
             "worktrees": worktrees(top)}
 
 
+def only_here(top: str, branch: str) -> int:
+    """How many commits of a local branch no remote branch known here has."""
+    return int(_git(top, *VIEW, "rev-list", "--count", "refs/heads/" + branch, "--not", "--remotes", "--").strip())
+
+
 def _has_changes(top: str) -> bool:
     return bool(_git(top, "status", "--porcelain=v1", "-z", "--untracked-files=normal").strip("\0"))
 

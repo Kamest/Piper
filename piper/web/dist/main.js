@@ -4163,7 +4163,8 @@ const tracksView = createTracks({ on: () => on('tracks'), toast, open: (sid) => 
         const s = session(sid);
         if (!s)
             return null;
-        return { title: sessionName(s), project: s.project, word: LABEL[s.state] ?? s.state, glyph: glyphOf(s.state), live: LIVE.has(s.state) };
+        return { title: sessionName(s), project: s.project, word: LABEL[s.state] ?? s.state, glyph: glyphOf(s.state), live: LIVE.has(s.state),
+            agent: s.agent ? agentName(s.agent) : '', model: 'model' in s && typeof s.model === 'string' ? s.model : '' };
     },
     openSettings: () => { settings.show('tracks'); setView('settings'); } });
 function openTrack(key) {

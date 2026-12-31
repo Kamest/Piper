@@ -804,11 +804,15 @@ def open_mr(gh: GitHub, repo: str, branch: str, allowed: list[str]) -> dict | No
     return _scrub_obj(_mr_row(rows[0])) if rows else None
 
 
-def branch_mrs(gh: GitHub, repo: str, branch: str, allowed: list[str]) -> list[dict]:
+def branch_mrs(gh: GitHub, repo: str, branch: str, allowed: list[str], *, forks: bool = False) -> list[dict]:
     """The pull requests from `branch` to any base and in any state, newest first, in GitLab's words: opened | merged | closed."""
     repo = _scoped(repo, allowed)
-    rows = _list(gh._req("GET", "/repos/%s/pulls" % repo, {"head": "%s:%s" % (repo.split("/")[0], branch), "state": "all",
-                                                           "sort": "created", "direction": "desc", "per_page": 50}) or [], "pulls")
+    owner = repo.split("/")[0]
+    query = {"head": owner + ":" + branch, "state": "all", "sort": "created", "direction": "desc", "per_page": 50}
+    path = "/repos/%s/pulls" % repo
+    rows = _list(gh._req("GET", path, query) or [], "pulls")
+    if not rows and forks and (login := me(gh)) and login.casefold() != owner.casefold():
+        rows = _list(gh._req("GET", path, dict(query, head=login + ":" + branch)) or [], "pulls")
     return [_scrub_obj(dict(_mr_row(r), state="merged" if r.get("merged_at") else "opened" if r.get("state") == "open" else "closed"))
             for r in rows]
 
