@@ -607,9 +607,12 @@ running sessions survive it.
   with your last prompt and the titles of recorded questions (after secrets are removed; no tools, no project), and
   records what the message leaves to you, marked as found and not as the agent's word. It recognizes what is recorded
   already, does not bring back what you dismissed, and settles what it found once you dealt with it in the terminal.
-  Settings › Tracks switches this on and limits it (200 messages a day); it costs about 0.01 USD a message at list
-  price, or your plan's limit, and rests from 90 % of that limit. On 36 real closing messages it agreed with Opus on 34 about whether something waits for
-  the user and missed none. Codex sessions are not read. The view **Tracks** shows the sessions of a repository with
+  Settings › Tracks switches this on and limits it (200 messages a day). It costs about 0.02 USD a message at list
+  price, or uses your plan, and pauses at 90% of the plan. Replies wait for a reset or a higher daily limit. Tracks
+  shows how many are unread and when the search resumes in your browser's local time. You can read the displayed
+  replies once, continue until the displayed limit resets, or retry replies that repeatedly failed. Claude's full plan waits
+  for its reset. One dismissible row in Needs you opens the notice. On 36 real closing messages it agreed with Opus
+  on 34 about whether something waits for the user and missed none. Codex sessions are not read. The view **Tracks** shows the sessions of a repository with
   their open work and, in a panel you can widen, their questions: you pick an option or write an answer and see it
   saved, delivered and taken over; what you are writing survives the view's own updates, also when the question is
   closed meanwhile, but not a reload of the page. In a session's menu you choose who watches it: Tracks (from the start),
@@ -622,7 +625,8 @@ running sessions survive it.
   thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
   `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_tracks_use.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
   `test_features.py`, `test_mcp.py`, `test_piperd.py` and `test_sessioncfg.py`; the view in headless Chromium against
-  `serve.py --tracks` (1440 and 390 px and the phone layout, dark and light, keyboard, typing during a refresh). With a real
+  `serve.py --tracks` (1440 and 390 px and the phone layout, dark and light, keyboard, typing during a refresh). The search
+  controls and dismissal were also checked in headless Chromium at 1440 and 390 px with synthetic replies. With a real
   Claude session in Hole: recorded questions and one it only wrote in its reply were answered in the view; the answers
   reached the session idle, between two commands of a running turn and after a restart of piperd, and it closed them. Not
   tried yet: a night of real work, Codex, companion extensions.

@@ -1,7 +1,7 @@
 // Tracks (module `tracks`): the questions the sessions of a repository have for the human.
 // A global view: the sessions with their open work on the left, their questions in a panel on the right (over the whole
-// view when it is narrow). It shows the work, it does not steer it: the only things sent are an answer and that a
-// question goes off the list. piperd delivers the answer (sessions._deliver_answers); nothing here asks piperd while the module is off.
+// view when it is narrow). It sends answers, takes questions off the list and controls the search in replies.
+// piperd delivers the answer (sessions._deliver_answers); nothing here asks piperd while the module is off.
 import { ApiError, call } from './api.js';
 import { ago, agoText, clear, h, sideSplitter } from './dom.js';
 import { kbd } from './clipkeys.js';
@@ -69,18 +69,58 @@ export function answerText(p) {
     const picked = p.options.find((o) => o.id === a.option)?.text ?? '';
     return [picked, a.text !== picked ? a.text : ''].filter(Boolean).join('\n');
 }
-/** why questions an agent only wrote in its reply may be missing here; '' = nothing to say */
-export function scribeWords(s, when = agoText) {
-    if (!s.on)
-        return 'Questions an agent only writes in its reply are not looked for. Settings › Tracks turns the search on.';
-    if (!s.error)
-        return '';
-    if (s.error === 'plan')
-        return `The search for unreported questions rested ${when(s.at)}, near your Claude plan’s limit. Replies from that time are not read.`;
-    if (s.error === 'limit') {
-        return s.calls >= s.daily ? `Today's limit of ${s.daily} messages is used up. Questions an agent only writes in its reply are not found until midnight.` : '';
+/** The search's notice and controls. The dates belong to the browser's day. */
+export function scribeWords(s, now, failedAgo = '') {
+    const buttons = [];
+    let heading = '', text = '', lifted = '';
+    const words = () => ({ heading, text, buttons, lifted });
+    if (!s.on) {
+        text = 'Questions an agent only writes in its reply are not looked for. Settings › Tracks turns the search on.';
+        return words();
     }
-    return `The last search for unreported questions failed ${when(s.at)}: ${s.error}`;
+    const local = (ts) => {
+        const date = new Date(ts * 1000), today = new Date(now);
+        const clock = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+        if (date.toDateString() === today.toDateString())
+            return clock;
+        return `${clock} on ${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    };
+    const past = ['limit', 'plan'].flatMap(why => {
+        const end = s.lifted?.[why];
+        const what = why === 'limit' ? 'the daily limit' : '90% of your Claude plan';
+        return end && end * 1000 > now ? [`${what} until ${local(end)}`] : [];
+    });
+    if (past.length)
+        lifted = `The search goes on past ${past.join(' and ')}.`;
+    const why = s.error;
+    if (!why)
+        return words();
+    const budget = why === 'limit' || why === 'plan' || why === 'full';
+    if (!budget && !s.unread) {
+        text = `The last search for unreported questions failed ${failedAgo || `at ${local(s.at)}`}: ${why}`;
+        return words();
+    }
+    heading = budget ? 'The search for unreported questions rests' : 'The search for unreported questions failed';
+    const unread = s.unread === 1 ? '1 reply is unread' : `${s.unread} replies are unread`;
+    const since = s.at ? `Since ${local(s.at)}, ${unread}` : `${unread[0].toUpperCase()}${unread.slice(1)}`;
+    const end = s.until ? local(s.until) : '';
+    if (why === 'full') {
+        text = `${since}. Claude itself refuses requests until ${end ? `the plan resets at ${end}` : 'the plan resets'}.`;
+    }
+    else if (why === 'limit' || why === 'plan') {
+        const reason = why === 'limit' ? `The daily limit of ${s.daily} replies was reached.` : 'Your Claude plan is at 90% or more.';
+        text = `${since}. ${reason} ${end ? `The search resumes on its own at ${end}.` : 'The search resumes on its own when the limit resets.'}`;
+        if (s.unread)
+            buttons.push({ action: { do: 'read', newest: s.newest }, label: s.unread === 1 ? 'Read this reply now' : `Read these ${s.unread} now` });
+        const effect = why === 'limit' ? 'Go over the daily limit' : 'Keep using your Claude plan';
+        if (s.until)
+            buttons.push({ action: { do: 'go', why, until: s.until }, label: 'Continue anyway', title: `${effect} until ${end}.` });
+    }
+    else {
+        text = `${since}. ${why}`;
+        buttons.push({ action: { do: 'retry' }, label: 'Try again' });
+    }
+    return words();
 }
 /** What a session's menu offers: who keeps an eye on it, never two at once. null = nothing to choose here, because Tracks
  *  is off for the project or Lines or the lead started the session. `led`: under the project's lead; null = the project has none */
@@ -97,7 +137,7 @@ const mark = (s) => h('span', { class: `st ${s?.glyph ?? 'off'}`, role: 'img', '
 const errText = (e) => String(e instanceof Error ? e.message : e);
 const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 export function createTracks(deps) {
-    const mapEl = h('div', { class: 'tk-map' });
+    const mapEl = h('div', { class: 'tk-map', tabindex: '-1' });
     const sideEl = h('section', { class: 'tk-side', id: 'questions', 'aria-label': 'Questions', tabindex: '-1' });
     const el = h('div', { class: 'tk-view' }, mapEl, sideEl);
     sideSplitter(el, sideEl, '--tk-w', 'piper.w.tracks', 320, 900, 420, 'left', 380);
@@ -113,6 +153,7 @@ export function createTracks(deps) {
     let target = ''; // the question asked for last, "repository:question"
     let shown = false;
     let busy = '';
+    let searchBusy = false;
     let loading = null;
     let again = false;
     let drawn = '';
@@ -127,6 +168,7 @@ export function createTracks(deps) {
     const typed = (p) => !!drafts.get(keyOf(p))?.box.value.trim();
     const written = (p) => { const d = drafts.get(keyOf(p)); return !!d && !!(d.box.value.trim() || d.option); };
     const forget = (key) => { drafts.delete(key); held.delete(key); };
+    const searchWords = () => data && scribeWords(data.scribe, Date.now(), agoText(data.scribe.at));
     /** the cards of the panel: what waits, what was just answered here, and what the human was writing to */
     function cards() {
         const of = data?.repo ?? '', all = [...(data?.points ?? []), ...(data?.over ?? [])].map((p) => ({ ...p, repo: of }));
@@ -309,12 +351,60 @@ export function createTracks(deps) {
         sideEl.append(list);
     }
     // ---------------------------------------------------------------- the sessions
+    /** the search in the replies: that it rests or failed, and what the human can do about it */
+    function searchNotice() {
+        const words = searchWords();
+        if (!words || !words.text && !words.lifted)
+            return null;
+        const { heading, text, buttons, lifted } = words;
+        const button = ({ action, label, title }) => h('button', { class: 'small', 'data-f': `search:${action.do}`,
+            disabled: searchBusy, title, onclick: async (ev) => {
+                if (searchBusy)
+                    return;
+                const pressed = ev.currentTarget;
+                if (document.activeElement === pressed)
+                    mapEl.focus({ preventScroll: true });
+                searchBusy = true;
+                draw();
+                try {
+                    const now = (await call('POST', '/api/tracks/search', action)).data?.scribe;
+                    if (data && now)
+                        data = { ...data, scribe: now }; // at once: the list may not be readable
+                }
+                catch (e) {
+                    deps.toast(`Could not change the search. ${errText(e)}`);
+                }
+                finally {
+                    searchBusy = false;
+                    if (shown)
+                        draw();
+                }
+                await load();
+                if (!shown)
+                    return;
+                if (document.activeElement === mapEl) {
+                    const next = mapEl.querySelector(`[data-f="search:${action.do}"]`) ?? mapEl.querySelector('button[data-f^="search:"]');
+                    next?.focus({ preventScroll: true });
+                }
+            } }, label);
+        let said = null;
+        if (heading) {
+            said = h('section', { class: 'tk-search-notice' }, h('h3', {}, heading), h('p', {}, showBidi(text)), buttons.length ? h('div', { class: 'tk-acts' }, ...buttons.map(button)) : null);
+        }
+        else if (text)
+            said = h('p', { class: 'mut' }, showBidi(text));
+        const region = heading || lifted ? { role: 'region', 'aria-label': 'Search for unreported questions' } : {};
+        return h('div', { class: 'tk-search', ...region }, said, lifted ? h('div', { class: 'tk-acts mut' }, h('p', {}, lifted), data?.scribe.error === 'full' ? null : button({ action: { do: 'rest' }, label: 'Rest again' })) : null);
+    }
     function drawMap(points) {
         const waiting = points.filter((p) => p.state === 'open'), still = waiting.filter(blocks), sent = points.filter((p) => p.state === 'answered');
         const repos = data?.repos ?? [];
         const name = (r) => showBidi(r.project || 'A project no longer in Piper');
         mapEl.append(h('header', { class: 'tk-top' }, h('h2', {}, 'Tracks'), repos.length > 1 ? h('select', { 'aria-label': 'Project', 'data-f': 'repo', onchange: (ev) => { repo = ev.target.value; sel = null; target = ''; void load(); } }, ...repos.map((r) => h('option', { value: r.id, selected: r.id === data?.repo }, name(r) + (r.open ? ` (${r.open})` : ''))))
             : repos[0] ? h('span', { class: 'mut' }, name(repos[0])) : null, h('span', { class: 'grow' }), h('button', { class: 'ghost', 'data-f': 'settings', title: 'projects without tracks, the search for unreported questions', onclick: () => deps.openSettings() }, 'Settings')));
+        const notice = searchNotice();
+        if (notice)
+            mapEl.append(notice);
         if (repos.length) {
             const to = (list) => () => reveal(list[0]);
             mapEl.append(h('div', { class: 'tk-counts' }, still.length ? h('button', { class: 'pill warn', 'data-f': 'n-still', title: 'an agent cannot go on without your answer', onclick: to(still) }, `${still.length} ${still.length === 1 ? 'waits' : 'wait'} for you`) : null, waiting.length > still.length || !still.length ? h('button', { class: 'pill', 'data-f': 'n-open', title: 'questions where the work goes on', onclick: to(waiting.filter((p) => !p.blocking)) }, many(waiting.length - still.length, still.length ? 'more question' : 'question')) : null, sent.length ? h('button', { class: 'pill', 'data-f': 'n-sent', title: 'answers no agent has taken yet', onclick: to(sent) }, `${many(sent.length, 'answer')} on the way`) : null));
@@ -324,9 +414,6 @@ export function createTracks(deps) {
         if (data?.settings_error) {
             mapEl.append(h('p', { class: 'pwarn' }, 'The settings of Tracks cannot be read, so nothing is recorded or shown. ', h('button', { class: 'link', onclick: () => deps.openSettings() }, 'Open the settings'), ' and save them again.'));
         }
-        const scribe = data ? scribeWords(data.scribe) : '';
-        if (scribe)
-            mapEl.append(h('p', { class: 'mut' }, showBidi(scribe)));
         if (data?.damaged)
             mapEl.append(h('p', { class: 'pwarn' }, `${many(data.damaged, 'line')} of the log cannot be read and ${data.damaged === 1 ? 'was' : 'were'} left out.`));
         if (data?.unreadable)
@@ -378,7 +465,7 @@ export function createTracks(deps) {
                 sel = keyOf(first);
         }
         const people = [...new Set([...points, ...(data?.tracks ?? [])].map((x) => x.session))].map((id) => [id, deps.session(id)]);
-        const sig = JSON.stringify([data, points, people, data && scribeWords(data.scribe), error, busy, sel, oldest, showAnswered]);
+        const sig = JSON.stringify([data, points, people, searchWords(), error, busy, searchBusy, sel, oldest, showAnswered]);
         if (force || (sig !== drawn && !composing)) {
             composing = false;
             drawn = sig;
@@ -413,12 +500,17 @@ export function createTracks(deps) {
     }
     return {
         el,
-        /** `to`: "repository:question", from its row in Needs you */
-        show(to = '') {
+        /** A question's key or an empty key to open the map from the search row. */
+        show(to) {
             shown = true;
-            const [r = '', id = ''] = to.split(':');
-            target = to;
-            if (r) {
+            const [r = '', id = ''] = (to ?? '').split(':');
+            target = to ?? '';
+            if (to === '') {
+                sel = '';
+                el.classList.remove('asked');
+                mapEl.scrollTop = 0;
+            }
+            else if (r && to) {
                 repo = r;
                 sel = to;
             }

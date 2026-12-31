@@ -11,8 +11,10 @@ from unittest import mock
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import common
 import feed
+import linesched
 import piperd
 import projects
+import settings
 import tracks
 import trackscribe
 import trackview
@@ -21,6 +23,10 @@ from test_tracks_answers import AnswerBase
 
 
 class ViewBase(AnswerBase):
+    def setUp(self):
+        super().setUp()
+        self.m._scribe_cached = self.m._scribe_plan_cached = self.m._scribe_rules_cached = None
+
     def leave_out(self, *keys):
         os.makedirs(tracks.DIR, exist_ok=True)
         common.write_json(tracks.CONFIG_FILE, {"skip": list(keys)})
@@ -30,6 +36,15 @@ class ViewBase(AnswerBase):
 
     def list(self, repo=""):
         return self.m.tracks_list(repo)
+
+    def stop_search_at_daily_limit(self):
+        settings.update("tracks", {"scribe": True, "scribe_daily": 1})
+        common.write_json(trackscribe.FILE, {"day": trackscribe._today(), "calls": 1})
+        self.m._scribe_cached = None
+        self.s.ev_live = True
+        self.s.track_asked = False
+        self.m._scribe_stop(self.s, {"last": "May I push?"}, True)
+        self.m._scribe_tick(self.s)
 
 
 class ListTest(ViewBase):
@@ -204,23 +219,27 @@ class ListTest(ViewBase):
         other = self.session("team-x/trackother", path=self.s.path)
         self.live(other)
         self.track({"op": "open", "title": "Of the other project"}, other)
+        settings.update("tracks", {"scribe": True})
+        self.s.track_asked = False
 
         def scribe(**doc):
             common.write_json(trackscribe.FILE, dict({"day": trackscribe._today(), "calls": 3, "error": "", "at": 0.0}, **doc))
+            self.m._scribe_cached = None
         scribe()
         was = self.m.tracks_summary()["v"]
         scribe(calls=4)
         self.assertEqual(self.m.tracks_summary()["v"], was, "every reading would load the list again")
-        limit = {"calls": 200, "error": "limit", "at": 1.0}
+        limit = {"calls": 200, "stop": "limit", "stop_at": time.time()}
         for name, change in (("a search failed", lambda: scribe(error="not logged in", at=1.0)),
                              ("it failed again", lambda: scribe(error="not logged in", at=2.0)),
-                             ("the limit is used up", lambda: scribe(**limit)),
+                             ("the limit is used up", lambda: (self.m._scribe_stop(self.s, {"last": "Push?"}, True), scribe(**limit))),
                              ("a new day", lambda: scribe(**dict(limit, day="2020-01-01"))),
                              ("a project is left out", lambda: self.leave_out("team-x/trackother")),
                              ("the search is switched on", lambda: common.write_json(
                                  tracks.CONFIG_FILE, {"skip": ["team-x/trackother"], "scribe": True}))):
             with self.subTest(name):
                 change()
+                self.m._scribe_rules_cached = None
                 now = self.m.tracks_summary()["v"]
                 self.assertNotEqual(now, was)
                 was = now
@@ -268,6 +287,37 @@ class NeedsYouTest(ViewBase):
         self.assertIn(self.rows()[0]["level"], feed.LEVELS)
         self.assertNotIn("error", self.m.queue_summary())
 
+    def test_one_search_row_even_without_a_repository_and_dismissal_expires_with_the_stop(self):
+        self.stop_search_at_daily_limit()
+        self.assertEqual(self.list()["repos"], [])
+        row, = self.rows()
+        self.assertEqual((row["level"], row["title"], row["since"]),
+                         ("waiting", "Questions may be missing: 1 reply unread", self.list()["scribe"]["at"]))
+        self.assertEqual(row["subject"], {"type": "track", "key": "", "label": "Tracks"})
+        self.assertEqual(row["actions"], [{"op": "track", "label": "Open Tracks", "args": {}}])
+        self.assertEqual(row["body"], "The daily search limit was reached. Tracks offers to read them.")
+        self.assertTrue({"until", "reason"}.isdisjoint(row))
+        version = self.m.tracks_summary()["v"]
+        other = self.session("team-x/trackblog")
+        other.ev_live = True
+        self.m._scribe_stop(other, {"last": "May I deploy?"}, True)
+        self.m._scribe_tick(other)
+        grown, = self.rows()
+        self.assertEqual((grown["key"], grown["title"]), (row["key"], "Questions may be missing: 2 replies unread"))
+        self.assertNotEqual(self.m.tracks_summary()["v"], version)
+        self.assertEqual(self.m.feed_dismiss(row["key"]), {"ok": True})
+        self.assertEqual(self.rows(), [])
+        self.ask(blocking=True)
+        self.m.scribe_search({"do": "go", "why": "limit", "until": self.list()["scribe"]["until"]})
+        self.assertEqual([r["level"] for r in self.rows()], ["blocked"])
+        self.m.scribe_search({"do": "rest"})
+        blocking, restarted = self.rows()
+        self.assertEqual((blocking["level"], restarted["level"]), ("blocked", "waiting"))
+        self.assertNotEqual(restarted["key"], row["key"])
+        settings.update("tracks", {"scribe": False})
+        self.m._scribe_rules_cached = None
+        self.assertEqual([r["level"] for r in self.rows()], ["blocked"])
+
 
 class OffTest(ViewBase):
     def test_off_there_is_no_field_no_row_and_no_route(self):
@@ -279,6 +329,7 @@ class OffTest(ViewBase):
             self.assertNotIn("tracks", json.loads(get("/api/state", token=tok)[2]))
             self.assertEqual(get("/api/tracks", token=tok)[0], 404)
             self.assertEqual(post("/api/tracks/answer", {"repo": self.repo, "id": "q1", "text": "x"}, tok)[0], 404)
+            self.assertEqual(post("/api/tracks/search", {"do": "read"}, tok)[0], 404)
 
 
 class RouteTest(ViewBase):
@@ -333,6 +384,31 @@ class RouteTest(ViewBase):
 
     def test_an_unknown_route_is_not_found(self):
         self.assertEqual((get("/api/tracks/log", token=self.tok)[0], self.send("open")[0]), (404, 404))
+
+    def test_search_routes_validate_bodies_scope_and_the_visible_reason(self):
+        route = "/api/tracks/search"
+        self.assertEqual(post(route, {"do": "read"}, self.tok)[0], 409)
+        self.assertEqual(post(route, {"do": "read"}, common.own_token("tty"))[0], 403)
+        self.assertEqual(get(route, token=self.tok)[0], 404)
+        self.stop_search_at_daily_limit()
+        for body, want in ((None, 400), ([], 400), ({}, 409), ({"do": {}}, 409), ({"do": "start"}, 409),
+                           ({"do": "go"}, 409), ({"do": "go", "why": []}, 409), ({"do": "go", "why": "full"}, 409),
+                           ({"do": "go", "why": "plan"}, 409), ({"do": "retry", "why": "limit"}, 409),
+                           ({"do": "read", "text": "unneeded"}, 409)):
+            self.assertEqual(post(route, body, self.tok)[0], want, body)
+        self.assertEqual((self.list()["scribe"]["lifted"], self.list()["scribe"]["error"]), ({}, "limit"))
+        with mock.patch.object(common, "audit") as audit:
+            code, _, raw = post(route, {"do": "go", "why": "limit", "until": self.list()["scribe"]["until"]}, self.tok)
+            self.assertEqual((code, json.loads(raw)["ok"]), (200, True))
+        audit.assert_any_call({"event": "track-scribe-search", "do": "go", "why": "limit"})
+        code, _, raw = get("/api/tracks", token=self.tok)
+        scribe = json.loads(raw)["scribe"]
+        self.assertEqual(code, 200)
+        self.assertEqual(scribe, {"day": trackscribe._today(), "on": True, "calls": 1, "daily": 1, "error": "", "at": 0,
+                                  "unread": 0, "newest": 0, "until": None, "lifted": {"limit": trackscribe._midnight(time.time())}})
+        self.assertEqual(post(route, {"do": "rest"}, self.tok)[0], 200)
+        self.assertEqual(post(route, {"do": "read", "newest": self.list()["scribe"]["newest"]}, self.tok)[0], 200)
+        self.assertEqual(post(route, {"do": "retry"}, self.tok)[0], 200)
 
 
 class TimesheetTest(ViewBase):

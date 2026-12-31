@@ -41,6 +41,7 @@ import projectfs
 import projects
 import stackview
 import symbols
+import tracks
 from common import audit, scrub
 
 RAW_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
@@ -2682,8 +2683,11 @@ class Workbench:
             if ev == "UserPromptSubmit":
                 s.review_pending = False
                 s.save_activity()
-            prompt = common.no_bidi(scrub(str(e.get("prompt") or "")[:8192]))[:300] if ev == "UserPromptSubmit" else ""   # shown as Last turn (E25)
-            s.turn_q.append((ev, ts, prompt, e.get("_human")))   # _human: set by piperd (ptyhost keystrokes), never the file
+            raw = str(e.get("prompt") or "") if ev == "UserPromptSubmit" else ""
+            prompt = common.no_bidi(scrub(raw[:8192]))[:tracks.PROMPT_MAX]   # shown as Last turn (E25)
+            native = getattr(s, "claude_session", None)
+            tags = {"claude_session": native if e.get("session_id") in (None, native) else False, "prompt_cut": len(raw) >= tracks.PROMPT_MAX}
+            s.turn_q.append((ev, ts, prompt, e.get("_human"), tags))   # _human comes from piperd, never the hook file
             if s.turn_busy:
                 return
             s.turn_busy = True
@@ -2936,7 +2940,8 @@ class Workbench:
                 if not s.turn_q:
                     s.turn_busy = False
                     return
-                ev, ts, prompt, human = s.turn_q.pop(0)
+                ev, ts, prompt, human, *tags = s.turn_q.pop(0)
+                tags = tags[0] if tags else {}
             with s.turn_action_lock:
                 if s.hidden:
                     continue
@@ -2965,7 +2970,7 @@ class Workbench:
                                 self._pin_turn(s, tree, str(n) + "-start")
                             turns.append({"n": n, "prompt": prompt, "started": ts,
                                           "ended": None, "from": tree, "to": None,
-                                          "human": human})   # the timesheet counts only a turn the human typed (None: cannot tell)
+                                          "human": human, **tags})   # the timesheet counts only a turn the human typed (None: cannot tell)
                             if unavailable:
                                 turns[-1]["unavailable"] = unavailable
                         elif is_open:
@@ -3000,7 +3005,7 @@ class Workbench:
                         if ev == "UserPromptSubmit" and (not last or last.get("started") != ts):
                             s.turns.append({"n": int(last["n"]) + 1 if last else 1, "prompt": prompt,
                                             "started": ts, "ended": None, "from": None, "to": None,
-                                            "human": human, "unavailable": message})
+                                            "human": human, "unavailable": message, **tags})
                         elif last:
                             last["unavailable"] = message
                         s.review_pending, s.review_summary = False, {}

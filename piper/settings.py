@@ -628,12 +628,12 @@ REGISTRY: list[Section] = [
                    "added here can no longer record anything; what it recorded stays, but Tracks does not show it."),
         Field("scribe", "Find questions nobody reported", "bool", store=tracks.STORE, default=False, apply="now",
               help="When a turn of a Claude session ends without a reported question, claude on this computer sends the "
-                   "closing message to Claude Sonnet, with your last prompt and the titles of recorded questions, and "
+                   "closing message to Claude Sonnet, with relevant prompts and the titles of recorded questions, and "
                    "records what the message leaves to you. Secrets are removed before sending. It uses your Claude "
-                   "login: about 0.01 USD a message at list price, or your plan's limit. It rests while that limit "
-                   "is at 90 % or more."),
+                   "login: about 0.02 USD a message at list price, or your plan's limit. Replies wait while the plan "
+                   "is at 90 % or more. Tracks offers to go on while the plan has room."),
         Field("scribe_daily", "Messages read a day", "int", store=tracks.STORE, default=tracks.SCRIBE_DAILY, min=1, max=5000,
-              apply="now", help="At the limit nothing more is read until midnight; the work goes on."),
+              apply="now", help="At the daily limit, replies wait for the next day. Tracks shows the reset time and offers to go on."),
     ], validate=lambda v: ({"skip": e} if (e := lines.check_setting_projects(   # a key in the list may be gone: renamed
         [k for k in v.get("skip") or [] if k not in (tracks.skipped() or [])])) else {}),
             group="vcs", module="tracks"),

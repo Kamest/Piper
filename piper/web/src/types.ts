@@ -1584,6 +1584,8 @@ export interface TrackPoint {
   answers: { text: string; option: string; at: string }[];
 }
 
+export type TracksSearchLimit = 'limit' | 'plan';
+
 export interface TracksList {
   repos: { id: string; project: string; open: number; blocking: number }[];
   repo: string;
@@ -1595,7 +1597,8 @@ export interface TracksList {
   /** repositories whose log cannot be read */
   unreadable: number;
   settings_error: boolean;
-  scribe: { on: boolean; calls: number; daily: number; error: string; at: number };
+  scribe: { day: string; on: boolean; calls: number; daily: number; error: string; at: number; unread: number; newest: number;
+    until: number | null; lifted: Partial<Record<TracksSearchLimit, number>> };
 }
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
