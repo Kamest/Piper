@@ -280,14 +280,15 @@ session reads the answer with `track`; a crash of piperd while it types repeats 
 stores them `by` the scribe in the session that wrote the message; it can settle only its own points there, and only
 after the human wrote again. It is off until the human turns it on, and rests from 90 % of the plan limit like the lead
 (`_lead_plan`). An error or a limit (`tracks/scribe.json`) never holds up a session. `trackview.py`
-is the GUI's side: `GET /api/tracks`, an answer and a dismissal, with the full GUI token only; a repository is named by
+is the GUI's side: `GET /api/tracks`, an answer, a dismissal and Explain, with the full GUI token only. Explain
+(`trackexplain.py`) reads the session's conversation and project files under the project's hidden-files rule using up to
+five tool-free Sonnet calls, and stores the explanation for the human in `explained/` beside the log. A repository is named by
 the projects the host recorded for it, and one left out is not found. Every event carries the project key, without the
 worktree and as it was then: where a left-out project shares the repository, only what stands under a key known to be
 another project's is shown, because the left-out one may have been renamed. A log that cannot be read is counted and said, and
 holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
 list only while its view is open, when the version changed or the last reading failed. A question that blocks an
-agent is a row of Needs you (`feed._queue_all`) until it is answered. The view shows the work and sends nothing but an
-answer or a dismissal. Not built yet: the side conversation about a question.
+agent is a row of Needs you (`feed._queue_all`) until it is answered.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

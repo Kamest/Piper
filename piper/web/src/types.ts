@@ -1584,6 +1584,16 @@ export interface TrackPoint {
   answers: { text: string; option: string; at: string }[];
 }
 
+export interface TrackExplanation {
+  state: 'ready' | 'running' | 'failed';
+  text: string;
+  focus: string;
+  files: string[];
+  conversation: boolean;
+  at: string;
+  error: string;
+}
+
 export interface TracksList {
   repos: { id: string; project: string; open: number; blocking: number }[];
   repo: string;
@@ -1591,6 +1601,7 @@ export interface TracksList {
   points: TrackPoint[];
   over: TrackPoint[];
   over_total: number;
+  explained: Record<string, TrackExplanation>;
   damaged: number;
   /** repositories whose log cannot be read */
   unreadable: number;

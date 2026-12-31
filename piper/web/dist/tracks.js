@@ -1,10 +1,11 @@
 // Tracks (module `tracks`): the questions the sessions of a repository have for the human.
 // A global view: the sessions with their open work on the left, their questions in a panel on the right (over the whole
-// view when it is narrow). It shows the work, it does not steer it: the only things sent are an answer and that a
-// question goes off the list. piperd delivers the answer (sessions._deliver_answers); nothing here asks piperd while the module is off.
+// view when it is narrow). piperd delivers answers (sessions._deliver_answers) and writes private explanations on request.
+// Nothing here asks piperd while the module is off.
 import { ApiError, call } from './api.js';
 import { ago, agoText, clear, h, sideSplitter } from './dom.js';
 import { kbd } from './clipkeys.js';
+import { parseMarkdown, renderMarkdown } from './markdown.js';
 import { isSend } from './sendkeys.js';
 import { showBidi } from './text.js';
 /** the longest answer (tracks.ANSWER_MAX) */
@@ -69,6 +70,10 @@ export function answerText(p) {
     const picked = p.options.find((o) => o.id === a.option)?.text ?? '';
     return [picked, a.text !== picked ? a.text : ''].filter(Boolean).join('\n');
 }
+export function explanationFiles(files) {
+    const names = files.slice(0, 5).map(showBidi).join(', ');
+    return files.length > 5 ? `${names}, and ${files.length - 5} more` : names;
+}
 /** why questions an agent only wrote in its reply may be missing here; '' = nothing to say */
 export function scribeWords(s, when = agoText) {
     if (!s.on)
@@ -93,6 +98,8 @@ export function trackUses(t, s, led) {
     return { now: t.off.includes(s.id) ? 'none' : 'tracks', uses };
 }
 const GONE = 'A session no longer in Piper';
+const FOCUS_PROMPT = 'What is unclear? (optional)';
+const EXPLAIN_TITLE = "a separate Claude reads the conversation and the project's files and explains the question; the agent is not told";
 const mark = (s) => h('span', { class: `st ${s?.glyph ?? 'off'}`, role: 'img', 'aria-label': s?.word ?? 'gone' });
 const errText = (e) => String(e instanceof Error ? e.message : e);
 const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -116,14 +123,19 @@ export function createTracks(deps) {
     let loading = null;
     let again = false;
     let drawn = '';
+    let drawnRepo = '';
     let composing = false; // a character is being put together (IME): taking the field out of the page would break it
     /** what is being written, kept outside the cards: a redraw must take neither the text nor the caret */
     const drafts = new Map();
+    const focuses = new Map();
+    const starting = new Set();
+    const folds = new Map();
     /** the questions of the cards with something written, also after the agent took them back */
     const held = new Map();
     /** answered here: they stay in place until the view is left, so that the human sees where the answer is */
     const answeredHere = new Set();
     const keyOf = (p) => `${p.repo}:${p.id}`;
+    const explainKey = (repo, p) => `${repo}:${p.id}:${p.opened}`;
     const typed = (p) => !!drafts.get(keyOf(p))?.box.value.trim();
     const written = (p) => { const d = drafts.get(keyOf(p)); return !!d && !!(d.box.value.trim() || d.option); };
     const forget = (key) => { drafts.delete(key); held.delete(key); };
@@ -202,11 +214,34 @@ export function createTracks(deps) {
             (field(`text:${p.id}`) ?? field(`card:${p.id}`) ?? sideEl).focus({ preventScroll: true });
     }
     const field = (name) => [...sideEl.querySelectorAll('[data-f]')].find((x) => x.dataset.f === name);
+    async function explain(p, box) {
+        const key = explainKey(p.repo, p);
+        if (composing || starting.has(key) || (data?.repo === p.repo && data.explained?.[p.id]?.state === 'running'))
+            return;
+        starting.add(key);
+        draw();
+        try {
+            await call('POST', '/api/tracks/explain', { repo: p.repo, id: p.id, focus: box.value.trim() });
+            box.value = '';
+        }
+        catch (e) {
+            deps.toast(`The explanation could not be started: ${e instanceof ApiError && e.status === 404 ? 'the question is no longer there' : showBidi(errText(e))}`);
+        }
+        await load();
+        starting.delete(key);
+        if (shown)
+            draw();
+    }
     function answer(p) {
         const d = drafts.get(keyOf(p));
         if (d && written(p) && p.state === 'open')
             void post(p, 'answer', { text: d.box.value.trim(), option: d.option });
     }
+    const composition = {
+        oncompositionstart: () => { composing = true; },
+        oncompositionend: () => { composing = false; setTimeout(() => { if (shown)
+            draw(); }); }, // later: only then the text is in the field
+    };
     function draftOf(p) {
         const key = keyOf(p);
         let d = drafts.get(key);
@@ -222,9 +257,7 @@ export function createTracks(deps) {
                     if (go)
                         go.disabled = !!busy || !written(p);
                 },
-                oncompositionstart: () => { composing = true; },
-                oncompositionend: () => { composing = false; setTimeout(() => { if (shown)
-                    draw(); }); }, // later: only then the text is in the field
+                ...composition,
                 onkeydown: (ev) => { const e = ev; if (isSend(e, 'doc')) {
                     e.preventDefault();
                     answer(p);
@@ -236,6 +269,50 @@ export function createTracks(deps) {
     }
     // ---------------------------------------------------------------- the panel
     const age = (at) => h('time', { class: 'tk-age', 'data-at': String(time(at)), title: new Date(time(at) * 1000).toLocaleString() }, ago(time(at)));
+    function explanation(p, canStart) {
+        const key = explainKey(p.repo, p), entry = data?.repo === p.repo ? data.explained?.[p.id] : undefined;
+        const text = entry?.text ? entry : undefined;
+        const pending = starting.has(key), running = pending || entry?.state === 'running';
+        if (!canStart && !text && !running && entry?.state !== 'failed')
+            return null;
+        const area = h('div', { class: 'tk-explain' });
+        if (canStart) {
+            let box = focuses.get(key);
+            if (!box) {
+                const input = h('input', { type: 'text', maxlength: 300, 'data-f': `focus:${p.id}`, 'aria-label': FOCUS_PROMPT, placeholder: FOCUS_PROMPT,
+                    ...composition, onkeydown: (ev) => {
+                        const e = ev;
+                        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || composing)
+                            return;
+                        e.preventDefault();
+                        void explain(p, input);
+                    } });
+                focuses.set(key, box = input);
+            }
+            box.readOnly = pending;
+            const input = box;
+            area.append(h('div', { class: 'tk-explain-row' }, input, h('button', { class: 'small', 'data-f': `explain:${p.id}`, title: EXPLAIN_TITLE, disabled: running, onclick: () => {
+                    input.focus({ preventScroll: true });
+                    void explain(p, input);
+                } }, text ? 'Explain again' : 'Explain')));
+        }
+        if (running)
+            area.append(h('p', { class: 'mut', role: 'status' }, "Reading the conversation and the project's files. This takes a minute or two."));
+        else if (entry?.state === 'failed')
+            area.append(h('p', { class: 'pwarn' }, `The explanation could not be written: ${showBidi(entry.error)}`));
+        if (text) {
+            const expanded = folds.get(key) ?? p.state === 'open';
+            const note = h('div', { class: 'tk-explanation' }, h('div', { class: 'tk-explanation-head' }, h('p', { class: 'mut' }, 'Explanation by Claude, ', age(text.at), text.focus ? ` · about: ${showBidi(text.focus)}` : null), h('button', { class: 'small', 'data-f': `fold:${p.id}`, 'aria-expanded': String(expanded),
+                onclick: () => { folds.set(key, !expanded); draw(true); } }, expanded ? 'Hide explanation' : 'Show explanation')));
+            if (expanded) {
+                const md = renderMarkdown(parseMarkdown(showBidi(text.text)), { noImages: true });
+                md.querySelectorAll('a, button').forEach((link, i) => { link.dataset.f = `explain-link:${p.id}:${i}`; });
+                note.append(md, text.files.length ? h('p', { class: 'mut' }, `Read: ${explanationFiles(text.files)}`) : '', text.conversation ? '' : h('p', { class: 'mut' }, 'The conversation could not be read.'));
+            }
+            area.append(note);
+        }
+        return area;
+    }
     function tag(p) {
         if (blocks(p))
             return h('span', { class: 'chip warn' }, 'Work stands still');
@@ -256,6 +333,9 @@ export function createTracks(deps) {
         const box = h('div', { class: 'tk-body' }, h('p', { class: 'tk-text' }, showBidi(p.context)));
         if (p.meanwhile)
             box.append(h('p', { class: 'mut' }, `Meanwhile: ${showBidi(p.meanwhile)}`));
+        const note = explanation(p, p.state === 'open' && !!s);
+        if (note)
+            box.append(note);
         const drop = (label, title, cls = 'small') => h('button', { class: cls, 'data-f': `drop:${p.id}`, disabled: !!busy, title, onclick: () => void post(p, 'dismiss') }, label);
         if (p.state !== 'open') {
             if (p.state !== 'withdrawn')
@@ -370,6 +450,11 @@ export function createTracks(deps) {
         (at?.querySelector('.tk-q') ?? sideEl).focus({ preventScroll: true });
     }
     function draw(force = false) {
+        if (composing) {
+            if (force)
+                drawn = '';
+            return;
+        }
         const points = cards();
         const waiting = points.filter((p) => p.state === 'open');
         if (sel === null && data) {
@@ -378,9 +463,8 @@ export function createTracks(deps) {
                 sel = keyOf(first);
         }
         const people = [...new Set([...points, ...(data?.tracks ?? [])].map((x) => x.session))].map((id) => [id, deps.session(id)]);
-        const sig = JSON.stringify([data, points, people, data && scribeWords(data.scribe), error, busy, sel, oldest, showAnswered]);
-        if (force || (sig !== drawn && !composing)) {
-            composing = false;
+        const sig = JSON.stringify([data, points, people, data && scribeWords(data.scribe), error, busy, [...starting], sel, oldest, showAnswered]);
+        if (force || sig !== drawn) {
             drawn = sig;
             redraw(points);
         }
@@ -392,7 +476,11 @@ export function createTracks(deps) {
     /** everything again; the focus, the caret and both scroll positions stay */
     function redraw(points) {
         const at = document.activeElement instanceof HTMLElement && el.contains(document.activeElement) ? document.activeElement : null;
-        const name = at?.dataset.f ?? '', caret = at instanceof HTMLTextAreaElement ? [at.selectionStart, at.selectionEnd, at.scrollTop] : null;
+        const name = at?.dataset.f ?? '';
+        const caret = at instanceof HTMLTextAreaElement || at instanceof HTMLInputElement
+            ? [at.selectionStart, at.selectionEnd, at.selectionDirection, at.scrollTop, at.scrollLeft] : null;
+        const sameRepo = drawnRepo === data?.repo;
+        drawnRepo = data?.repo ?? '';
         const down = sideEl.querySelector('.tk-list')?.scrollTop ?? 0, top = mapEl.scrollTop;
         clear(mapEl);
         clear(sideEl);
@@ -402,13 +490,14 @@ export function createTracks(deps) {
         const list = sideEl.querySelector('.tk-list');
         if (list)
             list.scrollTop = down;
-        if (!name)
+        if (!name || (!sameRepo && name.includes(':')))
             return;
         const next = [...el.querySelectorAll('[data-f]')].find((x) => x.dataset.f === name);
-        next?.focus({ preventScroll: true });
-        if (caret && next instanceof HTMLTextAreaElement) {
-            next.setSelectionRange(caret[0], caret[1]);
-            next.scrollTop = caret[2];
+        (next ?? (name.startsWith('focus:') ? field(`card:${name.slice(6)}`) : null))?.focus({ preventScroll: true });
+        if (caret && next === at && caret[0] !== null && caret[1] !== null && (next instanceof HTMLTextAreaElement || next instanceof HTMLInputElement)) {
+            next.setSelectionRange(caret[0], caret[1], caret[2] ?? undefined);
+            next.scrollTop = caret[3];
+            next.scrollLeft = caret[4];
         }
     }
     return {

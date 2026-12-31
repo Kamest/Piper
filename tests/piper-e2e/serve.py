@@ -57,7 +57,7 @@ ap.add_argument("--keep", action="store_true", help="keep the temp work dir (log
 ap.add_argument("--security-tree", action="store_true", help="exercise the effective Security tree instead of legacy policy")
 ap.add_argument("--lines", action="store_true", help="Lines on (the module is off in every preset): demo/plain enrolled with a line waiting at gate G3 "
                 "after a fix round, one at G1 and one whose agent works; demo/http enrolled in shadow with a planned line")
-ap.add_argument("--tracks", action="store_true", help="Tracks on (off in every preset): questions of grp/demo (one blocks, one the scribe found, "
+ap.add_argument("--tracks", action="store_true", help="Tracks on (off in every preset): questions of grp/demo (one blocks and has an explanation, one the scribe found, "
                 "one answered), of demo/hidden and of the ended session of demo/plain")
 ap.add_argument("--welcome", action="store_true", help="F25: a new install (features.json onboarded=false): the welcome with its stepper; Docker is down until <work>/fake-docker/info.txt exists (the re-check then clears the blocker)")
 OPT = ap.parse_args()
@@ -748,7 +748,7 @@ def seed_tracks(sids: dict) -> dict:
     script = """
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
-import tracks
+import common, tracks
 sids, roots = json.loads(sys.argv[2]), json.load(open(os.path.join(os.environ["PIPER_HOME"], "repo-roots.json")))
 now = time.time()
 def write(key, by, kind, data, ago, track=""):
@@ -774,6 +774,17 @@ write(d, "agent", "point.state", {"point": "q1", "state": "resolved"}, 12000)
 ask(d, "q2", "How long may a coupon stay reserved?", "The coupon lock has no expiry, so an abandoned cart holds the coupon until the service restarts. "
     "That is the timeout customers see.\\n\\nThe limit will be visible to customers.", 14400, track="t2", blocking=True, recommend="a",
     options=["15 minutes, the same as the cart", "Until the session of the customer ends", "No reservation, check only at payment"])
+folder = tracks._file(repo(d), "explained")
+os.makedirs(folder, mode=0o700, exist_ok=True)
+common.write_json(os.path.join(folder, "q2.json"), {
+    "v": 1, "id": "q2", "opened": tracks.look(repo(d))["points"]["q2"]["opened"],
+    "focus": "What happens to an abandoned cart?",
+    "text": "The coupon is held at checkout, before payment. An abandoned cart can keep it locked until the service restarts.\\n\\n"
+    "- **Match the cart timeout.** The coupon becomes available again after 15 minutes.\\n"
+    "- **Use the session lifetime.** The hold lasts until the customer's session ends.\\n"
+    "- **Check at payment.** A customer may reach checkout after someone else has already redeemed the coupon.",
+    "files": ["README.md"], "conversation": True, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 600)),
+})
 ask(d, "q3", "Keep the old rounding on invoices?", "A reviewer asks to leave invoices as they are, because accounting compares them with older ones.", 3000,
     track="t3", options=["Yes, change only the cart", "No, round once everywhere"], recommend="a", meanwhile="The other comments are being worked on.")
 ask(d, "q4", "Should the old endpoint be removed in this release?", "The reply says the endpoint /v1/orders has no caller in this repository any more.", 700, by="scribe")

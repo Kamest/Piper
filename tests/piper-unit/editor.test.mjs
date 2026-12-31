@@ -95,6 +95,17 @@ test('markdown blocks: headings, lists (nested, tasks), code fences, quotes, tab
   assert.equal(b[6].rows[0][1][0].v, 'x|y');
 });
 
+test('markdown tables cap columns and padded cells, including the header', () => {
+  const rows = (cols, count) => ['|' + 'a|'.repeat(cols), '|' + '-|'.repeat(cols), ...Array(count).fill('|b|')];
+  assert.equal(parseMarkdown(rows(100, 49))[0].t, 'table');
+  for (const lines of [rows(101, 0), rows(100, 50)]) {
+    const blocks = parseMarkdown([...lines, '', '# Next']);
+    assert.deepEqual(blocks.map(b => b.t), ['p', 'h']);
+    assert.equal(inlineText(blocks[0].c), lines.join(' '));
+    assert.equal(blocks[1].line, lines.length + 2);
+  }
+});
+
 test('markdown inline: code, emphasis, snake_case, links, autolinks, escapes', () => {
   const kinds = (s) => parseInline(s).map((x) => x.t + (x.v !== undefined ? ':' + x.v : ''));
   assert.deepEqual(kinds('a `b*c` d'), ['text:a ', 'code:b*c', 'text: d']);

@@ -5788,6 +5788,17 @@ button.tk-q { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-i
 .tk-body { display: grid; gap: var(--s3); padding: 2px var(--s3) var(--s3); min-width: 0; }
 .tk-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tk-body > blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--ok); }
+.tk-explain { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); overflow-wrap: anywhere; }
+.tk-explain-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: var(--s2); }
+.tk-explain-row input { width: 100%; min-width: 0; }
+.tk-explanation { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--well); }
+.tk-explanation-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.tk-explanation-head p { flex: 1 1 10ch; }
+.tk-explanation .mut { font-size: var(--t-sm); }
+.tk-explanation .mdv { font-size: var(--t-md); }
+.tk-explanation .mdv p + p { margin-top: var(--s2); }
+.tk-explanation .mdv pre.mdcode { white-space: pre-wrap; }
+.tk-explanation .mdv :is(a, button.link) { white-space: normal; }
 .tk-opts { display: grid; gap: 6px; }
 button.tk-opt { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: var(--s2); padding: 8px 10px; text-align: left; white-space: normal; background: var(--page); }
 button.tk-opt.on { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
@@ -5803,7 +5814,7 @@ button.tk-opt.on { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg
   .tk-view > .side-splitter { display: none; }
 }
 @media (pointer: coarse) {
-  .tk-view :is(button:not(.link), select) { min-height: 44px; }
+  .tk-view :is(button:not(.link), select), .tk-explain-row input { min-height: 44px; }
   .tk-view button.icon { min-width: 44px; }
   .tk-body textarea { font-size: calc(16px * var(--ui-scale, 1)); }   /* iOS zooms into a smaller field */
 }

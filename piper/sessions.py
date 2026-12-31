@@ -86,6 +86,7 @@ import security
 import settings
 import timesheet
 import tracks
+import trackexplain
 import trackscribe
 import trackview
 import transfer
@@ -996,7 +997,8 @@ def _unseen_warnings(preview: str, message: str, unshown: list[str]) -> list[str
 
 
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, lead.Lead, prodcheck.ProdCheck, timesheet.Timesheet,
-              trackscribe.TrackScribe, trackview.TrackView, feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
+              trackscribe.TrackScribe, trackexplain.TrackExplain, trackview.TrackView, feed.Feed, httpclient.HttpRunner, dbtools.DbTools,
+              transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
 
@@ -1013,6 +1015,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         self._late_grants: dict[str, tuple] = {}  # fingerprint of an allowed late card -> (expiry, session); used once
         self._gl_read_asks: dict[tuple, dict] = {}   # (session, GitLab project) -> the one card being asked
         self.lock = threading.RLock()
+        self._explain_lock = threading.Lock()
+        self._explain_running: dict[tuple[str, str, str], str] = {}
+        self._explain_failed: dict[tuple[str, str, str], tuple[str, str]] = {}
+        self._explain_epoch = secrets.token_hex(8)   # cached Tracks lists must refresh after a daemon restart
+        self._explain_version = 0
         # Serialize shared agent/trust preparation until hole has loaded it. Each session has its own
         # HOLE_SETTINGS_FILE, so its Maven includes cannot be replaced by another start.
         self._spawn_lock = threading.Lock()
@@ -5168,7 +5175,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     def _haiku(self, prompt: str, system: str) -> str:
         return self._claude_p(prompt, system, "haiku")
 
-    def _claude_p(self, prompt: str, system: str, model: str, more: tuple = ()) -> str:
+    def _claude_p(self, prompt: str, system: str, model: str, more: tuple = (), *, timeout: float | None = None) -> str:
         """A host `claude -p`: no tools, no MCP, no project config, an empty cwd. `more`: further options."""
         exe = self._claude_bin()
         if not exe:
@@ -5176,14 +5183,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         env = {k: v for k, v in os.environ.items() if k not in ("GITLAB_TOKEN", "GITLAB_PAT")
                and not k.startswith(("PIPER_", "ORCH_"))}
         env["HOME"] = common.REAL_HOME
+        env["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] = "1"   # the host's advisorModel can add a paid call even with tools disabled
+        timeout = self.MESSAGE_TIMEOUT if timeout is None else timeout
         with tempfile.TemporaryDirectory(prefix="piper-msg-") as cwd:
             try:
                 r = subprocess.run([exe, "-p", "--model", model, *more, "--tools", "", "--safe-mode", "--strict-mcp-config",
                                     "--no-session-persistence", "--system-prompt", system],
                                    input=prompt.encode("utf-8"), capture_output=True, cwd=cwd, env=env,
-                                   timeout=self.MESSAGE_TIMEOUT)
+                                   timeout=timeout)
             except subprocess.TimeoutExpired:
-                raise ValueError("claude did not answer within %d s" % self.MESSAGE_TIMEOUT) from None
+                raise ValueError("claude did not answer within %g s" % timeout) from None
             except OSError as e:
                 raise ValueError("cannot run claude: %s" % e) from None
         out = r.stdout.decode("utf-8", "replace").strip()

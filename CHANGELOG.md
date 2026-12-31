@@ -615,8 +615,10 @@ running sessions survive it.
   closed meanwhile, but not a reload of the page. In a session's menu you choose who watches it: Tracks (from the start),
   the project's lead, or neither - never both, so a question does not wait in two places. The lead is offered only where
   the project has one. A session that goes under the lead asks nothing new in Tracks; its older questions
-  stay there and their answers still arrive. The sessions that Lines and the lead start are not in Tracks at all. The project on the screen stays while you write. A question
-  of a left-out project is not shown, and a log that cannot be read is said there. A question that
+  stay there and their answers still arrive. The sessions that Lines and the lead start are not in Tracks at all. The project on
+  the screen stays while you write.
+  A question of a left-out project is not shown, and a log that cannot be read is
+  said there. A question that
   blocks an agent is in Needs you until you answer it. An agent is still told to write its questions in its reply as
   well. Sessions started before the switch do not have the tool. Off, there is no tool,
   thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
@@ -626,6 +628,16 @@ running sessions survive it.
   Claude session in Hole: recorded questions and one it only wrote in its reply were answered in the view; the answers
   reached the session idle, between two commands of a running turn and after a restart of piperd, and it closed them. Not
   tried yet: a night of real work, Codex, companion extensions.
+- Tracks: **Explain** in an open question's card. A separate Claude Sonnet reads the session's conversation and the
+  project's files and writes what you need to know to decide, with an optional focus ("What is unclear?"). It has no
+  tools: it asks for excerpts in up to five calls, and piperd serves them from the session's own checkout under the
+  hidden-files rule, which is checked again before each round. It says what it could not find, and the card names the files
+  it read. The text stays with the question, only for you: the agent does not get it. You can write or send your answer
+  meanwhile. At list prices one explanation cost 0.15 to 0.60 USD (measured 2026-12-31 with Claude Code 2.1.358). Of a
+  long conversation it reads the first message, what led to the question, and both ends of what followed. Verified by
+  `test_tracks_explain.py`, `tracks.test.mjs` and `editor.test.mjs`, in headless Chromium (1440 and 390 px, dark and light)
+  and with real Claude Sonnet calls. Not tried yet: a real phone, companion extensions.
+- Host Claude helper calls for commit messages, merge request drafts, the Tracks scribe and Explain no longer consult the advisor model.
 - Lines: a line of an issue works in a branch named as GitLab names it (`<iid>-<title>`), and every new line starts from
   the fetched target branch instead of what the project's checkout has now. The target is a project setting
   (Settings › Lines › the project › "Target branch"). An issue's existing branch is offered when a line is started and

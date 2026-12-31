@@ -19,6 +19,7 @@ import lead
 import linesched
 import settings
 import tracks
+import trackexplain
 import trackscribe
 from test_tracks_agent import ASK, TrackToolBase
 from test_tracks_answers import TypingPty
@@ -536,7 +537,7 @@ class CommandTest(TrackToolBase):
             f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s\nenv > %s\npwd >> %s\ncat > /dev/null\n'
                     'echo \'{"structured_output": {"points": [], "settled": []}}\'\n' % (argv, env, env))
         os.chmod(exe, stat.S_IRWXU)
-        with mock.patch.dict(os.environ, {"PIPER_CLAUDE_BIN": exe, "GITLAB_TOKEN": "planted"}):
+        with mock.patch.dict(os.environ, {"PIPER_CLAUDE_BIN": exe, "GITLAB_TOKEN": "planted", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "0"}):
             self.m._scribe_read(self.s, self.m._tracks_repo(self.s), {"text": "Push?", "at": time.time()})
         with open(argv) as f:
             a = f.read().split("\n")
@@ -547,8 +548,18 @@ class CommandTest(TrackToolBase):
             self.assertIn(flag, a)
         with open(env) as f:
             seen = f.read()
+        self.assertIn("CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1", seen.splitlines())
         self.assertNotIn("planted", seen)
         self.assertNotIn(self.s.path, seen)
+
+        with mock.patch.dict(os.environ, {"PIPER_CLAUDE_BIN": exe}), mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.m._claude_p("Which currency?", trackexplain.PROMPT, "sonnet", trackexplain.OPTIONS, timeout=1.5)
+        self.assertEqual(run.call_args.kwargs["timeout"], 1.5)
+        with open(argv) as f:
+            a = f.read().split("\n")
+        self.assertEqual([a[a.index(o) + 1] for o in ("--model", "--effort", "--output-format", "--tools")],
+                         ["sonnet", "medium", "json", ""])
+        self.assertEqual(json.loads(a[a.index("--json-schema") + 1]), trackexplain.SCHEMA)
 
 
 if __name__ == "__main__":
