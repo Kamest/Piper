@@ -13,6 +13,49 @@ import digest
 
 
 class DigestTest(unittest.TestCase):
+    def test_run_text_scrubs_before_showing_control_characters(self):
+        for space, mark in (("\t", "[U+0009]"), ("\n", "[U+000A]")):
+            with self.subTest(space=space):
+                self.assertEqual(digest.run_text("Request\x1b  Bearer" + space + "PLANTED_SECRET"),
+                                 "Request[U+001B] Bearer" + mark + "[scrubbed]")
+
+    def test_task_notifications_scan_an_unclosed_tail_once(self):
+        class Text(str):
+            scanned = 0
+
+            def find(self, sub, start=0):
+                pos = super().find(sub, start)
+                self.scanned += (len(self) if pos < 0 else pos + len(sub)) - start
+                return pos
+
+        notice = "<task-notification>\n<task-id>%s</task-id>\n<status>completed</status>\n</task-notification>"
+        text = Text((notice % "one") + (notice % "two") + "<task-notification>" * 2000)
+        self.assertEqual(digest.background_events({"type": "queue-operation", "operation": "enqueue", "content": text}, {}),
+                         [("one", "done"), ("two", "done")])
+        self.assertEqual(text.scanned, len(text))
+
+    def test_command_history_only_keeps_the_five_newest_runs_and_512_hashes(self):
+        runs = digest.CommandRuns()
+        sid = "test-parent"
+
+        def finish(command, start, end):
+            use = {"type": "tool_use", "name": "Bash", "id": "test-command", "input": {"command": command}}
+            result = {"type": "tool_result", "tool_use_id": "test-command", "content": "PLANTED_OUTPUT"}
+            for role, seconds, block in (("assistant", start, use), ("user", end, result)):
+                ts = "2026-01-01T00:00:%02dZ" % seconds
+                runs.record({"type": role, "sessionId": sid, "timestamp": ts, "message": {"content": [block]}}, sid, [], False)
+
+        for n in (1, 7, 3, 5, 6, 4, 2):
+            finish("make  test" if n % 2 else "make\ttest", n * 2 - 1, n * 3)
+        key, samples = next(iter(runs.finished.items()))
+        self.assertIsInstance(key, bytes)
+        self.assertEqual([elapsed for _, elapsed in samples], [4, 5, 6, 7, 8])
+        for i in range(512):
+            finish("run --token=PLANTED_%d" % i, 1, 2)
+        self.assertEqual(len(runs.finished), 512)
+        self.assertNotIn(key, runs.finished)
+        self.assertNotIn("PLANTED_", repr(runs.__dict__))
+
     def test_title_reference_is_scoped_to_the_users_request(self):
         scopes = [("gitlab", "gitlab.example.com", "acme/shop")]
         for prompt, expected in (

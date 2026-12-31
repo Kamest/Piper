@@ -15,14 +15,24 @@ class Element {
   remove() { this.parent?.drop(this); }
   setAttribute(k, v) { this.attrs[k] = v; if (k.startsWith('data-')) this.dataset[k.slice(5)] = v; if (k === 'disabled') this.disabled = true; }
   addEventListener(k, f) { this.listeners[k] = f; }
-  get classList() { return { add: c => { this.className += ' ' + c; }, toggle: () => {} }; }
+  get classList() {
+    const contains = c => this.className.split(/\s+/).includes(c);
+    return { contains, add: c => { this.classList.toggle(c, true); }, toggle: (c, on = !contains(c)) => {
+      this.className = [...this.className.split(/\s+/).filter(x => x && x !== c), ...(on ? [c] : [])].join(' ');
+    } };
+  }
   get firstChild() { return this.children[0] ?? null; }
   removeChild(c) { this.drop(c); }
   replaceChildren() { for (const c of [...this.children]) this.drop(c); }
   contains(n) { return walk(this).includes(n); }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
-  querySelectorAll(sel) { return walk(this).slice(1).filter(e => sel === '[data-f]' ? e.dataset?.f : sel === 'time[data-at]' ? e.tagName === 'time'
-    : sel === '.tk-list' ? e.className === 'tk-list' : sel === 'a, button' ? ['a', 'button'].includes(e.tagName) : false); }
+  matches(sel) {
+    const attr = /^([\w-]*)\[([\w-]+)(?:="([^"]+)")?\]$/.exec(sel);
+    if (attr) return (!attr[1] || this.tagName === attr[1]) && Object.hasOwn(this.attrs, attr[2]) && (!attr[3] || this.attrs[attr[2]] === attr[3]);
+    return sel.startsWith('.') ? this.classList.contains(sel.slice(1)) : this.tagName === sel;
+  }
+  closest(sel) { return sel.split(', ').some(s => this.matches(s)) ? this : this.parent?.closest(sel) ?? null; }
+  querySelectorAll(sel) { return walk(this).slice(1).filter(e => e instanceof Element && sel.split(', ').some(s => e.matches(s))); }
   getBoundingClientRect() { return { width: 0, height: 0 }; }
   setSelectionRange(start, end, direction) { this.selectionStart = start; this.selectionEnd = end; this.selectionDirection = direction; }
   scrollIntoView() {}
@@ -43,7 +53,12 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 globalThis.sessionStorage = globalThis.localStorage;
 let list, refuse = 0, broken = false, hold = null;   // list: what is answered, or a function of the asked repository
 const asked = [];
+let work = null, workAsked = 0;   // GET /api/tracks/work
 globalThis.fetch = async (url, init = {}) => {
+  if (String(url).includes('/api/tracks/work')) {
+    workAsked++;
+    return new Response(JSON.stringify(work ?? { repo: new URL(String(url), 'http://127.0.0.1:1').searchParams.get('repo'), branches: {}, loose: [], more: 0, error: '', forge_error: '' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
   asked.push([init.method ?? 'GET', String(url).replace('http://127.0.0.1:1', ''), init.body ? JSON.parse(init.body) : null]);
   if (hold) await hold;
   if (broken && init.method !== 'POST') return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'content-type': 'application/json' } });
@@ -565,4 +580,219 @@ test('a session has Tracks, the lead or neither, and only what is switched on is
   for (const origin of ['line', 'lead']) for (const led of [null, false, true]) assert.equal(T.trackUses(t, s('s1', { origin }), led), null, 'guided work is not in Tracks');
   assert.equal(T.trackUses(t, { id: 's1', project: 'acme/blog@fix' }, false), null);
   for (const off of [null, undefined, { skip: null, off: [] }, {}]) assert.equal(T.trackUses(off, s('s1'), false), null);
+});
+
+const BRANCH = { found: true, worktree: '', main: false, sessions: [], dirty: 0, only_here: 0, gone: false, pr: null, ci: null };
+const PR = { iid: 32, title: 'Coupons', state: 'opened', web_url: 'https://example.com/pull/32', forge: 'github' };
+const track = (id, more = {}) => ({ id, title: id, parent: '', branch: '', state: 'open', session: 's1', opened: at(1), ...more });
+const failedCI = { status: 'failed', web_url: 'https://example.com/checks', sha: 'a' };
+const RUN = { session: 's1', track: 't1', label: 'Run checkout tests', kind: 'command', model: '', since: 0, usual: null };
+test('a branch is told by what git and the forge say', () => {
+  const said = more => T.workFacts({ ...BRANCH, ...more }).map(f => f.text + (f.cls && ` (${f.cls})`));
+  assert.deepEqual(said({}), []);
+  assert.deepEqual(said({ found: false }), ['No such branch here']);
+  assert.deepEqual(said({ gone: true }), ['Remote branch deleted']);
+  assert.deepEqual(said({ dirty: 1, only_here: 2 }), ['1 file not committed', '2 commits only here']);
+  assert.deepEqual(said({ dirty: null, only_here: null }), [], 'not known is not said as zero or as something to do');
+  assert.deepEqual(said({ pr: PR, ci: { status: 'failed', web_url: '', sha: '' } }), ['PR #32 open', 'CI failed (bad)']);
+  assert.deepEqual(said({ only_here: 3, pr: { ...PR, state: 'merged' } }), ['PR #32 merged (ok)'], 'squashed commits are not lost');
+  assert.deepEqual(said({ found: false, pr: { ...PR, state: 'closed', forge: 'gitlab' } }), ['MR !32 closed']);
+  assert.equal(T.workFacts({ ...BRANCH, pr: { ...PR, web_url: 'javascript:alert(1)' } })[0].href, undefined);
+});
+
+test('work state uses the first observed condition, and icon words distinguish unknown values', () => {
+  const b = { ...BRANCH, pr: { ...PR, state: 'merged' }, ci: failedCI };
+  const wait = point('q1', { blocking: true, track: 't1' });
+  assert.equal(T.workState(null, b, [RUN], [wait]), 'wait');
+  assert.equal(T.workState(null, b, [RUN], [{ ...wait, state: 'answered' }]), 'failed');
+  assert.equal(T.workState(null, { ...b, ci: null }, [RUN], []), 'running');
+  assert.equal(T.workState(null, { ...b, ci: null }, [], []), 'gone');
+  assert.equal(T.workState({ ...SESSION, live: false }, { ...b, ci: null }, [], []), 'merged');
+  assert.equal(T.workState({ ...SESSION, live: false }, BRANCH, [], []), 'stopped');
+  assert.equal(T.workState(SESSION, BRANCH, [], []), 'idle', 'session activity alone says nothing about a particular track');
+  const pending = { ...BRANCH, ci: { ...failedCI, status: 'pending' } };
+  assert.equal(T.workState(SESSION, pending, [], []), 'ci', 'a pipeline is no working agent');
+  assert.equal(T.workIcons('topic', pending, [], [])[0].tone, 'mut');
+  const squashed = T.workIcons('topic', { ...BRANCH, only_here: 2, pr: { ...PR, state: 'merged' } }, [], [])[1];
+  assert.deepEqual([squashed.tone, squashed.text], ['mut', 'Merged; 2 local commits in no remote branch']);
+  const icons = (branch, facts, runs = [], points = []) => T.workIcons(branch, facts, runs, points).map(x => [x.tone, x.text]);
+  assert.deepEqual(icons('topic', b), [['ok', 'Merged'], ['ok', 'All commits are on a remote'], ['bad', 'CI failed'], ['ok', 'PR #32 merged']]);
+  assert.deepEqual(icons('topic', { ...BRANCH, only_here: 2, pr: PR, ci: { ...failedCI, status: 'running' } }, [RUN], [wait]),
+    [['warn', 'Waits for you'], ['part', '2 commits only here'], ['run', 'CI running'], ['mut', 'PR #32 open']]);
+  assert.deepEqual(icons('', undefined), [['dot', 'No branch named'], ['dot', 'Remote commit status unknown'],
+    ['dot', 'No pipeline reported'], ['dot', 'No pull request reported']]);
+  assert.equal(icons('topic', undefined)[0][1], 'Local branch not checked');
+  assert.equal(icons('topic', { ...BRANCH, found: false })[0][1], 'No such branch here');
+  assert.equal(icons('topic', BRANCH, [RUN])[0][0], 'run');
+});
+
+test('the counters use observed work, and narrowing keeps ancestors only where needed', () => {
+  const points = [point('q1', { blocking: true }), point('q2'), point('q3', { state: 'answered' })];
+  const entries = [track('t1'), track('t2', { parent: 't1' }), track('t3', { parent: 't2' }), track('t4'), track('t5', { session: 's2' })];
+  const roots = T.trackRoots(entries, points);
+  const rows = new Map([
+    ['t3', { branch: { ...BRANCH, ci: failedCI, dirty: 3 }, runs: [] }],
+    ['t4', { branch: { ...BRANCH, only_here: 3, pr: { ...PR, state: 'merged' } }, runs: [] }],
+    ['t5', { branch: { ...BRANCH, dirty: null, only_here: null }, runs: [] }],
+  ]);
+  const sessions = new Map([['s1', { runs: [] }], ['s2', { runs: [RUN] }]]);
+  const { still, more, sent, failed, working, local } = T.overviewCounts(points, [...rows.values(), ...sessions.values()], [{ ...BRANCH, only_here: 2 }]);
+  assert.deepEqual([still[0].id, more[0].id, sent[0].id, failed, working, local], ['q1', 'q2', 'q3', 1, 1, 2]);
+  const visible = filter => T.narrowRoots(roots, rows, sessions, filter).map(r => [r.session, r.tracks.map(({ track }) => track.id)]);
+  assert.deepEqual(visible('failed'), [['s1', ['t1', 't2', 't3']]]);
+  assert.deepEqual(visible('local'), [['s1', ['t1', 't2', 't3']]]);
+  assert.deepEqual(visible('working'), [['s2', []]]);
+  assert.equal(T.narrowRoots(roots, rows, sessions, ''), roots);
+});
+
+test('the tree draws four columns, parent lines, state marks and a question outline on demand', async () => {
+  const tracks = [track('t1'), track('t2', { parent: 't1' }), track('t3', { parent: 't2', branch: 'fix/checkout' }), track('t4')];
+  list = LIST([point('q1', { track: 't3', blocking: true }), point('q2', { track: 't2' })], { tracks });
+  work = { repo: 'r1', branches: { 'fix/checkout': { ...BRANCH, pr: PR, ci: failedCI } }, loose: [], more: 0, running: [], error: '', forge_error: '' };
+  try {
+    const { v, f, opened } = view();
+    const map = v.el.querySelector('.tk-map');
+    const row = id => f(`detail:${id}`).closest('.tk-row');
+    v.show(); await later();
+    assert.ok(v.el.classList.contains('closed'));
+    assert.deepEqual(map.querySelector('.tk-columns').querySelectorAll('span').map(x => x.textContent), ['Work', 'Push', 'CI', 'Review']);
+    assert.equal(row('session:s1').querySelector('.tk-icons').children.length, 0);
+    assert.match(row('t3').textContent, /Waits for you/);
+    assert.equal(row('t3').querySelectorAll('[role="img"]').length, 4);
+    assert.equal(row('t3').querySelectorAll('[role="img"]')[2].attrs.title, 'CI: CI failed');
+    assert.equal(row('t3').closest('.tk-piece').attrs.style, '--depth:3');
+    assert.ok(row('t3').closest('.tk-piece').querySelector('.elbow'));
+    assert.ok(row('t3').closest('.tk-piece').querySelector('.through'), 'a following sibling keeps the outer line going');
+    assert.ok(!f('filter:working') && !f('filter:local') && !f('n-sent'), 'zero counters are omitted');
+    f('filter:failed').listeners.click();
+    assert.equal(f('filter:failed').attrs['aria-pressed'], 'true');
+    assert.ok(f('detail:t1') && f('detail:t2') && f('detail:t3') && !f('detail:t4'));
+    f('filter:failed').listeners.click();
+    assert.ok(f('detail:t4'));
+    f('filter:failed').listeners.click();
+    f('filter:failed').focus();
+    work.branches['fix/checkout'] = { ...BRANCH, pr: PR };
+    v.sync({ open: 2, blocking: 1, v: 'b' }); await later();
+    assert.ok(!f('filter:failed') && f('detail:t4'), 'the filter ends when its last match goes away');
+    assert.equal(document.activeElement, f('settings'));
+    f('n-open').listeners.click();
+    assert.ok(!v.el.classList.contains('closed'));
+    assert.ok(row('t2').classList.contains('sel') && !row('t3').classList.contains('sel'));
+    f('questions:t3').listeners.click();
+    assert.ok(row('t3').classList.contains('sel'));
+    assert.equal(f('card:q1').attrs['aria-expanded'], 'true');
+    f('close').listeners.click();
+    assert.ok(v.el.classList.contains('closed') && !row('t3').classList.contains('sel'));
+    assert.equal(document.activeElement, f('questions:t3'));
+    const link = f('branch:t3:pr:compact');
+    row('t3').listeners.click({ target: link });
+    assert.equal(f('detail:t3').attrs['aria-expanded'], 'false');
+    row('t3').listeners.click({ target: row('t3').querySelector('.tk-status') });
+    assert.equal(f('detail:t3').attrs['aria-expanded'], 'true');
+    assert.equal(document.activeElement, f('detail:t3'));
+    f('conv:s1').listeners.click();
+    assert.deepEqual(opened, ['s1']);
+    f('questions:t3').listeners.click();
+    list = LIST([point('q2', { track: 't2' })], { tracks });
+    f('drop:q1').listeners.click();
+    await later();
+    assert.ok(row('t2').classList.contains('sel'), 'the outline follows the next card when the selected one is dismissed');
+  } finally { work = null; }
+});
+
+test('branch facts stay available and the loose work is folded by default', async () => {
+  list = LIST([], { tracks: [{ id: 't1', title: 'Coupons', parent: '', branch: 'feat/coupons', state: 'open', session: 's1', opened: at(1) }] });
+  work = { repo: 'r1', branches: { 'feat/coupons': { ...BRANCH, worktree: 'coupons', dirty: 4, pr: PR } }, more: 0, error: '', forge_error: 'no login',
+    loose: [{ ...BRANCH, branch: 'try/old', worktree: 'old', only_here: 2, sessions: ['s1'] }] };
+  const { v, text, f } = view();
+  v.sync({ open: 0, blocking: 0, v: 'a' }); v.show(); await later();
+  assert.match(text(), /Coupons.*feat\/coupons.*in coupons.*PR #32 open.*4 files not committed/s);
+  assert.match(text(), /Worktrees and branches.*1 only on this computer/s);
+  assert.equal(f('loose').attrs['aria-expanded'], 'false');
+  assert.doesNotMatch(text(), /try\/old/);
+  f('filter:local').listeners.click();
+  assert.equal(f('loose').attrs['aria-expanded'], 'true');
+  assert.match(text(), /Worktrees and branches.*try\/old.*in old.*2 commits only here.*Checkout, working/s);
+  assert.match(text(), /could not be read: no login/);
+  const n = workAsked;
+  v.sync({ open: 0, blocking: 0, v: 'a' }); await later();
+  assert.equal(workAsked, n, 'not with every poll');
+  const now = Date.now;
+  Date.now = () => now() + 31000;
+  try { v.sync({ open: 0, blocking: 0, v: 'a' }); await later(); assert.equal(workAsked, n + 1); v.hide(); Date.now = () => now() + 90000; v.sync({ open: 0, blocking: 0, v: 'a' }); await later(); } finally { Date.now = now; }
+  assert.equal(workAsked, n + 1, 'nothing is read for a closed view');
+  work = null;
+});
+
+test('a redraw restores focus to the same branch row and forge link', async () => {
+  const track = { id: 't1', title: 'Coupons', parent: '', branch: 'feat/coupons', state: 'open', session: 's1', opened: at(1) };
+  list = LIST([], { tracks: [track, { ...track, id: 't2', title: 'Coupon tests' }] });
+  work = { repo: 'r1', branches: { 'feat/coupons': { ...BRANCH, pr: PR,
+    ci: { status: 'running', web_url: 'https://example.com/checks', sha: 'a' } } }, loose: [], more: 0, error: '', forge_error: '' };
+  try {
+    const { v, f } = view();
+    v.show(); await later();
+    f('detail:t2').listeners.click();
+    const link = f('branch:t2:ci');
+    assert.ok(link);
+    const map = v.el.querySelector('.tk-map');
+    map.scrollTop = 73;
+    link.focus();
+    work.branches['feat/coupons'] = { ...work.branches['feat/coupons'], dirty: 2,
+      ci: { ...work.branches['feat/coupons'].ci, status: 'success', web_url: 'https://example.com/new-checks' } };
+    v.sync({ open: 0, blocking: 0, v: 'b' }); await later();
+    assert.notEqual(f('branch:t2:ci'), link);
+    assert.equal(f('branch:t2:ci').attrs.href, 'https://example.com/new-checks');
+    assert.equal(document.activeElement, f('branch:t2:ci'), 'focus follows the new CI link in the second row');
+    assert.equal(f('detail:t2').attrs['aria-expanded'], 'true');
+    assert.equal(map.scrollTop, 73);
+  } finally { work = null; }
+});
+
+test('running rows follow their track or session and their ages continue without a redraw', async t => {
+  const now = Date.parse(at(30));
+  t.mock.method(Date, 'now', () => now);
+  const track = { id: 't1', title: 'Coupons', parent: '', branch: '', state: 'open', session: 's1', opened: at(1) };
+  list = LIST([point('q1'), point('q2', { session: 's2', state: 'delivered' })], { tracks: [track] });
+  const run = (label, more = {}) => ({ session: 's1', track: 't1', label, kind: 'command', model: '',
+    since: now / 1000 - 720, usual: [660, 960], ...more });
+  work = { repo: 'r1', branches: {}, loose: [{ ...BRANCH, branch: 'try/shipping', gone: true }], more: 0,
+    error: '', forge_error: '', running_more: 3, running: [
+      run('Inspect coupons', { kind: 'agent', model: 'claude-opus-5-6', usual: null }),
+      run('Run checkout tests'), ...Array.from({ length: 6 }, (_, i) => run(`Command ${i + 1}`)),
+      run('Watch the build', { track: '', kind: 'monitor', since: now / 1000 - 45, usual: null }),
+      run('Review \u202e shipping', { track: '', kind: 'agent', model: 'future-model', since: 0, usual: null }),
+      run('Inspect shipping', { session: 's2', track: '', since: 0, usual: null }),
+    ] };
+  try {
+    const { v, f, text } = view({ session: id => id === 's2' ? { ...SESSION, title: 'Shipping' } : { ...SESSION, agent: 'Claude', model: 'known-model' } });
+    v.sync({ open: 1, blocking: 0, v: 'a' }); v.show('r1:q1'); await later();
+    const map = v.el.querySelector('.tk-map');
+    const small = map.querySelector('.tiny');
+    assert.equal(small.value, 720);
+    assert.match(small.attrs['aria-label'], /Run checkout tests.*usual upper limit/);
+    for (const id of ['session:s1', 't1', 'session:s2']) f(`detail:${id}`).listeners.click();
+    f('loose').listeners.click();
+    assert.match(text(), /Watch the build45 s.*Review \[U\+202E\] shippingSubagent · future-model.*Coupons.*Inspect couponsOpus 5\.6/s);
+    assert.match(text(), /Run checkout tests12 min, usually 11 to 16 min.*Command 6.*And 3 more running/s);
+    assert.match(text(), /Main agent · known-model/);
+    assert.ok(map.querySelectorAll('progress').filter(e => !e.classList.contains('tiny')).length > 1);
+    assert.match(text(), /Shipping.*Inspect shipping/s);
+    assert.match(text(), /recent unmerged branches that no open track names.*try\/shippingRemote branch deleted/s);
+    const currentBar = map.querySelector('.tiny');
+    const box = f('text:q1');
+    type(box, 'Half a sentence');
+    box.focus();
+    box.setSelectionRange(2, 6, 'forward');
+    t.mock.method(Date, 'now', () => now + 250e3);
+    v.sync({ open: 1, blocking: 0, v: 'a' });
+    assert.match(text(), /Run checkout tests16 min, usually 11 to 16 min, Longer than usual/);
+    assert.equal(map.querySelector('.tiny'), currentBar);
+    assert.equal(currentBar.value, 960);
+    await later();
+    assert.equal(f('text:q1'), box);
+    assert.equal(document.activeElement, box);
+    assert.equal(box.value, 'Half a sentence');
+    assert.deepEqual([box.selectionStart, box.selectionEnd], [2, 6]);
+  } finally { work = null; }
 });

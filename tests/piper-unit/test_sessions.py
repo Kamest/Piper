@@ -5129,6 +5129,36 @@ class SessionsTest(unittest.TestCase):
         self.assertIn("core.pager=less", subprocess.run(["git", "config", "--file", os.path.join(g, "config"),
                                                          "--list"], capture_output=True, text=True, cwd=repo, check=True).stdout)
 
+    def test_guarded_worktree_renewal_can_check_active_writers(self):
+        import subprocess
+        m = _env.manager(self)
+        m.policy["git_mode"] = "guarded"
+        repo = os.path.realpath(_env.make_project("guarded-renew", {"a": "b"}))
+        path = os.path.join(repo, ".claude", "worktrees", "one")
+
+        def git(*args):
+            subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", "a")
+        git("commit", "-qm", "Initial")
+        self.assertEqual(m.repo_top(repo), repo)
+        git("worktree", "add", "-qb", "one", path)
+        self.assertEqual(m.repo_top(path), path)
+        old = m._roots[path]["gitdir"]
+        git("worktree", "move", path, path + "-old")
+        git("worktree", "add", "-qb", "two", path)
+        live = m._git_ids(path)
+        self.assertNotEqual(live[1], old)
+        s = sessions.Session(project="acme/shop", path=repo, state="working", pid=4242)
+        m.sessions[s.id] = s
+        result = []
+        t = threading.Thread(target=lambda: result.append(m.repo_top(path)), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), "guarded renewal deadlocked while checking active writers")
+        self.assertEqual((result, m._roots[path]["gitdir"]), ([path], live[1]))
+
     def test_backfill_records_origins_of_old_records(self):
         import subprocess
         repo = os.path.realpath(_env.make_project("originold", {"a": "b"}))
@@ -5948,6 +5978,7 @@ class SessionsTest(unittest.TestCase):
         """Waiting detail (session review E): the list says what a background task does and since when - the agent's
         `description` from the transcript and the result's timestamp; the command and its output are never kept."""
         import datetime
+        _env.set_modules(self, tracks=True)
         s = self._live()
         self.m.sessions.pop(s.id)
         s.state, s.idle, s.claude_session = "working", True, "detail-parent"
@@ -5982,6 +6013,9 @@ class SessionsTest(unittest.TestCase):
         self.assertEqual(s.progress, {"done": 1, "total": 3, "step": "Building the chip", "src": "todo", "since": t0})
         saved = sessions.Session(**json.loads(json.dumps(s.to_json())))
         self.assertEqual((saved.background_detail, saved.progress), (s.background_detail, s.progress))
+        _, indexed, _ = self.m._background_cache[s.id]["running"]
+        self.assertEqual(indexed["b1"]["label"], "Run[U+202E] the full[U+000A] test suite")
+        self.assertNotIn("PLANTED_", repr(indexed))
         self.assertNotIn("PLANTED_", json.dumps(saved.to_json()))
         self.m._background_cache.pop(s.id)   # a rebuild from the transcript gives the same start, not "now"
         self.m._background(s)
@@ -5995,6 +6029,55 @@ class SessionsTest(unittest.TestCase):
         bad = sessions.Session(**dict(json.loads(json.dumps(s.to_json())), background_detail={
             "m1": {"label": "ok‮", "since": float("inf")}, "ghost": {"label": "x", "since": 1}}, progress={"done": 5, "total": 2}))
         self.assertEqual((bad.background_detail, bad.progress), ({}, {}))
+        _env.set_modules(self, tracks=False)
+        self.m._background(s)
+        self.assertIsNone(self.m._background_cache[s.id]["running"])
+        self.assertEqual(s.background_detail, {"m1": {"label": "Pipeline finishing", "since": t0 + 300}})
+
+    def test_toggling_tracks_keeps_the_shared_background_cursor_and_published_state(self):
+        _env.set_modules(self, tracks=False)
+        s = self._live()
+        self.m.sessions.pop(s.id)
+        s.state, s.idle, s.claude_session = "waiting", True, "tracks-toggle"
+        folder = Path(s.cfg) / "projects" / "test"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (s.claude_session + ".jsonl")
+        stamp = "2026-01-01T00:00:00Z"
+
+        def append(role, blocks, **extra):
+            with path.open("a") as f:
+                f.write(json.dumps(dict(extra, type=role, timestamp=stamp, message={"content": blocks})) + "\n")
+
+        def use(ident):
+            return {"type": "tool_use", "name": "Bash", "id": ident, "input": {"command": "make", "description": ident}}
+
+        append("assistant", [use("before"), {"type": "tool_use", "name": "TodoWrite",
+                                           "input": {"todos": [{"content": "Build", "status": "in_progress"}]}}])
+        self.m._background(s)
+        cursor = self.m._background_cache[s.id]["off"]
+        _env.set_modules(self, tracks=True)
+        append("user", [{"type": "tool_result", "tool_use_id": "before"}], toolUseResult={"backgroundTaskId": "active"})
+        append("assistant", [use("after")])
+        with mock.patch.object(common, "safe_read", wraps=common.safe_read) as read:
+            self.m._background(s)
+        self.assertEqual([c.args[3] for c in read.call_args_list if c.args[1].endswith(".jsonl")], [cursor])
+        pending, background, _ = self.m._background_cache[s.id]["running"]
+        self.assertEqual((list(pending), background["active"]["label"]), (["after"], ""))
+        self.assertEqual((s.state, s.background_tasks, s.background_detail["active"]["label"], s.progress["step"]),
+                         ("working", {"active": "shell"}, "before", "Build"))
+
+        _env.set_modules(self, tracks=False)
+        with mock.patch.object(common, "safe_read", wraps=common.safe_read) as read:
+            self.m._background(s)
+        self.assertFalse(any(c.args[1].endswith(".jsonl") for c in read.call_args_list))
+        cache = self.m._background_cache[s.id]
+        self.assertEqual((cache["runs"], cache["running"]), (None, None))
+        self.assertEqual((s.state, s.background_tasks, s.background_detail["active"]["label"], s.progress["step"]),
+                         ("working", {"active": "shell"}, "before", "Build"))
+        append("queue-operation", [], operation="enqueue",
+               content="<task-notification><task-id>active</task-id><status>completed</status></task-notification>")
+        self.m._background(s)
+        self.assertEqual((s.state, s.background_tasks, s.background_detail, s.progress["step"]), ("waiting", {}, {}, "Build"))
 
     def test_progress_line_from_a_configured_pattern_for_claude_and_codex(self):
         """Waiting detail (session review E): agents report progress in their own words - Settings › Interface

@@ -69,11 +69,18 @@ def background_events(rec: dict, stops: dict) -> list[tuple[str, str]]:
     for text in texts:
         if not isinstance(text, str):
             continue
-        for notification in re.findall(r"<task-notification>(.*?)</task-notification>", text, re.S):
+        start = text.find("<task-notification>")
+        while start >= 0:
+            start += len("<task-notification>")
+            end = text.find("</task-notification>", start)
+            if end < 0:   # trying each later opener would scan the same unclosed tail again
+                break
+            notification = text[start:end]
             tid = re.search(r"<task-id>([^<]+)</task-id>", notification)
             status = re.search(r"<status>([^<]+)</status>", notification)
             if tid and status and TASK_ID.fullmatch(tid[1]) and status[1] in TASK_DONE:
                 out.append((tid[1], "done"))
+            start = text.find("<task-notification>", end + len("</task-notification>"))
     return out
 
 def _short(text, n: int = 80) -> str:
@@ -84,7 +91,7 @@ def _record_ts(rec: dict) -> float:
     ts = rec.get("timestamp")
     try:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() if isinstance(ts, str) else 0.0
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return 0.0
 
 
@@ -117,6 +124,76 @@ def background_starts(rec: dict, pending: dict) -> list[tuple[str, str, float]]:
         if isinstance(tid, str) and TASK_ID.fullmatch(tid):
             out.append((tid, label, _record_ts(rec)))
     return out
+
+
+_RUN_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def run_text(value) -> str:
+    """Untrusted tool descriptions and model names are short, visible, scrubbed text."""
+    if not isinstance(value, str):
+        return ""
+    shown = _RUN_CONTROL.sub(lambda m: "[U+%04X]" % ord(m[0]), common.show_bidi(scrub(value)))
+    return scrub(" ".join(shown.split()))[:160]
+
+
+def record_cwd(rec: dict) -> str:
+    cwd = rec.get("cwd")
+    return cwd if isinstance(cwd, str) and len(cwd) <= 4096 and cwd.startswith("/") and "\0" not in cwd else ""
+
+
+class CommandRuns:
+    """Tracks' private index of Bash and Monitor calls, with timings keyed only by command hash."""
+
+    def __init__(self):
+        self.pending: dict = {}
+        self.background: dict = {}
+        self.finished: dict = {}
+
+    def _finish(self, call: dict, at: float) -> None:
+        key, since = call["hash"], call["since"]
+        if key and 0 < since <= at:
+            recent = self.finished.pop(key, ())
+            self.finished[key] = tuple(sorted((*recent, (at, at - since)), key=lambda run: run[0])[-5:])
+            if len(self.finished) > 512:
+                del self.finished[next(iter(self.finished))]
+
+    def record(self, rec: dict, sid: str, events: list[tuple[str, str]], interrupted: bool) -> None:
+        if rec.get("isSidechain"):
+            return
+        role = rec.get("type")
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        at = _record_ts(rec)
+        if role == "assistant":
+            for block in blocks:
+                name, ident, args = block.get("name"), block.get("id"), block.get("input")
+                if block.get("type") != "tool_use" or name not in ("Bash", "Monitor") or not isinstance(ident, str) or \
+                        not TASK_ID.fullmatch(ident) or not isinstance(args, dict) or len(self.pending) >= 256 or ident in self.pending:
+                    continue
+                cmd = args.get("command")
+                key = hashlib.sha256(" ".join(cmd.split()).encode("utf-8", "surrogatepass")).digest() if isinstance(cmd, str) and cmd.strip() else b""
+                self.pending[ident] = {"kind": "command" if name == "Bash" else "monitor", "label": run_text(args.get("description")),
+                                       "hash": key, "cwd": record_cwd(rec), "since": at}
+        elif role == "user":
+            results = [b["tool_use_id"] for b in blocks if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str)]
+            if interrupted or not results and readable_record(rec, sid, "claude"):
+                self.pending.clear()
+            started = next((tid for tid, kind in events if kind != "done"), "")
+            if started and len(self.background) < 256:
+                call = self.pending.pop(results[0], None) if len(results) == 1 else None
+                call = call or {"label": "", "hash": b"", "cwd": "", "since": at}
+                self.background.setdefault(started, dict(call, cwd=call["cwd"] or record_cwd(rec)))
+            for ident in results:
+                call = self.pending.pop(ident, None)
+                if call is not None and not started:
+                    self._finish(call, at)
+        for tid, kind in events:
+            if kind == "done":
+                call = self.background.pop(tid, None)
+                if call is not None:
+                    self._finish(call, at)
 
 
 def todo_progress(rec: dict) -> dict | None:

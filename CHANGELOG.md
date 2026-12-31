@@ -610,7 +610,7 @@ running sessions survive it.
   Settings › Tracks switches this on and limits it (200 messages a day); it costs about 0.01 USD a message at list
   price, or your plan's limit, and rests from 90 % of that limit. On 36 real closing messages it agreed with Opus on 34 about whether something waits for
   the user and missed none. Codex sessions are not read. The view **Tracks** shows the sessions of a repository with
-  their open work and, in a panel you can widen, their questions: you pick an option or write an answer and see it
+  their open work and, in a panel you open from a question count or Needs you, their questions: you pick an option or write an answer and see it
   saved, delivered and taken over; what you are writing survives the view's own updates, also when the question is
   closed meanwhile, but not a reload of the page. In a session's menu you choose who watches it: Tracks (from the start),
   the project's lead, or neither - never both, so a question does not wait in two places. The lead is offered only where
@@ -620,14 +620,29 @@ running sessions survive it.
   A question of a left-out project is not shown, and a log that cannot be read is
   said there. A question that
   blocks an agent is in Needs you until you answer it. An agent is still told to write its questions in its reply as
-  well. Sessions started before the switch do not have the tool. Off, there is no tool,
+  well. The agent names the branch of a piece of work once; the open view then shows what git and GitLab or GitHub say
+  about it, never what the agent says: files not committed, commits only on this computer, the pull request and its CI.
+  Git is read again every half a minute, the forge once a minute. Worktrees whose branch no open work names are listed
+  under Worktrees and branches, closed by default. Sessions started before the switch do not have the tool. Off, there is no tool,
   thread, file, route or `/api/state` field. Verified by `test_tracks.py`, `test_tracks_agent.py`,
-  `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_tracks_use.py`, `test_trackview.py`, `tracks.test.mjs` and the additions to
+  `test_tracks_answers.py`, `test_tracks_scribe.py`, `test_tracks_use.py`, `test_trackview.py`, `test_trackwork.py`, `tracks.test.mjs` and the additions to
   `test_features.py`, `test_mcp.py`, `test_piperd.py` and `test_sessioncfg.py`; the view in headless Chromium against
   `serve.py --tracks` (1440 and 390 px and the phone layout, dark and light, keyboard, typing during a refresh). With a real
   Claude session in Hole: recorded questions and one it only wrote in its reply were answered in the view; the answers
   reached the session idle, between two commands of a running turn and after a restart of piperd, and it closed them. Not
   tried yet: a night of real work, Codex, companion extensions.
+- Tracks draws the open work as a tree under its session: one row for each piece of work with its state in words, icons for
+  Work, Push, CI and Review, who works on it and its questions. A row opens a detail. The counters on top open a question or
+  narrow the tree to failed CI, running work or work that is only on this computer. The question panel opens on request.
+- Tracks shows what runs now in the detail of the piece of work it belongs to: subagents with their model, background tasks, and commands
+  that run for 30 seconds or longer, each with its time, and how long it usually takes when the same command ran before in the
+  session. A tag such as `[t3]` in its description names the work, else its worktree does. Commands and their output are never
+  shown, only the agent's description. Worktrees and branches also lists unmerged branches of the last 30 days and says when the
+  remote branch was deleted. The pull request from your own GitHub fork is found. Of Codex only the subagents are shown.
+  Verified by `test_trackwork.py`, `test_digest.py`, `test_github.py`, `test_sessions.py`, `tracks.test.mjs` and in headless Chromium
+  (1440 and 390 px, dark and light). Not tried yet: a pull request from a real fork, companion extensions.
+- A worktree removed and added again no longer blocks every session when the .git guard is on (`_renew_worktree_rec`), and a
+  transcript with many unclosed task notifications no longer slows piperd down.
 - Tracks: **Explain** in an open question's card. A separate Claude Sonnet reads the session's conversation and the
   project's files and writes what you need to know to decide, with an optional focus ("What is unclear?"). It has no
   tools: it asks for excerpts in up to five calls, and piperd serves them from the session's own checkout under the

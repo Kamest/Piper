@@ -106,6 +106,7 @@ class ModuleTest(TrackToolBase):
     def test_the_instruction_is_short_and_only_for_a_project_session(self):
         md = self.m._tracks_md(self.s)
         self.assertIn("`track`", md)
+        self.assertIn("[t3]", md)
         self.assertLessEqual(len(md.strip().splitlines()), 5)
         self.assertLessEqual(max(map(len, md.splitlines())), 125)
         self.assertIn(md, self.m._extra_md(self.s))

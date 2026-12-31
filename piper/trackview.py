@@ -36,12 +36,13 @@ def repos() -> list[str]:
 class TrackView:
     """Mixin of sessions.Manager."""
 
+    def _tracks_roots(self) -> dict:
+        return self._roots if self._roots is not None else common.read_json(os.path.join(common.PIPER_HOME, "repo-roots.json"), {})
+
     def _tracks_named(self, found: list[str], every: bool) -> dict[str, list[str]]:
         """{repository: the keys of its projects}, from the recorded roots alone. The project list is read only when the
         sessions do not name all of `found`, or when `every` project counts: /api/state asks all the time."""
-        recorded = self._roots
-        if recorded is None:
-            recorded = common.read_json(os.path.join(common.PIPER_HOME, "repo-roots.json"), {})
+        recorded = self._tracks_roots()
         out: dict[str, list[str]] = {}
 
         def add(key: str, path: str) -> None:

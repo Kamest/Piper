@@ -2149,7 +2149,9 @@ class Workbench:
         """GET /api/git/branches: gitops.branches + per worktree its project key (a worktree in
         `<base>/.claude/worktrees/<name>` opens as `<base>@<name>`, one elsewhere by the name git registered it
         under, projects.worktree) and the live sessions in it."""
-        p = self.gui_project(key)
+        return self._git_branches(self.gui_project(key))
+
+    def _git_branches(self, p: dict) -> dict:
         top = self._top(p)
         out = gitops.branches(top)
         base = self._git_base(p)

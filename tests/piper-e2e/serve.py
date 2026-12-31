@@ -91,6 +91,11 @@ TODOS: list = []      # pending to-dos (GET /todos)
 OWN_MRS: list = []    # my open MRs (GET /merge_requests)
 OTHER: list = []      # issues / MRs only a to-do points at (not assigned)
 EXTRA_NOTES: dict = {}   # iid -> notes by others added by POST /_fake/news
+TRACK_CI = {"feat/demo": "running", "fix/search-cache": "failed", "fix/invoice-rounding": "success"}
+TRACK_MRS = {
+    "fix/search-cache": (301, "Search cache", "opened"),
+    "fix/tax-rounding": (302, "Sales tax rounding", "merged"),
+}
 
 
 def _obj(gl: str, kind: str, iid: int, title: str, age: float, **kw) -> dict:
@@ -215,6 +220,14 @@ class FakeGitLab(http.server.BaseHTTPRequestHandler):
         if rest[-1] == "jobs":
             return self._send(200, list(JOBS.values()))
         if rest[-1] == "pipelines":
+            if OPT.tracks and "/".join(rest[:-1]) == "grp/demo":
+                ref = q.get("ref", "")
+                if ref in TRACK_CI:
+                    iid = 310 + list(TRACK_CI).index(ref)
+                    return self._send(200, [{"id": iid, "status": TRACK_CI[ref], "ref": ref, "sha": "abc",
+                                             "web_url": "https://%s/grp/demo/-/pipelines/%d" % (GL_HOST, iid)}])
+                if ref != "feature/x":
+                    return self._send(200, [])
             return self._send(200, [{"id": 77, "status": "manual", "ref": "feature/x", "sha": "abc",
                                      "web_url": "https://%s/grp/demo/-/pipelines/77" % GL_HOST}])
         if rest[-1] == "notes":
@@ -248,6 +261,10 @@ class FakeGitLab(http.server.BaseHTTPRequestHandler):
                                     "web_url": "http://127.0.0.1/%s/-/merge_requests/%d" % ("/".join(rest[:-1]), len(MRS))})
         if rest[-1] == "merge_requests":   # F27: the MRs the GUI created, so the CI row shows the MR afterwards
             gl = "/".join(rest[:-1])
+            ref = q.get("source_branch", "")
+            if OPT.tracks and gl == "grp/demo" and ref in TRACK_MRS and page == 1:
+                iid, title, state = TRACK_MRS[ref]
+                return self._send(200, [_obj(gl, "mr", iid, title, 3600, state=state, source_branch=ref, target_branch="main")])
             return self._send(200, [dict(iid=i + 1, title=m.get("title"), state="opened", source_branch=m.get("source_branch"),
                                          target_branch=m.get("target_branch"), web_url="http://127.0.0.1/%s/-/merge_requests/%d" % (gl, i + 1))
                                     for i, m in enumerate(MRS) if q.get("source_branch") in (None, m.get("source_branch"))] if page == 1 else [])
@@ -352,6 +369,13 @@ def demo_project() -> str:
     _write(root, "docs/café-nfd.md", "nfd name\n")
     _write(root, "src/main/java/Util.java", "// changed\n", "a")
     _write(root, "NEWFILE.txt", "untracked\n")
+    if OPT.tracks:
+        for branch in ("fix/search-cache", "fix/tax-rounding", "fix/invoice-rounding"):
+            R.git(root, "branch", branch, "origin/main")
+        R.git(root, "branch", "try/cart-summary", "feat/demo")
+        coupon = os.path.join(root, ".claude", "worktrees", "coupon-lock")
+        R.git(root, "worktree", "add", "-q", "-b", "fix/coupon-lock", coupon, "origin/main")
+        _write(coupon, "README.md", "\nCoupon reservation notes.\n", "a")
     return root
 
 
@@ -522,7 +546,12 @@ def seed_sessions() -> dict:
     for key in ("grp/demo", "demo/hidden", "demo/plain"):
         sids[key] = R.ready_session(key, task="")
         conv = str(uuid.uuid4())
-        R.hook(sids[key], "SessionStart", session_id=conv, source="startup")
+        if OPT.tracks and key == "grp/demo":
+            # Tracks' timed tool calls belong to this already-running conversation.
+            with open(os.path.join(R.box(sids[key]), "piper-events.jsonl"), "a") as f:
+                f.write(json.dumps({"ev": "SessionStart", "session_id": conv, "source": "startup", "ts": time.time() - 1800}) + "\n")
+        else:
+            R.hook(sids[key], "SessionStart", session_id=conv, source="startup")
         _transcript(os.path.join(R.sess_dir(sids[key]), "claude"), R.PROJECTS[key], conv,
                     ("Fix issue 1213 PDF in %s" % key, "PdfRenderer fixed in %s." % key),
                     title="PDF invoice repair %s %s" % (key, ODD))
@@ -745,14 +774,17 @@ def seed_line_proposal(like: str) -> str:
 def seed_tracks(sids: dict) -> dict:
     """--tracks: written with tracks.py itself into this fixture's PIPER_HOME; the fake CLI calls no tool."""
     R.post("/api/features", {"modules": {"tracks": True}})
+    second = R.ready_session("grp/demo", title="Search updates", task="")
+    R.hook(second, "SessionStart", session_id=str(uuid.uuid4()), source="startup")
+    sids["tracks_search"] = second
     script = """
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
 import common, tracks
 sids, roots = json.loads(sys.argv[2]), json.load(open(os.path.join(os.environ["PIPER_HOME"], "repo-roots.json")))
 now = time.time()
-def write(key, by, kind, data, ago, track=""):
-    s = sids[key]
+def write(key, by, kind, data, ago, track="", sid=""):
+    s = sid or sids[key]
     tracks.record(repo(key), by, lambda _state: (kind, track, data), project=key, session=s if by != "human" else "", now=now - ago)
 def repo(key):
     rec = roots[os.path.realpath(sids["paths"][key])]
@@ -765,9 +797,14 @@ def ask(key, ident, title, context, ago, by="agent", track="", options=(), **mor
         data["options"] = [{"id": "abcde"[n], "text": o} for n, o in enumerate(options)]
     write(key, by, "point.opened", data, ago, track)
 d = "grp/demo"
-write(d, "agent", "track.opened", {"title": "Checkout with a coupon"}, 15000, "t1")
-write(d, "agent", "track.opened", {"title": "Coupon lock", "parent": "t1"}, 14800, "t2")
-write(d, "agent", "track.opened", {"title": "Rounding on invoices"}, 9000, "t3")
+write(d, "agent", "track.opened", {"title": "Checkout with a coupon", "branch": "feat/demo"}, 15000, "t1")
+write(d, "agent", "track.opened", {"title": "Coupon lock", "parent": "t1", "branch": "fix/coupon-lock"}, 14800, "t2")
+write(d, "agent", "track.opened", {"title": "Rounding on invoices", "branch": "fix/invoice-rounding"}, 9000, "t3")
+write(d, "agent", "track.opened", {"title": "Sales tax rounding", "parent": "t2", "branch": "fix/tax-rounding"}, 14000, "t4")
+write(d, "agent", "track.opened", {"title": "Refresh the search cache", "branch": "fix/search-cache"}, 7000, "t5", sids["tracks_search"])
+write(d, "agent", "track.opened", {"title": "Simplify the search query", "parent": "t5"}, 6000, "t6", sids["tracks_search"])
+write(d, "agent", "track.opened", {"title": "Compare address formats", "branch": "try/address-format"}, 2000, "t7", "retired-session")
+write("demo/plain", "agent", "track.opened", {"title": "Check the CSV header"}, 90010, "t1")
 ask(d, "q1", "Which currency does the export use?", "The export has one column for the amount.", 14000, track="t1", options=["EUR", "CZK"])
 write(d, "human", "point.message", {"point": "q1", "text": "CZK, and add the code to the header.", "option": "b"}, 13000)
 write(d, "agent", "point.state", {"point": "q1", "state": "resolved"}, 12000)
@@ -797,7 +834,37 @@ print(json.dumps({k: repo(k) for k in sids["paths"]}))
                          env=dict(os.environ, PIPER_HOME=R.PH), capture_output=True, text=True, timeout=60)
     if out.returncode:
         raise RuntimeError("tracks: " + out.stderr[-600:])
+    seed_track_activity(sids["grp/demo"], paths["grp/demo"])
     return json.loads(out.stdout)
+
+
+def seed_track_activity(sid: str, cwd: str) -> None:
+    folder = os.path.join(R.sess_dir(sid), "claude", "projects", "-" + cwd.strip("/").replace("/", "-").replace(".", "-"))
+    tr = max((os.path.join(folder, name) for name in os.listdir(folder) if name.endswith(".jsonl")), key=os.path.getmtime)
+    conv = os.path.basename(tr).removesuffix(".jsonl")
+    now = time.time()
+    stamp = lambda ago: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - ago))   # noqa: E731
+    with open(tr, "a") as f:
+        test = {"command": "make test", "description": "[t1] Run checkout tests"}
+        for ago, ident, args, result in (
+            (1000, "track-test-1", test, None), (730, "track-test-1", None, {}),
+            (660, "track-test-2", test, None), (450, "track-test-2", None, {}),
+            (180, "track-bg", dict(test, run_in_background=True), None),
+            (179, "track-bg", None, {"toolUseResult": {"backgroundTaskId": "track-tests"}}),
+            (45, "track-fg", {"command": "make fixtures", "description": "Refresh test fixtures"}, None),
+        ):
+            role = "assistant" if args else "user"
+            block = ({"type": "tool_use", "name": "Bash", "id": ident, "input": args} if args
+                     else {"type": "tool_result", "tool_use_id": ident})
+            f.write(json.dumps(dict(result or {}, type=role, timestamp=stamp(ago), cwd=cwd if ident != "track-fg" else "",
+                                    sessionId=conv, message={"content": [block]})) + "\n")
+    folder = tr.removesuffix(".jsonl") + "/subagents"
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "agent-track-review.meta.json"), "w") as f:
+        json.dump({"description": "[t2] Review the coupon lock", "model": "claude-opus-5-6"}, f)
+    with open(os.path.join(folder, "agent-track-review.jsonl"), "w") as f:
+        f.write(json.dumps({"timestamp": stamp(240), "cwd": cwd}) + "\n")
+    R.hook(sid, "SubagentStart", session_id=conv, agent_id="track-review", agent_type="Explore")
 
 
 def _on_signal(signum, frame):  # noqa: ARG001
