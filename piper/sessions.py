@@ -4919,6 +4919,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         env = {k: v for k, v in os.environ.items() if k not in ("GITLAB_TOKEN", "GITLAB_PAT")
                and not k.startswith(("PIPER_", "ORCH_"))}
         env["HOME"] = common.REAL_HOME
+        env["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] = "1"   # the user's advisorModel adds a paid call even with --tools "" (#38)
         with tempfile.TemporaryDirectory(prefix="piper-msg-") as cwd:
             try:
                 r = subprocess.run([exe, "-p", "--model", "haiku", "--tools", "", "--safe-mode", "--strict-mcp-config",

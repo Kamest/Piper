@@ -6,6 +6,18 @@ running sessions survive it.
 
 ## Unreleased
 
+- **A long Claude conversation shows its newest part.** Of a transcript over 32 MiB Piper read only the beginning, so the
+  Conversation view, the lead, the issue state and the agent's own reading tool took old turns for the latest ones, and the
+  token usage counted the first part only. The whole file is now read in bounded pieces. Verified by `test_digest.py`. (#37)
+- **Generated commit messages and merge request drafts no longer ask the advisor model.** With `advisorModel` in your Claude
+  Code settings each of these small calls paid for a second, dearer model too. Verified by `test_gitwindow.py`. (#38)
+- **`.http` runs: many stored cookies no longer stop every request.** When a site names its cookies anew each time, the stored
+  ones outgrew one message to the HTTP client and each later run ended with "HTTP cookie broker refused…" before it sent
+  anything. A request now gets the most recently set ones up to 48 KB, and a refusal says its reason. Verified by
+  `test_httpcookies.py`, `test_httpbroker.py` and with the real `ijhttp`. (#21)
+- Desktop dependencies: `js-yaml` 4.3.3 (GHSA-2xrw-5p2q-h55j, high; the updater reads its release file with it), and for the
+  build only `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr, GHSA-69rp-mmxg-f33g) and `tar` 8.2.3 (GHSA-q375-c72j-q2hj). The
+  SignPath action is 3.3. `npm audit` reports nothing.
 - **Leads no longer crowd the overview and the pane pickers.** Led projects had a row for every project with a lead, also
   the idle ones, and a led session that waited stood there twice. Led work now stands once among the other sessions with
   the mark "led" or the lead's recommendation; a lead has a row only while it needs you, and one line counts them all

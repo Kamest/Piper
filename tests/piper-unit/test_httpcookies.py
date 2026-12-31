@@ -57,6 +57,21 @@ class CookieTest(unittest.TestCase):
         self.assertIn('synthetic-secret', self.secrets)
         self.assertEqual(os.stat(os.path.join(self.jar.directory, self.jar.filename)).st_mode & 0o777, 0o600)
 
+    def test_a_full_jar_never_outgrows_one_broker_reply(self):
+        """#21: a site that names its cookies anew each time made every later run fail before its first request."""
+        import httpbroker
+        url = 'https://api.example.com/api/login'
+        self.jar._receive('sid=current; Path=/', url, 1.0)
+        for i in range(1500):
+            self.jar._receive('state%d=%s; Path=/' % (i, 'x' * 40), url, 2.0 + i)
+        self.jar._receive('sid=renewed; Path=/', url, 5000.0)   # set last, though created first
+        chosen = self.select()
+        self.assertLess(len(json.dumps(dict(ok=True, cookies=chosen))), httpbroker.MAX_MESSAGE)
+        names = [c['name'] for c in chosen]
+        self.assertEqual((names[0], names[-1]), ('sid', 'state1499'))   # still in the order of RFC 6265
+        self.assertNotIn('state0', names)
+        self.assertEqual(chosen[0]['value'], 'renewed')
+
     def test_domain_cookies_and_path_order_do_not_match_siblings_or_prefixes(self):
         self.save('a=wide; Domain=example.com; Path=/', 'a=narrow; Path=/api', 'b=default')
         self.assertEqual([(x['name'], x['value']) for x in self.select()], [('a', 'narrow'), ('b', 'default'), ('a', 'wide')])

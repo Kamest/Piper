@@ -426,10 +426,10 @@ class GitWindowTest(unittest.TestCase):
     def test_message_is_drafted_by_host_claude_without_hidden_files(self):
         s = self._session(state="exited")
         d = tempfile.mkdtemp()
-        seen, argv = os.path.join(d, "stdin"), os.path.join(d, "argv")
+        seen, argv, env = (os.path.join(d, n) for n in ("stdin", "argv", "env"))
         exe = os.path.join(d, "claude")
         with open(exe, "w") as f:
-            f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s\npwd >> %s\ncat > %s\necho "fix(app): tidy A"\n' % (argv, argv, seen))
+            f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s\npwd >> %s\nenv > %s\ncat > %s\necho "fix(app): tidy A"\n' % (argv, argv, env, seen))
         os.chmod(exe, stat.S_IRWXU)
         write(self.root, "src/A.java", "class A { String token = \"glpat-abcdefghijklmnopqrst\"; }\n")
         write(self.root, "config/secrets/db.properties", "db.password=SECRET\n")
@@ -457,6 +457,8 @@ class GitWindowTest(unittest.TestCase):
         for flag in ("-p", "haiku", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"):
             self.assertIn(flag, a)
         self.assertEqual(a[a.index("--tools") + 1], "")
+        with open(env) as f:   # #38: the user's advisorModel would add a paid call even without tools
+            self.assertIn("CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1", f.read().splitlines())
         self.assertNotEqual(os.path.realpath(a[-2]), self.root)   # an empty temp cwd, not the project
         with self.assertRaisesRegex(ValueError, "refresh"):
             self.m.git_message(s.id, ["not/changed.txt"])

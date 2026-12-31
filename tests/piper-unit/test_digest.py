@@ -246,6 +246,26 @@ class DigestTest(unittest.TestCase):
                 pass
         self.assertEqual(list(digest._records(self.cfg, 'lines')), expected)
 
+    def test_a_transcript_over_32_mib_keeps_its_newest_turns_and_counts_all_tokens(self):
+        """#37: only the first 32 MiB were read, so the newest turns of a long session were missing."""
+        def turn(mid, text):
+            return json.dumps({'type': 'assistant', 'timestamp': '2026-12-31T10:00:00Z', 'message': {
+                'id': mid, 'content': [{'type': 'text', 'text': text}], 'usage': {'input_tokens': 1, 'output_tokens': 2}}}).encode() + b'\n'
+        filler = json.dumps({'type': 'progress', 'data': 'x' * (3 << 20)}).encode() + b'\n'
+        path = os.path.join(self.dir, 'long.jsonl')
+        with open(path, 'wb') as f:
+            f.write(turn('m1', 'the oldest answer') + filler * 11 + turn('m2', 'the newest answer'))
+        self.assertGreater(os.path.getsize(path), 32 << 20)
+        self.assertEqual([t['text'] for t in digest.digest(self.cfg, 'long')], ['the oldest answer', 'the newest answer'])
+        used = digest.usage(self.cfg, 'long')
+        self.assertEqual((used['messages'], used['input'], used['output']), (2, 2, 4))
+
+    def test_an_oversized_record_is_skipped_and_the_ones_after_it_are_read(self):
+        with open(os.path.join(self.dir, 'wide.jsonl'), 'wb') as f:
+            f.write(b'{"n":1}\n' + json.dumps({'n': 2, 'x': 'y' * (3 << 20)}).encode() + b'\n{"n":3}\n{"n":4}')
+        with mock.patch.object(digest, 'MAX_RECORD', 1 << 20):
+            self.assertEqual([r['n'] for r in digest._records(self.cfg, 'wide')], [1, 3, 4])
+
     def test_codex_usage_uses_cumulative_deltas_and_counts_cached_input_once(self):
         sid = '12345678-1234-1234-1234-123456789abc'
         directory = os.path.join(self.cfg, 'sessions', '2026', '10', '06')

@@ -45,6 +45,22 @@ class BrokerTest(unittest.TestCase):
             self.assertEqual(len(calls), 1)
         self.assertFalse(broker.thread.is_alive())
 
+    def test_the_host_learns_why_a_message_was_refused_without_its_content(self):
+        import httpcookies
+        def refuse(message, deadline):
+            raise message_error
+        for message_error, reason in ((httpcookies.Refused('the cookie update is malformed'), 'the cookie update is malformed'),
+                                      (ValueError('synthetic-private-credential'), 'invalid value'),
+                                      (OSError('/private/path'), 'a file could not be read or written')):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=self.work) as directory:
+                with Broker(directory, refuse, 2) as broker:
+                    self.assertFalse(self.request(broker, {'kind': 'cookie_select'})['ok'])
+                self.assertEqual(broker.refusal, reason)
+        with tempfile.TemporaryDirectory(dir=self.work) as directory:
+            with Broker(directory, lambda *args: {'cookies': ['x' * 70000]}, 2) as broker:
+                self.assertFalse(self.request(broker, {'kind': 'cookie_select'})['ok'])
+            self.assertEqual(broker.refusal, 'the reply exceeds 64 KiB')
+
     def test_message_symlinks_and_hardlinks_never_reach_the_host_callback(self):
         for link in ('symlink', 'hardlink'):
             with self.subTest(link=link), tempfile.TemporaryDirectory(dir=self.work) as directory:
