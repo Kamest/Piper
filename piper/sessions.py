@@ -9712,7 +9712,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 out["hint"] = "read the file at `path` (an image shows as an image)"
             return out
         if tool.startswith("github_") and not features.on("github"):
-            raise ValueError("the GitHub module is off (Settings -> Modules)")
+            raise ValueError("the GitHub module is off (Settings -> Features)")
         if tool == "github_inbox":   # W23: the poller's GitHub items of this session's repositories
             return self.inbox_tool(s, args, forge="github")
         if tool.startswith("github_"):

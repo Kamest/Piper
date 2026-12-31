@@ -137,8 +137,8 @@ CLAUDE_MD_BLOCK = """
 - Choose the PR/MR tool by the repository remote: `gitlab_mr_create` creates a GitLab MR;
   `github_pr_create` creates a GitHub PR. Push first with `git_push`. Piper supports both
   forges; `gitlab_*` tools are GitLab-only, not a limit on Piper as a whole. `github_*` tools
-  are listed only when the GitHub module is enabled for this session. If absent, report the
-  missing module to the user; a local `gh` binary does not supply the host authentication.
+  require GitHub enabled at session start. If absent, check Settings > Features and start
+  a fresh session with updated Piper. Having a local `gh` binary does not supply the host authentication.
 - Database tools `db_connections`, `db_query`, `db_describe`, `db_execute`, ... run on the host
   and use Piper's configured credentials and tunnels. Prefer them to an in-sandbox client.
   `db_query` only reads; changes go through `db_execute`. Production writes require an explicit
@@ -669,12 +669,24 @@ def rewrite_host_paths(settings_path: str, real_claude: str, in_home_claude: str
 GITHUB_MD = """
 - GitHub is reachable the same way: `github_issue`, `github_pr`, `github_pr_create`, `github_inbox`, ... (repo
   `owner/repo`, or `host/owner/repo` for GitHub Enterprise) - scoped to this project's GitHub
-  repos; Piper uses the host token. Comments, issue / PR writes and PR creation follow their
+  repos. Piper uses the host gh login. Use `github_runs` (`head_sha`: only the runs of that commit) and
+  `github_run_jobs` for Actions. Comments, issue / PR writes and PR creation follow their
   Security approval switches like the GitLab ones.
 """
 
 def prod_flag(role: str) -> list[str]:
     return ["--prod"] if role in ("session", "advisor", "workspace") and features.on("prod") else []
+
+
+def github_enabled(role: str) -> bool:
+    return role not in ("prodcheck", "local-provider") and features.on("github")
+
+
+def mcp_args(box_in: str, role: str) -> list[str]:
+    """Shared by mcp.json and both Codex configuration modes."""
+    return ([box_in + "/piper/piper-mcp.py", "--role", role, "--mailbox", box_in + "/piper-mailbox"]
+            + (["--github"] if github_enabled(role) else []) + notes_flag(role) + host_run_flag(role)
+            + prod_flag(role))
 
 
 def notes_flag(role: str) -> list[str]:
@@ -748,7 +760,7 @@ def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea
     if "<!-- Piper:" not in text:
         with open(md, "w") as f:
             f.write(text.rstrip() + "\n" + CLAUDE_MD_BLOCK
-                    + (GITHUB_MD if role != "prodcheck" and features.on("github") else "") + extra_md)
+                    + (GITHUB_MD if github_enabled(role) else "") + extra_md)
 
 
 def fresh_dir(path: str, carry: tuple = ()) -> None:
@@ -780,9 +792,7 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     for f in ("piper-mcp.py", "piper-event.py", "idea-bridge.py"):
         shutil.copy2(os.path.join(PIPER_DIR, "sandbox", f), os.path.join(piper, f))
     servers = {"piper": {"type": "stdio", "command": "python3",
-                         "args": [box_in + "/piper/piper-mcp.py", "--role", role, "--mailbox", box_in + "/piper-mailbox"]
-                         + (["--github"] if role != "prodcheck" and features.on("github") else []) + notes_flag(role)
-                         + host_run_flag(role) + prod_flag(role)}}
+                         "args": mcp_args(box_in, role)}}
     if idea:
         servers["idea"] = {"type": "stdio", "command": "python3", "args": [box_in + "/piper/idea-bridge.py"] + list(idea)}
     if role == "prodcheck":   # its observability server, so the check can run with --strict-mcp-config

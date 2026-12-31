@@ -480,5 +480,20 @@ class GuiTest(unittest.TestCase):
         self.assertEqual((r["type"], r["forge"], r["mr"]["draft"], r["notes"][0]["user"]), ("mr", "github", True, "bob"))
 
 
+class HeadCommitTest(unittest.TestCase):
+    def test_actions_for_exact_pr_head_and_job_results(self):
+        sha = "a" * 40
+        client, op = gh({
+            ("GET", "/repos/acme/shop/actions/runs"): {"workflow_runs": [{"id": 8, "head_sha": sha}]},
+            ("GET", "/repos/acme/shop/actions/runs/8/jobs"): {"jobs": [
+                {"id": 1, "conclusion": "failure", "steps": [{"name": "unit", "conclusion": "failure"}]}]},
+        })
+        pr = github._shape({"head": {"sha": sha}})
+        runs = github.call(client, "github_runs", {"head_sha": pr["head_sha"]}, ["acme/shop"], hidden)
+        self.assertEqual(op.sent[0]["query"]["head_sha"], sha)
+        jobs = github.call(client, "github_run_jobs", {"run_id": runs["runs"][0]["id"]}, ["acme/shop"], hidden)
+        self.assertEqual(jobs["jobs"][0]["failed_steps"], ["unit"])
+
+
 if __name__ == "__main__":
     unittest.main()

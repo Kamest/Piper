@@ -105,7 +105,7 @@ GITLAB = [
          dict(PROJECT, iid=I, target_iid=I, target_project=dict(S, description="default: the same project"),
               type={"type": "string", "enum": ["relates_to", "blocks", "is_blocked_by"]}), ["iid", "target_iid"]),
     tool("gitlab_mr_create", "Open a GitLab merge request (MR). For a GitHub pull request (PR), use github_pr_create "
-         "when listed; if absent, the GitHub module is disabled for this session, not unsupported by Piper. "
+         "when listed. If absent, check Settings > Features and start a fresh session with updated Piper. "
          "Push the branch first. source_branch defaults to the current "
          "branch, target_branch to the project's default branch." + CONFIRM,
          dict(PROJECT, title=S, description=S, source_branch=S, target_branch=S, draft={"type": "boolean"},
@@ -166,7 +166,7 @@ GITHUB = [   # W23: only with --github (the module on); every call goes through 
     tool("github_pr_files", "Changed files of a pull request with their diff (files matching the isolation policy are withheld).",
          dict(REPO, **NUM), ["number"]),
     tool("github_runs", "Recent GitHub Actions workflow runs (status, conclusion, pipeline_status in GitLab's words).",
-         dict(REPO, branch=S, per_page=I)),
+         dict(REPO, branch=S, head_sha=dict(S, description="Filter by github_pr head_sha"), per_page=I)),
     tool("github_run_jobs", "Jobs of a workflow run: status, conclusion, failed steps - which one failed.",
          dict(REPO, run_id=I), ["run_id"]),
     tool("github_job_log", "The tail of a FAILED Actions job's log (timestamps and ANSI stripped, secret-looking values "

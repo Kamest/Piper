@@ -493,6 +493,9 @@ running sessions survive it.
   the findings, the build's result) is asked for it once instead of ending with nothing. A Direct session that stops at
   the CLI's login or trust question says that the line waits for you; it looked like work. The empty view no longer
   stays at "Loading…".
+- Hole Codex sessions now use the same GitHub MCP flag as Claude for both private and host Codex homes.
+  `github_pr` names the head commit (`head_sha`) and `github_runs` can list the runs of that commit only.
+  Verified by `test_codexcfg.py`, `test_github.py` and `test_mcp.py`; not tried in a real Codex session yet.
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and

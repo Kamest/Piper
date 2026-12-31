@@ -262,9 +262,7 @@ def config_toml(template_text: str, box_in: str, role: str, project_dir: str, id
               # a tool behind a card waits up to 15 min (piper-mcp CONFIRMED); Codex gives up after 60 s by
               # default and then retries a write the user approves meanwhile - a duplicate issue / MR
               "tool_timeout_sec = 960",
-              "args = %s" % _toml([box_in + "/piper/piper-mcp.py", "--role", role,
-                                   "--mailbox", box_in + "/piper-mailbox"] + sessioncfg.notes_flag(role)
-                                   + sessioncfg.host_run_flag(role) + sessioncfg.prod_flag(role)), ""]
+              "args = %s" % _toml(sessioncfg.mcp_args(box_in, role)), ""]
     if idea:   # policy idea_in_sessions: idea-bridge.py is in the box (sessioncfg.build_box)
         lines += ["[mcp_servers.idea]", 'command = "python3"',
                   "args = %s" % _toml([box_in + "/piper/idea-bridge.py"] + list(idea)), ""]
@@ -305,13 +303,16 @@ def copy_host_hooks(destination: str) -> None:
         common.safe_write(destination, target, data, mode=mode, exact_mode=True)
 
 
+def _instructions(role: str) -> str:
+    return sessioncfg.CLAUDE_MD_BLOCK + (sessioncfg.GITHUB_MD if sessioncfg.github_enabled(role) else "")
+
+
 def overrides(box_in: str, role: str, project_dir: str, events_name: str, extra_md: str = "",
               idea: list | None = None, local: dict | None = None) -> list[str]:
     """`codex -c` args with what build() writes into a session CODEX_HOME, for a session on the
     real ~/.codex (policy codex_dir=host): Piper never writes there, the host Codex reads it too."""
     mcp = {"piper": {"command": "python3", "tool_timeout_sec": 960,   # 960: see config_toml
-                     "args": [box_in + "/piper/piper-mcp.py", "--role", role, "--mailbox", box_in + "/piper-mailbox"]
-                     + sessioncfg.notes_flag(role) + sessioncfg.host_run_flag(role) + sessioncfg.prod_flag(role)}}
+                     "args": sessioncfg.mcp_args(box_in, role)}}
     if idea:
         mcp["idea"] = {"command": "python3", "args": [box_in + "/piper/idea-bridge.py"] + list(idea)}
     if local:
@@ -322,7 +323,7 @@ def overrides(box_in: str, role: str, project_dir: str, events_name: str, extra_
            # one inline table: codex -c splits a dotted key on every "." (and the first "="), quotes or not -
            # a path with a dot (a worktree under .claude/) would be ignored as projects."<half>"
            "projects={%s={trust_level=\"trusted\"}}" % _toml(project_dir),
-           "developer_instructions=%s" % _toml(sessioncfg.CLAUDE_MD_BLOCK.strip() + extra_md)]
+           "developer_instructions=%s" % _toml(_instructions(role).strip() + extra_md)]
     # Codex merges -c tables with the host's config: replacing an HTTP server with
     # command/args leaves its url behind and prevents the CLI from starting. Keep
     # the known host entry disabled for this invocation. Always use a separate,
@@ -409,7 +410,7 @@ def build(codex_dir: str, box_in: str, role: str, project_dir: str, events_name:
         with open(md) as f:
             text = f.read()
     with open(md, "w") as f:
-        f.write((text.rstrip() + "\n" if text.strip() else "") + sessioncfg.CLAUDE_MD_BLOCK + extra_md)
+        f.write((text.rstrip() + "\n" if text.strip() else "") + _instructions(role) + extra_md)
 
 
 def _digest(raw: bytes) -> str:

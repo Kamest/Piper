@@ -267,6 +267,7 @@ def _shape(d: dict) -> dict:
            "created_at": d.get("created_at"), "updated_at": d.get("updated_at"), "web_url": d.get("html_url")}
     if "head" in d or d.get("pull_request"):
         out["source_branch"] = (d.get("head") or {}).get("ref")
+        out["head_sha"] = (d.get("head") or {}).get("sha")
         out["target_branch"] = (d.get("base") or {}).get("ref")
         out["draft"] = bool(d.get("draft"))
         if "requested_reviewers" in d:
@@ -738,7 +739,8 @@ def call(gh: GitHub, tool: str, args: dict, allowed: list[str], hidden, scrub: b
             out["truncated"] = True
     elif tool == "github_runs":
         r = _dict(gh._req("GET", "/repos/%s/actions/runs" % repo,
-                          {"branch": args.get("branch") or args.get("ref"), "per_page": per_page}), "runs")
+                          {"branch": args.get("branch") or args.get("ref"), "head_sha": args.get("head_sha"),
+                           "per_page": per_page}), "runs")
         out = {"runs": [dict({k: x.get(k) for k in RUN_KEYS}, pipeline_status=run_status(x))
                         for x in _list(r.get("workflow_runs") or [], "runs")]}
     elif tool == "github_run_jobs":

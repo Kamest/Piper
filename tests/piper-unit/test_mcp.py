@@ -157,6 +157,21 @@ class McpTest(unittest.TestCase):
             self.assertNotIn('project', schema.get('required', []))
         self.assertNotIn('project', definitions['http_env_set']['inputSchema']['properties'])
 
+    def test_codex_session_argv_reaches_github_discovery(self):
+        import codexcfg
+        import tomllib
+        with mock.patch.object(codexcfg.sessioncfg.features, "on", side_effect=lambda name: name == "github"):
+            config = tomllib.loads(codexcfg.config_toml("", self.home, "session", "/project"))
+        args = config["mcp_servers"]["piper"]["args"]
+        result = self.run_mcp("session", [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], extra=args[3:])
+        names = {t["name"] for t in result[0]["result"]["tools"]}
+        self.assertLessEqual({"github_pr", "github_runs", "gitlab_mr"}, names)
+
+    def test_github_runs_can_be_asked_for_one_commit(self):
+        reply = self.run_mcp("session", [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}], extra=["--github"])
+        schemas = {t["name"]: t["inputSchema"] for t in reply[0]["result"]["tools"]}
+        self.assertIn("head_sha", schemas["github_runs"]["properties"])
+
     def test_github_tools_only_with_the_flag_and_never_for_prodcheck(self):
         # W23: piperd passes --github while the module is on; the tools carry no token, piperd's gh login answers
         lst = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
@@ -174,7 +189,7 @@ class McpTest(unittest.TestCase):
             desc = {t["name"]: t["description"] for t in reply[0]["result"]["tools"]}
             self.assertIn("GitLab merge request (MR)", desc["gitlab_mr_create"])
             self.assertIn("github_pr_create", desc["gitlab_mr_create"])
-            self.assertIn("GitHub module is disabled", desc["gitlab_mr_create"])
+            self.assertIn("Settings > Features", desc["gitlab_mr_create"])
             self.assertIn("GitLab or GitHub", desc["git_run"])
             if enabled:
                 self.assertIn("GitHub pull request (PR)", desc["github_pr_create"])
