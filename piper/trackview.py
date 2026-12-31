@@ -117,9 +117,7 @@ class TrackView:
         shown, unread = self._tracks_shown()
         counts = [self._tracks_counts(r["state"]) for r in shown]
         scribe = self.scribe_status()
-        said = [scribe["on"], scribe["error"]]
-        if scribe["error"]:   # not `calls` itself: every reading would load the list again
-            said += [scribe["at"], scribe["daily"], scribe["calls"] >= scribe["daily"]]
+        said = [scribe[k] for k in ("on", "error", "at", "unread", "newest", "until", "lifted", "daily")]
         seen = [[r["id"], r["project"], r["state"]["seq"], len(r["state"]["points"]), len(r["state"]["tracks"])] for r in shown]
         off = [s.id for s in list(self.sessions.values()) if s.tracks_off]
         explained = [self._explain_epoch, self._explain_version]
@@ -142,8 +140,7 @@ class TrackView:
                 "settings_error": tracks.skipped() is None}
 
     def tracks_queue(self, now: float) -> list[dict]:  # noqa: ARG002 - like lines_queue
-        """The Needs-you rows (feed._queue_all): the open questions an agent cannot go on without. Not for a session that
-        is gone - its answer would reach nobody; the view still lists the question."""
+        """Needs you (feed._queue_all): blocking questions with a session to answer, and one row for unread replies."""
         out = []
         for r in self._tracks_shown()[0]:
             for p in tracks.by_age(r["state"]["points"]):
@@ -156,6 +153,19 @@ class TrackView:
                             "title": p["title"], "body": label, "quote": None, "since": seconds(p["opened"]),
                             "subject": {"type": "track", "key": key, "label": label, "project": s.project},
                             "actions": [{"op": "track", "label": "Answer", "args": {"repo": r["id"], "point": p["id"]}}]})
+        if features.on(tracks.MODULE):
+            scribe = self.scribe_status()
+            n, reason = scribe["unread"], scribe["error"]
+            if scribe["on"] and n and reason:
+                body = {"limit": "The daily search limit was reached.", "plan": "Claude's plan is at 90% or more."}.get(
+                    reason, "The search could not read some replies.") + " Tracks offers to read them."
+                if reason == "full":
+                    body = "Claude's plan is full. The search reads these replies after the reset."
+                out.append({"key": "track-search:%s" % scribe["at"], "kind": "action", "level": "waiting", "source": "track",
+                            "title": "Questions may be missing: %d %s unread" % (n, "reply" if n == 1 else "replies"),
+                            "body": body, "quote": None, "since": scribe["at"],
+                            "subject": {"type": "track", "key": "", "label": "Tracks"},
+                            "actions": [{"op": "track", "label": "Open Tracks", "args": {}}]})
         return out
 
     def tracks_post(self, op: str, body: dict) -> dict:

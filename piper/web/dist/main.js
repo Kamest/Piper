@@ -69,7 +69,7 @@ import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, lay
 import { openPalette } from './palette.js';
 import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows } from './inspector.js';
-import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder } from './queue.js';
+import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTrackSearch, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder } from './queue.js';
 import { NavHistory } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
@@ -4157,7 +4157,7 @@ function openLine(id) {
         setView('lines');
     linesView.show(id);
 }
-/** Tracks: its view, and the way from a question's row in Needs you to its card */
+/** Tracks: its view, and the way in from Needs you */
 const tracksView = createTracks({ on: () => on('tracks'), toast, open: (sid) => { select(sid); setView('convo'); },
     session: (sid) => {
         const s = session(sid);
@@ -4746,7 +4746,7 @@ const queue = createQueue({
         const a = it.action;
         if (!a)
             return;
-        if (state.feed?.on || allowedFailed(a)) {
+        if (state.feed?.on || allowedFailed(a) || isTrackSearch(a)) {
             void feedApi.dismiss(a.key).then(() => { etag = ''; if (state.feed?.on)
                 feed.reload(); }).catch((e) => toast(String(e instanceof Error ? e.message : e)));
         }

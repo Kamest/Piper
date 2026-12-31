@@ -890,8 +890,10 @@ class Session:
         self.handoff_sending = False
         self.track_asked = False                     # tracks: the agent reported a question itself in this turn
         self.scribe_queue: list[dict] = []           # ... closing messages waiting for the scribe (trackscribe.py)
+        self.scribe_replay: dict | None = None       # only the last replayed reply can be recovered
         self.scribe_busy = False
         self.scribe_seen = str(kw.get("scribe_seen") or "")
+        self.scribe_seen_at = 0.0                    # retrying an older reply must not replace the newest digest
         self.answers: dict[str, str] | None = None   # tracks: the user's answers to hand over; None = ask the log
         self.answers_offered: set[str] = set()       # ... those lying in the box for the agent's hook
         self.answers_off = False                     # ... Tracks is off here, and nothing is left in the box
@@ -8582,6 +8584,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 print("piperd: quiet coordinator: %s" % common.brief_error(e), flush=True)
             for s in list(self.sessions.values()):
                 if s.state not in ACTIVE:
+                    if s.scribe_queue or s.scribe_replay is not None:
+                        try:
+                            if not s.ev_live:
+                                self._events(s)
+                            self._scribe_tick(s)
+                        except Exception as e:  # noqa: BLE001
+                            print("piperd: scribe %s: %s" % (s.id, common.brief_error(e)), flush=True)
                     continue
                 try:
                     self._stop_nudge(s)
@@ -8956,6 +8965,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             s.codex_permissions.clear()
             s.codex_review.clear()
             s.ev_live = False   # live once _events has caught up with the (new) hook file
+            s.scribe_replay = None
 
     def _questions(self, s: Session) -> None:
         """Index explicit question tools without pretending a working agent is idle.
@@ -9450,12 +9460,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         # the file is sandbox-written: symlink-safe reads only (common.safe_*)
         try:
             size = common.safe_size(s.box, s.names["events"])
+        except FileNotFoundError:
+            if not s.ev_live:
+                self._scribe_caught_up(s)
+            return
         except OSError:
-            s.ev_live = True   # no hook file yet: nothing to replay, the first events are live
             return
         if size <= s.events_off:
             s.events_off = min(s.events_off, size)
-            s.ev_live = True   # caught up (a replay after a piperd restart is over)
+            if not s.ev_live:
+                self._scribe_caught_up(s)
             return
         live = s.ev_live
         try:
@@ -9589,6 +9603,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     s.background_since = float(ts)
             if ev == "UserPromptSubmit":
                 s.track_asked = False
+                self._scribe_submit(s, e, live)
             elif ev == "Stop":
                 self._scribe_stop(s, e, live)
             if ev in ("Stop", "UserPromptSubmit", "Notification"):
@@ -9651,6 +9666,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
                             print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     self.ts_prompt_event(s, e, e.get("_human"))   # 9.12 A: when the user worked on what
+        if not live and s.events_off >= size:
+            self._scribe_caught_up(s)
         if chunk:
             # a /login (or a refreshed token) serves the next start right away, not only after this
             # session ends - a second session started meanwhile would ask for a login again

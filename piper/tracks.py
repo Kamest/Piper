@@ -714,13 +714,14 @@ def dismiss(repo: str, ident: str) -> None:
 # ------------------------------------------------------------------ what the scribe found
 FOUND_MAX = 8        # new points of one message
 KNOWN_MAX = 60       # points the scribe is told about
+PROMPT_MAX = 300     # piper-event.py clips prompt strings at this length
 DISMISSED = "not a question"
 
 
-def known(repo: str, session: str) -> list[dict]:
+def known(repo: str, session: str, at: float | None = None) -> list[dict]:
     """What the scribe is told about _scribe_points; `yours` = it found the point itself."""
     out = []
-    for p in _scribe_points(load(repo)["points"], session):
+    for p in _scribe_points(load(repo)["points"], session, at):
         status = DISMISSED if _dismissed(p) else p["state"] + (", yours" if p["by"] == "scribe" else "")
         out.append({"id": p["id"], "title": p["title"], "status": status})
     return out[-KNOWN_MAX:]
@@ -730,9 +731,11 @@ def _dismissed(point: dict) -> bool:
     return point["state"] == "withdrawn" and point["moved_by"] == "human"
 
 
-def _scribe_points(points: dict, session: str) -> list[dict]:
-    """The session's points that must not be stored again: the awaited ones and those the human dismissed."""
-    return [p for p in by_age(points) if p["session"] == session and (p["state"] in AWAITED or _dismissed(p))]
+def _scribe_points(points: dict, session: str, at: float | None) -> list[dict]:
+    """Include points that were still relevant when the reply arrived. Log times have second precision."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)) if at is not None else ""
+    return [p for p in by_age(points) if p["session"] == session and
+            (p["state"] in AWAITED or _dismissed(p) or since and p["changed"] >= since)]
 
 
 def _cut(v, limit: int):
@@ -753,10 +756,12 @@ def _found_question(item: dict) -> dict:
     return _question(args)
 
 
-def found(repo: str, project: str, session: str, doc: dict, spoke: float, at: float | None = None) -> tuple[list[str], list[str]]:
+def found(repo: str, project: str, session: str, doc: dict, spoke: float, at: float | None = None,
+          known_since: float | None = None) -> tuple[list[str], list[str]]:
     """Store what the scribe read in a reply: (new points, settled ones). A point it cannot say properly is left out.
     `spoke`: when the human last wrote to the session; only an older point of the scribe can be settled.
-    `at`: when the reply came, by the host's clock - the human may have answered it before it was read; None = now."""
+    `at`: when the reply came, by the host's clock - the human may have answered it before it was read; None = now.
+    `known_since`: a question settled after it is not asked again; None = `at`."""
     points, settled = (doc.get(k) if isinstance(doc.get(k), list) else [] for k in ("points", "settled"))
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(spoke))
     new, over = [], []
@@ -770,7 +775,7 @@ def found(repo: str, project: str, session: str, doc: dict, spoke: float, at: fl
             over.append(ident)
     for item in points[:FOUND_MAX]:
         def add(state, item=item):
-            mine = _scribe_points(state["points"], session)
+            mine = _scribe_points(state["points"], session, at if known_since is None else known_since)
             if item.get("same_as") in [p["id"] for p in mine]:
                 return None
             data = _found_question(item)
