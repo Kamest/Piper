@@ -488,12 +488,28 @@ export function openGitWindow(deps: GitWindowDeps, project: string): void {
   }
 
   function removeWorktree(w: GitWorktree): void {
-    const name = worktreeLabel(w).slice(1);
     openSheet('Remove worktree', [
       h('p', {}, `Remove ${w.path}? The branch ${w.branch || '(detached)'} stays; uncommitted changes there make git refuse.`),
       ...(w.sessions.length ? [h('p', { class: 'warn small' }, `${w.sessions.length} live sessions use this checkout and will lose their working directory. The sessions are not stopped automatically.`)] : []),
     ], [h('button', { onclick: closeSheet }, 'Cancel'),
-      h('button', { class: 'danger', onclick: () => { closeSheet(); void op('Remove worktree', async () => (await api.gitWorktree(project, { action: 'remove', name })).data, () => `Removed ${w.path}`); } }, 'Remove')]);
+      h('button', { class: 'danger', onclick: () => { closeSheet(); void dropWorktree(w, false); } }, 'Remove')]);
+  }
+
+  async function dropWorktree(w: GitWorktree, force: boolean): Promise<void> {
+    const r = await op('Remove worktree', async () => (await api.gitWorktree(project, { action: 'remove', name: worktreeLabel(w).slice(1), force })).data,
+      (x) => (x?.removed ? `Removed ${w.path}` : undefined));
+    if (r && !r.removed && r.ignored?.length) confirmIgnored(w, r.ignored, r.ignored_count ?? r.ignored.length);
+  }
+
+  function confirmIgnored(w: GitWorktree, ignored: string[], count: number): void {
+    const shown = ignored.slice(0, 20);
+    openSheet('Remove worktree', [
+      h('p', { class: 'gw-danger' }, h('i', { class: 'fi fi-alert', 'aria-hidden': 'true' }),
+        h('span', {}, 'Git ignores these files, so they are in no commit. Removing the worktree deletes them for good.')),
+      h('div', { class: 'gw-lost' }, ...shown.map((p) => h('div', {}, h('code', {}, p))),
+        count > shown.length ? h('p', { class: 'mut small' }, `… and ${count - shown.length} more`) : null),
+    ], [h('button', { onclick: closeSheet }, 'Cancel'),
+      h('button', { class: 'danger', onclick: () => { closeSheet(); void dropWorktree(w, true); } }, 'Remove and delete them')]);
   }
 
   // ---- log

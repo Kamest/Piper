@@ -134,7 +134,7 @@ Routes:
                                    add, del, binary, withheld}]}   GET /api/git/blob ?...&path=&side=old|new -> {text, exists}
   POST /api/git/branch {project, action: switch|create|delete, name, start?, checkout?, force?}
   POST /api/git/fetch|pull {project}   fetch --all --prune / pull --ff-only (or explicit mode=merge)
-  POST /api/git/worktree {project, action: add|remove, name, branch?, new?, start?}   <base>/.claude/worktrees/<name>,
+  POST /api/git/worktree {project, action: add|remove, name, branch?, new?, start?, force?}   <base>/.claude/worktrees/<name>,
                                    then project `<base>@<name>`
   POST /api/sessions/<id>/git/message {files}   -> {message, withheld: [path], truncated}   host claude -p (Haiku, no tools)
   POST /api/sessions/<id>/git/mr-message {target}   -> {title, description, withheld, truncated}   the same, from the branch

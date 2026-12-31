@@ -661,6 +661,10 @@ running sessions survive it.
   the code. It is woken by events only, batched, at most a set number of times a day, and Piper replaces its session
   after a limit. It takes no session slot and a Quiet window does not wait for it. A session of its own that ends by itself keeps the work, says why and is tried again later. The
   switch, the projects and the model are set by a human only (`settings.AGENT_DENY`).
+- Git window: removing a worktree deleted the files git ignores there (`.env`, local settings) without a word, because
+  `git worktree remove` does. Piper now lists them, single files before whole folders, and removes the worktree only
+  after a second confirmation; `POST /api/git/worktree` answers `{removed: "", ignored}` until it gets `force: true`.
+  Uncommitted changes still make it refuse. Verified by `test_gitwindow.py`.
 - Sessions: Piper counts how often a Claude conversation was compacted (`compactions`; for Codex it is not known and
   not shown as 0). Verified, with the lead, by `test_lead.py`, `lead.test.mjs`, `test_feed.py` and on a separate
   instance with real direct sessions: a question, finished turns and three gates judged, a recommendation sent, a

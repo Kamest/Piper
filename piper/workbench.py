@@ -2226,8 +2226,9 @@ class Workbench:
 
     @quietwindow.managed("worktree")
     def git_worktree_op(self, key: str, body: dict) -> dict:
-        """POST /api/git/worktree {project, action: add|remove, name, branch?, new?, start?}: worktrees live in
-        `<base>/.claude/worktrees/<name>` (the repo convention), opened as project `<base>@<name>`."""
+        """POST /api/git/worktree {project, action: add|remove, name, branch?, new?, start?, force?}: worktrees live in
+        `<base>/.claude/worktrees/<name>` (the repo convention), opened as project `<base>@<name>`. A remove that would
+        delete ignored files answers {removed: "", ignored} and changes nothing without force."""
         base = self._git_base(self.gui_project(key))
         top = self._top(base)
         action, name = str(body.get("action") or ""), str(body.get("name") or "").strip()
@@ -2252,7 +2253,9 @@ class Workbench:
             wt = projects.worktree(base, name)
             if wt is None:
                 raise ValueError("no worktree %r of %s" % (name, base["key"]))
-            r = gitops.worktree_remove(top, wt["path"])
+            r = gitops.worktree_remove(top, wt["path"], body.get("force") is True)
+            if not r["removed"]:
+                return r
             self.forget_root(wt["path"])
             self.forget_worktree_stack(wt["path"])
         else:

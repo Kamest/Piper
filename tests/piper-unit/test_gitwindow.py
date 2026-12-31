@@ -196,6 +196,30 @@ class GitWindowTest(unittest.TestCase):
         self.assertEqual(self.m.repo_top(wt), wt)
         self.assertEqual(self.m.worktree_stack_mode(wt), "main")
 
+    def test_worktree_remove_names_ignored_files_and_deletes_them_only_when_confirmed(self):
+        write(self.root, ".gitignore", ".env\nbuild/\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "chore: ignore")
+        self.m.git_worktree_op(self.key, {"action": "add", "name": "ign", "new": True})
+        wt = os.path.join(self.root, ".claude", "worktrees", "ign")
+        write(wt, "build/a.o", "o")
+        write(wt, "build/b.o", "o")
+        write(wt, "src/.env", "TOKEN=x\n")
+        self.m.set_worktree_stack_mode(wt, "own")
+        for body in ({}, {"force": False}, {"force": "true"}):   # only a real true confirms
+            r = self.m.git_worktree_op(self.key, {"action": "remove", "name": "ign", **body})
+            self.assertEqual(r, {"removed": "", "ignored": ["src/.env", "build/"], "ignored_count": 2})
+            self.assertTrue(os.path.isfile(os.path.join(wt, "src/.env")))
+        self.assertEqual(self.m.worktree_stack_mode(wt), "own")   # nothing was forgotten either
+        # a change git would refuse stays refused, confirmed or not
+        write(wt, "new.txt", "n\n")
+        with self.assertRaisesRegex(gitops.GitError, "has changes"):
+            self.m.git_worktree_op(self.key, {"action": "remove", "name": "ign", "force": True})
+        os.unlink(os.path.join(wt, "new.txt"))
+        r = self.m.git_worktree_op(self.key, {"action": "remove", "name": "ign", "force": True})
+        self.assertEqual(r["removed"], wt)
+        self.assertFalse(os.path.exists(wt))
+
     # ------------------------------------------------------------ branches
     def test_switch_create_delete_with_gits_own_refusals(self):
         r = self.m.git_branch_op(self.key, {"action": "create", "name": "feat/a"})
