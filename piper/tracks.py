@@ -111,6 +111,12 @@ def enabled(project: str) -> bool:
     return skip is not None and project.partition("@")[0] not in skip
 
 
+def offered(s) -> bool:
+    """A session of a project not left out in Settings > Tracks. Not the sessions Lines and the lead start: a line must
+    hear of every word of the human (_line_human_prompt), and an answer from Tracks would pass it by."""
+    return s.kind == "project" and s.origin not in GUIDED and enabled(s.project)
+
+
 def scribe_wanted() -> bool:
     return (_config() or {}).get("scribe") is True   # it costs something: only once the human turned it on
 

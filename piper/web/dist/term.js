@@ -190,6 +190,7 @@ export class TermView {
     inputSeq = 0;
     inputAck = 0;
     typedSeq = 0; // the last input that was not a mouse or focus report: only that one can be missing from the prompt
+    replying = false; // xterm is answering a query of the program right now: its next data is no key
     inputUncertain = false;
     inputHold = '';
     resuming = '';
@@ -383,10 +384,17 @@ export class TermView {
         let initialFocusReports = 0;
         let focusChange;
         const locked = ev.startupLocked;
+        // xterm answers a query synchronously, also one replayed from the history of a process that has ended.
+        const reply = () => { this.replying = true; queueMicrotask(() => { this.replying = false; }); return false; };
+        for (const id of [{ final: 'c' }, { prefix: '>', final: 'c' }, { final: 'n' }, { prefix: '?', final: 'n' }]) {
+            this.term.parser.registerCsiHandler(id, () => !!locked?.() || reply());
+        }
+        for (const id of [{ intermediates: '$', final: 'p' }, { prefix: '?', intermediates: '$', final: 'p' }])
+            this.term.parser.registerCsiHandler(id, reply);
+        this.term.parser.registerDcsHandler({ intermediates: '$', final: 'q' }, reply);
+        for (const id of [4, 10, 11, 12])
+            this.term.parser.registerOscHandler(id, reply);
         if (locked) {
-            for (const id of [{ final: 'c' }, { prefix: '>', final: 'c' }, { final: 'n' }, { prefix: '?', final: 'n' }]) {
-                this.term.parser.registerCsiHandler(id, locked);
-            }
             // xterm reports focus synchronously for each DECSET 1004. Let it set
             // every mode, including any others requested in the same sequence.
             this.term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
@@ -456,7 +464,7 @@ export class TermView {
             }
             this.input.dataAt = Date.now();
             // the phone dock's sticky ctrl turns the next typed character into its control code
-            this.send({ t: 'in', d: this.touchKeys?.modify(d) ?? d });
+            this.send({ t: 'in', d: this.replying ? d : this.touchKeys?.modify(d) ?? d }, this.replying);
         });
         this.term.onBinary((d) => { this.input.dataAt = Date.now(); this.sendBinary(d); });
         this.stopReady = onTransportReady(() => {
@@ -1487,7 +1495,8 @@ export class TermView {
                 this.channelClosed = false;
                 this.channelReconnect = false;
                 this.channelBanner.classList.add('hidden');
-                this.processExited = false; // a reconnect may have missed the new process's respawn event
+                // a reconnect may have missed the new process's respawn event; the replay of an ended one is parsed before its exit event
+                this.processExited = msg.info?.alive === false && !sshOnly(this.id);
                 this.syncKeys();
                 hello = true;
                 orderedReplay = msg.info?.replay_geometry === true;
@@ -1575,12 +1584,9 @@ export class TermView {
             else if (msg.t === 'respawn') {
                 this.processIdentity = '';
                 this.selectionReplay = null;
-                this.interrupted();
+                this.clearHold(false); // what the ended process did not take cannot be in the new one's prompt
                 this.inputEpoch = msg.input_epoch ?? '';
                 this.inputReady = true;
-                this.inputAck = this.inputSeq;
-                if (this.inputUncertain)
-                    this.holdInput();
                 this.processExited = false;
                 this.touchKeys?.reset();
                 this.syncKeys();
@@ -1654,10 +1660,7 @@ export class TermView {
                 this.resuming = '';
                 if (this.inputEpoch)
                     this.holdInput();
-                const now = Date.now();
-                if (now - this.refusedAt > 1500)
-                    this.ev.onRefused(msg.error ?? 'refused');
-                this.refusedAt = now;
+                this.refused(msg.error ?? 'refused');
             }
         };
         ws.onclose = (e) => {
@@ -1735,9 +1738,9 @@ export class TermView {
         if (focus)
             this.term.focus();
     }
-    send(msg) {
+    send(msg, reply = false) {
         const input = msg.t === 'in';
-        const report = input && (msg.binary === true || REPORT.test(String(msg.d)));
+        const report = input && (reply || msg.binary === true || REPORT.test(String(msg.d)));
         if (input && this.channelClosed) {
             this.drop('terminal channel closed', report);
             return;
@@ -1751,6 +1754,11 @@ export class TermView {
             this.drop('process takes no input', true);
             return;
         }
+        if (input && this.processExited && !sshOnly(this.id)) {
+            this.drop('process takes no input');
+            this.refused('exited');
+            return;
+        }
         if (this.ws?.readyState === WebSocket.OPEN) {
             if (input && (!this.inputReady || this.inputUncertain)) {
                 this.drop('check terminal input', report);
@@ -1760,7 +1768,7 @@ export class TermView {
                 if (!msg.d)
                     return;
                 if (this.inputEpoch) { // a host before v10 has no ACK: only input that really did not leave (drop) is asked about
-                    msg = { ...msg, epoch: this.inputEpoch, seq: ++this.inputSeq };
+                    msg = { ...msg, epoch: this.inputEpoch, seq: ++this.inputSeq, ...(report ? { report: true } : {}) };
                     if (!report) {
                         this.typedSeq = this.inputSeq;
                         this.rememberInput(true);
@@ -1780,6 +1788,12 @@ export class TermView {
         }
         else if (input)
             this.drop(this.ws ? `socket ${socketState(this.ws.readyState)}` : 'no socket', report);
+    }
+    refused(why) {
+        const now = Date.now();
+        if (now - this.refusedAt > 1500)
+            this.ev.onRefused(why);
+        this.refusedAt = now;
     }
     /** 9.155: input xterm produced that never left (__piperTermDiag) */
     drop(why, report = false) {

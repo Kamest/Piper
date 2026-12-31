@@ -12,6 +12,8 @@ import stat
 import threading
 import time
 
+import httpcookies
+
 MAX_MESSAGE = 64 << 10
 MAX_REQUESTS = 65536
 MAX_TOTAL = 64 << 20
@@ -23,6 +25,7 @@ class Broker:
         os.makedirs(self.path, mode=0o700)
         self.fd = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.callback = callback
+        self.refusal = ''   # why the last message was refused: fixed words, never a payload
         self.total = 0
         self.deadline = time.monotonic() + timeout
         self.stop = threading.Event()
@@ -65,6 +68,7 @@ class Broker:
             data = b'{"ok":false,"error":"HTTP runtime aggregate message limit"}'
         if len(data) > MAX_MESSAGE:
             data = b'{"ok":false,"error":"HTTP runtime reply exceeds 64 KiB"}'
+            self.refusal = 'the reply exceeds 64 KiB'
         name = 'reply-%d.json' % number
         # A hostile child can precreate the name, but never redirect a host write.
         fd = os.open(name + '.tmp', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
@@ -84,10 +88,13 @@ class Broker:
                 except (OSError, ValueError):
                     # Never include attacker-supplied payloads/paths in diagnostics.
                     result = dict(ok=False, error='invalid HTTP runtime message')
+                    self.refusal = 'the message is invalid or a limit was reached'
                 else:
                     try:
                         result = dict(ok=True, **self.callback(message, self.deadline))
-                    except (OSError, ValueError):
+                    except (OSError, ValueError) as error:
+                        self.refusal = (str(error) if isinstance(error, httpcookies.Refused) else
+                                        'a file could not be read or written' if isinstance(error, OSError) else 'invalid value')
                         result = dict(ok=False, error='HTTP runtime dependency was refused; requests may already have run; not retried')
                 try:
                     self._reply(number, result)

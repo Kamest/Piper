@@ -31,6 +31,14 @@ test('new first, alerts before errors before rates, then by count; muted apart',
   assert.deepEqual(g.muted.map((x) => x.title), ['hush']);
 });
 
+test('resolved items have their own group, independent of mute', () => {
+  const resolved = it({ title: 'fixed', new: true, resolved: true, resolved_at: Date.now() / 1000, muted: true });
+  const returned = it({ title: 'back', new: true, returned: true });
+  assert.deepEqual(prodGroups([resolved, returned]), { fresh: [returned], known: [], muted: [], resolved: [resolved] });
+  assert.deepEqual(rowFacts(resolved).facts.slice(-2), ['resolved just now', 'muted']);
+  assert.ok(rowFacts(returned).facts.includes('back after resolve'));
+});
+
 test('schedule label and https-only links', () => {
   assert.equal(scheduleLabel([1, 2, 3, 4, 5], '07:30'), 'Mon–Fri 07:30');
   assert.equal(scheduleLabel([3, 1], '06:00'), 'Mon, Wed 06:00');

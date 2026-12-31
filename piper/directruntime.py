@@ -51,7 +51,7 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None, op
     if s.opts:
         raise ValueError("Hole start options do not apply to direct sessions")
     sessioncfg.build_box(s.box, common.REAL_HOME, s.box, role, guard_git=True,
-                         tracks=role == "session" and tracks.enabled(s.project))
+                         tracks=role == "session" and tracks.offered(s))
     # A new CLI owns this mailbox. Unlike daemon reattachment, a retry must
     # never dispatch requests that the previous process left in its outbox.
     outbox = s.names["mailbox"] + "/out"

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 const renderer = `
       export class Terminal {
-        unicode = {}; parser = { registerOscHandler() {} }; options = {};
+        unicode = {}; parser = { registerOscHandler() {}, registerCsiHandler() {}, registerDcsHandler() {} }; options = {};
         buffer = { active: { getLine: () => ({ translateToString: () => globalThis.__line }) } };
         loadAddon() {} registerLinkProvider() {} onScroll() {} onRender() {} attachCustomKeyEventHandler() {} onData() {} onBinary() {}
         dispose() {} focus() {} reset() {}

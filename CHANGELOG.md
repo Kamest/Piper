@@ -6,6 +6,40 @@ running sessions survive it.
 
 ## Unreleased
 
+- **A worktree removed and added again no longer blocks Piper.** With the `.git` guard on and a session running in the same
+  repository, renewing the record of such a worktree waited for its own lock, and everything that needs a repository waited with
+  it. Taken from #39. Verified by `test_sessions.py`.
+
+## 0.1.74 (2026-12-31)
+
+- **A long Claude conversation shows its newest part.** Of a transcript over 32 MiB Piper read only the beginning, so the
+  Conversation view, the lead, the issue state and the agent's own reading tool took old turns for the latest ones, and the
+  token usage counted the first part only. The whole file is now read in bounded pieces. Verified by `test_digest.py`. (#37)
+- **Generated commit messages, merge request drafts and the production check no longer ask the advisor model.** With
+  `advisorModel` in your Claude Code settings such a call could pay for a second, dearer model too. Verified by
+  `test_gitwindow.py` and `test_sessions.py`; the price of a real call was not measured. (#38)
+- **`.http` runs: many stored cookies no longer stop every request.** When a site names its cookies anew each time, the stored
+  ones outgrew one message to the HTTP client and each later run ended with "HTTP cookie broker refused…" before it sent
+  anything. A request now gets the most recently set ones up to 48 KB, and a refusal says its reason. Verified by
+  `test_httpcookies.py`, `test_httpbroker.py`, `test_httpclient.py` and with the real `ijhttp`. The report in #21 has the
+  same message, but it is not known whether this was its cause.
+- Desktop dependencies: `js-yaml` 4.3.3 (GHSA-2xrw-5p2q-h55j, high; the updater reads its release file with it), and for the
+  build only `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr, GHSA-69rp-mmxg-f33g) and `tar` 8.2.3 (GHSA-q375-c72j-q2hj). The
+  SignPath action is 3.3. `npm audit` reports nothing.
+- **Sessions can read and manage Production errors across projects.** With Production enabled,
+  `production_errors` reads the latest report and `production_update` mutes, unmutes, resolves or reopens
+  an item. Production has Resolve and Reopen buttons. A later check can report a resolved error as new.
+  Verified by `test_prodcheck.py`, `test_mcp.py`, `test_sessioncfg.py` and `prod.test.mjs`.
+
+- **iPhone: the header no longer sits under the status bar.** The exported page may cover the whole screen, but only its
+  bottom edge kept clear of the system's area; when iOS laid it under the clock too, a session's title, Back and ⋯ were
+  blurred and out of reach. Every phone screen now starts below the status bar. Needs a new mobile export and deploy.
+  Verified by `test_mobile.py` and `test_imageview_browser.py` with a simulated 62 px inset; a real iPhone not yet verified.
+- **"Terminal input may be missing" no longer follows an ended session into the continued one.** Opening an ended session
+  replayed the agent's question about the terminal; the terminal's own answer was refused and counted as your lost key,
+  and so did a key pressed after the end. The warning then also covered the new process after Continue. Such answers are
+  now told apart from typing, and a new process starts without the old warning. Verified by `term-redraw.test.mjs`,
+  `test_piperd.py` and in a browser with the real terminal, piperd and ptyhost.
 - **Leads no longer crowd the overview and the pane pickers.** Led projects had a row for every project with a lead, also
   the idle ones, and a led session that waited stood there twice. Led work now stands once among the other sessions with
   the mark "led" or the lead's recommendation; a lead has a row only while it needs you, and one line counts them all
@@ -465,6 +499,9 @@ running sessions survive it.
   the findings, the build's result) is asked for it once instead of ending with nothing. A Direct session that stops at
   the CLI's login or trust question says that the line waits for you; it looked like work. The empty view no longer
   stays at "Loading…".
+- Hole Codex sessions now use the same GitHub MCP flag as Claude for both private and host Codex homes.
+  `github_pr` names the head commit (`head_sha`) and `github_runs` can list the runs of that commit only.
+  Verified by `test_codexcfg.py`, `test_github.py` and `test_mcp.py`; not tried in a real Codex session yet.
 - Lines, an optional module (off by default, in no preset, also for an existing home): the foundation of a line that
   takes one task from an issue to a merge request in fixed steps with gates a human decides at. This first part adds
   the switch, Settings › Lines (the project list and the sub-switches, all off), per-project levels L0–L3 and
@@ -665,6 +702,10 @@ running sessions survive it.
   separate instance with a real agent and a fake forge: a record of the previous version aged by 14 days, with its
   worktree removed, continued after each state of its merge request; headless screenshots at 1280 and 390 px. Not
   exercised: a real GitLab or GitHub.
+- Plan usage: when the login on this computer expired and the last numbers are over 40 minutes old, the row under the
+  sessions says "login expired · run claude" (Codex: "run codex login") instead of showing the old percentage; the
+  strip tile shows the alert. The detail keeps the last numbers with their age and says where to run the command: a
+  login used on another server does not renew this one. Verified by `limits.test.mjs` and headless screenshots.
 - Lines: what an ordinary week of issues needs (still off by default, in every preset). **A test branch**: a project may
   name one (Settings › Lines › the project › "Test branch"); after the merge request a new gate G8, which no level or
   setting passes, asks whether the forge is to merge the line's branch there too. It merges exactly the commit the gate
@@ -677,6 +718,15 @@ running sessions survive it.
   set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+- GitHub: review threads of a pull request. `github_pr` now also returns `review_threads` (thread id, path, line,
+  resolved, outdated, who resolved it, the comments in order; a cut list says so, and so does
+  `review_threads_error` when GitHub does not give the threads), `github_comment` with `thread_id`
+  replies in one, and the new `github_resolve` resolves or, with `resolved: false`, reopens it. A thread's id is global
+  on GitHub, so it is accepted only for a thread of the pull request and repository the call names, checked before the
+  card; the card shows the file, the line and the start of the thread's first comment. Replies follow the GitHub
+  comment switch, resolving the pull request switch, as with GitLab. GitHub Enterprise uses `/api/graphql`.
+  Regression tests in `test_github.py`, `test_sessions.py` and `test_mcp.py`; reading, replying, resolving
+  and reopening tried with a Claude session on a real pull request, not on Enterprise Server.
 - Lead, an optional module (off by default, in no preset): one lead per project watches the sessions and lines you put
   under it and recommends what to do when a turn ends, an agent asks or a gate waits. **It only recommends**: nothing
   is sent, decided or stopped by it, and a gate never waits for it. The queue has the group **Led projects** with the
@@ -688,6 +738,10 @@ running sessions survive it.
   the code. It is woken by events only, batched, at most a set number of times a day, and Piper replaces its session
   after a limit. It takes no session slot and a Quiet window does not wait for it. A session of its own that ends by itself keeps the work, says why and is tried again later. The
   switch, the projects and the model are set by a human only (`settings.AGENT_DENY`).
+- Git window: removing a worktree deleted the files git ignores there (`.env`, local settings) without a word, because
+  `git worktree remove` does. Piper now lists them, single files before whole folders, and removes the worktree only
+  after a second confirmation; `POST /api/git/worktree` answers `{removed: "", ignored}` until it gets `force: true`.
+  Uncommitted changes still make it refuse. Verified by `test_gitwindow.py`.
 - Sessions: Piper counts how often a Claude conversation was compacted (`compactions`; for Codex it is not known and
   not shown as 0). Verified, with the lead, by `test_lead.py`, `lead.test.mjs`, `test_feed.py` and on a separate
   instance with real direct sessions: a question, finished turns and three gates judged, a recommendation sent, a

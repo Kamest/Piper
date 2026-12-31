@@ -22,6 +22,11 @@ import common
 TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 MAX_COOKIES = 3000
 MAX_STATE = 16 << 20
+MAX_SELECTED = 48 << 10   # the cookies of one request: under the broker's 64 KiB reply
+
+
+class Refused(ValueError):
+    """A message of the confined client the jar does not serve; the text is fixed and names no value."""
 
 
 def host(value):
@@ -229,31 +234,39 @@ class Jar:
 
     def __call__(self, message, deadline):
         if time.monotonic() >= deadline:
-            raise ValueError('HTTP cookie deadline')
+            raise Refused('the run reached its deadline')
         if (set(message) not in ({'kind', 'url'}, {'kind', 'url', 'headers'}) or
                 not isinstance(message['url'], str) or len(message['url']) > 8192 or
                 any(ord(c) < 32 for c in message['url'])):
-            raise ValueError('invalid HTTP cookie message')
+            raise Refused('the cookie message is malformed')
         parsed = urllib.parse.urlsplit(message['url'])
         origin = host(parsed.hostname or '')
         if parsed.scheme not in ('https', 'http') or parsed.username is not None or parsed.fragment or parsed.query:
-            raise ValueError('HTTP cookie destination was not granted')
+            raise Refused('the destination of the cookies was not approved')
         if (origin, parsed.port if parsed.port is not None else (443 if parsed.scheme == 'https' else 80)) not in self.allowed:
             if message['kind'] == 'cookie_select' and set(message) == {'kind', 'url'}:
                 # Reveal no credential. The existing transport broker reports the
                 # refused destination as a failed request, preserving earlier results.
                 return dict(cookies=[])
-            raise ValueError('HTTP cookie destination was not granted')
+            raise Refused('the destination of the cookies was not approved')
         if message['kind'] == 'cookie_select' and set(message) == {'kind', 'url'}:
             matches = [e for e in self.entries if (e['cookie']['expires'] is None or e['cookie']['expires'] > time.time()) and
                        (origin == e['cookie']['domain'] if e['cookie']['host_only'] else domain_match(origin, e['cookie']['domain'])) and
                        (not e['cookie']['secure'] or parsed.scheme == 'https') and path_match(parsed.path or '/', e['cookie']['path'])]
-            matches.sort(key=lambda e: (-len(e['cookie']['path']), e['order']))
-            return dict(cookies=[{k:e['cookie'][k] for k in ('name', 'value', 'domain', 'path')} for e in matches])
+            # A site that names its cookies anew each time fills the jar; more than one reply holds would refuse every
+            # later run. The ones not set for the longest time stay out.
+            chosen, size = [], 0
+            for e in sorted(matches, key=lambda e: (-e['received'], -e['order'])):
+                row = {k:e['cookie'][k] for k in ('name', 'value', 'domain', 'path')}
+                size += len(json.dumps(row)) + 2
+                if size > MAX_SELECTED:
+                    break
+                chosen.append((-len(row['path']), e['order'], row))
+            return dict(cookies=[row for _, _, row in sorted(chosen, key=lambda x: x[:2])])
         if (message['kind'] != 'cookie_save' or set(message) != {'kind', 'url', 'headers'} or
                 not isinstance(message['headers'], list) or len(message['headers']) > 256 or
                 any(not isinstance(x, str) for x in message['headers'])):
-            raise ValueError('invalid HTTP cookie update')
+            raise Refused('the cookie update is malformed')
         for header in message['headers']:
             self._receive(header, message['url'], time.time())
         if message['headers']:

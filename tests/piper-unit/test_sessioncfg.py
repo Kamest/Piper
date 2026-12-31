@@ -40,7 +40,7 @@ class SessionCfgTest(unittest.TestCase):
                                    "permissions": {"deny": list(sessioncfg.GIT_ASK)}})
         self.tpl("CLAUDE.md", "# mine\n")
         self.tpl("projects/x.jsonl", "never copied")
-        with mock.patch.object(sessioncfg.features, "on", side_effect=lambda m: m not in ("github", "notes", "host_run")):   # flags: own tests
+        with mock.patch.object(sessioncfg.features, "on", side_effect=lambda m: m not in ("github", "notes", "host_run", "prod")):   # flags: own tests
             sessioncfg.build(self.cfg, "/home/u", "session")
         s = self.settings()
         self.assertIn("/home/u/.claude/statusline.sh", s["statusLine"]["command"])
@@ -146,6 +146,21 @@ class SessionCfgTest(unittest.TestCase):
             self.assertEqual(md.count("<!-- Piper:"), 1)
             args = json.loads(_read(os.path.join(self.cfg, "piper", "mcp.json")))["mcpServers"]["piper"]["args"]
             self.assertEqual("--github" in args, want, (mod, role))
+
+    def test_production_tools_in_claude_and_codex(self):
+        import codexcfg
+        import tomllib
+        for role in ("session", "advisor", "workspace", "prodcheck", "lead"):
+            for enabled in (True, False):
+                want = enabled and role in ("session", "advisor", "workspace")
+                with mock.patch.object(sessioncfg.features, "on", return_value=enabled):
+                    sessioncfg.build_box(self.cfg, "/home/u/.claude", "/home/u/.piper", role)
+                    toml = tomllib.loads(codexcfg.config_toml("", "/home/u/.piper", role, "/p/proj"))
+                    over = codexcfg.overrides("/home/u/.piper", role, "/p/proj", "piper-events.jsonl")
+                args = json.loads(_read(os.path.join(self.cfg, "piper", "mcp.json")))["mcpServers"]["piper"]["args"]
+                self.assertEqual("--prod" in args, want)
+                self.assertEqual("--prod" in toml["mcp_servers"]["piper"]["args"], want)
+                self.assertEqual(any("--prod" in a for a in over), want)
 
     def test_notes_tools_only_for_a_project_session_while_the_module_is_on(self):
         # phase 4: piper-mcp lists notes_* with --notes - Hole Claude (mcp.json), Direct (the same mcp.json),

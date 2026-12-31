@@ -2613,10 +2613,21 @@ def worktree_add(top: str, path: str, branch: str, new: bool = False, start: str
     return {"path": os.path.realpath(path), "branch": branch}
 
 
-def worktree_remove(top: str, path: str) -> dict:
-    """Never forced: git refuses a worktree with changes or untracked files."""
+def ignored_files(top: str) -> list[str]:
+    """What git ignores in the checkout; a folder ignored as a whole is one entry, `name/`. Single files come first:
+    a local settings file must not hide behind the build output."""
+    out = _git(top, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal", "--ignored=traditional")
+    return sorted((e[3:] for e in out.split("\0") if e.startswith("!! ")), key=lambda p: (p.endswith("/"), p))
+
+
+def worktree_remove(top: str, path: str, force: bool = False) -> dict:
+    """Never forced past git: it refuses a worktree with changes or untracked files. git deletes ignored files without
+    a word, so they are named and nothing is removed until `force`, which the GUI asks for after showing them."""
     if _has_changes(path):
         raise GitError("the worktree has changes - commit or discard them first")
+    ignored = ignored_files(path)
+    if ignored and not force:
+        return {"removed": "", "ignored": ignored[:200], "ignored_count": len(ignored)}
     _git(top, "worktree", "remove", "--", path, timeout=120)
     return {"removed": path}
 

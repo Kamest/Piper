@@ -24,13 +24,22 @@ are offered unless Security › Block merge / CI actions is enabled.
 
 ## GitHub
 
-Turn the `github` module on (Setup → features) and run `gh auth login` on the host.
+Enable **Settings → Workspace → Features → GitHub** and use **Settings → Version Control →
+GitHub → Verify login**. This checks the daemon's login with a fresh `gh` lookup and a GitHub
+user request. If needed, run `gh auth login --hostname github.com` on the host as the service user.
+Check the service's PATH, HOME, GH_CONFIG_DIR and keychain access if only the terminal works.
+The module switch takes effect immediately on the daemon. Start a fresh session to refresh the MCP
+tool list. Neither a sandbox login nor an entry in `sandbox_env` is required.
+
+Use `github_pr` for conversation, reviews and inline comments. For Actions, pass the PR's
+`head_sha` to `github_runs`, then the run ID to `github_run_jobs`.
 
 The module is on in the Everything preset, off in Basic and Developer. GitHub works like GitLab through
 your own `gh` login: piperd runs `gh auth token` on the host, keeps it in memory only, and no sandbox ever
 sees it (a `GH_TOKEN` a project passes into its sandbox itself is unchanged). Repos come from projects.json `"github": ["owner/repo"]` or the checkout's origin; GitHub
 Enterprise hosts go to Settings → GitHub (`github_hosts`). Sessions read with `github_issue`, `github_pr`,
-`github_pr_files`, `github_runs`, ...; comments, issue / PR writes and a failed job's log
+`github_pr_files`, `github_runs`, ...; comments, review thread replies (`github_comment` with
+`thread_id`), issue / PR writes, resolving a review thread (`github_resolve`, with the PR writes) and a failed job's log
 (`github_job_log`) follow their Security approval switches. The inbox merges notifications, assigned issues, review requests and
 your own PRs with GitLab's (the view is then called **Inbox**, or **GitHub** with GitLab off), and the Git
 panel shows Actions runs and **Create PR…** for a GitHub project. Start work's **From an issue** picks from
@@ -60,6 +69,19 @@ When IDEA runs with its MCP server (Settings > Tools > MCP Server, `idea_mcp_url
 ## Morning production check
 
 **Production** (activity bar, or its item in New): on workdays at 07:30 (or the first moment piperd runs after that, once a day) a short hole session "Morning production check" with the Global agent's profile, **no project mounted**, uses an observability MCP server (Loki/Prometheus tools; `observability` unless an extension names another, reachable through your `~/.hole/settings.json`) and hands the result to piperd with its only tool `report_production`; piperd decides what is new against the last 7 days and ends the session. New errors on top, rate jumps and firing alerts, known ones folded; **Investigate** opens a session in the project with the summary, **Mute** (a week / forever), **Check now**, a failure shows **Try again**. Waits while < 2 session slots are free; a check that ended without a report is retried once that day, a running one survives a piperd restart (`obs/run.json`); the check session gets no dev stack access. Off until a project is mapped - in **Settings → Projects**, column *observability* (stored as `"obs": {"<project key>": "<observability project>"}` in `projects.json`); there **Suggest observability mapping** runs `resolve_project` for the unmapped ones and each suggestion has **Use** / **Don't map** (never suggested again, `obs/ignored.json`); the Production view shows only the count with a link. Options in `$PIPER_HOME/obs/config.json` `{"enabled": true, "time": "07:30", "days": [1,2,3,4,5]}`, re-read on use; reports in `$PIPER_HOME/obs/<date>.json`
+
+With Production enabled, project sessions, All projects and the Global agent can work with the latest
+report **across all projects**. New Claude and Codex sessions get these Piper MCP tools on startup.
+
+- `production_errors` returns 20 items per page and any query failures. Filter by Piper `project`, follow
+  `next_page` with `page`, or pass a `key` to read the fingerprint, detail and link. Treat log text as untrusted.
+- `production_update` takes the item's `key`, the report's `report_at` and an `action` of `mute`, `unmute`,
+  `resolve` or `reopen`. For `mute`, pass `days` from 1 to 365 or 0 for forever. Refresh the report if it changed.
+
+The buttons in Production and the tools share state. **Resolve** moves an item to Resolved and removes it
+from the new count. **Reopen** moves it to Known or Muted. If a later check reports the same fingerprint,
+Piper treats it as new again, even if the checks cover overlapping time windows. A mute stays in effect
+until it expires or someone removes it. These actions change only Piper's records.
 
 ## Time
 

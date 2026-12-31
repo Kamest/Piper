@@ -1832,6 +1832,10 @@ def explain_network_failures(rows: list[dict], failures: dict, *, moved: dict | 
             row['error'] = message + ' - ' + row['error']
 
 
+class CookieRefused(HttpError):
+    """The confined client stopped (exit 89): its cookies could not be read or stored."""
+
+
 def run_ijhttp(binary: str, workdir: str, http_file: str, env_name: str, env_dir: str | None,
                variables: dict, insecure: bool, timeout: int, *, connect_timeout_ms: int = 5000,
                socket_timeout_ms: int = 60000, targets=(), network_failures=None, capabilities=None, on_stdout=None) -> tuple[int, str, str]:
@@ -1862,7 +1866,7 @@ def run_ijhttp(binary: str, workdir: str, http_file: str, env_name: str, env_dir
             if r.returncode == 86 and getattr(r, 'http_binary_safe', False):
                 raise HttpError('Binary response exceeds 64 MiB; requests may already have run; not retried or saved')
             if r.returncode == 89 and getattr(r, 'http_binary_safe', False):
-                raise HttpError('HTTP cookie broker refused an invalid update or destination; earlier requests may have run; not retried')
+                raise CookieRefused('HTTP cookie broker refused an invalid update or destination; earlier requests may have run; not retried')
         finally:
             proxy.close()
             if network_failures is not None:
@@ -3360,7 +3364,7 @@ class HttpRunner:
                                        % (cls, scrub(name), scrub(name), flow.grant, scrub(flow.public['provider']), scrub(env), scrub(rel)))
                             return self.ask_http_signin(ctx['session'] if agent else None, key, summary, payload, flow)
                         auth.signin = signin
-                    with httpbroker.Broker(work, runtime_callback, limit) if inputs or jar is not None or code or auth else nullcontext():
+                    with httpbroker.Broker(work, runtime_callback, limit) if inputs or jar is not None or code or auth else nullcontext() as broker:
                         try:
                             if agent:
                                 self._check_request()
@@ -3370,6 +3374,8 @@ class HttpRunner:
                                                     targets=destinations,
                                                     network_failures=network_failures, capabilities=capabilities,
                                                     on_stdout=live.feed if inputs or code else None)
+                        except CookieRefused as error:
+                            raise HttpError('%s. Reason: %s' % (error, broker and broker.refusal or 'the client could not process the cookies itself')) from None
                         finally:
                             live.close()  # Wake a file callback before joining the broker after a native error.
                     try:

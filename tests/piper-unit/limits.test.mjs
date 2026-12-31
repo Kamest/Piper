@@ -204,6 +204,30 @@ test('unknown quotas use dashes, stale or elapsed quotas retain last values rath
   assert.equal(codex.dim, true);
 });
 
+test('an expired login names its remedy instead of showing an old percentage as the current one', () => {
+  const { limits, calls } = setup(), [claude, codex] = byClass(limits.el, 'ql-provider');
+  const mini = byClass(limits.tile, 'qm-lim')[0], note = byClass(claude, 'ql-note')[0];
+  const at = (age) => ({ ...sample(), status: 'expired', fetched_at: Date.now() / 1000 - age });
+  limits.sync(at(60), at(3 * 86400));
+  assert.equal(note.hidden, true, 'a number from a minute ago is still worth showing');
+  assert.deepEqual(byClass(claude, 'ql-cell').map(n => n.hidden), [false, false]);
+  assert.equal(byClass(codex, 'ql-note')[0].textContent, 'login expired · run codex login');
+  limits.sync(at(3 * 86400), null);
+  assert.equal(note.hidden, false);
+  assert.equal(note.textContent, 'login expired · run claude');
+  assert.deepEqual(byClass(claude, 'ql-cell').map(n => n.hidden), [true, true]);
+  assert.match(mini.attrs['aria-label'], /login expired · run claude/);
+  assert.doesNotMatch(mini.attrs['aria-label'], /61 %/);
+  claude.listeners.focus();
+  const detail = calls.peeks.at(-1).map(n => n.textContent).join(' ');
+  assert.match(detail, /61 %/, 'the detail keeps the last numbers, with their age');
+  assert.match(detail, /updated 3 ?d/);
+  assert.match(detail, /Run claude in a terminal on the computer this Piper runs on/);
+  assert.match(detail, /A login on another server does not renew it/);
+  limits.sync({ ...sample(), status: 'error', error: 'HTTP 500', fetched_at: Date.now() / 1000 - 3 * 86400 }, null);
+  assert.equal(note.hidden, true, 'an outage passes by itself: the last numbers stay');
+});
+
 test('a weekly-only plan shows the weekly value in both the Week column and the strip tile', () => {
   const { limits } = setup();
   limits.sync(null, { ...sample(), session: null });
