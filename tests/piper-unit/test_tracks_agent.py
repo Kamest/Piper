@@ -223,9 +223,9 @@ class LeftOutProjectsTest(TrackToolBase):
 class LaunchTest(TrackToolBase):
     """Every way a session starts hands the tool and its instruction over, unless its project is left out."""
 
-    def start(self, agent, runtime, project="team-x/trackshop", **policy):
+    def start(self, agent, runtime, project="team-x/trackshop", origin="gui", **policy):
         """Manager._start up to the spawn: (session, the arguments of the agent)."""
-        s = self.sessions.Session(project=project, path=self.roots["trackshop"], runtime=runtime, agent=agent)
+        s = self.sessions.Session(project=project, path=self.roots["trackshop"], runtime=runtime, agent=agent, origin=origin)
         self.addCleanup(shutil.rmtree, s.dir, True)
         m, pty = self.m, mock.Mock()
         pty.call.return_value = {"ok": True, "pid": 1, "sessions": []}
@@ -295,6 +295,17 @@ class LaunchTest(TrackToolBase):
                         self.assertEqual("`track`" in "".join(argv), not left_out)
                         if agent == "claude":
                             self.assertEqual(self.hooks(s), {"box": int(not left_out)})
+
+    def test_a_session_of_a_line_or_the_lead_gets_no_tool_in_either_runtime(self):
+        for origin in tracks.GUIDED:
+            for agent in ("claude", "codex"):
+                for runtime in ("direct", "hole"):
+                    with self.subTest(origin=origin, agent=agent, runtime=runtime):
+                        s, argv = self.start(agent, runtime, origin=origin)
+                        flags = self.flags(s, argv)
+                        self.assertTrue(flags)
+                        self.assertFalse(any(flags.values()), flags)
+                        self.assertNotIn("`track`", "".join(argv))
 
 
 class ScopeTest(TrackToolBase):

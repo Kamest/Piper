@@ -1049,7 +1049,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         self._git_count: dict = {}     # session id -> (time, changed files)
         self._roots: dict | None = None   # repo_top: project realpath -> recorded root ("" = none)
         self._roots_audited: dict = {}      # project -> the last audited answer (_audit_once)
-        self._roots_lock = threading.Lock()
+        self._roots_lock = threading.RLock()   # worktree renewal checks the guard, which reads the roots
         self._tree_views: dict = {}   # git_view: `<sid>~<name>` -> TreeView
         self._tree_views_lock = threading.Lock()
         self._stack_mode_lock = threading.Lock()
@@ -2082,6 +2082,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s is not None and s.host_codex:   # the real ~/.codex at its own path (codex_in), Codex or its subagent
             rules["set_env"] = dict(rules.get("set_env") or {}, CODEX_HOME=s.codex_home,
                                    CODEX_SQLITE_HOME=codexcfg.sqlite_home())
+        if s is not None and s.kind == "prodcheck":   # #38; the lead reads no user settings, so no advisorModel either
+            rules["set_env"] = dict(rules.get("set_env") or {}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL="1")
         if not self._git_hidden_policy() and (not isinstance(self.policy.get("ask"), list) or not self._git_hole()):
             # Guarded / legacy mode uses Piper's sanitized config; plain Hole keeps the user's includes/env.
             rules["set_env"] = dict(rules.get("set_env") or {}, GIT_CONFIG_GLOBAL=self._box_dir_in(s) + "/gitconfig")
@@ -2273,10 +2275,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
     @staticmethod
     def _tracks_on(s: Session) -> bool:
-        """The tool `track` exists (piper-mcp --tracks): a session of a project not left out in Settings > Tracks. Not the
-        sessions Lines and the lead start: a line must hear of every word of the human (_line_human_prompt), and an answer
-        from Tracks would pass it by."""
-        return s.kind == "project" and s.origin not in tracks.GUIDED and tracks.enabled(s.project)
+        """The tool `track` exists (piper-mcp --tracks)."""
+        return tracks.offered(s)
 
     def _tracks_keep(self, s: Session) -> bool:
         """New questions of this session go to Tracks: not when the user chose neither, nor while its project's lead has
@@ -4405,7 +4405,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         (common dir) and exactly what git answers now; anything else stays refused."""
         if record not in ("start", "view") or not rec.get("common") or not live:
             return None
-        with self._roots_lock:
+        with self._guard_lock, self._roots_lock:   # same order as _git_guard -> _guard_writers
             new = self._linked_worktree_rec(proj)
             if not new or new["common"] != rec["common"] or (new["top"], new["gitdir"], new["common"]) != tuple(live):
                 return None
@@ -5178,6 +5178,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         env = {k: v for k, v in os.environ.items() if k not in ("GITLAB_TOKEN", "GITLAB_PAT")
                and not k.startswith(("PIPER_", "ORCH_"))}
         env["HOME"] = common.REAL_HOME
+        env["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] = "1"   # the user's advisorModel adds a paid call even with --tools "" (#38)
         with tempfile.TemporaryDirectory(prefix="piper-msg-") as cwd:
             try:
                 r = subprocess.run([exe, "-p", "--model", model, *more, "--tools", "", "--safe-mode", "--strict-mcp-config",
@@ -9798,6 +9799,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return self.lead_tool(s, tool, args)
         if s.kind == "prodcheck" or tool == "report_production":   # 9.12 C: nothing else, and only there
             return self.prod_tool(s, tool, args)
+        if tool in ("production_errors", "production_update"):
+            return self.production_tool(s, tool, args)
         if tool == "local_provider":
             import providers
             return providers.forward(s, args, expected_run=self._request_run(s))
@@ -9987,7 +9990,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 out["hint"] = "read the file at `path` (an image shows as an image)"
             return out
         if tool.startswith("github_") and not features.on("github"):
-            raise ValueError("the GitHub module is off (Settings -> Modules)")
+            raise ValueError("the GitHub module is off (Settings -> Features)")
         if tool == "github_inbox":   # W23: the poller's GitHub items of this session's repositories
             return self.inbox_tool(s, args, forge="github")
         if tool.startswith("github_"):

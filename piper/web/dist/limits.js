@@ -1,6 +1,7 @@
 // Compact Claude/Codex plan usage below the queue and in its collapsed strip.
 // piperd polls each provider independently. Resets and freshness live in the accessible peek;
-// failed or elapsed windows keep their last known values, dimmed until a fresh answer arrives.
+// failed or elapsed windows keep their last known values, dimmed until a fresh answer arrives. Only an expired
+// login stops the numbers for good: once they are old, the row says what to do instead.
 import { ago, h } from './dom.js';
 import { markBidi } from './text.js';
 /** colour = state: link below 75 %, amber to 99 %, red at 100 % (or when the API says so) */
@@ -50,6 +51,10 @@ export function rolledOver(resetsAt, fetchedAt, now) {
     return resetsAt !== null && now > resetsAt && fetchedAt < resetsAt;
 }
 const pct = (p) => (p === null ? '– %' : `${p} %`);
+/** s after which the last answer is old (piperd asks every 5 minutes) */
+const OLD = 2400;
+/** the command that renews the login of `name` */
+const renewCommand = (name) => (name === 'Codex' ? 'codex login' : 'claude');
 /** One compact row per provider; detailed resets live in the existing queue peek. */
 export function createLimits(deps) {
     const el = h('div', { class: 'q-limits', 'aria-label': 'Plan usage' });
@@ -143,15 +148,16 @@ export function createLimits(deps) {
                 continue;
             const w = weekRow(s);
             const values = [s.session?.percent ?? null, w.percent];
-            const stale = s.status !== 'ok' || now - s.fetched_at >= 2400 ||
+            const old = now - s.fetched_at >= OLD;
+            const stale = s.status !== 'ok' || old ||
                 [s.session?.resets_at, w.resetsAt].some((at) => at != null && rolledOver(at, s.fetched_at, now));
             p.row.classList.toggle('dim', stale);
             p.mini.classList.toggle('dim', stale);
             p.indicator.dataset.tone = s.status === 'expired' || s.status === 'error' ? 'warn' : '';
-            const unknown = s.status !== 'ok' && values[0] === null && values[1] === null;
+            const unknown = (s.status !== 'ok' && values[0] === null && values[1] === null) || (s.status === 'expired' && old);
             p.indicator.hidden = !stale || unknown; // the note already says it
             p.note.hidden = !unknown;
-            p.note.textContent = unknown ? markBidi(noteText(s)) : '';
+            p.note.textContent = unknown ? markBidi(noteText(s, p.name)) : '';
             for (const c of p.cells)
                 c.hidden = unknown;
             p.mini.classList.toggle('unknown', unknown);
@@ -168,7 +174,7 @@ export function createLimits(deps) {
             const miniValue = values[0] ?? values[1];
             p.miniPct.textContent = markBidi(`${miniValue ?? '–'}%`);
             p.miniPct.dataset.tone = tone(miniValue, values[0] === null ? w.severity : s.session?.severity);
-            const description = unknown ? `${p.name} · ${noteText(s)}` : `${p.name} · Session ${pct(values[0])}, ${countdown(s.session?.resets_at ?? null, now)} · Week ${pct(values[1])}, ${weekText(w.resetsAt, now)} · ${statusText(s)}`;
+            const description = unknown ? `${p.name} · ${noteText(s, p.name)}` : `${p.name} · Session ${pct(values[0])}, ${countdown(s.session?.resets_at ?? null, now)} · Week ${pct(values[1])}, ${weekText(w.resetsAt, now)} · ${statusText(s)}`;
             p.row.setAttribute('aria-label', markBidi(description));
             p.mini.setAttribute('aria-label', markBidi(description));
         }
@@ -198,9 +204,9 @@ export function createLimits(deps) {
         },
     };
 }
-/** 9.121: the row's text when there is no number to show */
-export function noteText(s) {
-    return s.status === 'expired' ? 'login expired' : s.error || 'usage unavailable';
+/** 9.121: the row's text when there is no number to show, or only an old one of an expired login */
+export function noteText(s, name) {
+    return s.status === 'expired' ? `login expired · run ${renewCommand(name)}` : s.error || 'usage unavailable';
 }
 export function statusText(s) {
     const when = s.fetched_at ? ` · updated ${ago(s.fetched_at)}` : '';
@@ -218,7 +224,7 @@ export function detailNodes(name, s, now) {
         ...(s.scoped ?? []).map((w) => row(`Week · ${w.label}`, w.percent, weekText(w.resets_at, now))),
         h('div', { class: 'qp-keys' }, statusText(s))];
     if (s.status === 'expired')
-        result.push(h('div', { class: 'qp-detail' }, `Run ${name === 'Codex' ? 'codex login' : 'claude'} on this machine to renew the login.`));
+        result.push(h('div', { class: 'qp-detail' }, `Run ${renewCommand(name)} in a terminal on the computer this Piper runs on to renew the login. A login on another server does not renew it.`));
     if (s.status !== 'ok' && s.fetched_at)
         result.push(h('div', { class: 'qp-detail' }, 'Showing the last successful update.'));
     if (name === 'Codex')

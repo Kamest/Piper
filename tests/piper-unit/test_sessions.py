@@ -2515,6 +2515,13 @@ class SessionsTest(unittest.TestCase):
             with open(os.path.join(s.codex_dir, "config.toml"), "rb") as f:
                 self.assertEqual(tomllib.load(f)["mcp_servers"]["grafana"]["tool_timeout_sec"], 99)
 
+    def test_the_production_check_never_asks_the_advisor_model(self):
+        """#38: it reads the user's Claude settings, so their advisorModel would add a paid call."""
+        for kind, want in (("prodcheck", "1"), ("advisor", None)):
+            s = sessions.Session(kind=kind, project=kind, path="/nonexistent/" + kind, title=kind)
+            env = self.m._base_settings(s)[0].get("environment") or {}
+            self.assertEqual(env.get("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"), want, kind)
+
     def test_claude_subagent_uses_the_real_codex_home_under_codex_dir_host(self):
         """codex_in_claude + codex_dir=host: a user logged in to the host Codex got "auth: not found" -
         the subagent had a Piper-built ~/.codex with the template's (absent) login. Now it gets the real
@@ -2781,7 +2788,7 @@ class SessionsTest(unittest.TestCase):
         # per-session config
         mcp = common.read_json(os.path.join(s.cfg, "piper", "mcp.json"), {})
         home_in = common.REAL_HOME
-        self.assertEqual([x for x in mcp["mcpServers"]["piper"]["args"] if x not in ("--github", "--notes")], [home_in + "/.claude/piper/piper-mcp.py", "--role", "session",
+        self.assertEqual([x for x in mcp["mcpServers"]["piper"]["args"] if x not in ("--github", "--notes", "--prod")], [home_in + "/.claude/piper/piper-mcp.py", "--role", "session",
                                                              "--mailbox", home_in + "/.claude/piper-mailbox"])
         hooks = common.read_json(os.path.join(s.cfg, "settings.json"), {})["hooks"]
         self.assertEqual(sorted(hooks), sorted(sessioncfg.EVENTS + ("PreToolUse", "PostToolUse")))
@@ -4371,6 +4378,32 @@ class SessionsTest(unittest.TestCase):
                 self.assertNotIn("repeat this exact call", error)
                 self.assertEqual((late(), executed), ([], []))              # ... but nothing waits for a late Allow
 
+    def test_github_review_threads_are_checked_before_their_cards(self):
+        """A reply is a comment card, resolving a pull request card (as for GitLab); a thread of another pull
+        request or repository is refused before any card."""
+        import features
+        import github
+        s = self._live()
+        found = {"path": "a.py", "line": 4, "isResolved": False, "isOutdated": False, "viewerCanReply": True,
+                 "viewerCanResolve": True, "comments": {"nodes": [{"fullDatabaseId": "31", "body": "nit", "author": {"login": "bob"}}]}}
+        asked, executed, pull = [], [], {"number": 9, "repository": {"nameWithOwner": "acme/shop"}}
+        with mock.patch.object(features, "on", return_value=True), mock.patch.object(github, "token", return_value="t"), \
+                mock.patch.object(self.m, "gh_scope", lambda sess: ["acme/shop"]), \
+                mock.patch.object(github.GitHub, "graphql", lambda gh, q, v: {"node": dict(found, pullRequest=pull)}), \
+                mock.patch.object(github.GitHub, "_open", lambda *a, **k: self.fail("network")), \
+                mock.patch.object(github, "execute", lambda gh, p: executed.append(p["tool"]) or {}), \
+                mock.patch.object(self.m, "ask", lambda kind, sess, summary, payload, **k: asked.append((kind, summary)) or True):
+            for tool, args, kind in (("github_comment", {"body": "Fixed."}, "github_comment"), ("github_resolve", {}, "github_pr_write")):
+                out = self._tool(s, tool, dict(args, number=9, thread_id="PRRT_a"))
+                self.assertTrue(out["ok"], out)
+                self.assertEqual((asked[-1][0], executed[-1]), (kind, tool))
+                self.assertIn("a.py:4", asked[-1][1])
+                self.assertFalse(self._tool(s, tool, dict(args, number=8, thread_id="PRRT_a"))["ok"])
+                self.assertFalse(self._tool(s, tool, dict(args, number=9, thread_id="PRRT_a", repo="other/shop"))["ok"])
+            pull = {"number": 9, "repository": {"nameWithOwner": "other/shop"}}
+            self.assertFalse(self._tool(s, "github_resolve", {"number": 9, "thread_id": "PRRT_a"})["ok"])
+        self.assertEqual((len(asked), len(executed)), (2, 2))
+
     def test_host_box_is_rebuilt_without_following_planted_links(self):
         box = os.path.join(_env.ROOT, "hostbox-%d" % os.getpid(), "piper")
         victim = os.path.join(_env.ROOT, "victim-%d" % os.getpid())
@@ -5129,6 +5162,36 @@ class SessionsTest(unittest.TestCase):
         self.assertIn("core.pager=less", subprocess.run(["git", "config", "--file", os.path.join(g, "config"),
                                                          "--list"], capture_output=True, text=True, cwd=repo, check=True).stdout)
 
+    def test_guarded_worktree_renewal_can_check_active_writers(self):
+        import subprocess
+        m = _env.manager(self)
+        m.policy["git_mode"] = "guarded"
+        repo = os.path.realpath(_env.make_project("guarded-renew", {"a": "b"}))
+        path = os.path.join(repo, ".claude", "worktrees", "one")
+
+        def git(*args):
+            subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", "a")
+        git("commit", "-qm", "Initial")
+        self.assertEqual(m.repo_top(repo), repo)
+        git("worktree", "add", "-qb", "one", path)
+        self.assertEqual(m.repo_top(path), path)
+        old = m._roots[path]["gitdir"]
+        git("worktree", "move", path, path + "-old")
+        git("worktree", "add", "-qb", "two", path)
+        live = m._git_ids(path)
+        self.assertNotEqual(live[1], old)
+        s = sessions.Session(project="acme/shop", path=repo, state="working", pid=4242)
+        m.sessions[s.id] = s
+        result = []
+        t = threading.Thread(target=lambda: result.append(m.repo_top(path)), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), "guarded renewal deadlocked while checking active writers")
+        self.assertEqual((result, m._roots[path]["gitdir"]), ([path], live[1]))
+
     def test_backfill_records_origins_of_old_records(self):
         import subprocess
         repo = os.path.realpath(_env.make_project("originold", {"a": "b"}))
@@ -5751,7 +5814,7 @@ class SessionsTest(unittest.TestCase):
             self.assertEqual(s.claude_src, real)
             self.assertFalse(os.path.exists(s.cfg))   # nothing written as a session ~/.claude
             mcp = common.read_json(os.path.join(s.box, "piper", "mcp.json"), {})
-            self.assertEqual([x for x in mcp["mcpServers"]["piper"]["args"] if x not in ("--github", "--notes")], [home_in + "/.piper/piper/piper-mcp.py", "--role", "session",
+            self.assertEqual([x for x in mcp["mcpServers"]["piper"]["args"] if x not in ("--github", "--notes", "--prod")], [home_in + "/.piper/piper/piper-mcp.py", "--role", "session",
                                                                  "--mailbox", home_in + "/.piper/piper-mailbox"])
             hooks = common.read_json(os.path.join(s.box, "piper", "settings.json"), {})["hooks"]
             self.assertIn(home_in + "/.piper/piper-events.jsonl", json.dumps(hooks))

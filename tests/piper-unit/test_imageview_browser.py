@@ -248,6 +248,37 @@ class ImageViewBrowserTest(unittest.TestCase):
         self.assertEqual(self.cli('eval', 'window.phoneNoReload'), 1, 'the page was not reloaded')
         self.screenshot('phone-back-swipe')
 
+    def test_phone_screens_start_below_the_iphone_status_bar(self):
+        # viewport-fit=cover (the export) can reach under the iPhone status bar: the session header sat beneath it, blurred.
+        # Headless Chromium reports no inset, so the test sets the custom property that mobile.css reads it into.
+        self.cli('eval', 'document.documentElement.style.setProperty("--mobile-safe-top","62px");true')
+        top = '(sel=>{const e=document.querySelector(sel),r=e.getBoundingClientRect();return Math.round(r.top)})'
+        self.ready('!!document.querySelector(".phone-head .ph-back")')
+        self.assertEqual(self.cli('eval', top + '(".phone-head .ph-bar")'), 62, 'the session header')
+        self.assertEqual(self.cli('eval', 'Math.round(document.querySelector("#app").getBoundingClientRect().bottom)'), 844,
+                         'the shell still ends at the bottom of the screen')
+        self.screenshot('phone-safe-top-session')
+        self.cli('eval', 'document.querySelector("header .ph-more").click();true')
+        self.ready('!!document.querySelector(".sheet .sheet-row")')
+        self.cli('eval', '[...document.querySelectorAll(".sheet .sheet-row")].find(b=>b.querySelector(".sheet-label").textContent==="Session info").click();true')
+        self.ready('!!document.querySelector(".ph-info-done")')
+        self.assertGreaterEqual(self.cli('eval', top + '(".ph-info-done")'), 62, 'Session info')
+        self.cli('eval', 'document.querySelector("#inspector").scrollTop=9999;true')
+        self.assertGreaterEqual(self.cli('eval', top + '(".ph-info-done")'), 62, 'Session info scrolled: Done stays below the status bar')
+        self.screenshot('phone-safe-top-info')
+        self.cli('eval', 'document.querySelector(".ph-info-done").click();document.querySelector(".phone-head .ph-back").click();true')
+        self.ready('!document.body.classList.contains("phone-detail") && !!document.querySelector(".q-new")')
+        self.assertGreaterEqual(self.cli('eval', top + '(".q-title")'), 62, 'Sessions')
+        self.cli('eval', 'document.querySelector("#actbar [aria-label=\'Recent alerts\']").click();true')
+        self.ready('document.querySelector("#notices")?.getAnimations().length===0')
+        self.assertEqual(self.cli('eval', top + '("#notices .nt-head")'), 62 , 'Alerts')
+        self.cli('eval', 'document.querySelector("#actbar [aria-label=\'Recent alerts\']").click();true')
+        self.ready('!document.querySelector("#notices")')
+        self.cli('eval', 'document.querySelector(".q-new").click();true')
+        self.ready('!!document.querySelector(".workdlg #new-session-task") && !document.querySelector(".modal:has(.workdlg)").getAnimations().length')
+        self.assertEqual(self.cli('eval', top + '(".workdlg")'), 62, 'New session')
+        self.assertEqual(self.cli('eval', 'Math.round(document.querySelector(".modal:has(.workdlg)").getBoundingClientRect().bottom)'), 844)
+
     def test_phone_terminal_latest_pill_send_now_strip_path_sheet_and_ended_bar(self):
         # session C, board P5: a scrolled-back terminal had no way back but a long swipe, the waiting input lived only in
         # Session info, a path:line tap opened a desktop popup and an ended session's bar sat at the top

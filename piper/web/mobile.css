@@ -49,16 +49,22 @@ body:has(#mobile-offline) #app { pointer-events:none; }
 .mobile-paste textarea[aria-invalid="true"] { border-color: var(--bad); }
 /* Mobile scroll: the page stays still; only content and long dialogs scroll. */
 html, body { overflow: hidden; overscroll-behavior: none; }
-body { position: fixed; top: var(--mobile-viewport-top, 0px); left: 0; width: 100%; height: 100vh; height: var(--mobile-viewport-height, 100dvh); display: flex; flex-direction: column; }
+/* viewport-fit=cover (the export) can also reach under the iPhone status bar, where iOS blurs what lies beneath: every
+   surface that starts at the top of the screen pads by this. 0 wherever the page starts below the status bar. */
+:root { --mobile-safe-top: env(safe-area-inset-top, 0px); }
+body { position: fixed; top: var(--mobile-viewport-top, 0px); left: 0; width: 100%; height: 100vh; height: var(--mobile-viewport-height, 100dvh); padding-top: var(--mobile-safe-top); display: flex; flex-direction: column; }
 body > #app { flex: 1; min-height: 0; height: auto; max-height: 100%; }
 .mobile-stage, #overlay { top: var(--mobile-viewport-top, 0px); bottom: auto; height: 100vh; height: var(--mobile-viewport-height, 100dvh); }
-.mobile-stage { overscroll-behavior: contain; }
-.modal { max-height: calc(var(--mobile-viewport-height, 100dvh) - 32px); }
+.mobile-stage { overscroll-behavior: contain; padding-top: calc(16px + var(--mobile-safe-top)); }
+.olayer { padding-top: var(--mobile-safe-top); }
+.olayer:has(> .modal .imageview) { padding-top: 0; }   /* covers the strip, its own head pads (app.css) */
+.modal:has(.reviewpane.review-fullscreen) { height: 100%; max-height: 100%; }
+.modal { max-height: calc(var(--mobile-viewport-height, 100dvh) - 32px - var(--mobile-safe-top)); }
 /* The keyboard shrinks only the visible area, not dvh: the launcher must fit above it so its form scrolls to Task. */
-.modal:has(.workdlg) { max-height: calc(var(--mobile-viewport-height, 100dvh) - 32px); }
-.modal:has(.wk-resume) { height: calc(var(--mobile-viewport-height, 100dvh) - 32px); }
+.modal:has(.workdlg) { max-height: calc(var(--mobile-viewport-height, 100dvh) - 32px - var(--mobile-safe-top)); }
+.modal:has(.wk-resume) { height: calc(var(--mobile-viewport-height, 100dvh) - 32px - var(--mobile-safe-top)); }
 .mobile-stage .modal { max-height: none; }
-.mobile-stage .mobile-revoked { max-height: calc(var(--mobile-viewport-height, 100dvh) - 32px); overflow-y: auto; }
+.mobile-stage .mobile-revoked { max-height: calc(var(--mobile-viewport-height, 100dvh) - 32px - var(--mobile-safe-top)); overflow-y: auto; }
 /* Push: phone Settings; existing tokens, typography and controls. */
 .mobile-push { border:1px solid var(--line); border-radius:8px; padding:14px 16px 16px; display:flex; flex-direction:column; gap:12px; }
 .mobile-settings .mobile-push .mobile-status { margin:0; }
@@ -100,7 +106,7 @@ body:has(#mobile-offline) > #mobile-push-welcome { display:none; }
 .mobile-stage .mobile-where { margin:0; }
 
 /* Claude mobile-scan-pairing.jsx: onboarding content above thumb-reachable scan/photo actions. */
-.mobile-stage .mobile-onboarding { width:min(480px, calc(100vw - 32px)); min-height:calc(var(--mobile-viewport-height, 100dvh) - 32px); margin:auto; padding:24px; background:var(--page); box-shadow:none; border:0; }
+.mobile-stage .mobile-onboarding { width:min(480px, calc(100vw - 32px)); min-height:calc(var(--mobile-viewport-height, 100dvh) - 32px - var(--mobile-safe-top)); margin:auto; padding:24px; background:var(--page); box-shadow:none; border:0; }
 .mobile-onboarding-actions { display:flex; flex-direction:column; gap:8px; margin-top:auto; padding-top:24px; }
 .mobile-onboarding-actions > button, .mobile-photo, .mobile-photo > button { width:100%; }
 .mobile-onboarding-actions > p { text-align:center; }
@@ -184,7 +190,7 @@ body:has(#mobile-offline) > #mobile-push-welcome { display:none; }
   body.phone-shell .q-empty { margin: 0 12px 4px; font-size: 13px; }
   /* Alerts (phase 6): a whole screen above the tab bar - title 20/700, 44 pt rows 14/18 (Sessions density), 44 pt actions */
   body.phone-shell #notices { left: 0 !important; right: 0; width: auto; top: var(--mobile-viewport-top, 0px) !important; bottom: calc(50px + env(safe-area-inset-bottom));
-    height: auto !important; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: var(--page); }
+    height: auto !important; max-height: none; padding-top: var(--mobile-safe-top); border: 0; border-radius: 0; box-shadow: none; background: var(--page); }
   body.phone-shell #notices .nt-head { min-height: 52px; padding: 0 8px 0 16px; border-bottom: 0; }
   body.phone-shell #notices .nt-head b { font-size: 20px; font-weight: 700; line-height: 26px; }
   body.phone-shell #notices .nt-new { font-size: 13px; }
@@ -344,7 +350,7 @@ body:has(#mobile-offline) > #mobile-push-welcome { display:none; }
     z-index: 23; margin: 0; padding: 0 0 calc(16px + env(safe-area-inset-bottom)); border: 0; box-shadow: none; background: var(--card); overflow-y: auto; overscroll-behavior: contain; }
   /* a dialog opened from Session info (a file's review, Commit) opens over it; sheets stay above both */
   body.phone-shell.phone-info #overlay { z-index: 24; }
-  .ph-info-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; min-height: 48px; margin-bottom: 8px; padding: 0 4px 0 16px; background: var(--card); border-bottom: 1px solid var(--line); }
+  .ph-info-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; min-height: calc(48px + var(--mobile-safe-top)); margin-bottom: 8px; padding: var(--mobile-safe-top) 4px 0 16px; background: var(--card); border-bottom: 1px solid var(--line); }
   .ph-info-head > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .ph-info-head strong { font-size: 17px; font-weight: 600; line-height: 22px; }
   .ph-info-head span { font-size: 13px; line-height: 18px; color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -562,9 +568,9 @@ body:has(#mobile-offline) > #mobile-push-welcome { display:none; }
   body.phone-shell .settings .st-savebar { position: sticky; bottom: 0; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
   /* Start work (New session, Resume conversation): a whole screen above the keyboard, not a card - 44 pt tabs and
      controls, 16 px fields (no zoom on focus) */
-  body.phone-shell .olayer:has(> .modal .workdlg) { align-items: stretch; }
+  body.phone-shell .olayer:has(> .modal .workdlg) { align-items: stretch; padding-top: 0; }
   body.phone-shell .olayer > .modal:has(.workdlg) { width: 100%; max-width: none; margin: 0; border: 0; border-radius: 0;
-    height: var(--mobile-viewport-height, 100dvh); max-height: var(--mobile-viewport-height, 100dvh); padding: env(safe-area-inset-top) 0 0; }
+    height: var(--mobile-viewport-height, 100dvh); max-height: var(--mobile-viewport-height, 100dvh); padding: var(--mobile-safe-top) 0 0; }
   body.phone-shell .workdlg { width: 100%; max-width: none; height: 100%; }
   body.phone-shell .workdlg .wk-tabs { min-height: 52px; padding: 4px 8px 0 16px; }
   body.phone-shell .workdlg .wk-kind { min-height: 44px; font-size: 14px; }
