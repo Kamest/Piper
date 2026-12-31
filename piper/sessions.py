@@ -2065,6 +2065,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s is not None and s.host_codex:   # the real ~/.codex at its own path (codex_in), Codex or its subagent
             rules["set_env"] = dict(rules.get("set_env") or {}, CODEX_HOME=s.codex_home,
                                    CODEX_SQLITE_HOME=codexcfg.sqlite_home())
+        if s is not None and s.kind == "prodcheck":   # #38; the lead reads no user settings, so no advisorModel either
+            rules["set_env"] = dict(rules.get("set_env") or {}, CLAUDE_CODE_DISABLE_ADVISOR_TOOL="1")
         if not self._git_hidden_policy() and (not isinstance(self.policy.get("ask"), list) or not self._git_hole()):
             # Guarded / legacy mode uses Piper's sanitized config; plain Hole keeps the user's includes/env.
             rules["set_env"] = dict(rules.get("set_env") or {}, GIT_CONFIG_GLOBAL=self._box_dir_in(s) + "/gitconfig")

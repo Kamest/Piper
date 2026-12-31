@@ -254,7 +254,7 @@ class Jar:
                        (origin == e['cookie']['domain'] if e['cookie']['host_only'] else domain_match(origin, e['cookie']['domain'])) and
                        (not e['cookie']['secure'] or parsed.scheme == 'https') and path_match(parsed.path or '/', e['cookie']['path'])]
             # A site that names its cookies anew each time fills the jar; more than one reply holds would refuse every
-            # later run (#21). The ones not set for the longest time stay out.
+            # later run. The ones not set for the longest time stay out.
             chosen, size = [], 0
             for e in sorted(matches, key=lambda e: (-e['received'], -e['order'])):
                 row = {k:e['cookie'][k] for k in ('name', 'value', 'domain', 'path')}

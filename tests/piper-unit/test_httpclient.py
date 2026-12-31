@@ -1165,6 +1165,26 @@ class ManagerHttpTest(unittest.TestCase):
                 else:
                     self.assertNotIn(' - hint: ', error)
 
+    def test_a_cookie_refusal_says_its_reason(self):
+        rel = 'http-client/cookie-refusal.http'
+        self.write(rel, 'GET http://localhost:8123/x\n')
+        self.addCleanup(os.unlink, os.path.join(self.root, rel))
+        created = []
+        class Broker(hc.httpbroker.Broker):
+            def __init__(self, *args):
+                super().__init__(*args)
+                created.append(self)
+        for refusal, reason in (('the reply exceeds 64 KiB', 'Reason: the reply exceeds 64 KiB'),
+                                ('', 'Reason: the client could not process the cookies itself')):
+            def run(*args, **kwargs):
+                created[-1].refusal = refusal
+                raise hc.CookieRefused('HTTP cookie broker refused an invalid update or destination')
+            with self.subTest(reason=reason), mock.patch.object(hc.httpbroker, 'Broker', Broker), \
+                    mock.patch.object(hc.httpcompat, 'compatible', return_value=True), \
+                    mock.patch.object(hc, 'run_ijhttp', side_effect=run):
+                with self.assertRaisesRegex(hc.HttpError, reason):
+                    self.m.http_gui_run(self.key, rel, 'dev', None)
+
     def test_redirect_broker_diagnostics_reach_gui_and_masked_last_result(self):
         rel = 'http-client/broker-error.http'
         self.write(rel, 'GET {{acme.domain}}/x\n')

@@ -2515,6 +2515,13 @@ class SessionsTest(unittest.TestCase):
             with open(os.path.join(s.codex_dir, "config.toml"), "rb") as f:
                 self.assertEqual(tomllib.load(f)["mcp_servers"]["grafana"]["tool_timeout_sec"], 99)
 
+    def test_the_production_check_never_asks_the_advisor_model(self):
+        """#38: it reads the user's Claude settings, so their advisorModel would add a paid call."""
+        for kind, want in (("prodcheck", "1"), ("advisor", None)):
+            s = sessions.Session(kind=kind, project=kind, path="/nonexistent/" + kind, title=kind)
+            env = self.m._base_settings(s)[0].get("environment") or {}
+            self.assertEqual(env.get("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"), want, kind)
+
     def test_claude_subagent_uses_the_real_codex_home_under_codex_dir_host(self):
         """codex_in_claude + codex_dir=host: a user logged in to the host Codex got "auth: not found" -
         the subagent had a Piper-built ~/.codex with the template's (absent) login. Now it gets the real

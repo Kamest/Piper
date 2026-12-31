@@ -9,12 +9,14 @@ running sessions survive it.
 - **A long Claude conversation shows its newest part.** Of a transcript over 32 MiB Piper read only the beginning, so the
   Conversation view, the lead, the issue state and the agent's own reading tool took old turns for the latest ones, and the
   token usage counted the first part only. The whole file is now read in bounded pieces. Verified by `test_digest.py`. (#37)
-- **Generated commit messages and merge request drafts no longer ask the advisor model.** With `advisorModel` in your Claude
-  Code settings each of these small calls paid for a second, dearer model too. Verified by `test_gitwindow.py`. (#38)
+- **Generated commit messages, merge request drafts and the production check no longer ask the advisor model.** With
+  `advisorModel` in your Claude Code settings such a call could pay for a second, dearer model too. Verified by
+  `test_gitwindow.py` and `test_sessions.py`; the price of a real call was not measured. (#38)
 - **`.http` runs: many stored cookies no longer stop every request.** When a site names its cookies anew each time, the stored
   ones outgrew one message to the HTTP client and each later run ended with "HTTP cookie broker refused…" before it sent
   anything. A request now gets the most recently set ones up to 48 KB, and a refusal says its reason. Verified by
-  `test_httpcookies.py`, `test_httpbroker.py` and with the real `ijhttp`. (#21)
+  `test_httpcookies.py`, `test_httpbroker.py`, `test_httpclient.py` and with the real `ijhttp`. The report in #21 has the
+  same message, but it is not known whether this was its cause.
 - Desktop dependencies: `js-yaml` 4.3.3 (GHSA-2xrw-5p2q-h55j, high; the updater reads its release file with it), and for the
   build only `minimatch` 11.0.31 (GHSA-p9q2-3w37-w9wr, GHSA-69rp-mmxg-f33g) and `tar` 8.2.3 (GHSA-q375-c72j-q2hj). The
   SignPath action is 3.3. `npm audit` reports nothing.

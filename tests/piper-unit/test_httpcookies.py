@@ -58,7 +58,7 @@ class CookieTest(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(self.jar.directory, self.jar.filename)).st_mode & 0o777, 0o600)
 
     def test_a_full_jar_never_outgrows_one_broker_reply(self):
-        """#21: a site that names its cookies anew each time made every later run fail before its first request."""
+        """a site that names its cookies anew each time made every later run fail before its first request."""
         import httpbroker
         url = 'https://api.example.com/api/login'
         self.jar._receive('sid=current; Path=/', url, 1.0)
