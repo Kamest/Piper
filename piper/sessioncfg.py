@@ -673,6 +673,10 @@ GITHUB_MD = """
   Security approval switches like the GitLab ones.
 """
 
+def prod_flag(role: str) -> list[str]:
+    return ["--prod"] if role in ("session", "advisor", "workspace") and features.on("prod") else []
+
+
 def notes_flag(role: str) -> list[str]:
     """piper-mcp's --notes: a project session lists the notes_* tools while the Notes module is on (notes.py)."""
     return ["--notes"] if role == "session" and features.on("notes") else []
@@ -778,7 +782,7 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     servers = {"piper": {"type": "stdio", "command": "python3",
                          "args": [box_in + "/piper/piper-mcp.py", "--role", role, "--mailbox", box_in + "/piper-mailbox"]
                          + (["--github"] if role != "prodcheck" and features.on("github") else []) + notes_flag(role)
-                         + host_run_flag(role)}}
+                         + host_run_flag(role) + prod_flag(role)}}
     if idea:
         servers["idea"] = {"type": "stdio", "command": "python3", "args": [box_in + "/piper/idea-bridge.py"] + list(idea)}
     if role == "prodcheck":   # its observability server, so the check can run with --strict-mcp-config

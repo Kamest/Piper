@@ -61,6 +61,16 @@ class McpTest(unittest.TestCase):
         self.assertEqual({tool["name"] for tool in response[0]["result"]["tools"]},
                          {"git_status", "git_diff", "git_log", "git_commit", "piper_session"})
 
+    def test_production_triage_only_in_user_sessions_with_the_module(self):
+        lst = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        for role in ("session", "advisor", "workspace", "prodcheck", "lead", "local-provider", "local-mvp"):
+            for extra in ([], ["--prod"]):
+                with self.subTest(role=role, extra=extra):
+                    tools = self.run_mcp(role, [lst], extra=extra)[0]["result"]["tools"]
+                    want = {"production_errors", "production_update"} if extra and role in (
+                        "session", "advisor", "workspace") else set()
+                    self.assertEqual({t["name"] for t in tools if t["name"].startswith("production_")}, want)
+
     def test_notes_tools_only_with_the_module_flag_in_a_project_session(self):
         # phase 4: --notes (sessioncfg.notes_flag: the module on); no delete tool; a card-long wait (CONFIRMED)
         lst = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}

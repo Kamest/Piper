@@ -418,6 +418,87 @@ class ProdCheckTest(unittest.TestCase):
         self.assertTrue(s.hidden)
         self.assertIsNone(self.m._prod_run)
 
+    def test_session_triage_shared_with_gui_and_next_check(self):
+        import sessions
+        items = [{"project": "shop", "title": "Failed checkout", "detail": "db.password=samplevalue"},
+                 {"project": "shop", "title": "Queue delay", "kind": "alert"}]
+        def report():
+            check = self._live_check()
+            with mock.patch.object(self.m, "_prod_end"):
+                self.assertTrue(self._tool(check, "report_production", {"items": items})["ok"])
+            return check
+
+        user = sessions.Session(project="web@fix", path=_env.ROOT, state="working")
+        for d in ("out", "in"):
+            os.makedirs(os.path.join(user.cfg, "piper-mailbox", d), exist_ok=True)
+        self.m.sessions[user.id] = user
+        self.addCleanup(lambda: setattr(user, "state", "exited"))
+        check = report()
+        self.assertFalse(self._tool(check, "production_errors", {})["ok"])
+        result = self._tool(user, "production_errors", {})["result"]
+        self.assertEqual(len(result["items"]), 2)
+        self.assertEqual(self.m.tool(user, "production_errors", {"project": "web"})["items"], [])
+        self.assertEqual(result["items"][0]["project"], "shop")
+        key = result["items"][0]["key"]
+        ref = {"key": key, "report_at": result["report_at"]}
+        detail = self.m.tool(user, "production_errors", {"key": key})
+        self.assertEqual(len(detail["items"]), 1)
+        self.assertNotIn("samplevalue", str(detail))
+        update = lambda action, **kw: self._tool(user, "production_update", dict(ref, action=action, **kw))
+        for bad in (None, -1, 366, 0.5, True):
+            self.assertFalse(update("mute", days=bad)["ok"])
+        self.assertFalse(update("mute")["ok"])
+        self.assertFalse(update("ignore")["ok"])
+        self.assertFalse(update("resolve", key="0" * 16)["ok"])
+        self.assertFalse(update("mute", project="web", days=7)["ok"])
+        self.assertTrue(update("mute", days=7)["ok"])
+        self.assertEqual(self.m.prod_summary()["new"], 1)
+        self.assertTrue(self.m.prod()["report"]["items"][0]["muted"])
+        self.assertTrue(update("resolve")["ok"])
+        self.assertTrue(update("unmute")["ok"])
+        self.assertEqual(self.m.prod_summary()["new"], 1)
+        self.assertTrue(self.m.prod()["report"]["items"][0]["resolved"])
+        self.assertTrue(update("reopen")["ok"])
+        self.assertFalse(self.m.prod()["report"]["items"][0]["resolved"])
+        self.assertEqual(self.m.prod_summary()["new"], 1)
+        self.assertTrue(update("resolve")["ok"])
+        notices = []
+        self.m.prod_notifiers.append(notices.append)
+        report()
+        self.assertFalse(update("resolve")["ok"])  # same key, stale report
+        self.assertFalse(self.m.prod()["report"]["items"][0]["resolved"])
+        self.assertEqual([x["key"] for x in notices[0]["fresh"]], [key])
+        with mock.patch.object(prodcheck.features, "on", return_value=False):
+            for name in ("production_errors", "production_update"):
+                with self.assertRaisesRegex(ValueError, "off"):
+                    self.m.tool(user, name, {})
+
+    def test_production_filter_paging_and_return_after_resolution(self):
+        import sessions
+        check = self._live_check()
+        check_args = {"items": [{"project": "shop", "title": "Alert %s" % n} for n in range(21)],
+                      "errors": [{"project": "shop", "error": "query timed out"}]}
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        key = prodcheck.item_key("shop", "error", "Alert 0")
+        os.makedirs(prodcheck.OBS_DIR, exist_ok=True)
+        common.write_json(os.path.join(prodcheck.OBS_DIR, yesterday + ".json"),
+                          {"date": yesterday, "items": [{"key": key, "resolved": True}]})
+        with mock.patch.object(self.m, "_prod_end"):
+            self.assertTrue(self._tool(check, "report_production", check_args)["ok"])
+        for kind in ("workspace", "advisor", "project"):
+            caller = sessions.Session(kind=kind, project="web", path=_env.ROOT)
+            first = self.m.tool(caller, "production_errors", {})
+            self.assertEqual((len(first["items"]), first["next_page"]), (20, 2))
+            self.assertTrue(first["items"][0]["returned"])
+            self.assertTrue(first["items"][0]["new"])
+            last = self.m.tool(caller, "production_errors", {"project": "shop", "page": first["next_page"]})
+            self.assertEqual((len(last["items"]), last["next_page"]), (1, None))
+            self.assertEqual(last["errors"], check_args["errors"])
+            self.assertEqual(self.m.tool(caller, "production_errors", {"project": "web"})["errors"], [])
+            self.m.tool(caller, "production_update", {"action": "mute", "days": 0, "key": key,
+                                                      "report_at": first["report_at"]})
+            self.assertEqual(self.m.tool(caller, "production_errors", {"key": key})["items"][0]["muted_until"], 0)
+
     def test_malformed_reports_are_refused(self):
         s = self._live_check()
         for bad in ({"items": "x"}, {"items": [{"project": "shop", "kind": "boom", "title": "t"}]},

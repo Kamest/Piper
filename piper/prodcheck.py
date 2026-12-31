@@ -320,6 +320,7 @@ def write_last(day: str, state: str, attempt: int = 0) -> None:
 class ProdCheck:
     def _prod_init(self) -> None:
         self._prod_lock = threading.RLock()
+        self._prod_items_lock = threading.RLock()   # publish a report or change its items, across GUI and sessions
         self._prod_launch_lock = threading.Lock()   # one launch at a time: the tick and "Check now" may race
         self._prod_v = 1
         self._prod_status = {"status": "idle", "at": None, "error": None}
@@ -615,14 +616,23 @@ class ProdCheck:
             write_json(SUGGEST_FILE, {"at": now, "session": s.id, "suggestions": v["suggestions"]})
             report = None
         else:
-            prev = self._prod_seen(run["date"])
-            for it in v["items"]:
-                it["new"] = it["key"] not in prev
-            report = {"date": run["date"], "at": now, "session": s.id, "items": v["items"], "errors": v["errors"]}
-            earlier = read_json(os.path.join(OBS_DIR, "%s.json" % run["date"]), {}) or {}   # "Check now" again today
-            told = {it.get("key") for it in earlier.get("items") or [] if isinstance(it, dict) and it.get("new")}
-            os.makedirs(OBS_DIR, mode=0o700, exist_ok=True)
-            write_json(os.path.join(OBS_DIR, "%s.json" % run["date"]), report)
+            with self._prod_items_lock:
+                prev = self._prod_seen(run["date"])
+                path = os.path.join(OBS_DIR, "%s.json" % run["date"])
+                earlier = read_json(path, {}) or {}   # "Check now" again today
+                told = set()
+                for it in earlier.get("items") or []:
+                    if isinstance(it, dict):
+                        if it.get("new") and not it.get("resolved"):
+                            told.add(it.get("key"))
+                        if it.get("resolved") or it.get("returned"):
+                            prev[it.get("key")] = True
+                for it in v["items"]:
+                    it["returned"] = prev.get(it["key"], False)
+                    it["new"] = it["key"] not in prev or it["returned"]
+                report = {"date": run["date"], "at": now, "session": s.id, "items": v["items"], "errors": v["errors"]}
+                os.makedirs(OBS_DIR, mode=0o700, exist_ok=True)
+                write_json(path, report)
             write_last(run["date"], "done")
         with self._prod_lock:
             run["reported"], run["reported_at"] = True, time.time()
@@ -653,19 +663,19 @@ class ProdCheck:
         except (KeyError, ValueError, OSError) as e:
             print("piperd: prodcheck end %s: %s" % (sid, e), flush=True)
 
-    def _prod_seen(self, day: str) -> set[str]:
-        """Item keys of the reports of the HISTORY_DAYS days before `day` (not `day` itself:
+    def _prod_seen(self, day: str) -> dict[str, bool]:
+        """Key to whether its most recent occurrence was resolved, over HISTORY_DAYS before `day` (excluding today:
         a second run of the same morning compares with the same history)."""
         try:
             d0 = date.fromisoformat(day)
         except ValueError:
             d0 = date.today()
-        seen = set()
+        seen = {}
         for i in range(1, HISTORY_DAYS + 1):
             rep = read_json(os.path.join(OBS_DIR, "%s.json" % (d0 - timedelta(days=i)).isoformat()), {}) or {}
             for it in rep.get("items") or []:
                 if isinstance(it, dict) and isinstance(it.get("key"), str):
-                    seen.add(it["key"])
+                    seen.setdefault(it["key"], bool(it.get("resolved")))
         return seen
 
     # ------------------------------------------------------------ mutes
@@ -678,29 +688,88 @@ class ProdCheck:
         return key in self._prod_mutes()
 
     def prod_mute(self, key: str, days) -> dict:
-        if not re.match(r"^[0-9a-f]{16}$", str(key or "")):
+        return self.prod_update(key, "mute", days=days)
+
+    def prod_unmute(self, key: str) -> dict:
+        return self.prod_update(key, "unmute")
+
+    def prod_update(self, key, action, *, days=None, report_at=None, project=None, session=None) -> dict:
+        """One shared state for GUI and agents. Only a mute carries over to future reports."""
+        if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{16}", key):
             raise ValueError("invalid item key")
-        try:
-            days = int(days)
-        except (TypeError, ValueError):
-            raise ValueError("days must be a number") from None
-        if days < 0 or days > 365:
-            raise ValueError("days must be 0 (forever) .. 365")
-        m = self._prod_mutes()
-        m[key] = 0 if days == 0 else time.time() + days * 86400
-        os.makedirs(OBS_DIR, mode=0o700, exist_ok=True)
-        write_json(MUTES_FILE, m)
-        audit({"event": "prod-mute", "key": key, "days": days})
+        if action not in ("mute", "unmute", "resolve", "reopen"):
+            raise ValueError("expected mute, unmute, resolve or reopen")
+        if action == "mute" and (type(days) is not int or not 0 <= days <= 365):
+            raise ValueError("days must be an integer from 0 (forever) to 365")
+        with self._prod_items_lock:
+            if session is not None or action in ("resolve", "reopen") or report_at is not None:
+                rep = self._prod_latest()
+                if not rep or type(report_at) not in (int, float) or report_at != rep.get("at"):
+                    raise ValueError("production report changed or missing; read it again")
+                matches = [it for it in rep["items"] if it.get("key") == key and
+                           (project is None or it.get("project") == project)]
+                if not matches:
+                    raise ValueError("no such item in this production report")
+            if action in ("mute", "unmute"):
+                mutes = self._prod_mutes()
+                if action == "mute":
+                    mutes[key] = time.time() + days * 86400 if days else 0
+                else:
+                    mutes.pop(key, None)
+                os.makedirs(OBS_DIR, mode=0o700, exist_ok=True)
+                write_json(MUTES_FILE, mutes)
+            else:
+                for it in matches:
+                    if action == "resolve" and not it.get("resolved"):
+                        it.update(resolved=True, resolved_at=time.time())
+                    elif action == "reopen" and it.get("resolved"):
+                        it.update(resolved=False, new=False, returned=False)
+                        it.pop("resolved_at", None)
+                write_json(os.path.join(OBS_DIR, date.fromisoformat(rep["date"]).isoformat() + ".json"), rep)
+            audit({"event": "prod-" + action, "key": key, "session": session, "days": days if action == "mute" else None})
         self._prod_bump()
         return {"ok": True}
 
-    def prod_unmute(self, key: str) -> dict:
-        m = self._prod_mutes()
-        if m.pop(str(key or ""), None) is not None:
-            write_json(MUTES_FILE, m)
-            audit({"event": "prod-unmute", "key": key})
-            self._prod_bump()
-        return {"ok": True}
+    def production_tool(self, s, tool: str, args: dict) -> dict:
+        if not features.on("prod"):
+            raise ValueError("Production check module is off (Settings -> Features)")
+        if s.kind not in ("project", "advisor", "workspace"):
+            raise ValueError("Production is unavailable for this session")
+        project = args.get("project")
+        if project is not None and (not isinstance(project, str) or not project):
+            raise ValueError("expected a Piper project key")
+        key = args.get("key")
+        if tool == "production_update":
+            return self.prod_update(key, args.get("action"), days=args.get("days"), report_at=args.get("report_at"),
+                                    project=project, session=s.id)
+        with self._prod_items_lock:
+            rep = self._prod_latest() or {}
+            mutes = self._prod_mutes()
+        page = args.get("page", 1)
+        if type(page) is not int or page < 1:
+            raise ValueError("page must be a positive integer")
+        items = []
+        for it in rep.get("items", []):
+            if (project is not None and it.get("project") != project) or (key is not None and it.get("key") != key):
+                continue
+            row = self._prod_item(it, mutes)
+            if key is None:
+                for field in ("detail", "url", "fingerprint"):
+                    row.pop(field, None)
+            else:
+                row["url"] = scrub(row.get("url", ""))
+            items.append(row)
+        if key is not None and not items:
+            raise ValueError("no such item in this production report")
+        end = page * 20
+        return {"date": rep.get("date"), "report_at": rep.get("at"), "items": items[end - 20:end],
+                "total": len(items), "next_page": page + 1 if end < len(items) else None,
+                "errors": [e for e in rep.get("errors", []) if project is None or e.get("project") == project]}
+
+    @staticmethod
+    def _prod_item(it: dict, mutes: dict) -> dict:
+        key = it.get("key")
+        return dict(it, muted=key in mutes, muted_until=mutes.get(key), resolved=bool(it.get("resolved")))
 
     def _prod_bump(self) -> None:
         with self._prod_lock:
@@ -771,7 +840,7 @@ class ProdCheck:
         mutes = self._prod_mutes()
         rep = self._prod_latest()
         if rep is not None:
-            rep = dict(rep, items=[dict(it, muted=it.get("key") in mutes, title_project=titles.get(it.get("project"), it.get("project")))
+            rep = dict(rep, items=[dict(self._prod_item(it, mutes), title_project=titles.get(it.get("project"), it.get("project")))
                                    for it in rep["items"] if isinstance(it, dict)])
         sugg = read_json(SUGGEST_FILE, {}) or {}
         with self._prod_lock:
@@ -801,7 +870,7 @@ class ProdCheck:
         mutes = self._prod_mutes()
         fresh = 0
         if rep is not None and rep.get("date") == sig[1]:
-            fresh = sum(1 for it in rep["items"] if isinstance(it, dict) and it.get("new") and it.get("key") not in mutes)
+            fresh = sum(1 for it in rep["items"] if isinstance(it, dict) and it.get("new") and not it.get("resolved") and it.get("key") not in mutes)
         data = read_json(common.PROJECTS_FILE, {}) or {}
         on = bool(isinstance(data.get("obs"), dict) and data["obs"]) or any(
             isinstance(p, dict) and p.get("obs") for p in (data.get("projects") or {}).values())

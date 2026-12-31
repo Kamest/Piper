@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Sessions can read and manage Production errors across projects.** With Production enabled,
+  `production_errors` reads the latest report and `production_update` mutes, unmutes, resolves or reopens
+  an item. Production has Resolve and Reopen buttons. A later check can report a resolved error as new.
+  Verified by `test_prodcheck.py`, `test_mcp.py`, `test_sessioncfg.py` and `prod.test.mjs`.
+
 - **iPhone: the header no longer sits under the status bar.** The exported page may cover the whole screen, but only its
   bottom edge kept clear of the system's area; when iOS laid it under the clock too, a session's title, Back and ⋯ were
   blurred and out of reach. Every phone screen now starts below the status bar. Needs a new mobile export and deploy.

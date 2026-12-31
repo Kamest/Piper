@@ -3787,7 +3787,7 @@ button.tclose:hover { color: var(--fg); }
 .prod .irow-act a.prod-graf { padding: 2px 8px; color: var(--mut); text-decoration: none; }
 .prod .irow-act a.prod-graf:hover { color: var(--fg); }
 @container (max-width: 560px) {
-  .prod .irow-act { transform: none; }
+  .prod .irow-act { transform: none; opacity: 1; flex-wrap: wrap; }
   .prod .irow .prod-n { visibility: visible; }
 }
 /* ==== end F16 ==== */
