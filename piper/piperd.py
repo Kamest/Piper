@@ -2984,7 +2984,10 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         next_seq += 1
                     rr = pc.call("input", id=sid, data=b64(data), **({"input_epoch": epoch} if seq else {}))
-                    if not rr.get("ok") or seq and not rr.get("written"):
+                    if seq and msg.get("report") is True and not rr.get("ok"):
+                        # the terminal's own report (focus, mouse, an answer to a query), no key: nothing is missing
+                        ws.send_text(json.dumps({"t": "input-ack", "seq": seq}))
+                    elif not rr.get("ok") or seq and not rr.get("written"):
                         ws.send_text(json.dumps({"t": "refused", "error": rr.get("error") or "input unconfirmed"}))
                         if seq:
                             pc.call("input-hold", id=sid, input_epoch=epoch)
