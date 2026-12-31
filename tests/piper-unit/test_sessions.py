@@ -5162,6 +5162,36 @@ class SessionsTest(unittest.TestCase):
         self.assertIn("core.pager=less", subprocess.run(["git", "config", "--file", os.path.join(g, "config"),
                                                          "--list"], capture_output=True, text=True, cwd=repo, check=True).stdout)
 
+    def test_guarded_worktree_renewal_can_check_active_writers(self):
+        import subprocess
+        m = _env.manager(self)
+        m.policy["git_mode"] = "guarded"
+        repo = os.path.realpath(_env.make_project("guarded-renew", {"a": "b"}))
+        path = os.path.join(repo, ".claude", "worktrees", "one")
+
+        def git(*args):
+            subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", "a")
+        git("commit", "-qm", "Initial")
+        self.assertEqual(m.repo_top(repo), repo)
+        git("worktree", "add", "-qb", "one", path)
+        self.assertEqual(m.repo_top(path), path)
+        old = m._roots[path]["gitdir"]
+        git("worktree", "move", path, path + "-old")
+        git("worktree", "add", "-qb", "two", path)
+        live = m._git_ids(path)
+        self.assertNotEqual(live[1], old)
+        s = sessions.Session(project="acme/shop", path=repo, state="working", pid=4242)
+        m.sessions[s.id] = s
+        result = []
+        t = threading.Thread(target=lambda: result.append(m.repo_top(path)), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), "guarded renewal deadlocked while checking active writers")
+        self.assertEqual((result, m._roots[path]["gitdir"]), ([path], live[1]))
+
     def test_backfill_records_origins_of_old_records(self):
         import subprocess
         repo = os.path.realpath(_env.make_project("originold", {"a": "b"}))

@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- **A worktree removed and added again no longer blocks Piper.** With the `.git` guard on and a session running in the same
+  repository, renewing the record of such a worktree waited for its own lock, and everything that needs a repository waited with
+  it. Taken from #39. Verified by `test_sessions.py`.
+
 ## 0.1.74 (2026-12-31)
 
 - **A long Claude conversation shows its newest part.** Of a transcript over 32 MiB Piper read only the beginning, so the

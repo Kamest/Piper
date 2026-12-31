@@ -1032,7 +1032,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         self._git_count: dict = {}     # session id -> (time, changed files)
         self._roots: dict | None = None   # repo_top: project realpath -> recorded root ("" = none)
         self._roots_audited: dict = {}      # project -> the last audited answer (_audit_once)
-        self._roots_lock = threading.Lock()
+        self._roots_lock = threading.RLock()   # worktree renewal checks the guard, which reads the roots
         self._tree_views: dict = {}   # git_view: `<sid>~<name>` -> TreeView
         self._tree_views_lock = threading.Lock()
         self._stack_mode_lock = threading.Lock()
@@ -4151,7 +4151,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         (common dir) and exactly what git answers now; anything else stays refused."""
         if record not in ("start", "view") or not rec.get("common") or not live:
             return None
-        with self._roots_lock:
+        with self._guard_lock, self._roots_lock:   # same order as _git_guard -> _guard_writers
             new = self._linked_worktree_rec(proj)
             if not new or new["common"] != rec["common"] or (new["top"], new["gitdir"], new["common"]) != tuple(live):
                 return None
