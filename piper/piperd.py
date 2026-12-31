@@ -180,6 +180,7 @@ Routes:
   GET  /api/prod                  status, schedule, mapping, the latest report, mapping suggestions
   POST /api/prod/run {mode?}      check (or suggest a mapping) now   POST /api/prod/mapping {project, obs}
   POST /api/prod/mute {key, days} (0 = forever)   POST /api/prod/unmute {key}   POST /api/prod/investigate {key}
+  POST /api/prod/resolve or /api/prod/reopen {key, report_at}
   POST /api/prod/ignore {project, on?}   "Do not map": never suggest a mapping for it (on=false undoes it)
   9.14 Feed (feed.py, off by default; /api/state carries `feed` {on, v, open, unread, chat_queued}):
   /api/state `queue` {actions}: the open actions for the Overview queue, also with the Feed off (Feed.queue_summary)
@@ -2173,10 +2174,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, m.prod_set_mapping(str(body.get("project", "")), str(body.get("obs") or "")))
         elif op == "ignore":   # "Do not map" / undo (Settings → Projects)
             self._json(200, m.prod_ignore(str(body.get("project", "")), body.get("on", True) is not False))
-        elif op == "mute":
-            self._json(200, m.prod_mute(key, body.get("days") or 0))
-        elif op == "unmute":
-            self._json(200, m.prod_unmute(key))
+        elif op in ("mute", "unmute", "resolve", "reopen"):
+            self._json(200, m.prod_update(key, op, days=body.get("days", 0), report_at=body.get("report_at")))
         elif op == "investigate":
             self._json(202, m.prod_investigate(key))
         else:
@@ -2984,7 +2983,10 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         next_seq += 1
                     rr = pc.call("input", id=sid, data=b64(data), **({"input_epoch": epoch} if seq else {}))
-                    if not rr.get("ok") or seq and not rr.get("written"):
+                    if seq and msg.get("report") is True and not rr.get("ok"):
+                        # the terminal's own report (focus, mouse, an answer to a query), no key: nothing is missing
+                        ws.send_text(json.dumps({"t": "input-ack", "seq": seq}))
+                    elif not rr.get("ok") or seq and not rr.get("written"):
                         ws.send_text(json.dumps({"t": "refused", "error": rr.get("error") or "input unconfirmed"}))
                         if seq:
                             pc.call("input-hold", id=sid, input_epoch=epoch)

@@ -9519,6 +9519,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return self.lead_tool(s, tool, args)
         if s.kind == "prodcheck" or tool == "report_production":   # 9.12 C: nothing else, and only there
             return self.prod_tool(s, tool, args)
+        if tool in ("production_errors", "production_update"):
+            return self.production_tool(s, tool, args)
         if tool == "local_provider":
             import providers
             return providers.forward(s, args, expected_run=self._request_run(s))

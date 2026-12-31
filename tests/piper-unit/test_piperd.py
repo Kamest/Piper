@@ -2257,6 +2257,31 @@ class PiperdWebSocketTest(unittest.TestCase):
             self.assertTrue(control.call("subscribe", id=sid)["info"]["input_hold"])
 
     @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
+    def test_a_refused_report_of_the_terminal_holds_nothing_a_refused_key_does(self):
+        control = self.ph.client()
+        self.addCleanup(control.close)
+        sid = "input-report"
+        self.assertTrue(control.call("spawn", id=sid, argv=["/bin/cat"], env={"PATH": "/usr/bin:/bin"}, locked=True)["ok"])
+        self.addCleanup(lambda: control.call("signal", id=sid, sig=15))
+        with mock.patch.object(piperd.MANAGER, "get", return_value=object()):
+            b, _, _ = self.open(sid=sid)
+            def send(**msg):
+                b.sendall(ws_frame(json.dumps(msg).encode()))
+            def read():
+                while True:
+                    op, payload = ws_read(b)
+                    if op == wsproto.OP_TEXT:
+                        return json.loads(payload)
+            send(auth=self.tok)
+            epoch = read()["info"]["input_epoch"]
+            send(t="in", seq=1, epoch=epoch, d="\x1b[?1;2c", report=True)   # xterm's answer to DA1 reaches a locked terminal
+            self.assertEqual(read(), {"t": "input-ack", "seq": 1})
+            self.assertEqual(control.call("subscribe", id=sid)["info"]["input_hold"], "")
+            send(t="in", seq=2, epoch=epoch, d="a")
+            self.assertEqual(read(), {"t": "refused", "error": "locked"})
+            self.assertEqual(read()["t"], "input-held")
+
+    @unittest.skipUnless(_env.pty_available(), "PTY unavailable")
     def test_acknowledged_draft_is_not_held_by_a_ptyhost_from_before_v12(self):
         """ptyhost v10/v11 remembers who typed last (`input` with an epoch) and holds the input when that client leaves
         a draft. It outlives piperd's updates, so piperd gives the ownership back after every acknowledged input."""
