@@ -15,6 +15,11 @@ running sessions survive it.
   bottom edge kept clear of the system's area; when iOS laid it under the clock too, a session's title, Back and ⋯ were
   blurred and out of reach. Every phone screen now starts below the status bar. Needs a new mobile export and deploy.
   Verified by `test_mobile.py` and `test_imageview_browser.py` with a simulated 62 px inset; a real iPhone not yet verified.
+- **"Terminal input may be missing" no longer follows an ended session into the continued one.** Opening an ended session
+  replayed the agent's question about the terminal; the terminal's own answer was refused and counted as your lost key,
+  and so did a key pressed after the end. The warning then also covered the new process after Continue. Such answers are
+  now told apart from typing, and a new process starts without the old warning. Verified by `term-redraw.test.mjs`,
+  `test_piperd.py` and in a browser with the real terminal, piperd and ptyhost.
 - **Leads no longer crowd the overview and the pane pickers.** Led projects had a row for every project with a lead, also
   the idle ones, and a led session that waited stood there twice. Led work now stands once among the other sessions with
   the mark "led" or the lead's recommendation; a lead has a row only while it needs you, and one line counts them all

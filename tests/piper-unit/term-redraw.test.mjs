@@ -10,7 +10,8 @@ const renderer = `
       export class Terminal {
         cols = 80; rows = 24; options = {}; modes = { mouseTrackingMode: "any" }; buffer = { active: { type: "normal" } };
         unicode = {}; queries = new Map(); textarea = null;
-        parser = { registerOscHandler() {}, registerCsiHandler: ({prefix, final}, handler) => this.queries.set((prefix || '') + final, handler) };
+        parser = { registerOscHandler: (id, handler) => this.queries.set('osc' + id, handler), registerDcsHandler: ({intermediates, final}, handler) => this.queries.set('dcs' + intermediates + final, handler),
+          registerCsiHandler: ({prefix, intermediates, final}, handler) => this.queries.set((prefix || '') + (intermediates || '') + final, handler) };
         loadAddon(a) { a.term = this; } registerLinkProvider() {} onScroll() {} onRender() {} attachCustomKeyEventHandler() {}
         onData(cb) { this.data = cb; } onBinary(cb) { this.binary = cb; } dispose() {} focus() { this.focused = true; } reset() {}
         refresh(a, b) { this.refreshed = [a, b]; }
@@ -307,13 +308,13 @@ test('startup focus reports do not consume a paste with identical bytes', async 
     view.term.data('\x1b[O');
     assert.equal(view.diag().dataAt, 0);
     view.term.data('\x1b[I');
-    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[I', seq:1, epoch:'start'});
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[I', seq:1, epoch:'start', report:true});
     ws.server({t:'input-ack', seq:1});
     // A renderer that emitted no reply cannot suppress a later input.
     assert.equal(set([1004]), false);
     await Promise.resolve();
     view.term.data('\x1b[O');
-    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[O', seq:2, epoch:'start'});
+    assert.deepEqual(ws.sent.at(-1), {t:'in', d:'\x1b[O', seq:2, epoch:'start', report:true});
     ws.server({t:'refused', error:'locked'});
     locked = false;
     assert.equal(set([1004]), false);
@@ -392,6 +393,61 @@ test('a lost focus or mouse report never asks the user to check the terminal', (
     assert.deepEqual(next.sent.filter(m=>m.t==='in').map(m=>m.d),['x']);
     view.dispose();
   }
+});
+
+// What vendor/xterm/xterm.mjs answers by itself: Claude Code sends DA1 at every start, Codex asks for the colours and the cursor.
+const REPLIES = [['c','\x1b[?1;2c'],['>c','\x1b[>0;276;0c'],['n','\x1b[1;1R'],['?n','\x1b[?1;1R'],['$p','\x1b[4;2$y'],['?$p','\x1b[?2026;2$y'],
+  ['dcs$q','\x1bP1$r0m\x1b\\'],['osc10','\x1b]10;rgb:ffff/ffff/ffff\x1b\\'],['osc11','\x1b]11;rgb:0000/0000/0000\x1b\\']];
+const answer = (view, [query, bytes]) => { assert.equal(view.term.queries.get(query)([0]),false,query); view.term.data(bytes); };
+
+test('a lost answer of the terminal to a query never asks the user to check the terminal', async () => {
+  const hello = {t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1'}};
+  for (const reply of REPLIES) {
+    const {view,ws}=connected('answer-'+reply[0]);
+    ws.server(hello);
+    answer(view,reply);
+    assert.deepEqual(ws.sent.at(-1),{t:'in',d:reply[1],epoch:'run-1',seq:1,report:true});
+    await Promise.resolve();
+    ws.close(); ws.onclose({code:1006}); flush();
+    const next=FakeSocket.last;next.onopen();next.server(hello);
+    assert.equal(view.inputUncertain,false,reply[0]);
+    view.term.data(reply[1]);   // the same bytes pasted by the user are still input
+    assert.equal(next.sent.at(-1).report,undefined);
+    view.dispose();
+  }
+});
+
+test('the replayed queries of an ended session send nothing and Continue starts without the warning', async () => {
+  const refused=[];
+  const {view,ws}=connected('answer-ended',{onRefused:(why)=>refused.push(why)});
+  ws.server({t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1',alive:false}});
+  for (const reply of REPLIES) answer(view,reply);   // parsed before the exit event of a long replay
+  await Promise.resolve();
+  assert.equal(ws.sent.some(m=>m.t==='in'),false);
+  assert.deepEqual([view.inputUncertain,refused],[false,[]]);
+  ws.server({t:'exit',rc:0});
+  view.term.data('a');   // a key: told once, surely not delivered
+  assert.equal(ws.sent.some(m=>m.t==='in'||m.t==='input-hold'),false);
+  assert.deepEqual([view.inputUncertain,refused],[false,['exited']]);
+  ws.server({t:'respawn',input_epoch:'run-2'});
+  view.term.data('b');
+  assert.deepEqual(ws.sent.at(-1),{t:'in',d:'b',epoch:'run-2',seq:1});
+  view.dispose();
+});
+
+test('a key the ending process refused is not asked about in the process that replaces it', () => {
+  const {view,ws}=connected('refused-respawn');
+  ws.server({t:'hello',info:{cols:124,rows:47,tty:0,input_epoch:'run-1',alive:true}});
+  view.term.data('a');
+  ws.server({t:'refused',error:'exited'});
+  ws.server({t:'input-held',hold:'h1',epoch:'run-1'});
+  assert.equal(view.inputUncertain,true);
+  ws.server({t:'exit',rc:0});
+  ws.server({t:'respawn',input_epoch:'run-2'});
+  assert.equal(view.inputUncertain,false);
+  view.term.data('b');
+  assert.deepEqual(ws.sent.at(-1),{t:'in',d:'b',epoch:'run-2',seq:2});
+  view.dispose();
 });
 
 test('a report after an unconfirmed key does not hide that the key may be lost', () => {

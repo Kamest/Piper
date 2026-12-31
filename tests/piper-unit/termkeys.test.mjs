@@ -68,7 +68,7 @@ globalThis.makeTextarea = () => new Element();
 const renderer = `
   export class Terminal {
     cols = 80; rows = 24; options = {}; unicode = {}; textarea = globalThis.makeTextarea();
-    modes = { applicationCursorKeysMode: false, bracketedPasteMode: false }; parser = { registerOscHandler() {} };
+    modes = { applicationCursorKeysMode: false, bracketedPasteMode: false }; parser = { registerOscHandler() {}, registerCsiHandler() {}, registerDcsHandler() {} };
     loadAddon() {} registerLinkProvider() {} onScroll() {} onRender() {} attachCustomKeyEventHandler() {}
     onData(fn) { this.data = fn; } onBinary() {} input(s) { this.data(s); }
     focus() { this.textarea.focus(); } paste(s) { this.data(s); } dispose() {} reset() {}
