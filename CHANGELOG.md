@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.74 (2026-12-31)
+
 - **A long Claude conversation shows its newest part.** Of a transcript over 32 MiB Piper read only the beginning, so the
   Conversation view, the lead, the issue state and the agent's own reading tool took old turns for the latest ones, and the
   token usage counted the first part only. The whole file is now read in bounded pieces. Verified by `test_digest.py`. (#37)
