@@ -186,7 +186,7 @@ ASK_GROUPS = [
         ["gitlab_mr_merge", "Merge a merge request"], ["gitlab_job_play", "Start / retry a CI job"],
         ["gitlab_job_protected", "CI job on a protected branch"], ["gitlab_read", "Read a project outside the scope"]]},
     {"id": "github", "title": "GitHub", "kinds": [
-        ["github_comment", "Comment"], ["github_note_edit", "Edit an own comment"],
+        ["github_comment", "Comment / thread reply"], ["github_note_edit", "Edit an own comment"],
         ["github_issue_write", "Create / edit an issue"], ["github_pr_write", "Open / edit a pull request"],
         ["github_job_log", "Read a failed job's log"]]},
     {"id": "projects", "title": "Other projects", "kinds": [

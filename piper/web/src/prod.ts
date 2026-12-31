@@ -3,11 +3,11 @@
 // this shows its last report - new errors on top, then rate jumps and alerts, the known
 // ones folded - with Investigate (a project session with the summary) and Mute per item,
 // "Check now", and a failure with Try again. F16: a check older than 24 h is an amber bar
-// ("Last check 3 days ago … data is stale" + Check now); row actions on hover (Investigate · Mute ▾ · Grafana ↗). Options live in $PIPER_HOME/obs/config.json
+// ("Last check 3 days ago … data is stale" + Check now); row actions on hover (Investigate · Resolve · Mute ▾ · Grafana ↗). Options live in $PIPER_HOME/obs/config.json
 // (the settings page), the mapping as "obs" in projects.json. Styles are the inbox's.
 
 import { call } from './api.js';
-import { clear, fi, h } from './dom.js';
+import { agoText, clear, fi, h } from './dom.js';
 import { toggleMenu } from './menu.js';
 import type { ProdSummary } from './types.js';
 import { markBidi } from './text.js';
@@ -28,6 +28,10 @@ export interface ProdItem {
   url: string;
   new: boolean;
   muted?: boolean;
+  muted_until?: number | null;
+  resolved?: boolean;
+  resolved_at?: number;
+  returned?: boolean;
 }
 
 export interface ProdView {
@@ -64,13 +68,15 @@ const KIND_ORDER = { alert: 0, error: 1, rate: 2 } as const;
 const KIND_LABEL = { error: 'error', rate: 'error rate', alert: 'alert' } as const;
 const DAY = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-/** new (unmuted) first, then the known ones, then the muted; within a group alerts, errors, rates, by count */
-export function prodGroups(items: ProdItem[]): { fresh: ProdItem[]; known: ProdItem[]; muted: ProdItem[] } {
+/** new (unmuted) first, then the known ones, then muted and resolved; within a group alerts, errors, rates, by count */
+export function prodGroups(items: ProdItem[]): { fresh: ProdItem[]; known: ProdItem[]; muted: ProdItem[]; resolved: ProdItem[] } {
   const by = (a: ProdItem, b: ProdItem) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.count - a.count || a.title.localeCompare(b.title);
+  const active = items.filter((i) => !i.resolved);
   return {
-    fresh: items.filter((i) => i.new && !i.muted).sort(by),
-    known: items.filter((i) => !i.new && !i.muted).sort(by),
-    muted: items.filter((i) => i.muted).sort(by),
+    fresh: active.filter((i) => i.new && !i.muted).sort(by),
+    known: active.filter((i) => !i.new && !i.muted).sort(by),
+    muted: active.filter((i) => i.muted).sort(by),
+    resolved: items.filter((i) => i.resolved).sort(by),
   };
 }
 
@@ -102,7 +108,9 @@ function defaultStamp(at: number): string {
 export function rowFacts(it: ProdItem): { kind: string; facts: string[]; place: string } {
   return {
     kind: it.kind === 'error' ? '' : KIND_LABEL[it.kind],
-    facts: [it.title_project ?? it.project, it.count ? `${it.count}× / 24 h` : '', it.first_seen ? `since ${it.first_seen}` : '', it.trend].filter(Boolean),
+    facts: [it.title_project ?? it.project, it.count ? `${it.count}× / 24 h` : '', it.first_seen ? `since ${it.first_seen}` : '', it.trend,
+      it.resolved_at ? `resolved ${agoText(it.resolved_at)}` : it.returned ? 'back after resolve' : '',
+      it.muted ? it.muted_until ? `muted until ${defaultStamp(it.muted_until)}` : 'muted' : ''].filter(Boolean),
     place: it.fingerprint && it.fingerprint !== it.title ? it.fingerprint : '',
   };
 }
@@ -179,14 +187,15 @@ export function createProd(deps: ProdDeps) {
     if (r?.id) deps.openSession(r.id);
   }
 
-  function openMute(anchor: HTMLElement, it: ProdItem): void {
+  function openMute(anchor: HTMLElement, it: ProdItem, report_at: number): void {
     toggleMenu(anchor, () => [
-      { label: 'For a week', hint: 'not new for 7 days', run: () => void post('mute', { key: it.key, days: 7 }, it.key) },
-      { label: 'Forever', hint: 'never new again', run: () => void post('mute', { key: it.key, days: 0 }, it.key) },
+      { label: 'For a week', hint: 'not new for 7 days', run: () => void post('mute', { key: it.key, report_at, days: 7 }, it.key) },
+      { label: 'Forever', hint: 'never new again', run: () => void post('mute', { key: it.key, report_at, days: 0 }, it.key) },
     ], { label: `mute ${it.title}`, side: 'right' });
   }
 
   function row(it: ProdItem): HTMLElement {
+    const report_at = data!.report!.at;
     const link = safeUrl(it.url);
     const f = rowFacts(it);
     const l2 = h('div', { class: 'irow-l2' },
@@ -199,12 +208,14 @@ export function createProd(deps: ProdDeps) {
       h('span', { class: 'prod-n', title: 'occurrences in the last 24 h' }, it.count ? `${it.count}×` : ''));
     const dis = busy.has(it.key);
     const muteBtn = h('button', { class: 'small', disabled: dis, 'aria-haspopup': 'menu', title: 'not shown as new: for a week or forever',
-      onclick: (e: Event) => openMute(e.currentTarget as HTMLElement, it) }, 'Mute', fi('chev-d')) as HTMLButtonElement;
+      onclick: (e: Event) => openMute(e.currentTarget as HTMLElement, it, report_at) }, 'Mute', fi('chev-d')) as HTMLButtonElement;
     const act = h('div', { class: 'irow-act row-actions' },
       h('button', { class: 'small trunc prod-inv', disabled: dis, title: 'open a session in the project: find the cause, a fix and a regression test', onclick: () => void investigate(it) }, 'Investigate'),
-      it.muted ? h('button', { class: 'small', disabled: dis, onclick: () => void post('unmute', { key: it.key }, it.key) }, 'Unmute') : muteBtn,
+      h('button', { class: 'small', disabled: dis, title: 'Applies to this report only. A later occurrence opens again.',
+        onclick: () => void post(it.resolved ? 'reopen' : 'resolve', { key: it.key, report_at }, it.key) }, it.resolved ? 'Reopen' : 'Resolve'),
+      it.muted ? h('button', { class: 'small', disabled: dis, onclick: () => void post('unmute', { key: it.key, report_at }, it.key) }, 'Unmute') : muteBtn,
       link ? h('a', { class: 'btn small ghost prod-graf', href: link, target: '_blank', rel: 'noopener noreferrer', title: 'open in Grafana', 'aria-label': 'open in Grafana' }, fi('ext')) : null);
-    return h('div', { class: `irow ra-row${it.new && !it.muted ? ' fresh' : ''}${it.muted ? ' muted' : ''}${dis ? ' busy' : ''}`, role: 'listitem' }, main, act);
+    return h('div', { class: `irow ra-row${it.new && !it.muted && !it.resolved ? ' fresh' : ''}${it.muted ? ' muted' : ''}${dis ? ' busy' : ''}`, role: 'listitem' }, main, act);
   }
 
   function group(label: string, items: ProdItem[], open: boolean, extra: HTMLElement | null): HTMLElement | null {
@@ -274,9 +285,9 @@ export function createProd(deps: ProdDeps) {
     clear(list);
     const errs = (rep?.errors ?? []).map((e) => h('p', { class: 'mut small' }, `${e.project}: query failed - ${e.error}`));
     const sugg = d.suggestions.length ? suggLink(d) : null;
-    const first = g.fresh.length ? 'new' : g.known.length ? 'known' : 'muted';
+    const first = g.fresh.length ? 'new' : g.known.length ? 'known' : g.muted.length ? 'muted' : 'resolved';
     const groups = [group('New', g.fresh, true, first === 'new' ? sugg : null), group('Known', g.known, false, first === 'known' ? sugg : null),
-      group('Muted', g.muted, false, first === 'muted' ? sugg : null)].filter(Boolean) as HTMLElement[];
+      group('Muted', g.muted, false, first === 'muted' ? sugg : null), group('Resolved', g.resolved, false, first === 'resolved' ? sugg : null)].filter(Boolean) as HTMLElement[];
     if (rep && !rep.items.length) list.append(h('div', { class: 'ibx-empty mut' }, fi('check'), 'No errors or alerts in the last check.'));
     else if (!rep && d.mapping.length) list.append(h('div', { class: 'ibx-empty mut' }, 'No check yet.'));
     list.append(...groups, ...errs);

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import functools
 import json
-import io
 import re
 import hashlib
 import os
@@ -1191,24 +1190,43 @@ def _text(content) -> str:
     return "\n".join(p for p in parts if p)
 
 
+MAX_RECORD = 32 << 20   # one transcript line; a longer one is skipped
+
+
 def _records(cfg_dir: str, session_id: str | None, *, files: dict[str, str] | None = None):
     rel = files.get(session_id) if files is not None else transcript(cfg_dir, session_id)
     if not rel:
         return
+    # Whole file in bounded chunks: a transcript is append-only, so any cut would drop its newest records (#37).
+    pending, offset, skip = b"", 0, False
     try:
-        raw = common.safe_read(cfg_dir, rel, 32 << 20)   # the sandbox writes it: no symlink follows
+        size = common.safe_stat(cfg_dir, rel).st_size   # what a running session appends meanwhile waits for the next read
     except OSError:
         return
-    # Decode one physical line at a time instead of pinning a second whole-file
-    # copy while a consumer examines a record. Keep the existing splitlines rules.
-    for raw_line in io.BytesIO(raw):
-        for line in raw_line.decode("utf-8", "replace").splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
+    while True:
+        try:
+            raw = common.safe_read(cfg_dir, rel, min(1 << 20, size - offset), offset)   # the sandbox writes it: no symlink follows
+        except OSError:
+            return
+        offset += len(raw)
+        parts = (pending + raw).split(b"\n") if raw else [pending, b""]   # the end: a last line without a newline counts
+        pending = parts.pop()
+        for raw_line in parts:
+            if skip:   # the rest of an oversized line
+                skip = False
                 continue
-            if isinstance(rec, dict):
-                yield rec
+            for line in raw_line.decode("utf-8", "replace").splitlines():
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    yield rec
+        if not raw:
+            return
+        if len(pending) > MAX_RECORD:
+            pending, skip = b"", True
+        time.sleep(0)   # a long transcript must leave the daemon's other threads responsive
 
 
 # F05 (9.77): the argument a tool row shows - the one input field that says what the call did

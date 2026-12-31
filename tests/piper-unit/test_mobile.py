@@ -352,6 +352,15 @@ class MobileTest(unittest.TestCase):
             self.assertIn("env(safe-area-inset-bottom)", rules[selector], selector)
         self.assertIn("calc(56px + env(safe-area-inset-bottom))", rules["body.phone-shell .thostwrap > .termkeys.dock "])
 
+    def test_phone_screens_pad_below_the_status_bar(self):
+        # viewport-fit=cover can also reach under the status bar, where iOS blurs the header; the layout itself is
+        # measured in test_imageview_browser.py
+        css = (Path(__file__).resolve().parents[2] / "piper" / "web" / "mobile.css").read_text()
+        self.assertIn("--mobile-safe-top: env(safe-area-inset-top, 0px)", css)
+        for start in ("body { position: fixed;", ".olayer {", "  body.phone-shell #notices { left: 0", "  .ph-info-head { position: sticky"):
+            rule = css[css.index("\n" + start):].split("}", 1)[0]
+            self.assertIn("var(--mobile-safe-top)", rule, start)
+
     def test_export_contains_only_public_assets_and_pins_relay_in_csp(self):
         script = Path(__file__).resolve().parents[2] / "scripts" / "piper-mobile-export.py"
         spec = importlib.util.spec_from_file_location("mobile_export", script)

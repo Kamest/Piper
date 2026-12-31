@@ -196,6 +196,30 @@ class GitWindowTest(unittest.TestCase):
         self.assertEqual(self.m.repo_top(wt), wt)
         self.assertEqual(self.m.worktree_stack_mode(wt), "main")
 
+    def test_worktree_remove_names_ignored_files_and_deletes_them_only_when_confirmed(self):
+        write(self.root, ".gitignore", ".env\nbuild/\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "chore: ignore")
+        self.m.git_worktree_op(self.key, {"action": "add", "name": "ign", "new": True})
+        wt = os.path.join(self.root, ".claude", "worktrees", "ign")
+        write(wt, "build/a.o", "o")
+        write(wt, "build/b.o", "o")
+        write(wt, "src/.env", "TOKEN=x\n")
+        self.m.set_worktree_stack_mode(wt, "own")
+        for body in ({}, {"force": False}, {"force": "true"}):   # only a real true confirms
+            r = self.m.git_worktree_op(self.key, {"action": "remove", "name": "ign", **body})
+            self.assertEqual(r, {"removed": "", "ignored": ["src/.env", "build/"], "ignored_count": 2})
+            self.assertTrue(os.path.isfile(os.path.join(wt, "src/.env")))
+        self.assertEqual(self.m.worktree_stack_mode(wt), "own")   # nothing was forgotten either
+        # a change git would refuse stays refused, confirmed or not
+        write(wt, "new.txt", "n\n")
+        with self.assertRaisesRegex(gitops.GitError, "has changes"):
+            self.m.git_worktree_op(self.key, {"action": "remove", "name": "ign", "force": True})
+        os.unlink(os.path.join(wt, "new.txt"))
+        r = self.m.git_worktree_op(self.key, {"action": "remove", "name": "ign", "force": True})
+        self.assertEqual(r["removed"], wt)
+        self.assertFalse(os.path.exists(wt))
+
     # ------------------------------------------------------------ branches
     def test_switch_create_delete_with_gits_own_refusals(self):
         r = self.m.git_branch_op(self.key, {"action": "create", "name": "feat/a"})
@@ -426,10 +450,10 @@ class GitWindowTest(unittest.TestCase):
     def test_message_is_drafted_by_host_claude_without_hidden_files(self):
         s = self._session(state="exited")
         d = tempfile.mkdtemp()
-        seen, argv = os.path.join(d, "stdin"), os.path.join(d, "argv")
+        seen, argv, env = (os.path.join(d, n) for n in ("stdin", "argv", "env"))
         exe = os.path.join(d, "claude")
         with open(exe, "w") as f:
-            f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s\npwd >> %s\ncat > %s\necho "fix(app): tidy A"\n' % (argv, argv, seen))
+            f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > %s\npwd >> %s\nenv > %s\ncat > %s\necho "fix(app): tidy A"\n' % (argv, argv, env, seen))
         os.chmod(exe, stat.S_IRWXU)
         write(self.root, "src/A.java", "class A { String token = \"glpat-abcdefghijklmnopqrst\"; }\n")
         write(self.root, "config/secrets/db.properties", "db.password=SECRET\n")
@@ -457,6 +481,8 @@ class GitWindowTest(unittest.TestCase):
         for flag in ("-p", "haiku", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"):
             self.assertIn(flag, a)
         self.assertEqual(a[a.index("--tools") + 1], "")
+        with open(env) as f:   # #38: the user's advisorModel would add a paid call even without tools
+            self.assertIn("CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1", f.read().splitlines())
         self.assertNotEqual(os.path.realpath(a[-2]), self.root)   # an empty temp cwd, not the project
         with self.assertRaisesRegex(ValueError, "refresh"):
             self.m.git_message(s.id, ["not/changed.txt"])
