@@ -1851,6 +1851,10 @@ button.pill:hover { color: var(--fg); }
 .qi-src { color: var(--mut); font-weight: 400; margin-right: 6px; font-size: var(--t-sm); }
 .qi-age { grid-column: 3; align-self: start; padding-top: 2px; font-size: var(--t-xs); color: var(--faint-t); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .qi-sub { grid-column: 2 / 4; font-size: var(--t-sm); color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qi[data-key^="a:track-search:"] .qi-sub { white-space: normal; }
+@media (max-width: 640px), (pointer: coarse) {
+  .qi[data-key^="a:track-search:"] .qi-ops button { min-width: 44px; min-height: 44px; }
+}
 .qi-chips { grid-column: 2 / 4; display: flex; gap: 4px 8px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
 .qi-meta { font-size: var(--t-sm); color: var(--mut); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .qi-meta.warn { color: var(--warn); }
@@ -5759,6 +5763,9 @@ body.pending-inline #toasts .toast { flex: none; }
 .tk-top, .tk-head, .tk-counts, .tk-acts { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .tk-top h2, .tk-head h3 { margin: 0; font-size: var(--t-lg); }
 .tk-top select { max-width: 100%; }
+.tk-search, .tk-search-notice { display: grid; gap: var(--s2); min-width: 0; overflow-wrap: anywhere; }
+.tk-search-notice { padding: var(--s3); border: 1px solid var(--line); border-left-color: var(--warn); border-radius: var(--r-md); background: var(--card); }
+.tk-search-notice h3 { margin: 0; font: inherit; font-weight: 600; }
 .tk-root { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); }
 .tk-root.sel { border-color: var(--mut); }
 .tk-root > header { display: flex; align-items: center; gap: 10px; padding: 10px var(--s3); flex-wrap: wrap; }
@@ -5812,6 +5819,7 @@ button.tk-opt.on { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg
   .tk-side { position: absolute; inset: 0; width: auto; border-left: 0; z-index: 2; display: none; }
   .tk-view.asked > .tk-side { display: flex; }
   .tk-view > .side-splitter { display: none; }
+  .tk-search button { min-height: 44px; min-width: 44px; }
 }
 @media (pointer: coarse) {
   .tk-view :is(button:not(.link), select), .tk-explain-row input { min-height: 44px; }

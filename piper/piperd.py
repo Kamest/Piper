@@ -191,6 +191,7 @@ Routes:
   POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   off the list
   POST /api/tracks/explain {repo, id, focus?}   start a private explanation of an open question
   POST /api/tracks/use {id, use}  who keeps an eye on a session: `tracks`, `lead` (its project's) or `none`
+  POST /api/tracks/search {do: read|go|rest|retry, newest (read), why: limit|plan and until (go)}   -> {ok, scribe}; 409 while off
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
   GET  /api/mattermost            status (configured, quiet hours, GUI visible, last error)
   POST /api/mattermost/test {}    one test message   POST /api/presence {visible}   GUI heartbeat
@@ -1373,6 +1374,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, MANAGER.tracks_post(parts[2], body))
             elif body is not None and parts[2:] == ["use"]:
                 self._json(200, MANAGER.track_use(str(body.get("id") or ""), str(body.get("use") or "")))
+            elif body is not None and parts[2:] == ["search"]:
+                self._json(200, MANAGER.scribe_search(body))
             else:
                 self._err(404, "not found")
         except KeyError:

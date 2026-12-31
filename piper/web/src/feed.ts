@@ -404,7 +404,7 @@ export interface FeedDeps {
   select(id: string): void;
   openInbox(key: string): void;
   openProd(): void;
-  /** a question of the module `tracks`: "repository:question" */
+  /** a Tracks question ("repository:question") or the map (empty key) */
   openTrack?(key: string): void;
   /** a line of the module `lines` (absent: the module's view is not wired) */
   openLine?(id: string): void;
@@ -661,9 +661,9 @@ export function createFeed(deps: FeedDeps) {
           onclick: (e: Event) => { e.stopPropagation(); run(op); },
         }, (opRole(op) === 'session' ? op.label : dangerAllow(op)) || (opRole(op) === 'deny' ? 'Deny' : op.label))),
         h('span', { class: 'feed-spacer' }),
-        h('button', { class: 'mini link', title: 'hand over to the Global agent as a reference (a)', onclick: () => handOver(a.subject) }, '→ agent'),
+        a.subject.key ? h('button', { class: 'mini link', title: 'hand over to the Global agent as a reference (a)', onclick: () => handOver(a.subject) }, '→ agent') : null,
         a.level !== 'security' ? h('button', { class: 'mini link', title: 'dismiss (e)', onclick: () => void dismiss(a) }, 'dismiss') : null,
-        a.level !== 'security' ? h('button', { class: 'mini link', title: 'mute this subject for an hour (m)', onclick: () => void mute(a.subject) }, 'mute 1 h') : null));
+        a.level !== 'security' && a.subject.key ? h('button', { class: 'mini link', title: 'mute this subject for an hour (m)', onclick: () => void mute(a.subject) }, 'mute 1 h') : null));
     if (replyOpen === a.key) c.append(replyBox(a));
     c.addEventListener('focus', () => { focusKey = a.key; });
     return c;
@@ -856,11 +856,12 @@ export function createFeed(deps: FeedDeps) {
     } else if (op.op === 'inbox') deps.openInbox(String(op.args.key));
     else if (op.op === 'prod') deps.openProd();
     else if (op.op === 'line') deps.openLine?.(String(op.args.line));
-    else if (op.op === 'track') deps.openTrack?.(`${op.args.repo}:${op.args.point}`);
+    else if (op.op === 'track') openSubject(a.subject);
     else if (op.op === 'url' && /^https?:\/\//.test(String(op.args.url))) window.open(String(op.args.url), '_blank', 'noopener');
   }
 
   function handOver(s: Subject): void {
+    if (!s.key) return;
     const r = refFor(s);
     if (!refs.includes(r)) refs.push(r);
     drawRefs();
@@ -895,6 +896,7 @@ export function createFeed(deps: FeedDeps) {
   }
 
   async function mute(s: Subject): Promise<void> {
+    if (!s.key) return;
     try {
       await feedApi.mute(s.key, 60);
       deps.toast(`${s.label || s.key}: muted for an hour`);

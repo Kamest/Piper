@@ -71,7 +71,7 @@ import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, lay
 import { openPalette, type Command } from './palette.js';
 import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows, type HeadBit, type Tone } from './inspector.js';
-import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type PickGroup, type QItem } from './queue.js';
+import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTrackSearch, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type PickGroup, type QItem } from './queue.js';
 import { NavHistory, type Place } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
@@ -3711,7 +3711,7 @@ function openLine(id: string): void {
   if (view !== 'lines') setView('lines');
   linesView.show(id);
 }
-/** Tracks: its view, and the way from a question's row in Needs you to its card */
+/** Tracks: its view, and the way in from Needs you */
 const tracksView = createTracks({ on: () => on('tracks'), toast, open: (sid) => { select(sid); setView('convo'); },
   session: (sid) => {
     const s = session(sid);
@@ -4234,7 +4234,7 @@ const queue = createQueue({
   dismiss: (it) => {
     const a = it.action;
     if (!a) return;
-    if (state.feed?.on || allowedFailed(a)) {
+    if (state.feed?.on || allowedFailed(a) || isTrackSearch(a)) {
       void feedApi.dismiss(a.key).then(() => { etag = ''; if (state.feed?.on) feed.reload(); }).catch((e: unknown) => toast(String(e instanceof Error ? e.message : e)));
     } else if (a.source === 'gitlab') {
       void api.inboxSeen([a.subject.key]).then(() => { etag = ''; }).catch((e: unknown) => toast(String(e instanceof Error ? e.message : e)));

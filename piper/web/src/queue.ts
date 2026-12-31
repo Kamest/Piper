@@ -153,12 +153,14 @@ export function restoreToast(done: string[], failed: { path: string; error: stri
   return [ok, bad].filter(Boolean).join(' · ') || 'Nothing to restore';
 }
 
-/** the Dismiss button and the `e` key: only where something can act on it - the Feed hides an open
- *  item; without it only GitLab can (marked read in the inbox) and piperd's failed allowed start. Never the row of a
- *  line or of a question: it is settled in its own view */
+export const isTrackSearch = (a: FeedAction): boolean => a.source === 'track' && a.level === 'waiting' && a.subject.type === 'track' && !a.subject.key;
+
+/** the Dismiss button and the `e` key: a Tracks search stop can be hidden for its duration.
+ *  Lines and questions are settled in their own views. */
 export function canDismiss(it: QItem, feedOn: boolean): boolean {
   const a = it.action;
-  return !!a && !['line', 'track'].includes(a.source) && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) && (feedOn || a.source === 'gitlab' || allowedFailed(a));
+  return !!a && (isTrackSearch(a) || !['line', 'track'].includes(a.source) && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) &&
+    (feedOn || a.source === 'gitlab' || allowedFailed(a)));
 }
 const IDLE = ['ready', 'waiting', 'attention'];
 /** piperd sends KILL this long after the first TERM (sessions._stop_nudge) */
@@ -627,6 +629,7 @@ export function rowSummary(it: QItem): string {
     return [it.project && rawProjectKey(it.project), it.status, detail].filter(Boolean).join(' · ');
   }
   if (it.status) return it.status;   // F01: a session row's second line is its state + time
+  if (it.action && isTrackSearch(it.action)) return it.sub;
   if (it.action?.level === 'waiting' || it.action?.level === 'confirm' && it.action.body) return '';
   return it.action || it.led || it.glyph === 'stuck' ? it.sub : '';   // the lead and a led line have no session status of their own
 }
@@ -1101,8 +1104,8 @@ export function createQueue(deps: QueueDeps) {
     else if (e.key === 'y' && it?.action?.level === 'confirm' && !allowDanger(it.action, deps.dangerOf)) void decide(it, true);
     else if (e.key === 'n' && it?.action?.level === 'confirm') void decide(it, false);
     else if (e.key === 'e' && it && canDismiss(it, feedOn)) deps.dismiss(it);
-    else if (e.key === 'm' && it?.action && it.action.level !== 'security' && feedOn) deps.mute(it);
-    else if (e.key === 'a' && it && feedOn) deps.handOver((it.action?.subject ?? it.event?.subject ?? { type: 'session', key: it.session, label: it.title }) as Subject);
+    else if (e.key === 'm' && it?.action?.subject.key && it.action.level !== 'security' && feedOn) deps.mute(it);
+    else if (e.key === 'a' && it && it.action?.subject.key !== '' && feedOn) deps.handOver((it.action?.subject ?? it.event?.subject ?? { type: 'session', key: it.session, label: it.title }) as Subject);
     else if (e.key === '/') openSearch();
     else if (e.key === '?') deps.shortcuts();
     else if (e.key === 'Escape') deps.back();
