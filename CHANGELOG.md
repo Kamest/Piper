@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- **iPhone: the header no longer sits under the status bar.** The exported page may cover the whole screen, but only its
+  bottom edge kept clear of the system's area; when iOS laid it under the clock too, a session's title, Back and ⋯ were
+  blurred and out of reach. Every phone screen now starts below the status bar. Needs a new mobile export and deploy.
+  Verified by `test_mobile.py` and `test_imageview_browser.py` with a simulated 62 px inset; a real iPhone not yet verified.
 - **Leads no longer crowd the overview and the pane pickers.** Led projects had a row for every project with a lead, also
   the idle ones, and a led session that waited stood there twice. Led work now stands once among the other sessions with
   the mark "led" or the lead's recommendation; a lead has a row only while it needs you, and one line counts them all
