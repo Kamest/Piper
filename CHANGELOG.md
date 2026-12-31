@@ -629,6 +629,10 @@ running sessions survive it.
   separate instance with a real agent and a fake forge: a record of the previous version aged by 14 days, with its
   worktree removed, continued after each state of its merge request; headless screenshots at 1280 and 390 px. Not
   exercised: a real GitLab or GitHub.
+- Plan usage: when the login on this computer expired and the last numbers are over 40 minutes old, the row under the
+  sessions says "login expired · run claude" (Codex: "run codex login") instead of showing the old percentage; the
+  strip tile shows the alert. The detail keeps the last numbers with their age and says where to run the command: a
+  login used on another server does not renew this one. Verified by `limits.test.mjs` and headless screenshots.
 - Lines: what an ordinary week of issues needs (still off by default, in every preset). **A test branch**: a project may
   name one (Settings › Lines › the project › "Test branch"); after the merge request a new gate G8, which no level or
   setting passes, asks whether the forge is to merge the line's branch there too. It merges exactly the commit the gate
