@@ -641,6 +641,15 @@ running sessions survive it.
   set. An issue of a forge project that is not mapped is refused with what to do about it. The writer session is kept
   for 45 minutes at a gate (was 10). Verified by `test_linedeploy.py`, `lines.test.mjs` and the `LINES` section of
   `tests/piper-e2e/run.py` (88 checks, a merge in a real bare repository behind a fake forge).
+- GitHub: review threads of a pull request. `github_pr` now also returns `review_threads` (thread id, path, line,
+  resolved, outdated, who resolved it, the comments in order; a cut list says so, and so does
+  `review_threads_error` when GitHub does not give the threads), `github_comment` with `thread_id`
+  replies in one, and the new `github_resolve` resolves or, with `resolved: false`, reopens it. A thread's id is global
+  on GitHub, so it is accepted only for a thread of the pull request and repository the call names, checked before the
+  card; the card shows the file, the line and the start of the thread's first comment. Replies follow the GitHub
+  comment switch, resolving the pull request switch, as with GitLab. GitHub Enterprise uses `/api/graphql`.
+  Regression tests in `test_github.py`, `test_sessions.py` and `test_mcp.py`; reading, replying, resolving
+  and reopening tried with a Claude session on a real pull request, not on Enterprise Server.
 - Lead, an optional module (off by default, in no preset): one lead per project watches the sessions and lines you put
   under it and recommends what to do when a turn ends, an agent asks or a gate waits. **It only recommends**: nothing
   is sent, decided or stopped by it, and a gate never waits for it. The queue has the group **Led projects** with the

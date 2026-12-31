@@ -30,7 +30,8 @@ The module is on in the Everything preset, off in Basic and Developer. GitHub wo
 your own `gh` login: piperd runs `gh auth token` on the host, keeps it in memory only, and no sandbox ever
 sees it (a `GH_TOKEN` a project passes into its sandbox itself is unchanged). Repos come from projects.json `"github": ["owner/repo"]` or the checkout's origin; GitHub
 Enterprise hosts go to Settings → GitHub (`github_hosts`). Sessions read with `github_issue`, `github_pr`,
-`github_pr_files`, `github_runs`, ...; comments, issue / PR writes and a failed job's log
+`github_pr_files`, `github_runs`, ...; comments, review thread replies (`github_comment` with
+`thread_id`), issue / PR writes, resolving a review thread (`github_resolve`, with the PR writes) and a failed job's log
 (`github_job_log`) follow their Security approval switches. The inbox merges notifications, assigned issues, review requests and
 your own PRs with GitLab's (the view is then called **Inbox**, or **GitHub** with GitLab off), and the Git
 panel shows Actions runs and **Create PR…** for a GitHub project. Start work's **From an issue** picks from

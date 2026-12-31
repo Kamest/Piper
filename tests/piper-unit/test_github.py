@@ -8,6 +8,7 @@ from unittest import mock
 
 import _env  # noqa: F401
 import github
+import gitlab
 import guard
 
 
@@ -63,6 +64,30 @@ ISSUE = {"number": 7, "title": "Bug", "state": "open", "body": "desc", "user": {
 PR = {"number": 9, "title": "Fix", "state": "open", "body": "", "user": {"login": "me"}, "draft": True,
       "head": {"ref": "fix-1"}, "base": {"ref": "main"}, "requested_reviewers": [{"login": "bob"}],
       "html_url": "https://github.com/Kamest/app/pull/9"}
+
+
+def connection(nodes, after=None):
+    return {"nodes": nodes, "pageInfo": {"hasNextPage": after is not None, "endCursor": after}}
+
+
+def threads_page(nodes, after=None):
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": connection(nodes, after)}}}}
+
+
+def review_comment(cid, body="nit", login="bob"):
+    return {"fullDatabaseId": str(cid), "body": body, "author": {"login": login} if login else None,   # a BigInt is a JSON string
+            "createdAt": "2026-10-01T00:00:00Z"}
+
+
+def thread(tid="PRRT_a", comments=None, after=None, **kw):
+    return dict({"id": tid, "path": "src/cart.py", "line": 4, "originalLine": 3, "isResolved": False, "isOutdated": False,
+                 "resolvedBy": None, "comments": connection([review_comment(31)] if comments is None else comments, after)}, **kw)
+
+
+def node(repo="acme/shop", number=9, **kw):
+    """The answer to the lookup of one thread by its global id."""
+    return {"data": {"node": dict(thread(), viewerCanReply=True, viewerCanResolve=True, viewerCanUnresolve=False,
+                                  pullRequest={"number": number, "repository": {"nameWithOwner": repo}}) | kw}}
 
 
 class ScopeTest(unittest.TestCase):
@@ -125,11 +150,14 @@ class ReadTest(unittest.TestCase):
                    ("GET", "/repos/Kamest/app/issues/9/comments"): [],
                    ("GET", "/repos/Kamest/app/pulls/9/comments"): [{"id": 3, "body": "nit", "path": "a.py", "line": 4, "user": {"login": "bob"}}],
                    ("GET", "/repos/Kamest/app/pulls/9/reviews"): [{"id": 5, "state": "COMMENTED", "body": ""},
-                                                                  {"id": 6, "state": "APPROVED", "body": "", "user": {"login": "bob"}}]})
+                                                                  {"id": 6, "state": "APPROVED", "body": "", "user": {"login": "bob"}}],
+                   ("POST", "/graphql"): threads_page([])})
         r = github.call(g, "github_pr", {"number": 9}, ["Kamest/app"], hidden)
         self.assertEqual((r["source_branch"], r["target_branch"], r["draft"], r["reviewers"]), ("fix-1", "main", True, ["bob"]))
         self.assertEqual(r["review_comments"][0]["path"], "a.py")
         self.assertEqual([x["id"] for x in r["reviews"]], [6])   # an empty COMMENTED review is noise
+        self.assertEqual(r["review_threads"], [])
+        self.assertNotIn("review_threads_truncated", r)
 
     def test_merged_pr_says_merged(self):
         self.assertEqual(github._shape(dict(PR, state="closed", merged_at="2026-10-01T00:00:00Z"))["state"], "merged")
@@ -206,6 +234,147 @@ class CardTest(unittest.TestCase):
         r = github.execute(g, p)
         self.assertTrue(r["partial"])
         self.assertEqual(r["done"], ["change the issue"])
+
+
+class ReviewThreadTest(unittest.TestCase):
+    ALLOWED = ["acme/shop"]
+    REPLIES = ("POST", "/repos/acme/shop/pulls/9/comments/31/replies")
+
+    def read(self, graphql, host="github.com", base=""):
+        repo = base + "/repos/acme/shop"
+        path = "/api/graphql" if base else "/graphql"
+        g, op = gh({("GET", repo + "/pulls/9"): PR, ("GET", repo + "/issues/9/comments"): [],
+                    ("GET", repo + "/pulls/9/comments"): [], ("GET", repo + "/pulls/9/reviews"): [],
+                    ("POST", path): graphql}, host=host)
+        allowed = [host + "/acme/shop"] if base else self.ALLOWED
+        return github.call(g, "github_pr", {"number": 9}, allowed, hidden), [x for x in op.sent if x["m"] == "POST"]
+
+    def test_threads_carry_their_state_and_comments_in_order(self):
+        r, sent = self.read(threads_page([
+            thread(comments=[review_comment(31, "password=hunter22"), review_comment(32, "done", None)]),
+            thread("PRRT_b", isResolved=True, isOutdated=True, line=None, resolvedBy={"login": "an\u202ena"})]))
+        a, b = r["review_threads"]
+        self.assertEqual((a["thread_id"], a["path"], a["line"], a["resolved"], a["outdated"], a["resolved_by"]),
+                         ("PRRT_a", "src/cart.py", 4, False, False, None))
+        self.assertEqual([(c["id"], c["author"]) for c in a["comments"]], [(31, "bob"), (32, None)])   # a deleted account has no author
+        self.assertNotIn("hunter22", json.dumps(r))
+        self.assertEqual((b["resolved"], b["outdated"], b["resolved_by"], b["line"]), (True, True, "anna", 3))   # outdated: the original line
+        self.assertEqual({k: sent[0]["body"]["variables"][k] for k in ("owner", "name", "number")},
+                         {"owner": "acme", "name": "shop", "number": 9})
+
+    def test_threads_and_their_comments_are_paged(self):
+        def answer(req):
+            v = json.loads(req.data)["variables"]
+            if "id" in v:
+                self.assertEqual((v["id"], v["after"]), ("PRRT_a", "c1"))
+                return {"data": {"node": {"comments": connection([review_comment(32)])}}}
+            return threads_page([thread("PRRT_b")]) if v["after"] == "t1" else threads_page([thread(after="c1")], "t1")
+        r, sent = self.read(answer)
+        self.assertEqual([[c["id"] for c in t["comments"]] for t in r["review_threads"]], [[31, 32], [31]])
+        self.assertEqual(len(sent), 3)
+        self.assertNotIn("truncated", json.dumps(r))
+
+    def test_a_cut_list_says_so(self):
+        def answer(req):
+            if "id" in json.loads(req.data)["variables"]:
+                return {"data": {"node": {"comments": connection([review_comment(32)], "more")}}}
+            return threads_page([thread(after="more")], "more")
+        with mock.patch.object(github, "NOTE_PAGES", 2):
+            r, _ = self.read(answer)
+        self.assertEqual(len(r["review_threads"]), 2)
+        self.assertIn("2 threads", r["review_threads_truncated"])
+        self.assertIn("2 comments", r["review_threads"][0]["comments_truncated"])
+
+    def test_threads_that_cannot_be_read_are_named_and_the_pull_request_stays_readable(self):
+        """GraphQL errors come with HTTP 200, also beside partial data: never shown as "no threads"."""
+        whole = threads_page([thread()])
+        for bad in (dict(whole, errors=[{"type": "FORBIDDEN", "message": "no access"}]), {"errors": [{"message": "no access"}]},
+                    {"data": None}, {"data": {"repository": None}}, (b"<html>", {})):
+            with self.subTest(bad=bad):
+                r, _ = self.read(bad)
+                self.assertEqual(r["iid"], 9)
+                self.assertNotIn("review_threads", r)
+                self.assertIn("could not be read", r["review_threads_error"])
+                if isinstance(bad, dict) and "errors" in bad:
+                    self.assertIn("no access", r["review_threads_error"])
+
+    def test_enterprise_graphql_is_beside_api_v3(self):
+        self.assertEqual(github.graphql_url("github.com"), "https://api.github.com/graphql")
+        r, sent = self.read(threads_page([thread()]), host="ghe.example.com", base="/api/v3")
+        self.assertEqual((sent[0]["host"], sent[0]["path"], len(r["review_threads"])), ("ghe.example.com", "/api/graphql", 1))
+
+    def test_reply_goes_to_the_threads_first_comment_and_the_card_names_the_thread(self):
+        long = "Rounding\nresolved: true\u202e " + "word " * 100
+        found = node(comments=connection([review_comment(31, long)], "more"))
+        g, op = gh({("POST", "/graphql"): found, self.REPLIES: {"id": 40, "html_url": "https://github.com/c/40"}})
+        p = github.plan(g, "github_comment", {"number": 9, "thread_id": "PRRT_a", "body": "Fixed."}, self.ALLOWED)
+        self.assertEqual([x["path"] for x in op.sent], ["/graphql"])   # the lookup only
+        card = github.card_text(p)
+        self.assertIn("acme/shop pull request #9", card)
+        self.assertIn("thread: src/cart.py:4", card)
+        self.assertIn("first comment: @bob: Rounding resolved: true word", card)   # one row: it cannot fake another
+        self.assertNotIn("\u202e", card)
+        self.assertNotIn("word " * 50, card)
+        self.assertIn("Fixed.", card)
+        r = github.execute(g, p)
+        self.assertEqual((r["comment_id"], r["thread_id"], op.sent[-1]["path"], op.sent[-1]["body"]),
+                         (40, "PRRT_a", self.REPLIES[1], {"body": "Fixed."}))
+
+    def test_resolve_and_reopen(self):
+        for resolved, args in ((True, {}), (False, {"resolved": "false"})):
+            def answer(req, resolved=resolved):
+                if json.loads(req.data)["query"].startswith("mutation"):
+                    return {"data": {"done": {"thread": {"isResolved": resolved}}}}
+                return node(isResolved=not resolved, viewerCanResolve=resolved, viewerCanUnresolve=not resolved)
+            with self.subTest(resolved=resolved):
+                g, op = gh({("POST", "/graphql"): answer})
+                p = github.plan(g, "github_resolve", dict(args, number=9, thread_id="PRRT_a"), self.ALLOWED)
+                self.assertEqual(len(op.sent), 1)
+                self.assertTrue(p["head"].startswith("Resolve" if resolved else "Reopen"))
+                self.assertIn("src/cart.py:4", github.card_text(p))
+                self.assertIn("@bob: nit", github.card_text(p))
+                self.assertEqual(github.execute(g, p), {"repo": "acme/shop", "number": 9, "thread_id": "PRRT_a", "resolved": resolved})
+                self.assertIn(" resolveReviewThread(" if resolved else " unresolveReviewThread(", op.sent[-1]["body"]["query"])
+                self.assertEqual(op.sent[-1]["body"]["variables"], {"id": "PRRT_a"})
+
+    def test_a_failed_resolve_is_an_error(self):
+        for bad in ({"data": {"done": None}, "errors": [{"message": "denied"}]},
+                    {"data": {"done": {"thread": {"isResolved": False}}}}):
+            g, _ = gh({("POST", "/graphql"): lambda req, bad=bad: bad if "mutation" in json.loads(req.data)["query"] else node()})
+            p = github.plan(g, "github_resolve", {"number": 9, "thread_id": "PRRT_a"}, self.ALLOWED)
+            with self.subTest(bad=bad), self.assertRaises(github.GitHubError):
+                github.execute(g, p)
+
+    def test_a_thread_of_another_pull_request_or_repository_is_refused_before_the_card(self):
+        calls = (("github_comment", {"body": "x"}), ("github_resolve", {}))
+        for found in (node(number=8), node(repo="other/shop"), {"data": {"node": None}}, {"data": {"node": {}}}):   # {}: no review thread
+            for tool, args in calls:
+                g, op = gh({("POST", "/graphql"): found})
+                with self.subTest(tool=tool, found=found), self.assertRaises(github.GitHubError) as e:
+                    github.plan(g, tool, dict(args, number=9, thread_id="PRRT_a"), self.ALLOWED)
+                self.assertEqual(e.exception.status, 403)
+                self.assertNotIn("cart.py", str(e.exception))   # nothing of a foreign thread is told
+                self.assertEqual(len(op.sent), 1)
+        for tool, args in calls:   # never sent at all
+            for more in ({"thread_id": "PRRT_a", "repo": "other/shop"}, {"thread_id": 'x"){id}'}, {"thread_id": "PRRT_a\n"}):
+                g, op = gh({})
+                with self.subTest(tool=tool, more=more), self.assertRaises(github.GitHubError):
+                    github.plan(g, tool, dict(args, number=9, **more), self.ALLOWED)
+                self.assertEqual(op.sent, [])
+        g, _ = gh({("POST", "/graphql"): node(repo="Acme/Shop")})   # names are case-insensitive
+        github.plan(g, "github_resolve", {"number": 9, "thread_id": "PRRT_a"}, self.ALLOWED)
+
+    def test_a_card_that_can_only_fail_is_not_shown(self):
+        for tool, args, found in (
+                ("github_resolve", {}, node(isResolved=True)), ("github_resolve", {"resolved": False}, node()),
+                ("github_resolve", {}, node(viewerCanResolve=False)), ("github_resolve", {"resolved": "maybe"}, node()),
+                ("github_resolve", {"thread_id": None}, node()),
+                ("github_comment", {"body": "x"}, node(viewerCanReply=False)),
+                ("github_comment", {"body": "x"}, node(comments=connection([]))),
+                ("github_comment", {"body": "x", "kind": "issue"}, node()), ("github_comment", {"body": "x", "comment_id": 5}, node())):
+            g, _ = gh({("POST", "/graphql"): found})
+            with self.subTest(tool=tool, args=args), self.assertRaises(gitlab.GitLabError):
+                github.plan(g, tool, dict({"number": 9, "thread_id": "PRRT_a"}, **args), self.ALLOWED)
 
 
 class TransportTest(unittest.TestCase):
