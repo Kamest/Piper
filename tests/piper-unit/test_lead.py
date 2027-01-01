@@ -493,8 +493,10 @@ class PowerTest(LeadBase):
         for bad in ("export.py", "../../secret.md", "/etc/hosts.md", "missing.md"):
             with self.assertRaises(ValueError):
                 self.tool(self.ld, "lead_read", id=self.s.id, file=bad)
-        with self.assertRaisesRegex(ValueError, "not under this lead"):
-            self.tool(self.ld, "lead_read", id=self.work().id)
+        self.assertEqual(self.tool(self.ld, "lead_read", id=self.work(title="Export").id)["title"], "Export")   # not led: work of the project all the same
+        for other in (self.work(project="team-x/other").id, self.ld.id, "nope"):
+            with self.assertRaisesRegex(ValueError, "no session or line of this project"):
+                self.tool(self.ld, "lead_read", id=other)
 
     def test_a_link_and_the_worktrees_own_rule_hide_what_they_hide(self):
         import projects
@@ -595,16 +597,12 @@ class JudgeTest(LeadBase):
         return self.api()["advice"][0]
 
     def test_the_user_asks_for_an_opinion_of_a_session_the_lead_does_not_lead(self):
-        other, third = self.work(title="Export"), self.work(title="Import")
-        with self.assertRaisesRegex(ValueError, "not under this lead"):
-            self.tool(self.ld, "lead_read", id=other.id)
+        other = self.work(title="Export")
         self.api("say", text="What do you think?", session=other.id)
         self.m.lead_tick(now=time.time() + 60)
         self.assertIn("about session " + other.id, "\n".join(t for i, t in self.typed if i == self.ld.id))
         q = next(x for x in self.tool(self.ld, "lead_overview")["questions"] if x.get("session") == other.id)
         self.assertEqual(self.tool(self.ld, "lead_read", id=other.id)["title"], "Export")
-        with self.assertRaisesRegex(ValueError, "not under this lead"):   # only the one the user asked about
-            self.tool(self.ld, "lead_read", id=third.id)
         with self.assertRaisesRegex(ValueError, "about the session %s only" % other.id):   # no order for another one
             self.tool(self.ld, "lead_recommend", key=self.key(self.ld), verdict="continue", text="Go.", reason="r", question=q["question"])
         n = len(self.typed)
@@ -1523,7 +1521,7 @@ class PowerSwitchTest(LeadBase):
         self.assertEqual((self.api()["powers"], lead.powers(KEY), self.tool(self.ld, "lead_overview")["you_may"]), ([], (), []))
         self.assertEqual(self.advise(), {"stored": True})
         self.assertEqual(self.typed, [])
-        self.assertEqual(self.api("powers", code=409, powers=["continue", "push"])["error"], "powers must be a list of continue, return, fix, handover, start")
+        self.assertEqual(self.api("powers", code=409, powers=["continue", "push"])["error"], "powers must be a list of continue, return, fix, handover, start, lines")
         self.api("powers", code=409, powers="continue")
         self.assertIn(post("/api/lead/powers", {"project": KEY, "powers": ["continue"]}, token="x" * 40)[0], (401, 403))
         self.assertEqual(post("/api/lead/powers", {"project": "team-x/other", "powers": ["continue"]}, token=self.gui)[0], 409)
@@ -1642,20 +1640,20 @@ class PowerSwitchTest(LeadBase):
 
     def test_so_many_steps_in_a_row_without_the_user_and_the_next_one_waits_for_them(self):
         self.power("continue")
-        for _ in range(lead.ACT_RUN):
+        for _ in range(lead.DEFAULTS["acts_max"]):
             self.assertIn("carried_out", self.advise())
             self.again()
-        self.assertIn("%d steps in a row went without you" % lead.ACT_RUN, self.advise()["left_to_the_user"])
+        self.assertIn("%d steps in a row went without you" % lead.DEFAULTS["acts_max"], self.advise()["left_to_the_user"])
         a = self.api()["advice"][0]
         self.api("advice", id=a["id"], decision="same")                            # the user looked: the count starts anew
         self.again()
         self.assertIn("carried_out", self.advise())
 
     def test_the_lead_starts_a_work_session_only_with_the_power_and_only_in_a_sandbox(self):
-        with self.assertRaisesRegex(ValueError, "did not let this project's lead start sessions"):
+        with self.assertRaisesRegex(ValueError, "starting a session needs the user"):
             self.tool(self.ld, "lead_start", task="Write the importer's docs.", title="Docs")
         self.power("start")
-        with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "direct"}), self.assertRaisesRegex(ValueError, "only the user starts such a session"):
+        with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "direct"}), self.assertRaisesRegex(ValueError, "without a sandbox"):
             self.tool(self.ld, "lead_start", task="Write the importer's docs.", title="Docs")
         self.assertEqual(self.started, [])
         with mock.patch.dict(os.environ, {"PIPER_DEFAULT_RUNTIME": "hole"}):
@@ -1666,7 +1664,7 @@ class PowerSwitchTest(LeadBase):
             self.assertEqual((m["id"], m["by"]), (n.id, "lead"))                    # led from its first turn
             self.assertIn("a session was started (Docs)", [c for c in self.api()["talk"] if c.get("act") == "start"][0]["answer"])
             self.assertIsNone(self.m.lead_report(n, "done"))                         # no helper: its report answers no question
-            for i in range(lead.MAX_STARTED - 1):
+            for i in range(lead.DEFAULTS["started_max"] - 1):
                 self.tool(self.ld, "lead_start", task="More.", title="More %d" % i)
             with self.assertRaisesRegex(ValueError, "still run"):
                 self.tool(self.ld, "lead_start", task="More.", title="Too many")
@@ -1675,7 +1673,7 @@ class PowerSwitchTest(LeadBase):
                 self.tool(self.ld, "lead_start", task="More.", title="Too many")
             n.state = "exited"
             self.api("powers", powers=[])                                           # a place is free, the power is gone
-            with self.assertRaisesRegex(ValueError, "did not let this project's lead start sessions"):
+            with self.assertRaisesRegex(ValueError, "starting a session needs the user"):
                 self.tool(self.ld, "lead_start", task="More.", title="One more")
 
     def test_a_project_that_leaves_the_lead_loses_its_powers(self):
