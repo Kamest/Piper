@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.76 (2027-01-01)
+
 - **The lead can carry a job for the whole project.** Told to "go through my issues about X and finish them", it used to answer that it
   sees no issues and may start nothing. It now reads the project's issues with their comments, every earlier session and line, and
   the project's Markdown documents, writes a plan you see in its view, and starts sessions (in their own worktree) and lines for the pieces.
@@ -13,9 +15,6 @@ running sessions survive it.
   **What it may do** in its view. It starts work in a sandbox only, never in a project that works without one, and at most three at once
   (Settings › Lead). The brief, the push, the merge request and the merge still wait for you. Every lead session is replaced once after the update.
   Verified by `test_leadwork.py`, `test_lead.py` and `lead.test.mjs`; how well a real model splits a job was not measured.
-
-## 0.1.76 (2027-01-01)
-
 - **`.http` runs: an unfilled host stops before the run and says so.** An environment value such as `"domain": "!NOTSET!"`, which a
   project template ships, went to the HTTP client as a host and ended as "HTTP cookie broker refused an invalid update or
   destination", after an approval card. Now the run stops before the card, without repeating the value. Fixes #21. Verified by
