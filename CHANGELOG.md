@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.76 (2027-01-01)
+
 - **`.http` runs: an unfilled host stops before the run and says so.** An environment value such as `"domain": "!NOTSET!"`, which a
   project template ships, went to the HTTP client as a host and ended as "HTTP cookie broker refused an invalid update or
   destination", after an approval card. Now the run stops before the card, without repeating the value. Fixes #21. Verified by
