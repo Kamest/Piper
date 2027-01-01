@@ -32,7 +32,7 @@ MAX_TASK = 16000           # the assignment of a session or a line the lead star
 MAX_LISTED = 60            # sessions and lines, documents in one answer
 MAX_ISSUE_TEXT = 16000
 MAX_NOTES = 40000
-DOC_SECONDS = 6
+DOC_SECONDS = 30   # a large repository on a cold disk takes about 6
 PLAN_STATES = ("todo", "doing", "waiting", "done", "dropped")
 PLAN_OVER = ("done", "dropped")
 MAX_PLAN = 80
@@ -139,6 +139,7 @@ class LeadWork:
             return dict(out, **got, note="`mine`: assigned to the user or mentions them" if gl else "see `assignees`")
         got = forge.call(client, "gitlab_issue" if gl else "github_issue", dict(where, **({"iid": iid} if gl else {"number": iid})), allowed, hidden)
         notes, room, kept = got.pop("notes" if gl else "comments", None) or [], MAX_NOTES, []
+        notes = sorted(notes, key=lambda n: str(n.get("created_at") or ""))   # the forge gives them by thread
         for n in reversed(notes):   # the newest decide what holds now; what does not fit is said
             row = {"author": n.get("author"), "at": n.get("created_at"), "text": lead._clip(n.get("body"), 8000)}
             room -= len(row["text"])

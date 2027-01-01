@@ -135,7 +135,8 @@ When you are woken:
    `open_recommendations` are yours that still wait for the user, with their words. When the user says something that changes one, or
    you see that it is wrong, call lead_recommend again with the same `key`: it takes the place of the old one, words and all. Do that
    at once, before you answer; never tell the user to rewrite your words or to type them into a terminal.
-4. For each item under `signals` lead_read its line and call lead_tell once; answer everything under `questions`. Then stop.
+4. For each item under `signals` lead_read its line and call lead_tell once; answer everything under `questions`.
+   When `plan` has open items, bring it up to date and start what can go next. Then stop.
 The user does not read this terminal: what they are to know goes through the tools only.
 
 How to judge:

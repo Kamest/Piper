@@ -1,13 +1,16 @@
 """Lead over the whole project (leadwork.py): it reads the issues, the sessions and the documents of its own project, keeps a
 plan, and starts work only on the user's open message or under a power, never without a sandbox."""
+import io
 import json
 import os
 import subprocess
 import time
+import urllib.parse
 from unittest import mock
 
 import _env  # noqa: F401  (must be first: sets PIPER_HOME etc.)
 import common
+import github
 import gitlab
 import lead
 import leadwork
@@ -65,6 +68,61 @@ class ReadTest(WorkBase):
         self.assertEqual(seen, [("gitlab_issues", "acme/shop", ["acme/shop"], True), ("gitlab_issue", "acme/shop", ["acme/shop"], True)])
         self.assertEqual(one["comments"][-1]["text"], "Only the queue.")             # the newest stay, what is missing is said
         self.assertEqual((one["older_comments_left_out"], one["description_cut"], len(one["description"])), (2, True, leadwork.MAX_ISSUE_TEXT))
+
+    def forge(self, routes):
+        sent = []
+
+        def opener(req, timeout=None):
+            u = urllib.parse.urlsplit(req.full_url)
+            sent.append((req.get_method(), u.path, dict(urllib.parse.parse_qsl(u.query))))
+            body = routes.get(u.path, [])
+            return io.BytesIO(json.dumps([] if sent[-1][2].get("page", "1") != "1" else body).encode())
+        return opener, sent
+
+    def test_gitlab_s_own_client_gives_the_issue_and_its_comments_by_time(self):
+        self.issue()
+        base = "/api/v4/projects/acme%2Fshop/issues"
+        note = lambda n, at, body: {"id": n, "body": body, "created_at": at, "author": {"username": "someone"}, "system": False}   # noqa: E731
+        opener, sent = self.forge({base: [{"iid": 7, "title": "Jobs hang", "state": "opened"}], base + "/7": {"iid": 7, "title": "Jobs hang", "description": "The queue stops."},
+                                   base + "/7/discussions": [{"id": "a", "notes": [note(1, "2026-12-01", "First."), note(3, "2026-12-09", "Only the queue.")]}, {"id": "b", "notes": [note(2, "2026-12-05", "Second.")]}],
+                                   "/api/graphql": {"data": {}}})
+        self.m.gitlab_opener = opener
+        with mock.patch.object(gitlab, "token", return_value="tok"):
+            self.assertEqual(self.call("lead_issues")["issues"][0]["iid"], 7)
+            one = self.call("lead_issues", iid=7)
+        self.assertEqual([c["text"] for c in one["comments"]], ["First.", "Second.", "Only the queue."])   # the answer in the older thread is the newest
+        self.assertTrue(one["comments"][0]["author"])
+        self.assertEqual(one["description"], "The queue stops.")
+        self.assertEqual({m for m, path, _q in sent if "graphql" not in path}, {"GET"})
+        self.assertEqual(next(q for _m, path, q in sent if path == base)["state"], "opened")
+
+    def test_github_s_own_client_gives_the_issue_and_its_comments(self):
+        base = "/repos/acme/shop/issues"
+        opener, sent = self.forge({base: [{"number": 7, "title": "Jobs hang", "state": "open"}], base + "/7": {"number": 7, "title": "Jobs hang", "body": "The queue stops."},
+                                   base + "/7/comments": [{"id": 1, "body": "Only the queue.", "created_at": "2026-12-09", "user": {"login": "someone"}}]})
+        gh = github.GitHub("github.com", "tok", opener=opener)
+        with mock.patch.object(self.m, "_gl_projects", return_value=[]), mock.patch.object(self.m, "_gh_pick", return_value=(gh, "acme/shop", ["acme/shop"])):
+            got = self.call("lead_issues")
+            self.assertEqual((got["repo"], got["issues"][0]["iid"]), ("gh:acme/shop", 7))
+            one = self.call("lead_issues", iid=7)
+        self.assertEqual((one["description"], [(c["author"], c["text"]) for c in one["comments"]]), ("The queue stops.", [("someone", "Only the queue.")]))
+        self.assertEqual({m for m, _p, _q in sent}, {"GET"})
+
+    def test_lines_and_files_of_work_that_is_not_led_are_read_and_nothing_else(self):
+        self.enroll()
+        rid = self.m.line_start(KEY, "Fix the job queue")["id"]
+        self.api("member", kind="line", id=rid, on=False)
+        for status in ("active", "stopped"):
+            self.m._line_update(rid, lambda r, st=status: r.update(status=st))
+            self.assertIn(rid, [x["id"] for x in self.call("lead_sessions", search="queue")["work"]])
+            self.assertEqual(self.call("lead_read", id=rid)["title"], "Fix the job queue")
+        s = self.work(title="Analysis")
+        with open(os.path.join(self.root, "plan.md"), "w") as f:
+            f.write("Fix the queue.\n")
+        self.assertIn("Fix the queue", json.dumps(self.call("lead_read", id=s.id, file="plan.md")))
+        with self.assertRaises(ValueError):
+            self.call("lead_recommend", key="turn:%s:1" % s.id, verdict="continue", text="Go on.", reason="x")
+        self.assertEqual([t for t in self.typed if t[0] == s.id], [])
 
     def test_earlier_sessions_are_found_also_closed_ones_and_never_another_project_s(self):
         old = self.work(title="Job manager: what to fix", task="Analyse the job manager.", hidden=True)
@@ -197,6 +255,19 @@ class StartTest(WorkBase):
         self.assertEqual(self.line(rid)["at"], "G1")                                  # the brief waits for the user
         self.api("member", kind="line", id=rid, on=False)
         self.assertEqual(self.m._lead_running(KEY), 1)                                # taken out of the lead it still takes a place
+
+    def test_under_the_power_a_line_starts_without_a_message_and_in_the_sandbox(self):
+        self.enroll()
+        self.api("powers", powers=["lines"])
+        rid = self.call("lead_line_start", text="Fix the queue", title="Queue")["started"]
+        self.assertEqual([c["act"] for c in self.api()["talk"] if c.get("act")], ["lines"])
+        self.assertIn("a line was started (Queue).", [c for c in self.api()["talk"] if c.get("act")][0]["answer"])
+        self.m.lines_tick()
+        self.assertTrue([x for x in self.started if x.origin == "line"])
+        self.assertNotIn("direct", [x.asked["runtime"] for x in self.started])
+        self.assertEqual(lines.load_run(rid)["by"], "lead")
+        with self.assertRaisesRegex(ValueError, "starting a session needs the user"):   # one power is not the other
+            self.call("lead_start", task="x", title="x")
 
     def test_the_number_at_once_is_the_user_s_setting_and_a_finished_session_frees_its_place(self):
         common.write_json(lead.CONFIG_FILE, dict(common.read_json(lead.CONFIG_FILE, {}), started_max=1))

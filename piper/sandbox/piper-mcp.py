@@ -634,6 +634,9 @@ CONFIRMED = {"gitlab_upload_file", "gitlab_comment", "gitlab_resolve", "gitlab_i
     {t["name"] for t in DB}   # notes_*: a session's first call waits for its card; any db_* may wait for a card (test/prod read, another project, a tunnel sign-in)   # a card each; git_run may then take minutes (fetch, rebase)
 
 
+SLOW = {"lead_start", "lead_line_start"}   # a worktree of a large repository comes first
+
+
 def call(name, args):
     rid = uuid.uuid4().hex
     out_dir = os.path.join(MAILBOX, "out")
@@ -642,7 +645,6 @@ def call(name, args):
     if len(body) > MAILBOX_MAX:   # piperd drops it unread - answer now instead of after the 15 min wait
         return {"ok": False, "error": "the call is larger than %d bytes, Piper cannot take it - split it into "
                 "smaller calls" % MAILBOX_MAX}
-SLOW = {"lead_start", "lead_line_start"}   # a worktree of a large repository comes first
     # Docker Desktop can retain a negative lookup after the host renames a reply into in/.
     # Reserve its inode in the sandbox before publishing; piperd fills it without a rename.
     tmp = os.path.join(out_dir, "." + rid + ".tmp")
