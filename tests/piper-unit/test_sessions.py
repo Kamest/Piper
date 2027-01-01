@@ -7717,6 +7717,128 @@ class SessionsTest(unittest.TestCase):
             self.assertFalse(os.path.exists(path))
             self.assertEqual(cards, [])
 
+    def test_writable_library_git_add_binary_files(self):
+        self._library_binary_changes("add")
+
+    def test_writable_library_git_commit_binary_files(self):
+        self._library_binary_changes("commit")
+
+    def test_writable_library_git_add_creates_pack(self):
+        self._library_binary_changes("add", force_pack=True)
+
+    def test_writable_library_git_apply_add_commit(self):
+        self._library_binary_changes("apply-add")
+
+    def test_writable_library_git_apply_cached_commit(self):
+        self._library_binary_changes("apply-cached")
+
+    def _library_binary_changes(self, phase, force_pack=False):
+        import random
+        import subprocess
+
+        self._git_mode("hole")
+        self._flag("git_fail_closed")
+        for linked in (True, False):
+            with self.subTest(phase=phase, linked=linked, force_pack=force_pack):
+                name = "binary-%s-%s" % (phase, "linked" if linked else "main")
+                if force_pack:
+                    name += "-pack"
+                own = self._hole_repo(name + "-source")
+                lib = self._hole_repo(name)
+                project = "team-x/" + name
+                _env.register(project, lib)
+                self.m.repo_top(own, record="start")
+                self.m.repo_top(lib, record="start")
+
+                def git(repo, *args):
+                    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+                use_patch = phase in ("apply-add", "apply-cached")
+                for repo in (own, lib) if use_patch else (lib,):
+                    for i in range(10):
+                        Path(repo, f"page-{i}.md").write_text("Original\n")
+                    git(repo, "add", "--", ".")
+                    git(repo, "commit", "-qm", "Initial pages")
+                if force_pack:
+                    git(lib, "config", "core.bigFileThreshold", "64k")
+                    pack_dir = Path(lib, ".git/objects/pack")
+                    previous = set(pack_dir.glob("*.pack"))
+                base = git(lib, "rev-parse", "HEAD")
+                source_head = git(own, "rev-parse", "HEAD")
+                work = Path(lib)
+                if linked:
+                    work = work / ".claude/worktrees/features-review"
+                    git(lib, "worktree", "add", "-qb", "feature", work)
+                    project += "@features-review"
+                session = self._live()
+                session.path = own
+                session.coverage = [{"root": lib, "kind": "library", "readwrite": True}]
+
+                def run_git(argv):
+                    # Large binary previews require an approval even in Hole mode.
+                    with mock.patch.object(self.m, "ask", return_value=argv[0] == "commit"):
+                        reply = self._tool(session, "git_run", {"project": project, "args": argv})
+                    if not reply["ok"] or reply["result"]["rc"]:
+                        self.fail((argv, reply, git(work, "rev-parse", "HEAD"), git(work, "status", "--porcelain")))
+
+                donor = Path(own) if use_patch else work
+                rng = random.Random(42)
+                paths = []
+                for i in range(47):
+                    path = f"page-{i}.md" if i < 32 else f"image-{i}.bin"
+                    data = f"Changed {i}\n".encode() if i < 32 else rng.randbytes(128 * 1024)
+                    (donor / path).write_bytes(data)
+                    paths.append(path)
+                add = ["add", "--", *paths]
+                if use_patch:
+                    git(donor, *add)
+                    tree = git(donor, "write-tree")
+                    # Two path groups keep each binary diff below the mailbox patch size limit.
+                    patches = [work / "first.patch", work / "second.patch"]
+                    for patch, group in zip(patches, (paths[:40], paths[40:])):
+                        patch.write_bytes(subprocess.check_output(
+                            ["git", "-C", donor, "diff", "--cached", "--binary", "HEAD", "--", *group]))
+                        run_git(["apply", patch.name])
+                    git(work, "diff", "--cached", "--exit-code")
+                    if phase == "apply-cached":
+                        for patch in patches:
+                            run_git(["apply", "--cached", patch.name])
+                    else:
+                        run_git(add)
+                    for patch in patches:
+                        patch.unlink()
+                    self.assertEqual(git(work, "write-tree"), tree)
+                elif phase == "commit":
+                    git(work, *add)
+                    tree = git(work, "write-tree")
+                else:
+                    run_git(add)
+
+                if phase != "add":
+                    git(work, "diff", "--cached", "--check")
+                    run_git(["commit", "-m", "Record synthetic changes"])
+
+                head = git(work, "rev-parse", "HEAD")
+                status = git(work, "status", "--porcelain")
+                if phase == "add":
+                    self.assertEqual(head, base)
+                    self.assertCountEqual(git(work, "diff", "--cached", "--name-only").splitlines(), paths)
+                    git(work, "diff", "--cached", "--check")
+                    git(work, "diff", "--exit-code")
+                    if force_pack:
+                        created = set(pack_dir.glob("*.pack")) - previous
+                        self.assertTrue(created)
+                        for pack in created:
+                            git(work, "verify-pack", pack.with_suffix(".idx"))
+                else:
+                    self.assertEqual(git(work, "log", "-1", "--format=%P"), base)
+                    self.assertEqual(git(work, "rev-parse", "HEAD^{tree}"), tree)
+                    self.assertEqual(status, "")
+                git(work, "fsck", "--full")
+                self.assertEqual(git(own, "rev-parse", "HEAD"), source_head)
+                if linked:
+                    self.assertEqual(git(lib, "rev-parse", "HEAD"), base)
+
     def test_writable_library_git_branches_and_pulls_without_an_extra_unlock(self):
         import functools
         import http.server
@@ -9262,6 +9384,54 @@ class SessionsTest(unittest.TestCase):
                     result = {"error": str(e)}
             return cards, result
         return s, Path(repo, name), git, run
+
+    def test_native_add_cross_device_pack(self):
+        self._cross_device_pack("add")
+
+    def test_native_commit_cross_device_pack(self):
+        self._cross_device_pack("commit")
+
+    def _cross_device_pack(self, action):
+        import errno
+        s, _, git, run = self._hidden_commit_fixture("pack-" + action)
+        head = git("rev-parse", "HEAD")
+        args = ["add", "--", "units"]
+        if action == "commit":
+            git("add", "units")
+            args = ["commit", "-m", "Record units"]
+        stage = git("write-tree")
+        original = gitops._git
+        destination = Path(s.path, ".git", "objects")
+        imports = []
+
+        def cross_device(top, *argv, **kwargs):
+            if argv[0] == "pack-objects" and "--stdout" not in argv and Path(argv[-1]).parent == destination / "pack":
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            if argv[0] == "index-pack":
+                self.assertEqual(Path(kwargs["env"]["GIT_OBJECT_DIRECTORY"]), destination)
+                imports.append(argv)
+                if len(imports) == 1:
+                    # Hand a truncated stream to real Git before retrying on a fresh request.
+                    kwargs["stdin"].truncate(12)
+            return original(top, *argv, **kwargs)
+
+        with mock.patch.object(gitops, "_git", cross_device):
+            _, failed = run(*args, allow=True)
+            self.assertIn("Object import failed", failed.get("error", ""), failed)
+            self.assertEqual(git("rev-parse", "HEAD"), head)
+            self.assertEqual(git("write-tree"), stage)
+            self.assertFalse(list((destination / "pack").glob("*.pack")))
+            git("fsck", "--full")
+            _, result = run(*args, allow=True)
+        self.assertEqual(result.get("rc"), 0, result)
+        self.assertEqual(len(imports), 2)
+        if action == "add":
+            self.assertEqual(git("rev-parse", "HEAD"), head)
+            self.assertEqual(git("rev-parse", ":units"), git("hash-object", "units"))
+        else:
+            self.assertEqual(git("rev-parse", "HEAD^"), head)
+            self.assertEqual(git("rev-parse", "HEAD^{tree}"), stage)
+        git("fsck", "--full")
 
     def test_native_add_protects_head_until_index_install(self):
         import subprocess

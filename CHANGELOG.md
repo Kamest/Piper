@@ -6,6 +6,10 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Git staging and commits across filesystems.** Host `git_run` now imports verified objects on
+  the repository's filesystem when Piper keeps its private Git directory on another volume.
+  Regression tests cover staging, commits, interrupted imports and retries.
+
 ## 0.1.76 (2027-01-01)
 
 - **The lead can carry a job for the whole project.** Told to "go through my issues about X and finish them", it used to answer that it

@@ -116,7 +116,8 @@ def _pins(cwd: str, env: dict | None = None) -> dict:
 
 
 def _git(cwd: str, *args: str, timeout: int = TIMEOUT, ok=(0,), session: bool = False,
-         env: dict | None = None, input: bytes | None = None, discover: bool = False, prepared=None, guard=None) -> str:
+         env: dict | None = None, input: bytes | None = None, discover: bool = False, prepared=None, guard=None,
+         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) -> str:
     """discover: git finds the repository from cwd itself, even in a pinned linked worktree (the identity
     check that compares what git answers with the record)."""
     env = _closed_env({**os.environ, **(SESSION_ENV if session else ENV), **({} if discover else _pins(cwd, env)),
@@ -126,8 +127,8 @@ def _git(cwd: str, *args: str, timeout: int = TIMEOUT, ok=(0,), session: bool = 
     try:
         cmd = ["git", *SAFE, *_closed(), *args]
         r = (_session_process(cmd, env, input, guard, cwd=cwd, timeout=timeout) if guard else
-             subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout, env=env,
-                            stdin=subprocess.DEVNULL if input is None else None, input=input))
+             subprocess.run(cmd, cwd=cwd, stdout=stdout, stderr=subprocess.PIPE, timeout=timeout, env=env,
+                            stdin=stdin if input is None else None, input=input))
     except subprocess.TimeoutExpired:
         raise GitError("git %s timed out" % args[0]) from None
     except OSError as e:
@@ -135,7 +136,7 @@ def _git(cwd: str, *args: str, timeout: int = TIMEOUT, ok=(0,), session: bool = 
     if r.returncode not in ok:
         raise GitError((r.stderr or r.stdout).decode("utf-8", "replace").strip()[:2000] or
                        "git %s failed (rc %d)" % (args[0], r.returncode))
-    return r.stdout.decode("utf-8", "replace")
+    return (r.stdout or b"").decode("utf-8", "replace")
 
 
 def _git_head(cwd: str, *args: str, limit: int, timeout: int = TIMEOUT, session: bool = False,
@@ -4805,10 +4806,23 @@ def _private_git_env(top, gitdir, old, stage, private):
 
 def _publish_objects(top, env, objects, *, revisions=False):
     """Only import the verified result, never any other objects Git created along the way."""
-    if objects:
-        pack = os.path.join(env["GIT_COMMON_DIR"], "objects", "pack", "pack")
-        _git(top, "pack-objects", "--local", *(["--revs"] if revisions else []), "--non-empty", pack,
-             env=env, session=True, input="".join(oid + "\n" for oid in objects).encode("ascii"))
+    if not objects:
+        return
+    # pack-objects creates temporary files in the private object directory.
+    # Let index-pack create and publish the pack and its index on the destination
+    # filesystem, only after the producer has completed successfully.
+    try:
+        with tempfile.TemporaryFile(dir=env["GIT_DIR"]) as pack:
+            _git(top, "pack-objects", "--local", *(["--revs"] if revisions else []), "--non-empty", "--stdout",
+                 env=env, session=True, input="".join(oid + "\n" for oid in objects).encode("ascii"), stdout=pack)
+            if pack.tell():
+                pack.seek(0)
+                destination = dict(env, GIT_OBJECT_DIRECTORY=os.path.join(env["GIT_COMMON_DIR"], "objects"),
+                                   GIT_ALTERNATE_OBJECT_DIRECTORIES="")
+                _git(top, "index-pack", "--stdin", env=destination, session=True, stdin=pack)
+    except (GitError, OSError) as exc:
+        raise GitError("Object import failed before this operation updated the index or HEAD. "
+                       "Check git status before retrying. %s" % exc) from exc
 
 
 def session_add(top, args, hidden, target, approved, guard):
