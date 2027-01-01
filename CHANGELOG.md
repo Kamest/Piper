@@ -12,6 +12,9 @@ running sessions survive it.
 - iPhone: after a rotation the app measures the screen again until it settles and drops a leftover page offset, which can
   put touch targets beside what is drawn. Needs a new mobile export and deploy. Verified by `mobileviewport.test.mjs`
   with simulated stale values; a real iPhone not yet verified.
+- **Git staging and commits across filesystems.** Host `git_run` now imports verified objects on
+  the repository's filesystem when Piper keeps its private Git directory on another volume.
+  Regression tests cover staging, commits, interrupted imports and retries.
 
 ## 0.1.76 (2027-01-01)
 
