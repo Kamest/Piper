@@ -608,16 +608,20 @@ REGISTRY: list[Section] = [
             group="vcs", module="lines"),
     Section("lead", "Lead", "One lead per project watches the sessions and lines you put under it and recommends what to do when a "
             "turn ends or a gate waits. It decides no gate: every decision stays yours, and Piper shows how often you "
-            "agreed. Beside a line you can ask it anything; the lead itself sees that work's conversation and Markdown "
-            "documents only. Work your question needs it hands to a session of the line, and \"Have it checked\" starts "
+            "agreed. It reads the project's issues, sessions, lines and Markdown documents, keeps a plan, and starts sessions "
+            "and lines in a sandbox when you tell it to or let it in its view. Beside a line you can ask it anything. Work your question needs it hands to a session of the line, and \"Have it checked\" starts "
             "one without a sandbox (not under Strict security). Set by you only.", [
         Field("projects", "Projects with a lead", "list", store=lead.STORE, default=[], apply="now",
-              help="Project keys, one per line. Nothing runs until you put a session or a line under the lead."),
+              help="Project keys, one per line. Nothing runs until you talk to the lead or put a session or a line under it."),
         Field("model", "Model of the lead", "string", store=lead.STORE, default="fable", apply="now",
               check=lambda v: None if not v or common.MODEL_RX.fullmatch(v) else "a model name or alias, or empty",
               help="A Claude model name or alias for the lead's next session; an alias (fable, opus) is always the newest one. Empty: Claude's own default."),
         Field("wakes_max", "Wake-ups per project and day", "int", store=lead.STORE, default=60, min=1, max=1000, apply="now",
               help="Each finished turn, question or gate in led work wakes the lead once; at this number it rests until tomorrow."),
+        Field("started_max", "Work started by a lead at once", "int", store=lead.STORE, default=3, min=1, max=10, apply="now",
+              help="Sessions and lines one project's lead started that still run; the limit of concurrent sessions counts as well."),
+        Field("acts_max", "Steps in a row without you", "int", store=lead.STORE, default=8, min=1, max=50, apply="now",
+              help="On one piece of work, under what the lead may do by itself; then the next step waits for you."),
     ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
             group="vcs", module="lead"),
     Section("tracks", "Tracks", "Sessions record the questions they have for you, in every project except those listed "
@@ -1249,7 +1253,7 @@ AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "hos
               # Lines: the switch, the project list and every sub-switch are the human's (gates, levels and the
               # shadow mode decide what runs without a card) - a session can neither see nor propose them
               ("features", "lines"),
-              ("features", "lead"), ("lead", "projects"), ("lead", "model"), ("lead", "wakes_max"),   # the same for the lead
+              ("features", "lead"), ("lead", "projects"), ("lead", "model"), ("lead", "wakes_max"), ("lead", "started_max"), ("lead", "acts_max"),   # the same for the lead
               *((("lines", k)) for k in ("projects", "shadow", "gate_stop_min", "events", "conductor", "scheduler",
                                                     "scheduler_max", "scheduler_budget"))}   # what code piperd runs: the human's choice   # host files whose values enter every session: never an agent's proposal
 

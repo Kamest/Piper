@@ -169,14 +169,14 @@ test('the words: compactions, outcomes, agreement, the lead row', () => {
   assert.equal(M.leadOf({ projects: [proj()] }, 'acme/shop2'), undefined);
 });
 
-test('the powers of a lead: the same five as piperd knows, their words, and what Piper did by itself is said as such', () => {
+test('the powers of a lead: the same ones as piperd knows, their words, and what Piper did by itself is said as such', () => {
   const py = readFileSync(new URL('../../piper/lead.py', import.meta.url), 'utf8');
   const names = [...py.match(/^POWERS = \(([^)]*)\)/m)[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
   assert.deepEqual(M.POWERS.map(([k]) => k), names);
   assert.ok(M.POWERS.every(([, label, help]) => label && help.length > 30));
   assert.equal(M.powersWord(proj()), '');
   assert.equal(M.powersWord(proj({ powers: ['return', 'continue'] })), 'by itself: next step, return');
-  assert.equal(M.powersWord(proj({ powers: M.POWERS.map(([k]) => k) })), 'by itself: next step, return, fix, handover, new session');
+  assert.equal(M.powersWord(proj({ powers: M.POWERS.map(([k]) => k) })), 'by itself: next step, return, fix, handover, new session, new line');
   assert.match(M.POWERS_HELP, /All off until you switch them on/);
   assert.match(M.POWERS_HELP, /the push, the merge request, the merge .* always stay yours/);
   assert.equal(M.outcomeWord(advice({ outcome: 'acted', decision: 'lead' })), 'carried out by Piper, without your click');

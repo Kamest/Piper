@@ -4,11 +4,11 @@
 
 import { call } from './api.js';
 import { ago, clear, h } from './dom.js';
-import { compactionWord, leadGlyph, OPINION, outcomeWord, powersWord, scoreTitle, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
+import { compactionWord, leadGlyph, OPINION, outcomeWord, PLAN_WORD, planWord, POWERS, POWERS_HELP, powersWord, scoreTitle, scoreWord, taskOver, taskWaits, taskWord, verdictWord } from './lead.js';
 import { stamp } from './lines.js';
 import { createTalk, EMPTY, inputConfirmation, keepEdit, sendPrepared, toEnd, TYPED } from './linechat.js';
 import { showBidi } from './text.js';
-import type { LeadAct, LeadAdvice, LeadList, LeadProject, LeadSummary, LeadTask } from './types.js';
+import type { LeadAct, LeadAdvice, LeadList, LeadPlanItem, LeadProject, LeadSummary, LeadTask } from './types.js';
 
 export interface LeadDeps {
   /** the module is on; false = no request leaves this view */
@@ -18,6 +18,8 @@ export interface LeadDeps {
   hasSession(sid: string): boolean;
   openLine(id: string): void;
   openSettings(): void;
+  modal(title: string, body: Node): void;
+  closeModal(): void;
   /** the state is asked again: the queue's rows follow a decision at once */
   changed(): void;
 }
@@ -143,6 +145,52 @@ export function createLead(deps: LeadDeps) {
           onclick: () => void post('member', { project: p.project, kind: t.kind, id: t.id, on: false }) }, 'Take out')));
   }
 
+  /** what the lead may do without your click: the same switches as in the line settings of the project, here also for a project without lines */
+  function mayDialog(p: LeadProject): void {
+    const had = POWERS.map(([k]) => k).filter((k) => p.powers?.includes(k));
+    const on = new Set(had);
+    const inputs: HTMLInputElement[] = [];
+    const rows = POWERS.map(([k, label, help]) => {
+      const input = h('input', { type: 'checkbox', role: 'switch', 'aria-label': label });
+      const word = h('span', { class: 'mut small' });
+      const paint = () => { word.textContent = on.has(k) ? 'by itself' : 'asks you'; };
+      input.checked = on.has(k);
+      input.addEventListener('change', () => { if (input.checked) on.add(k); else on.delete(k); paint(); });
+      paint();
+      inputs.push(input);
+      return h('div', { class: 'st-field sc-option' }, h('div', { class: 'st-description' }, h('div', { class: 'st-label' }, label), h('div', { class: 'st-help mut small' }, help)),
+        h('div', { class: 'st-ctl' }, h('div', { class: 'sc-switchline' }, h('label', { class: 'switch' }, input, h('span', { class: 'track', 'aria-hidden': 'true' })), word)));
+    });
+    const all = h('button', { type: 'button', onclick: () => { for (const i of inputs) if (!i.checked) { i.checked = true; i.dispatchEvent(new Event('change')); } } }, 'Switch all on');
+    const save = h('button', { class: 'primary', onclick: () => {
+      save.disabled = true;
+      void call('POST', '/api/lead/powers', { project: p.project, powers: POWERS.map(([k]) => k).filter((k) => on.has(k)) }).then(async () => { deps.closeModal(); deps.changed(); await load(); },
+        (e) => { save.disabled = false; deps.toast(`Not saved: ${errText(e)}`); });
+    } }, 'Save');
+    deps.modal(`Lead › ${showBidi(p.project)}`, h('div', { class: 'settings ln-project' },
+      h('p', { class: 'mut' }, 'What you tell the lead to do in your message it does without any of these. They are for what it does between your messages.'),
+      h('p', { class: 'mut small' }, POWERS_HELP), ...rows,
+      h('div', { class: 'row ln-save' }, all, h('span', { class: 'grow' }), h('button', { onclick: () => deps.closeModal() }, 'Cancel'), save)));
+  }
+
+  /** the plan of a bigger job: what is done, what is in work and by whom, what is left */
+  function planBox(p: LeadProject): (HTMLElement | null)[] {
+    const items = p.plan?.items ?? [];
+    if (!items.length) return [];
+    const row = (i: LeadPlanItem) => {
+      const ref = i.ref ?? '', t = p.tasks.find((x) => x.id === ref);
+      const isLine = t?.kind === 'line' || (!t && /^l[0-9a-f]{10}$/.test(ref) && !deps.hasSession(ref));
+      const open = !ref || ref.startsWith('#') ? (ref ? h('span', {}, ref) : null)
+        : isLine || deps.hasSession(ref) ? h('button', { class: 'link small', title: isLine ? 'open the line' : 'open the session', onclick: () => openRef({ kind: isLine ? 'line' : 'session', ref }) }, showBidi(t?.title ?? (isLine ? 'the line' : 'the session'))) : null;
+      return h('li', { class: `ln-step ${i.state === 'done' ? 'done' : i.state === 'waiting' ? 'next' : i.state === 'dropped' ? 'skipped' : i.state === 'todo' ? 'todo' : ''}` },
+        h('span', { class: 'ln-mark', 'aria-hidden': 'true' }, i.state === 'done' ? '✓' : i.state === 'waiting' ? '→' : i.state === 'dropped' ? '–' : '·'),
+        h('span', { class: 'ln-name' }, showBidi(i.text), i.note ? h('div', { class: 'mut small' }, showBidi(i.note)) : null),
+        h('span', { class: 'ln-meta' }, PLAN_WORD[i.state] ?? i.state, open ? ' · ' : '', open));
+    };
+    return [h('div', { class: 'prop-h' }, `Plan${p.plan?.title ? ` · ${showBidi(p.plan.title)}` : ''} · ${planWord(items)}`),
+      h('ol', { class: 'ln-rail', 'aria-label': 'the lead’s plan' }, ...items.map(row))];
+  }
+
   /** today's acts under a power, and what was left to you with the reason; nothing of it ever left this computer's sessions */
   function actsBox(p: LeadProject): HTMLElement | null {
     const all = p.acts ?? [];
@@ -186,14 +234,15 @@ export function createLead(deps: LeadDeps) {
       h('div', { class: 'title session-identity', title: `${showBidi(p.project)} · Lead` }, h('span', { class: 'session-project' }, showBidi(p.project)),
         h('span', { class: 'session-name-sep', 'aria-hidden': 'true' }, '/'), h('span', { class: 'session-label' }, 'Lead')),
       h('div', { class: 'dh-chips' },
-        powersWord(p) ? h('span', { class: 'chip warn', title: 'Piper carries these out for the lead without your click. Switched on by you for this project (Lines › the project’s settings › Lead); what it did stands in the conversation below' }, powersWord(p))
-          : h('span', { class: 'chip', title: 'the lead decides nothing: it reads the led work, recommends and answers what you ask beside a line' }, 'you decide'),
+        powersWord(p) ? h('span', { class: 'chip warn', title: 'Piper carries these out for the lead without your click. Switched on by you for this project (What it may do); what it did stands in the conversation below' }, powersWord(p))
+          : h('span', { class: 'chip', title: 'the lead does by itself only what you tell it in a message; everything else it recommends' }, 'you decide'),
         score ? h('span', { class: 'chip', title: scoreTitle(p.score) }, score) : null,
         h('span', { class: 'chip', title: 'wake-ups today and their daily limit (Settings › Lead)' }, `${p.wakes ?? 0} of ${p.wakes_max ?? 0} wake-ups today`),
         p.paused ? h('span', { class: 'chip warn' }, 'paused') : null),
       h('span', { class: 'grow' }),
       h('div', { class: 'actions' },
         p.session && deps.hasSession(p.session) ? h('button', { class: 'small', title: 'what the lead reads and writes', onclick: () => deps.select(p.session) }, 'Session') : null,
+        h('button', { class: 'small', title: 'what the lead carries out between your messages without your click', onclick: () => mayDialog(p) }, 'What it may do'),
         h('button', { class: 'small', disabled: busy, title: p.paused ? 'the lead watches again' : 'ends the lead’s session; the led work goes on', onclick: () => void post('pause', { project: p.project, on: !p.paused }) },
           p.paused ? 'Resume the lead' : 'Pause the lead'),
         h('button', { class: 'small', onclick: () => deps.openSettings() }, 'Settings')))));
@@ -226,9 +275,10 @@ export function createLead(deps: LeadDeps) {
       of ? h('div', { class: 'row ld-of' }, h('span', { class: 'mut small' }, 'About the session ', h('b', {}, showBidi(of.title))),
         h('button', { class: 'link small', title: 'your message is then about the whole project', onclick: () => { if (say === OPINION) say = ''; of = null; draw(true); } }, 'About the project instead')) : null,
       input,
+      ...planBox(p),
       h('div', { class: 'prop-h' }, 'Led work'),
       p.tasks.length ? h('ol', { class: 'ln-rail', 'aria-label': 'work under the lead' }, ...[...open, ...p.tasks.filter(taskOver)].map((t) => task(p, t)))
-        : h('p', { class: 'mut' }, 'Nothing yet. The project’s lines come under the lead by themselves; a session does by right click › Put under the lead.'),
+        : h('p', { class: 'mut' }, 'Nothing yet. Tell the lead what you want done: it looks through the issues, earlier sessions and documents, and starts the work. The project’s lines come under it by themselves; a session does by right click › Put under the lead.'),
       past.length ? h('div', { class: 'prop-h' }, 'What the lead recommended') : null,
       past.length ? h('div', { class: 'audit ln-tl' }, h('div', { class: 'arows' }, ...past.map((a) => h('div', { class: 'arow' + (a.outcome === 'different' || a.proved === 'back' ? ' risk-push' : '') },
         h('span', { class: 'atime', title: new Date(a.at * 1000).toLocaleString() }, stamp(a.at)), h('span', { class: 'aicon' }, h('span', { class: 'adot' })),

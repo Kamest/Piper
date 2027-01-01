@@ -13,6 +13,23 @@ running sessions survive it.
   put touch targets beside what is drawn. Needs a new mobile export and deploy. Verified by `mobileviewport.test.mjs`
   with simulated stale values; a real iPhone not yet verified.
 
+## 0.1.76 (2027-01-01)
+
+- **The lead can carry a job for the whole project.** Told to "go through my issues about X and finish them", it used to answer that it
+  sees no issues and may start nothing. It now reads the project's issues with their comments, every earlier session and line, and
+  the project's Markdown documents, writes a plan you see in its view, and starts sessions (in their own worktree) and lines for the pieces.
+  Your message that asks for the work is enough; to let it go on between your messages, switch that on under the new button
+  **What it may do** in its view. It starts work in a sandbox only, never in a project that works without one, and at most three at once
+  (Settings › Lead). The brief, the push, the merge request and the merge still wait for you. Every lead session is replaced once after the update.
+  Verified by `test_leadwork.py`, `test_lead.py` and `lead.test.mjs`; how well a real model splits a job was not measured.
+- **`.http` runs: an unfilled host stops before the run and says so.** An environment value such as `"domain": "!NOTSET!"`, which a
+  project template ships, went to the HTTP client as a host and ended as "HTTP cookie broker refused an invalid update or
+  destination", after an approval card. Now the run stops before the card, without repeating the value. Fixes #21. Verified by
+  `test_httpclient.py` and with the real `ijhttp` (`http_e2e.py`).
+- Docs: the time from the installer to the first session on a clean Ubuntu, and what an uninstall leaves behind (#3). Install,
+  update from 0.1.74, first session and uninstall ran in a fresh Ubuntu 24.04 container; the database client also passed its
+  live checks against Oracle Free and SQL Server 2022 (`dbprod.py`, all four engines).
+
 ## 0.1.75 (2027-01-01)
 
 - **A worktree removed and added again no longer blocks Piper.** With the `.git` guard on and a session running in the same

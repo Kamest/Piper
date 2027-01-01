@@ -4051,7 +4051,7 @@ const dbSection = createDbSection({ pending: () => state.pending, open: (connect
 const usage = createUsage();
 /** Lead: one project's lead, opened from its row in Led projects */
 const leadView = createLead({ on: () => on('lead'), toast, select: (sid) => openSession(sid), hasSession: (sid) => !!session(sid), openLine: (id) => openLine(id),
-    openSettings: () => { settings.show('lead'); setView('settings'); }, changed: () => { etag = ''; } });
+    openSettings: () => { settings.show('lead'); setView('settings'); }, modal, closeModal, changed: () => { etag = ''; } });
 function openLead(project) {
     if (!on('lead')) {
         toast('Lead is switched off (Settings › Features)');

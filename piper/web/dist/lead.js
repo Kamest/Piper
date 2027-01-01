@@ -11,15 +11,23 @@ export const POWERS = [
     ['return', 'Return unfinished work', 'The work goes back to its agent with the lead’s note when something required is missing.'],
     ['fix', 'Let the agent fix it', 'A failed build, review findings or a red pipeline go back to the agent, within the fix rounds.'],
     ['handover', 'Hand over to a fresh session', 'A session that was compacted is told to pass its work to a new one. The new session still asks you where Security says so.'],
-    ['start', 'Start a work session', 'A new session of this project with the task the lead writes: in a sandbox only, at most three at a time.'],
+    ['start', 'Start a work session', 'A new session of this project with the task the lead writes, in a worktree of its own when it changes files: in a sandbox only, and only so many at a time as Settings › Lead says.'],
+    ['lines', 'Start a line', 'A line for an issue or a task the lead picks: in a sandbox only, within the same number. Its brief still asks you before anything is written, and so do its push, merge request and merge.'],
 ];
-export const POWERS_HELP = 'What Piper carries out for the project’s lead without your click, also in a session without a sandbox. All off until you switch them on; switched off it holds at once. The brief, the push, the merge request, the merge and anything sent to other people always stay yours. After two returns or fixes in a row, or eight steps without you, the next one waits for you. What it did stands in the conversation with the lead.';
-const POWER_SHORT = { continue: 'next step', return: 'return', fix: 'fix', handover: 'handover', start: 'new session' };
-/** the chip of a lead that may act: short, so five of them fit a header; '' while every power is off */
+export const POWERS_HELP = 'What Piper carries out for the project’s lead without your click, also in a session without a sandbox. All off until you switch them on; switched off it holds at once. The brief, the push, the merge request, the merge and anything sent to other people always stay yours. After two returns or fixes in a row, or as many steps without you as Settings › Lead says, the next one waits for you. What it did stands in the conversation with the lead.';
+const POWER_SHORT = { continue: 'next step', return: 'return', fix: 'fix', handover: 'handover', start: 'new session', lines: 'new line' };
+/** the chip of a lead that may act: short, so six of them fit a header; '' while every power is off */
 export const powersWord = (p) => {
     const on = POWERS.filter(([k]) => p?.powers?.includes(k)).map(([k]) => POWER_SHORT[k] ?? k);
     return on.length ? `by itself: ${on.join(', ')}` : '';
 };
+/** the lead's plan of a bigger job: the words of a state, and how far it is ("3 of 8 done") */
+export const PLAN_WORD = { todo: 'not started', doing: 'in work', waiting: 'waits for you', done: 'done', dropped: 'left out' };
+export function planWord(items) {
+    const count = (s) => items.filter((i) => i.state === s).length;
+    const kept = items.length - count('dropped');
+    return [`${count('done')} of ${kept} done`, count('doing') ? `${count('doing')} in work` : '', count('waiting') ? `${count('waiting')} waiting for you` : ''].filter(Boolean).join(' · ');
+}
 /** what came of a recommendation, for the history */
 export function outcomeWord(a) {
     if (a.outcome === 'stale')
