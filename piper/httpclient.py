@@ -1785,6 +1785,18 @@ def destination_host(host: str) -> str:
                     'after IDNA encoding; check the worktree domain/environment; no request was sent')
 
 
+def request_host(host: str) -> str:
+    """destination_host for a URL's own host, which must also be spelled like one: the client's cookie jar knows no other
+    spelling and would end the run with a misleading refusal. The value stays out of the message, it may be a secret."""
+    canonical = destination_host(host)
+    try:
+        httpcookies.host(canonical)
+    except ValueError:
+        raise HttpError('the host of a request is not a host name; its environment value may still be an unfilled '
+                        'placeholder such as !NOTSET! - fill it in the http-client environment file; no request was sent') from None
+    return canonical
+
+
 def run_targets(requests: list, values: dict) -> list[tuple[str, int]]:
     """Grant declared destinations and same-host standard HTTP to HTTPS upgrades."""
     targets = set()
@@ -1798,7 +1810,7 @@ def run_targets(requests: list, values: dict) -> list[tuple[str, int]]:
             if (parsed.scheme not in ('http', 'https') or not host or VAR_USE_RX.search(host)
                     or port is not None and not 1 <= port <= 65535):
                 raise ValueError('unresolved destination')
-            host = destination_host(host)
+            host = request_host(host)
             port = port if port is not None else (443 if parsed.scheme == 'https' else 80)
             targets.add((host, port))
             # ijhttp follows ingress HTTP -> HTTPS redirects. Keep that upgrade
@@ -2279,7 +2291,7 @@ class HttpRunner:
                 raise HttpError("request %s: the host of %s is not known before the run - a session's run may "
                                 "only call hosts known in advance (environment values, hosts you allowed)"
                                 % (r["name"], r["url"]))
-            h = destination_host(h)
+            h = request_host(h)
             if h not in allowed and h not in foreign:
                 foreign.append(h)
         warns = []
@@ -2821,7 +2833,7 @@ class HttpRunner:
         for request in sel:
             host = url_host(substitute(request['url'], values))
             if host is not None:
-                destination_host(host)
+                request_host(host)
         dynamic_output = False
         scripts_before_output = False
         for request in sel:

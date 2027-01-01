@@ -81,6 +81,9 @@ into `$PROJECT_PATH/piper`, or `~/.local/share/piper` when `PROJECT_PATH` is not
 `~/.hole/settings.json`, it copies the example there. Then it runs the doctor and opens the GUI. It never uses
 `sudo` and never overwrites your files. `sh install.sh --help` lists the options.
 
+On a clean Ubuntu 24.04 with Docker already there, the installer took about 20 seconds and the first session ran about four
+minutes after the start; most of that is the one-time build of the sandbox image.
+
 Prefer a window? The [desktop app](#desktop-app) does the same setup with a wizard.
 
 <details>
