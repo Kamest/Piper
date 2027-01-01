@@ -54,6 +54,7 @@ import prodcheck
 import reviewactions
 import projects as projects_mod
 import timesheet
+import tracks
 
 LOCK = threading.Lock()
 _SECRET = object()   # update(): marks a secret change (its old value is never kept)
@@ -619,6 +620,23 @@ REGISTRY: list[Section] = [
               help="Each finished turn, question or gate in led work wakes the lead once; at this number it rests until tomorrow."),
     ], validate=lambda v: ({"projects": e} if (e := lines.check_setting_projects(v.get("projects"))) else {}),
             group="vcs", module="lead"),
+    Section("tracks", "Tracks", "Sessions record the questions they have for you, in every project except those listed "
+            "here. You find and answer them in Tracks. Sessions started by Lines or the lead are not in it. In development. A session can neither read nor propose anything "
+            "here.", [
+        Field("skip", "Projects without tracks", "list", store=tracks.STORE, default=[], apply="now",
+              help="Project keys, one per line; the worktrees of a project belong to it. A running session of a project "
+                   "added here can no longer record anything; what it recorded stays, but Tracks does not show it."),
+        Field("scribe", "Find questions nobody reported", "bool", store=tracks.STORE, default=False, apply="now",
+              help="When a turn of a Claude session ends without a reported question, claude on this computer sends the "
+                   "closing message to Claude Sonnet, with relevant prompts and the titles of recorded questions, and "
+                   "records what the message leaves to you. Secrets are removed before sending. It uses your Claude "
+                   "login: about 0.02 USD a message at list price, or your plan's limit. Replies wait while the plan "
+                   "is at 90 % or more. Tracks offers to go on while the plan has room."),
+        Field("scribe_daily", "Messages read a day", "int", store=tracks.STORE, default=tracks.SCRIBE_DAILY, min=1, max=5000,
+              apply="now", help="At the daily limit, replies wait for the next day. Tracks shows the reset time and offers to go on."),
+    ], validate=lambda v: ({"skip": e} if (e := lines.check_setting_projects(   # a key in the list may be gone: renamed
+        [k for k in v.get("skip") or [] if k not in (tracks.skipped() or [])])) else {}),
+            group="vcs", module="tracks"),
     # ---------------------------------------------------------------- Tools
     Section("databases", "Databases", "The DB client: sessions use db_* tools, you the Database view. Connections "
             "are edited in the Database view (Connections); here the limits and the policy for agents, and the "
@@ -1226,6 +1244,8 @@ AGENT_DENY = {("gitlab", "gitlab_host"), ("features", "host"), ("features", "hos
               ("notes", "dir"),   # where the notes live: the human's choice, never an agent's proposal
               ("sandbox", "env_files"),
               ("interface", "core_auto_update"),
+              # Tracks: what a session records about itself - only the human switches it, and where
+              ("features", "tracks"), ("tracks", "skip"), ("tracks", "scribe"), ("tracks", "scribe_daily"),
               # Lines: the switch, the project list and every sub-switch are the human's (gates, levels and the
               # shadow mode decide what runs without a card) - a session can neither see nor propose them
               ("features", "lines"),
@@ -1469,6 +1489,7 @@ def update(sid: str, values: dict, confirm: list | None = None, reset: list | No
             else:
                 data = doc(f)
                 if f.type == "projects":
+                    tracks.follow_renames({r["orig_key"]: r["key"] for r in nv if r.get("orig_key")})
                     _write_projects(data, nv)
                 elif f.key in reset:
                     _unset(data, f.jpath())

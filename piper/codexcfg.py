@@ -241,7 +241,7 @@ def skipped_servers(template_text: str) -> list[str]:
 
 
 def config_toml(template_text: str, box_in: str, role: str, project_dir: str, idea: list | None = None,
-                *, cli_approvals: bool = False) -> str:
+                *, cli_approvals: bool = False, tracks: bool = False) -> str:
     try:
         import tomllib
         base = tomllib.loads(template_text) if template_text else {}
@@ -262,7 +262,7 @@ def config_toml(template_text: str, box_in: str, role: str, project_dir: str, id
               # a tool behind a card waits up to 15 min (piper-mcp CONFIRMED); Codex gives up after 60 s by
               # default and then retries a write the user approves meanwhile - a duplicate issue / MR
               "tool_timeout_sec = 960",
-              "args = %s" % _toml(sessioncfg.mcp_args(box_in, role)), ""]
+              "args = %s" % _toml(sessioncfg.mcp_args(box_in, role, tracks)), ""]
     if idea:   # policy idea_in_sessions: idea-bridge.py is in the box (sessioncfg.build_box)
         lines += ["[mcp_servers.idea]", 'command = "python3"',
                   "args = %s" % _toml([box_in + "/piper/idea-bridge.py"] + list(idea)), ""]
@@ -308,11 +308,11 @@ def _instructions(role: str) -> str:
 
 
 def overrides(box_in: str, role: str, project_dir: str, events_name: str, extra_md: str = "",
-              idea: list | None = None, local: dict | None = None) -> list[str]:
+              idea: list | None = None, local: dict | None = None, tracks: bool = False) -> list[str]:
     """`codex -c` args with what build() writes into a session CODEX_HOME, for a session on the
     real ~/.codex (policy codex_dir=host): Piper never writes there, the host Codex reads it too."""
     mcp = {"piper": {"command": "python3", "tool_timeout_sec": 960,   # 960: see config_toml
-                     "args": sessioncfg.mcp_args(box_in, role)}}
+                     "args": sessioncfg.mcp_args(box_in, role, tracks)}}
     if idea:
         mcp["idea"] = {"command": "python3", "args": [box_in + "/piper/idea-bridge.py"] + list(idea)}
     if local:
@@ -360,7 +360,7 @@ def add_local_provider(codex_dir: str, config: dict) -> None:
 
 
 def build(codex_dir: str, box_in: str, role: str, project_dir: str, events_name: str, extra_md: str = "",
-          idea: list | None = None, *, cli_approvals: bool = False) -> None:
+          idea: list | None = None, *, cli_approvals: bool = False, tracks: bool = False) -> None:
     """Create a FRESH session CODEX_HOME (on every start, including retry/resume).
 
     The previous dir was mounted read-write into the sandbox: it is renamed away and only the
@@ -401,7 +401,7 @@ def build(codex_dir: str, box_in: str, role: str, project_dir: str, events_name:
     except OSError:
         tpl = ""
     with open(os.path.join(codex_dir, "config.toml"), "w") as f:
-        f.write(config_toml(tpl, box_in, role, project_dir, idea, cli_approvals=cli_approvals))
+        f.write(config_toml(tpl, box_in, role, project_dir, idea, cli_approvals=cli_approvals, tracks=tracks))
     with open(os.path.join(codex_dir, "hooks.json"), "w") as f:
         json.dump(hooks_json(box_in, events_name), f, indent=1)
     md = os.path.join(codex_dir, "AGENTS.md")

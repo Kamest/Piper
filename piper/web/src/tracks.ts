@@ -1,0 +1,535 @@
+// Tracks (module `tracks`): the questions the sessions of a repository have for the human.
+// A global view: the sessions with their open work on the left, their questions in a panel on the right (over the whole
+// view when it is narrow). It sends answers, takes questions off the list and controls the search in replies.
+// piperd delivers the answer (sessions._deliver_answers); nothing here asks piperd while the module is off.
+
+import { ApiError, call } from './api.js';
+import { ago, agoText, clear, h, sideSplitter } from './dom.js';
+import { kbd } from './clipkeys.js';
+import { isSend } from './sendkeys.js';
+import { showBidi } from './text.js';
+import type { Track, TrackPoint, TracksList, TracksSearchLimit, TracksSummary } from './types.js';
+
+/** a session as the view needs it; null = it is no longer in Piper */
+export interface TrackSession { title: string; project: string; word: string; glyph: string; live: boolean }
+
+/** the longest answer (tracks.ANSWER_MAX) */
+export const ANSWER_MAX = 4000;
+const time = (at: string): number => Date.parse(at) / 1000;
+const last = (p: TrackPoint) => p.answers[p.answers.length - 1];
+
+export interface PointGroup<P extends TrackPoint = TrackPoint> { key: string; session: string; track: string; points: P[] }
+
+/** the questions under the work they belong to: a group with a blocking one first, then the longest waiting.
+ *  `oldest`: every question by itself, by age alone */
+export function groupPoints<P extends TrackPoint>(points: P[], oldest = false): PointGroup<P>[] {
+  const byAge = [...points].sort((a, b) => time(a.opened) - time(b.opened));
+  if (oldest) return byAge.map((p) => ({ key: p.id, session: p.session, track: p.track, points: [p] }));
+  const groups = new Map<string, PointGroup<P>>();
+  for (const p of byAge) {
+    const key = `${p.session}:${p.track}`;
+    const g = groups.get(key) ?? { key, session: p.session, track: p.track, points: [] };
+    g.points.push(p);
+    groups.set(key, g);
+  }
+  const out = [...groups.values()];
+  for (const g of out) g.points.sort((a, b) => Number(blocks(b)) - Number(blocks(a)));
+  return out.sort((a, b) => Number(b.points.some(blocks)) - Number(a.points.some(blocks)));
+}
+
+/** the agent stands still until it is answered */
+export const blocks = (p: TrackPoint): boolean => p.blocking && p.state === 'open';
+
+export interface TrackRoot { session: string; tracks: { track: Track; depth: number }[]; open: number; blocking: number }
+
+/** the sessions with open work or a question among `points`, those that stand still first, each with its open tracks as a tree */
+export function trackRoots(tracks: Track[], points: TrackPoint[]): TrackRoot[] {
+  const open = tracks.filter((t) => t.state === 'open');
+  const ids = new Set([...points.map((p) => p.session), ...open.map((t) => t.session)]);
+  const out = [...ids].map((session) => {
+    const mine = open.filter((t) => t.session === session), rows: TrackRoot['tracks'] = [];
+    const known = new Set(mine.map((t) => t.id));
+    const add = (parent: string, depth: number) => {
+      for (const t of mine) if ((known.has(t.parent) ? t.parent : '') === parent) { rows.push({ track: t, depth }); add(t.id, depth + 1); }
+    };
+    add('', 0);
+    const waiting = points.filter((p) => p.session === session && p.state === 'open');
+    return { session, tracks: rows, open: waiting.length, blocking: waiting.filter(blocks).length };
+  });
+  return out.sort((a, b) => Number(!!b.blocking) - Number(!!a.blocking) || Number(!!b.open) - Number(!!a.open));
+}
+
+/** where an answer is on its way to the agent */
+export function answerState(p: TrackPoint, s: TrackSession | null): string {
+  if (p.state === 'resolved') return 'The agent took it over';
+  if (p.state === 'delivered') return 'Delivered to the agent';
+  if (!s) return 'Not delivered: the session is no longer in Piper';
+  return s.live ? 'Saved, the agent gets it in a moment' : 'Saved, the agent gets it when the session runs again';
+}
+
+/** the answer as one text: the picked option, then what was written to it */
+export function answerText(p: TrackPoint): string {
+  const a = last(p);
+  if (!a) return '';
+  const picked = p.options.find((o) => o.id === a.option)?.text ?? '';
+  return [picked, a.text !== picked ? a.text : ''].filter(Boolean).join('\n');
+}
+
+type SearchAction = { do: 'rest' | 'retry' } | { do: 'read'; newest: number } | { do: 'go'; why: TracksSearchLimit; until: number };
+type SearchButton = { action: SearchAction; label: string; title?: string };
+
+/** The search's notice and controls. The dates belong to the browser's day. */
+export function scribeWords(s: TracksList['scribe'], now: number, failedAgo = '') {
+  const buttons: SearchButton[] = [];
+  let heading = '', text = '', lifted = '';
+  const words = () => ({ heading, text, buttons, lifted });
+  if (!s.on) {
+    text = 'Questions an agent only writes in its reply are not looked for. Settings › Tracks turns the search on.';
+    return words();
+  }
+  const local = (ts: number) => {
+    const date = new Date(ts * 1000), today = new Date(now);
+    const clock = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    if (date.toDateString() === today.toDateString()) return clock;
+    return `${clock} on ${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  };
+  const past = (['limit', 'plan'] as const).flatMap(why => {
+    const end = s.lifted?.[why];
+    const what = why === 'limit' ? 'the daily limit' : '90% of your Claude plan';
+    return end && end * 1000 > now ? [`${what} until ${local(end)}`] : [];
+  });
+  if (past.length) lifted = `The search goes on past ${past.join(' and ')}.`;
+  const why = s.error;
+  if (!why) return words();
+  const budget = why === 'limit' || why === 'plan' || why === 'full';
+  if (!budget && !s.unread) {
+    text = `The last search for unreported questions failed ${failedAgo || `at ${local(s.at)}`}: ${why}`;
+    return words();
+  }
+  heading = budget ? 'The search for unreported questions rests' : 'The search for unreported questions failed';
+  const unread = s.unread === 1 ? '1 reply is unread' : `${s.unread} replies are unread`;
+  const since = s.at ? `Since ${local(s.at)}, ${unread}` : `${unread[0]!.toUpperCase()}${unread.slice(1)}`;
+  const end = s.until ? local(s.until) : '';
+  if (why === 'full') {
+    text = `${since}. Claude itself refuses requests until ${end ? `the plan resets at ${end}` : 'the plan resets'}.`;
+  } else if (why === 'limit' || why === 'plan') {
+    const reason = why === 'limit' ? `The daily limit of ${s.daily} replies was reached.` : 'Your Claude plan is at 90% or more.';
+    text = `${since}. ${reason} ${end ? `The search resumes on its own at ${end}.` : 'The search resumes on its own when the limit resets.'}`;
+    if (s.unread) buttons.push({ action: { do: 'read', newest: s.newest }, label: s.unread === 1 ? 'Read this reply now' : `Read these ${s.unread} now` });
+    const effect = why === 'limit' ? 'Go over the daily limit' : 'Keep using your Claude plan';
+    if (s.until) buttons.push({ action: { do: 'go', why, until: s.until }, label: 'Continue anyway', title: `${effect} until ${end}.` });
+  } else {
+    text = `${since}. ${why}`;
+    buttons.push({ action: { do: 'retry' }, label: 'Try again' });
+  }
+  return words();
+}
+
+export type TrackUse = 'tracks' | 'lead' | 'none';
+
+/** What a session's menu offers: who keeps an eye on it, never two at once. null = nothing to choose here, because Tracks
+ *  is off for the project or Lines or the lead started the session. `led`: under the project's lead; null = the project has none */
+export function trackUses(t: TracksSummary | null | undefined, s: { id: string; project: string; origin?: string | undefined }, led: boolean | null): { now: TrackUse; uses: TrackUse[] } | null {
+  if (!t?.skip || t.skip.includes(s.project.split('@')[0]!) || s.origin === 'line' || s.origin === 'lead') return null;
+  const uses: TrackUse[] = led === null ? ['tracks', 'none'] : ['tracks', 'lead', 'none'];
+  if (led) return { now: 'lead', uses };
+  return { now: t.off.includes(s.id) ? 'none' : 'tracks', uses };
+}
+
+export interface TracksDeps {
+  /** the module is on; false = no request leaves this view */
+  on(): boolean;
+  toast(text: string): void;
+  session(sid: string): TrackSession | null;
+  /** shows the session's conversation */
+  open(sid: string): void;
+  openSettings(): void;
+}
+
+/** a question with its repository: ids count per repository, and a card can outlive the list it came with */
+type Card = TrackPoint & { repo: string };
+
+const GONE = 'A session no longer in Piper';
+const mark = (s: TrackSession | null) => h('span', { class: `st ${s?.glyph ?? 'off'}`, role: 'img', 'aria-label': s?.word ?? 'gone' });
+const errText = (e: unknown) => String(e instanceof Error ? e.message : e);
+const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+export function createTracks(deps: TracksDeps) {
+  const mapEl = h('div', { class: 'tk-map', tabindex: '-1' });
+  const sideEl = h('section', { class: 'tk-side', id: 'questions', 'aria-label': 'Questions', tabindex: '-1' });
+  const el = h('div', { class: 'tk-view' }, mapEl, sideEl);
+  sideSplitter(el, sideEl, '--tk-w', 'piper.w.tracks', 320, 900, 420, 'left', 380);
+
+  let data: TracksList | null = null;
+  let summary: TracksSummary | null = null;
+  let seen = '';      // the version of the list on the screen
+  let error = '';
+  let repo = '';      // the human's choice; '' = the one piperd picks
+  let sel: string | null = null;   // the open card; null = not chosen yet
+  let oldest = false;
+  let showAnswered = false;
+  let fresh = false;   // the view was opened anew: piperd may pick another repository than the one on the screen
+  let target = '';     // the question asked for last, "repository:question"
+  let shown = false;
+  let busy = '';
+  let searchBusy = false;
+  let loading: Promise<void> | null = null;
+  let again = false;
+  let drawn = '';
+  let composing = false;   // a character is being put together (IME): taking the field out of the page would break it
+  /** what is being written, kept outside the cards: a redraw must take neither the text nor the caret */
+  const drafts = new Map<string, { box: HTMLTextAreaElement; option: string }>();
+  /** the questions of the cards with something written, also after the agent took them back */
+  const held = new Map<string, Card>();
+  /** answered here: they stay in place until the view is left, so that the human sees where the answer is */
+  const answeredHere = new Set<string>();
+
+  const keyOf = (p: Card) => `${p.repo}:${p.id}`;
+  const typed = (p: Card): boolean => !!drafts.get(keyOf(p))?.box.value.trim();
+  const written = (p: Card): boolean => { const d = drafts.get(keyOf(p)); return !!d && !!(d.box.value.trim() || d.option); };
+
+  const forget = (key: string) => { drafts.delete(key); held.delete(key); };
+  const searchWords = () => data && scribeWords(data.scribe, Date.now(), agoText(data.scribe.at));
+
+  /** the cards of the panel: what waits, what was just answered here, and what the human was writing to */
+  function cards(): Card[] {
+    const of = data?.repo ?? '', all = [...(data?.points ?? []), ...(data?.over ?? [])].map((p): Card => ({ ...p, repo: of }));
+    const out = all.filter((p) => p.state === 'open' || p.state === 'answered' || answeredHere.has(keyOf(p)));
+    for (const [key, p] of held) {
+      if (p.repo !== of) continue;
+      if (!typed(p)) held.delete(key);
+      else if (!out.some((x) => x.id === p.id)) out.push(all.find((x) => x.id === p.id) ?? { ...p, state: 'withdrawn' });
+    }
+    return out;
+  }
+
+  async function load(): Promise<void> {
+    if (!deps.on()) { data = null; return; }
+    if (loading) { again = true; return loading; }
+    loading = (async () => {
+      do {
+        again = false;
+        const v = summary?.v ?? '', ask = repo || (fresh ? '' : data?.repo) || '';
+        fresh = false;
+        try {
+          const got = (await call<TracksList>('GET', `/api/tracks${ask ? `?repo=${encodeURIComponent(ask)}` : ''}`)).data;
+          if (got) {
+            data = got;
+            seen = v;
+            if (sel && !sel.startsWith(`${got.repo}:`)) sel = null;   // a card of another repository
+          }
+          error = '';
+        } catch (e) {
+          error = errText(e);
+          seen = '';   // the next sync tries again
+        }
+      } while (again);
+      loading = null;
+      if (shown) draw();
+    })();
+    return loading;
+  }
+
+  // ---------------------------------------------------------------- sending
+  async function post(p: Card, op: 'answer' | 'dismiss', body: Record<string, string> = {}): Promise<void> {
+    if (busy) return;
+    const key = keyOf(p);
+    busy = key;
+    draw(true);
+    try {
+      await call('POST', `/api/tracks/${op}`, { repo: p.repo, id: p.id, ...body });
+      forget(key);
+      if (op === 'answer') answeredHere.add(key);
+      else if (sel === key) sel = null;
+    } catch (e) {   // the text stays where it was written
+      deps.toast(`${op === 'answer' ? 'The answer was not saved' : 'Not removed'}: ${e instanceof ApiError && e.status === 404 ? 'the question is no longer there' : errText(e)}`);
+    }
+    busy = '';
+    await load();
+    draw(true);
+    const now = document.activeElement;   // the button pressed was disabled meanwhile, or its card is gone
+    if (shown && (!now || now === document.body)) (field(`text:${p.id}`) ?? field(`card:${p.id}`) ?? sideEl).focus({ preventScroll: true });
+  }
+
+  const field = (name: string) => [...sideEl.querySelectorAll<HTMLElement>('[data-f]')].find((x) => x.dataset.f === name);
+
+  function answer(p: Card): void {
+    const d = drafts.get(keyOf(p));
+    if (d && written(p) && p.state === 'open') void post(p, 'answer', { text: d.box.value.trim(), option: d.option });
+  }
+
+  function draftOf(p: Card): { box: HTMLTextAreaElement; option: string } {
+    const key = keyOf(p);
+    let d = drafts.get(key);
+    if (!d) {
+      const box = h('textarea', { rows: 3, maxlength: ANSWER_MAX, 'data-f': `text:${p.id}`, 'aria-label': 'Your answer',
+        placeholder: p.options.length ? 'A note, or another answer' : 'Write an answer',
+        oninput: () => {
+          if (typed(p)) held.set(key, p); else held.delete(key);   // here, not at the next redraw: that one may already bring the closed question
+          const go = sideEl.querySelector<HTMLButtonElement>(`[data-f="go:${p.id}"]`); if (go) go.disabled = !!busy || !written(p);
+        },
+        oncompositionstart: () => { composing = true; },
+        oncompositionend: () => { composing = false; setTimeout(() => { if (shown) draw(); }); },   // later: only then the text is in the field
+        onkeydown: (ev: Event) => { const e = ev as KeyboardEvent; if (isSend(e, 'doc')) { e.preventDefault(); answer(p); } } }) as HTMLTextAreaElement;
+      d = { box, option: '' };
+      drafts.set(key, d);
+    }
+    return d;
+  }
+
+  // ---------------------------------------------------------------- the panel
+  const age = (at: string) => h('time', { class: 'tk-age', 'data-at': String(time(at)), title: new Date(time(at) * 1000).toLocaleString() }, ago(time(at)));
+
+  function tag(p: TrackPoint): HTMLElement {
+    if (blocks(p)) return h('span', { class: 'chip warn' }, 'Work stands still');
+    if (p.state === 'open') return h('span', { class: 'chip' }, 'Work goes on');
+    if (p.state === 'withdrawn') return h('span', { class: 'chip' }, 'Closed');
+    return h('span', { class: 'chip ok' }, 'Answered');
+  }
+
+  function card(p: Card): HTMLElement {
+    const key = keyOf(p), on = sel === key, s = deps.session(p.session);
+    const box = h('article', { class: `tk-card${blocks(p) ? ' block' : ''}${on ? ' on' : ''}`, 'data-point': p.id },
+      h('button', { class: 'tk-q', 'data-f': `card:${p.id}`, 'aria-expanded': String(on), onclick: () => { sel = on ? '' : key; draw(true); } },
+        h('b', {}, showBidi(p.title)), tag(p), age(p.opened)));
+    if (on) box.append(body(p, s));
+    return box;
+  }
+
+  function body(p: Card, s: TrackSession | null): HTMLElement {
+    const box = h('div', { class: 'tk-body' }, h('p', { class: 'tk-text' }, showBidi(p.context)));
+    if (p.meanwhile) box.append(h('p', { class: 'mut' }, `Meanwhile: ${showBidi(p.meanwhile)}`));
+    const drop = (label: string, title: string, cls = 'small') => h('button', { class: cls, 'data-f': `drop:${p.id}`, disabled: !!busy, title, onclick: () => void post(p, 'dismiss') }, label);
+    if (p.state !== 'open') {
+      if (p.state !== 'withdrawn') box.append(h('blockquote', { class: 'tk-text' }, showBidi(answerText(p))), h('p', { class: 'mut', role: 'status' }, answerState(p, s)));
+      if (typed(p)) {   // the agent took it back, or another window answered it, while the human was writing here
+        box.append(h('p', { class: 'pwarn' }, `The question was ${p.state === 'withdrawn' ? 'closed' : 'answered elsewhere'} while you were writing. Your text was not sent.`), draftOf(p).box,
+          h('div', { class: 'tk-acts' }, h('button', { class: 'small', 'data-f': `drop:${p.id}`, onclick: () => { forget(keyOf(p)); draw(true); } }, 'Discard the text')));
+      }
+      return box;
+    }
+    if (p.by === 'scribe') {
+      box.append(h('p', { class: 'mut' }, 'Found in the text of a reply; the agent did not report it as a question. ',
+        drop('Not a question', 'it leaves the list and is not found again', 'link')));
+    }
+    if (!s) {
+      box.append(h('p', { class: 'pwarn' }, 'The session that asked is no longer in Piper: an answer would reach nobody.'),
+        p.by === 'scribe' ? '' : h('div', { class: 'tk-acts' }, drop('Remove from the list', 'the question stays in the log')));
+      return box;
+    }
+    const d = draftOf(p);
+    if (p.options.length) {
+      box.append(h('div', { class: 'tk-opts', role: 'group', 'aria-label': 'Options' }, ...p.options.map((o) =>
+        h('button', { class: `tk-opt${d.option === o.id ? ' on' : ''}`, 'data-f': `opt:${p.id}:${o.id}`, 'aria-pressed': String(d.option === o.id), disabled: !!busy,
+          onclick: () => { d.option = d.option === o.id ? '' : o.id; draw(true); } },
+          h('span', { class: 'mono mut' }, o.id), h('span', {}, showBidi(o.text), p.recommend === o.id ? h('small', { class: 'mut' }, 'The agent recommends it') : null)))));
+    }
+    d.box.readOnly = busy === keyOf(p);   // not disabled: it would lose the focus
+    box.append(d.box, h('div', { class: 'tk-acts' },
+      h('button', { class: 'primary', 'data-f': `go:${p.id}`, disabled: !!busy || !written(p), onclick: () => answer(p) }, 'Send the answer', h('kbd', {}, kbd('⌘⏎', 'Ctrl'))),
+      h('button', { class: 'small', 'data-f': `open:${p.id}`, onclick: () => deps.open(p.session) }, 'Open conversation'),
+      p.by === 'scribe' ? null : drop('No longer needed', 'it leaves the list; the agent is not told')));
+    if (!s.live) box.append(h('p', { class: 'mut' }, 'The session does not run. The agent gets the answer when you resume it.'));
+    return box;
+  }
+
+  function drawSide(points: Card[]): void {
+    const open = points.filter((p) => p.state === 'open').length;
+    const onCards = new Set(points.map((p) => p.id));   // answered a moment ago: its card stays, a row would repeat it
+    const over = (data?.over ?? []).filter((p) => !onCards.has(p.id));
+    const total = (data?.over_total ?? 0) - ((data?.over.length ?? 0) - over.length);
+    const groups = groupPoints(points, oldest);
+    const titleOf = new Map((data?.tracks ?? []).map((t) => [t.id, t.title]));
+    sideEl.append(h('header', { class: 'tk-head' }, h('h3', {}, 'Questions'), h('span', { class: 'mut' }, `${open} open`), h('span', { class: 'grow' }),
+      h('button', { class: `pill${oldest ? ' on' : ''}`, 'data-f': 'oldest', 'aria-pressed': String(oldest), title: 'the longest waiting first, not under their work', onclick: () => { oldest = !oldest; draw(true); } }, 'Oldest first'),
+      h('button', { class: 'icon', 'data-f': 'close', 'aria-label': 'Close the questions', onclick: () => { openPanel(false); } }, h('i', { class: 'fi fi-x', 'aria-hidden': 'true' }))));
+    const list = h('div', { class: 'tk-list' });
+    if (!groups.length) list.append(h('p', { class: 'mut' }, data?.unreadable ? 'No question can be shown here.' : 'No question waits for you here.'));
+    for (const g of groups) {
+      const s = deps.session(g.session);
+      list.append(h('section', { class: 'tk-group' },
+        h('header', {}, mark(s),
+          h('div', { class: 'tk-name' }, h('b', {}, showBidi(titleOf.get(g.track) ?? s?.title ?? GONE)),
+            g.track && s ? h('span', { class: 'mut' }, showBidi(s.title)) : null)),
+        ...g.points.map(card)));
+    }
+    if (total) {
+      list.append(h('button', { class: 'pill tk-more', 'data-f': 'over', 'aria-expanded': String(showAnswered), onclick: () => { showAnswered = !showAnswered; draw(true); } }, showAnswered ? 'Hide answered' : `Show ${total} answered`));
+      if (showAnswered) {
+        list.append(h('ul', { class: 'tk-over' }, ...over.map((p) => h('li', {}, h('span', { class: 'mut' }, showBidi(p.title)), h('span', { class: 'tk-text' }, showBidi(answerText(p))), age(p.changed)))));
+        if (total > over.length) list.append(h('p', { class: 'mut' }, `The newest ${over.length} of ${total}.`));
+      }
+    }
+    sideEl.append(list);
+  }
+
+  // ---------------------------------------------------------------- the sessions
+  /** the search in the replies: that it rests or failed, and what the human can do about it */
+  function searchNotice(): HTMLElement | null {
+    const words = searchWords();
+    if (!words || !words.text && !words.lifted) return null;
+    const { heading, text, buttons, lifted } = words;
+    const button = ({ action, label, title }: SearchButton) => h('button', { class: 'small', 'data-f': `search:${action.do}`,
+      disabled: searchBusy, title, onclick: async (ev: Event) => {
+        if (searchBusy) return;
+        const pressed = ev.currentTarget as HTMLButtonElement;
+        if (document.activeElement === pressed) mapEl.focus({ preventScroll: true });
+        searchBusy = true;
+        draw();
+        try {
+          const now = (await call<{ scribe?: TracksList['scribe'] }>('POST', '/api/tracks/search', action)).data?.scribe;
+          if (data && now) data = { ...data, scribe: now };   // at once: the list may not be readable
+        } catch (e) {
+          deps.toast(`Could not change the search. ${errText(e)}`);
+        } finally {
+          searchBusy = false;
+          if (shown) draw();
+        }
+        await load();
+        if (!shown) return;
+        if (document.activeElement === mapEl) {
+          const next = mapEl.querySelector<HTMLElement>(`[data-f="search:${action.do}"]`) ?? mapEl.querySelector<HTMLElement>('button[data-f^="search:"]');
+          next?.focus({ preventScroll: true });
+        }
+      } }, label);
+    let said: HTMLElement | null = null;
+    if (heading) {
+      said = h('section', { class: 'tk-search-notice' }, h('h3', {}, heading), h('p', {}, showBidi(text)),
+        buttons.length ? h('div', { class: 'tk-acts' }, ...buttons.map(button)) : null);
+    } else if (text) said = h('p', { class: 'mut' }, showBidi(text));
+    const region = heading || lifted ? { role: 'region', 'aria-label': 'Search for unreported questions' } : {};
+    return h('div', { class: 'tk-search', ...region }, said,
+      lifted ? h('div', { class: 'tk-acts mut' }, h('p', {}, lifted),
+        data?.scribe.error === 'full' ? null : button({ action: { do: 'rest' }, label: 'Rest again' })) : null);
+  }
+
+  function drawMap(points: Card[]): void {
+    const waiting = points.filter((p) => p.state === 'open'), still = waiting.filter(blocks), sent = points.filter((p) => p.state === 'answered');
+    const repos = data?.repos ?? [];
+    const name = (r: TracksList['repos'][number]) => showBidi(r.project || 'A project no longer in Piper');
+    mapEl.append(h('header', { class: 'tk-top' }, h('h2', {}, 'Tracks'),
+      repos.length > 1 ? h('select', { 'aria-label': 'Project', 'data-f': 'repo', onchange: (ev: Event) => { repo = (ev.target as HTMLSelectElement).value; sel = null; target = ''; void load(); } },
+        ...repos.map((r) => h('option', { value: r.id, selected: r.id === data?.repo }, name(r) + (r.open ? ` (${r.open})` : ''))))
+        : repos[0] ? h('span', { class: 'mut' }, name(repos[0])) : null,
+      h('span', { class: 'grow' }), h('button', { class: 'ghost', 'data-f': 'settings', title: 'projects without tracks, the search for unreported questions', onclick: () => deps.openSettings() }, 'Settings')));
+    const notice = searchNotice();
+    if (notice) mapEl.append(notice);
+    if (repos.length) {
+      const to = (list: Card[]) => () => reveal(list[0]);
+      mapEl.append(h('div', { class: 'tk-counts' },
+        still.length ? h('button', { class: 'pill warn', 'data-f': 'n-still', title: 'an agent cannot go on without your answer', onclick: to(still) }, `${still.length} ${still.length === 1 ? 'waits' : 'wait'} for you`) : null,
+        waiting.length > still.length || !still.length ? h('button', { class: 'pill', 'data-f': 'n-open', title: 'questions where the work goes on', onclick: to(waiting.filter((p) => !p.blocking)) }, many(waiting.length - still.length, still.length ? 'more question' : 'question')) : null,
+        sent.length ? h('button', { class: 'pill', 'data-f': 'n-sent', title: 'answers no agent has taken yet', onclick: to(sent) }, `${many(sent.length, 'answer')} on the way`) : null));
+    }
+    if (error) mapEl.append(h('p', { class: 'pwarn', role: 'alert' }, `Tracks could not be read: ${error}`));
+    if (data?.settings_error) {
+      mapEl.append(h('p', { class: 'pwarn' }, 'The settings of Tracks cannot be read, so nothing is recorded or shown. ', h('button', { class: 'link', onclick: () => deps.openSettings() }, 'Open the settings'), ' and save them again.'));
+    }
+    if (data?.damaged) mapEl.append(h('p', { class: 'pwarn' }, `${many(data.damaged, 'line')} of the log cannot be read and ${data.damaged === 1 ? 'was' : 'were'} left out.`));
+    if (data?.unreadable) mapEl.append(h('p', { class: 'pwarn' }, `The log of ${many(data.unreadable, 'project')} cannot be read, so questions are missing here.`));
+    if (!data) { if (!error) mapEl.append(h('p', { class: 'mut' }, 'Loading…')); return; }
+    const roots = trackRoots(data.tracks, points.filter((p) => p.state !== 'withdrawn'));
+    if (!roots.length) {
+      if (!data.settings_error && !data.unreadable) mapEl.append(h('p', { class: 'mut' }, 'Nothing is open. A session records its questions here by itself, also those it only writes in a reply.'));
+      return;
+    }
+    const picked = points.find((p) => keyOf(p) === sel);
+    for (const r of roots) mapEl.append(root(r, points, picked));
+  }
+
+  function root(r: TrackRoot, points: Card[], picked: Card | undefined): HTMLElement {
+    const s = deps.session(r.session);
+    const count = (list: Card[], f: string) => list.length ? h('button', { class: `pill${list.some(blocks) ? ' warn' : ''}`, 'data-f': f, onclick: () => reveal(list.find(blocks) ?? list[0]) }, many(list.length, 'question')) : null;
+    const open = points.filter((p) => p.session === r.session && p.state === 'open');
+    return h('section', { class: `tk-root${picked?.session === r.session ? ' sel' : ''}`, 'data-session': r.session },
+      h('header', {}, mark(s),
+        h('div', { class: 'tk-name' }, h('b', {}, showBidi(s?.title ?? GONE)), s ? h('span', { class: 'mut' }, `${showBidi(s.project)}, ${s.word}`) : null),
+        count(open, `root:${r.session}`),
+        s ? h('button', { class: 'small', 'data-f': `conv:${r.session}`, onclick: () => deps.open(r.session) }, 'Open conversation') : null),
+      r.tracks.length ? h('ul', {}, ...r.tracks.map(({ track, depth }) => h('li', { class: picked?.track === track.id ? 'sel' : '', style: `--d:${Math.min(depth, 6)}` },
+        h('span', {}, showBidi(track.title)), age(track.opened), count(open.filter((p) => p.track === track.id), `track:${track.id}`)))) : null);
+  }
+
+  // ---------------------------------------------------------------- drawing
+  /** the panel: open by itself beside the sessions; over them (a narrow view) only when asked for */
+  function openPanel(on: boolean): void {
+    el.classList.toggle('closed', !on);
+    el.classList.toggle('asked', on);
+    if (!on) mapEl.querySelector<HTMLElement>('[data-f="n-still"], [data-f="n-open"]')?.focus();
+  }
+
+  function reveal(p: Card | undefined): void {
+    openPanel(true);
+    if (p) sel = keyOf(p);
+    draw(true);
+    const at = p ? sideEl.querySelector<HTMLElement>(`[data-point="${p.id}"]`) : null;
+    at?.scrollIntoView({ block: 'nearest' });
+    (at?.querySelector<HTMLElement>('.tk-q') ?? sideEl).focus({ preventScroll: true });
+  }
+
+  function draw(force = false): void {
+    const points = cards();
+    const waiting = points.filter((p) => p.state === 'open');
+    if (sel === null && data) { const first = waiting.find(blocks) ?? waiting[0]; if (first) sel = keyOf(first); }
+    const people = [...new Set([...points, ...(data?.tracks ?? [])].map((x) => x.session))].map((id) => [id, deps.session(id)]);
+    const sig = JSON.stringify([data, points, people, searchWords(), error, busy, searchBusy, sel, oldest, showAnswered]);
+    if (force || (sig !== drawn && !composing)) {
+      composing = false;
+      drawn = sig;
+      redraw(points);
+    }
+    const focused = document.activeElement;
+    for (const t of el.querySelectorAll<HTMLElement>('time[data-at]')) if (!t.contains(focused)) t.textContent = showBidi(ago(Number(t.dataset.at)));
+  }
+
+  /** everything again; the focus, the caret and both scroll positions stay */
+  function redraw(points: Card[]): void {
+    const at = document.activeElement instanceof HTMLElement && el.contains(document.activeElement) ? document.activeElement : null;
+    const name = at?.dataset.f ?? '', caret = at instanceof HTMLTextAreaElement ? [at.selectionStart, at.selectionEnd, at.scrollTop] as const : null;
+    const down = sideEl.querySelector('.tk-list')?.scrollTop ?? 0, top = mapEl.scrollTop;
+    clear(mapEl);
+    clear(sideEl);
+    drawMap(points);
+    drawSide(points);
+    mapEl.scrollTop = top;
+    const list = sideEl.querySelector('.tk-list');
+    if (list) list.scrollTop = down;
+    if (!name) return;
+    const next = [...el.querySelectorAll<HTMLElement>('[data-f]')].find((x) => x.dataset.f === name);
+    next?.focus({ preventScroll: true });
+    if (caret && next instanceof HTMLTextAreaElement) { next.setSelectionRange(caret[0], caret[1]); next.scrollTop = caret[2]; }
+  }
+
+  return {
+    el,
+    /** A question's key or an empty key to open the map from the search row. */
+    show(to?: string): void {
+      shown = true;
+      const [r = '', id = ''] = (to ?? '').split(':');
+      target = to ?? '';
+      if (to === '') { sel = ''; el.classList.remove('asked'); mapEl.scrollTop = 0; }
+      else if (r && to) { repo = r; sel = to; }
+      fresh = !r && !held.size;   // with an answer half written the repository stays
+      draw(true);
+      void load().then(() => {
+        if (!id || !shown || target !== to || error) return;
+        const p = cards().find((x) => keyOf(x) === to);
+        if (p) reveal(p);
+        else { sel = null; draw(true); deps.toast('The question is no longer open'); }
+      });
+    },
+    hide(): void {
+      shown = false;
+      answeredHere.clear();
+    },
+    /** a poll of /api/state, also one without news: reads the list again when it changed or could not be read, else draws
+     *  what is not in the list: the sessions' states and the ages */
+    sync(s: TracksSummary | null | undefined): void {
+      summary = s ?? null;
+      if (!shown) return;
+      if (summary && summary.v !== seen) void load();
+      else draw();
+    },
+    count: (): number => summary?.open ?? 0,
+  };
+}

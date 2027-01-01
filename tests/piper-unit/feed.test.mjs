@@ -69,6 +69,12 @@ test('badge only when on and something is open', () => {
   assert.equal(badge({ on: true, open: 2 }), '2');
 });
 
+test('the Tracks action opens the same subject as its chip, including the empty search key', () => {
+  const feed = readFileSync(new URL('../../piper/web/dist/feed.js', import.meta.url), 'utf8');
+  assert.match(feed, /op\.op === 'track'\)\s+openSubject\(a\.subject\)/);
+  assert.match(feed, /s\.type === 'track'\)\s+deps\.openTrack\?\.\(s\.key\)/);
+});
+
 test('G8: the floating card says a kind in the words of the queue row (feed.py KIND_TEXT), gitlab_note included', () => {
   const py = readFileSync(new URL('../../piper/feed.py', import.meta.url), 'utf8');
   const block = py.slice(py.indexOf('KIND_TEXT = {'), py.indexOf('}', py.indexOf('KIND_TEXT = {')) + 1);

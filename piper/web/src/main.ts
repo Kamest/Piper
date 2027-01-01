@@ -54,6 +54,7 @@ import { createUsage } from './usage.js';
 import { adviceFor, isLed, leadOf, leadSub } from './lead.js';
 import { createLead } from './leadview.js';
 import { createLines, lineBar, lineNews, lineStrip, seenAsks } from './lines.js';
+import { createTracks, trackUses, type TrackUse } from './tracks.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -70,7 +71,7 @@ import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, lay
 import { openPalette, type Command } from './palette.js';
 import { clipboardImages, initialImagesError, encodeInitialImages, kindKey, parseForgeUrl, refSwitch, refChip, availableAgent, startOptionsDrafts, workKinds, worktreeSuggestion, launchPhaseText, preparedStart, projectsRoot, projectLocation, projectLocationParent, pickedProjectLocation, projectSourceIssue, cleanProjectSource, maskedProjectSource, type LaunchPhase, type WorkKind } from './startwork.js';
 import { directStatus, isoStatus, keepOpen, netStatus, sessionSummary, unlockRows, type HeadBit, type Tone } from './inspector.js';
-import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type PickGroup, type QItem } from './queue.js';
+import { ACTIVE, allowedFailed, canForget, canStop, continueLabel, createQueue, isTrackSearch, isTurn, laterSessions, moveTarget, NEEDS_LEVELS, ownRow, pickGroups, projectMonogram, projectShort, questionId, restoreToast, sessionName, sessionOrder, type PickGroup, type QItem } from './queue.js';
 import { NavHistory, type Place } from './navhistory.js';
 import { openUrl, TERM_FLAGS, termDiagText, TermView } from './term.js';
 import { applyChoice } from './theme.js';
@@ -142,7 +143,7 @@ function closeAsk(key: string): void {
 }
 let pendingSelect = '';   // a session just started from the GUI: switch to it once /api/state lists it
 let addStarted = '';   // that session joins an open grid as another pane (it replaces none)
-type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines' | 'lead';
+type View = 'quiet' | 'term' | 'files' | 'http' | 'db' | 'convo' | 'review' | 'history' | 'gitlab' | 'prod' | 'audit' | 'usage' | 'timesheet' | 'settings' | 'setup' | 'host' | 'notes' | 'lines' | 'lead' | 'tracks';
 let view: View = 'term';
 let grid = false;               // ⌘G: up to 9 panes at once (sessions, host shells, Database - W26), in the layout the user picked (W3) - the grid (or a zoomed pane, 9.45) is the center
 let gridAdd = false;   // 9.38: the "Add to grid" cell shows (gridSlot)
@@ -198,10 +199,10 @@ function switchWorkspace(id: string): void {
   }
 }
 /** views that are not about one session (no context panel, no composer) */
-const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines', 'lead']);
+const GLOBAL_VIEWS = new Set<View>(['quiet', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'db', 'setup', 'host', 'notes', 'lines', 'lead', 'tracks']);
 /** a view that belongs to a feature module: gone while the module is off */
 // D8: Audit is core (the security log) - its icon and palette row in every preset, no module
-const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], lead: ['lead'], notes: ['notes'] };
+const VIEW_MODULE: Partial<Record<View, Module[]>> = { quiet: ['quiet'], http: ['http'], db: ['db'], gitlab: ['gitlab', 'github'], prod: ['prod'], usage: ['usage'], timesheet: ['timesheet'], lines: ['lines'], lead: ['lead'], tracks: ['tracks'], notes: ['notes'] };
 
 /** a view whose module is off has none (W23: the inbox lives while GitLab or GitHub is on) */
 function viewOn(v: View): boolean {
@@ -394,6 +395,7 @@ async function pollState(): Promise<void> {
       prod.sync(state.prod);
       leadView.sync(state.lead);
       linesView.sync(state.lines);
+      tracksView.sync(localState.tracks);
       feed.sync(state.feed);
       limits.sync(on('usage') ? state.limits : null, on('usage') && on('codex') ? state.codex_limits : null);
       restoreLast();
@@ -426,7 +428,7 @@ async function pollState(): Promise<void> {
         const target = piperTarget(new URL(location.href));
         if (target.session || target.view || target.path || target.table || target.commit) sessionUrl(location.href);
       }
-    }
+    } else if (view === 'tracks') tracksView.sync(localState.tracks);   // nothing new: a failed load is tried again, the ages go on
     if (polledOnce) updateNotice(localState, { toast });   // 9.171: piperd runs older code than its checkout
     if (polledOnce) coreUpdateNotice(localState, { toast });   // the update prompt: a newer release to pull
   } catch (e) {
@@ -1371,6 +1373,7 @@ const ICONS: Record<string, Glyphs> = {
   agent: ['M20 15a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z', 'M9 10h.01', 'M12 10h.01', 'M15 10h.01'],
   usage: ['M4 20V11', 'M10 20V5', 'M16 20v-6', 'M3 20h18'],
   lines: ['M6 4v16', 'M6 6h.01', 'M6 12h.01', 'M6 18h.01', 'M11 6h8', 'M11 12h8', 'M11 18h5'],
+  tracks: ['M6 4v12a4 4 0 0 0 4 4h2', 'M6 9h6', 'M19 7a2 2 0 1 0-4 0c0 1.6 2 1.6 2 3.4', 'M17 13.500h.01', 'M15.500 20h.01'],
   time: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z', 'M12 7v5l3 2'],
   audit: ['M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6z', 'M9 12l2 2l4-4'],
   stacks: ['M12 3l9 5l-9 5l-9-5z', 'M3 13l9 5l9-5'],
@@ -1417,6 +1420,7 @@ function navigationTools(): NavTool[] {
     on('http') && { id: 'http', label: 'HTTP', key: '', active: view === 'http', title: 'HTTP requests and environments', run: () => setView('http'), hint: httpFilesOf.get(session(active)?.project ?? '')?.has === false ? 'No requests' : '' },
     state.host_terms?.on && { id: 'host', label: 'Host shells', key: '⌥F12', active: view === 'host', title: 'login shells on this Mac, no sandbox', run: () => toggleHost(), danger: true },
     on('lines') && { id: 'lines', label: 'Lines', key: '', active: view === 'lines', title: 'a task from an issue to a merge request in fixed steps, with gates you decide at', run: () => setView('lines'), count: linesView.count() },
+    on('tracks') && { id: 'tracks', label: 'Tracks', key: '', active: view === 'tracks', title: 'the questions your sessions have for you, and the work they belong to', run: () => setView('tracks'), count: tracksView.count() },
     on('usage') && { id: 'usage', label: 'Usage', key: '', active: view === 'usage', title: 'tokens per day and project; plan limits under the sessions', run: () => setView('usage') },
     on('timesheet') && { id: 'time', label: 'Time', key: '', active: view === 'timesheet', title: 'timesheet: your time by issue and day', run: () => setView('timesheet') },
     { id: 'audit', label: 'Audit', key: '', active: view === 'audit', title: 'security and operations records of piperd', run: () => setView('audit') },
@@ -1853,6 +1857,7 @@ function openItem(it: QItem): void {
   if (it.led?.kind === 'lead') return openLead(it.led.id);
   if (it.led?.kind === 'line') return openLine(it.led.id);
   if (subj?.type === 'line') return openLine(subj.key);
+  if (subj?.type === 'track') return openTrack(subj.key);
   if (e && (subj?.type === 'issue' || subj?.type === 'mr')) return openGitlab(subj.key);
   if (it.session && session(it.session)) {
     const question = questionId(a);
@@ -1961,7 +1966,7 @@ function railEntries(s: Session): MenuEntry[] {
       ? { label: ended ? 'Back to Ended' : 'Back to Running', icon: 'fi-later', run: () => setLater(s, false), title: ended ? 'Back to Ended without resuming the agent' : 'into Running again: ⌘1–9, the rail and Your turn' }
       : { label: 'Set aside for later', icon: 'fi-later', run: () => setLater(s, true),
         title: ended ? 'Move to Later without resuming the agent. Opening it shows Conversation.' : 'Keeps it running but out of the way: off the rail, ⌘1–9, the grid and Your turn, folded under Later in the Overview. Its finished turns and questions wait there quietly; approval cards and permission requests still reach you. A click on it there brings it back.' }) : false,
-    leadEntry(s),
+    ...watchEntries(s),
     leadAskEntry(s),
     s.kind !== 'advisor' ? { label: 'Rename…', icon: 'fi-pen', run: () => renameSession(s) } : false,
     null,
@@ -2271,7 +2276,7 @@ function sessionUrl(uri: string, source = session(active)): boolean {
     if (target.path && owner) linkTask(openReference(owner, { kind: 'file', path: target.path, line: target.line }, target.view === 'files'));
     else if (target.table && owner) linkTask(openDbReference(owner, target.table, target.connection));
     else if (target.commit && owner) linkTask(openReference(owner, { kind: 'commit', hash: target.commit }));
-    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'quiet', 'notes', 'lines', 'lead'].includes(target.view)) setView(target.view as View);
+    else if (['term', 'files', 'http', 'db', 'convo', 'review', 'history', 'gitlab', 'prod', 'audit', 'usage', 'timesheet', 'settings', 'setup', 'host', 'quiet', 'notes', 'lines', 'lead', 'tracks'].includes(target.view)) setView(target.view as View);
     else if (url.pathname === '/' || target.session) { if (owner) setView('term'); }
     else toast('This Piper link has no supported destination');
   } catch { toast('Invalid Piper link'); }
@@ -2429,6 +2434,7 @@ function setView(v: View, then?: () => void): void {
   if (view === 'host') hostView.hide();
   if (view === 'lines' && v !== 'lines') linesView.hide();
   if (view === 'lead' && v !== 'lead') leadView.hide();
+  if (view === 'tracks' && v !== 'tracks') tracksView.hide();
   composerDismissed = false;
   if (!viewOn(v)) return;   // a module that is off has no view (a key, an old link)
   // into Files / HTTP: the whole queue folds to the strip while there (the code gets the width) - not stored (W12 #5)
@@ -2447,6 +2453,7 @@ function setView(v: View, then?: () => void): void {
   else if (v === 'usage') usage.show();
   else if (v === 'lines') linesView.show();
   else if (v === 'lead') leadView.show();
+  else if (v === 'tracks') tracksView.show();
   else if (v === 'timesheet') timesheet.show();
   else if (v === 'notes') notes.show();
   else if (v === 'settings') settings.show();
@@ -2602,7 +2609,7 @@ function sessionTerm(v: Session): TermView {
 
 function renderHeader(s: Session | undefined): void {
   // the Database view is its own full-height workspace (its header line is in its left column)
-  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || view === 'lead' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
+  const nextHead = view === 'quiet' ? quietView.header() : view === 'db' || view === 'host' || view === 'lines' || view === 'lead' || view === 'tracks' || (view === 'notes' && phoneShell()) ? h('header', { class: 'head hidden' }) : GLOBAL_VIEWS.has(view) ? globalHeader() : s ? header(s) : h('header', { class: 'head hidden' });
   // the same header stays (a poll changed something else): no flicker, the spinner keeps turning
   nextHead.dataset.sid = s?.id ?? '';
   if (nextHead.outerHTML !== headEl.outerHTML) {
@@ -2634,7 +2641,7 @@ function renderMain(): void {
     panelEl = null;
     if (view === 'quiet') quietView.update();
     const want = view === 'quiet' ? quietView.el : view === 'files' ? files.el : view === 'http' ? httpPanel.el : view === 'db' ? dbView.el : view === 'convo' ? convo.el : view === 'review' ? turnReview.el : view === 'gitlab' ? gitlabView : view === 'prod' ? prodView
-      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'lead' ? leadView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
+      : view === 'usage' ? usage.el : view === 'lines' ? linesView.el : view === 'lead' ? leadView.el : view === 'tracks' ? tracksView.el : view === 'timesheet' ? timesheet.el : view === 'notes' ? notes.el : view === 'settings' ? settings.el : view === 'setup' ? setup.el : view === 'host' ? hostView.el : audit.el;
     if (viewEl.firstChild !== want && !(view === 'settings' && settings.el.closest('.wk-project-settings'))) {
       clear(viewEl);
       viewEl.append(want);
@@ -3645,6 +3652,27 @@ function leadEntry(s: Session): MenuEntry {
   return { label: led ? 'Take from the lead' : 'Put under the lead', icon: 'fi-later', run: () => void leadView.member(p.project, 'session', s.id, !led),
     title: led ? 'the session goes on; the lead no longer watches it' : 'the lead reads its conversation and recommends the next step; it sends nothing by itself' };
 }
+const TRACK_USE: Record<TrackUse, { label: string; title: string }> = {
+  tracks: { label: 'Tracks', title: 'its questions wait for you in Tracks until you answer them; nothing steers the session' },
+  lead: { label: 'The project’s lead', title: 'the lead reads its conversation and recommends the next step; its new questions no longer go to Tracks' },
+  none: { label: 'Neither', title: 'nobody watches it; what it asked before stays in Tracks' },
+};
+/** a session's menu: who keeps an eye on it, Tracks or the project's lead, never both. Where Tracks is off: the lead's own switch */
+function watchEntries(s: Session): MenuEntry[] {
+  const p = on('lead') && s.kind === 'project' ? leadOf(state.lead, s.project) : undefined;
+  const t = on('tracks') && s.kind === 'project' && !refHost(s.id) ? localState.tracks : null;
+  const choice = trackUses(t, s, p ? isLed(p, 'session', s.id) : null);
+  if (!choice) return [leadEntry(s)];
+  const use = (to: TrackUse): void => {
+    call('POST', '/api/tracks/use', { id: s.id, use: to }).then(() => { etag = ''; void poll(); },
+      (e) => toast(`Tracks: ${String(e instanceof Error ? e.message : e)}`));
+  };
+  if (choice.uses.length === 2) {
+    const kept = choice.now === 'tracks';
+    return [{ label: 'Keep its questions in Tracks', icon: 'fi-later', on: kept, run: () => use(kept ? 'none' : 'tracks'), title: kept ? TRACK_USE.none.title : TRACK_USE.tracks.title }];
+  }
+  return [null, { group: 'Who watches it' }, ...choice.uses.map((u): MenuItem => ({ ...TRACK_USE[u], icon: 'fi-later', on: u === choice.now, run: () => { if (u !== choice.now) use(u); } })), null];
+}
 /** Lines: its view, and the way from a queue row, a session's chip or the inbox to one line */
 const linesView = createLines({ projects: () => state.projects, forge: () => ({ any: on('gitlab') || on('github'), github: on('github') }), codex: () => on('codex'), phone: () => phoneShell(),
   defaultRuntime: () => localState.default_runtime ?? 'hole', modalOver,
@@ -3682,6 +3710,19 @@ function openLine(id: string): void {
   if (!on('lines')) { toast('Lines are switched off (Settings › Features)'); return; }
   if (view !== 'lines') setView('lines');
   linesView.show(id);
+}
+/** Tracks: its view, and the way in from Needs you */
+const tracksView = createTracks({ on: () => on('tracks'), toast, open: (sid) => { select(sid); setView('convo'); },
+  session: (sid) => {
+    const s = session(sid);
+    if (!s) return null;
+    return { title: sessionName(s), project: s.project, word: LABEL[s.state] ?? s.state, glyph: glyphOf(s.state), live: LIVE.has(s.state) };
+  },
+  openSettings: () => { settings.show('tracks'); setView('settings'); } });
+function openTrack(key: string): void {
+  if (!on('tracks')) { toast('Tracks is switched off (Settings › Features)'); return; }
+  if (view !== 'tracks') setView('tracks');
+  if (view === 'tracks') tracksView.show(key);
 }
 const hostView = createHostView({
   state: () => state,
@@ -4037,6 +4078,7 @@ const feed = createFeed({
   openInbox: (key) => openGitlab(key),
   openProd: () => setView('prod'),
   openLine: (id) => openLine(id),
+  openTrack: (key) => openTrack(key),
   decide: async (id, ok, always, sessionAlways) => {
     if (ok && state?.pending.some((p) => p.id === id && (p.kind === 'http_cert_passphrase' || p.kind === 'http_auth_signin'))) { openCredentialCard(id); return; }
     await api.decide(id, ok, always, sessionAlways);
@@ -4192,7 +4234,7 @@ const queue = createQueue({
   dismiss: (it) => {
     const a = it.action;
     if (!a) return;
-    if (state.feed?.on || allowedFailed(a)) {
+    if (state.feed?.on || allowedFailed(a) || isTrackSearch(a)) {
       void feedApi.dismiss(a.key).then(() => { etag = ''; if (state.feed?.on) feed.reload(); }).catch((e: unknown) => toast(String(e instanceof Error ? e.message : e)));
     } else if (a.source === 'gitlab') {
       void api.inboxSeen([a.subject.key]).then(() => { etag = ''; }).catch((e: unknown) => toast(String(e instanceof Error ? e.message : e)));
@@ -7674,6 +7716,7 @@ function commands(): Command[] {
   go({ label: 'Token usage', hint: 'per day and project', run: () => setView('usage'), module: 'usage' });
   go({ label: 'Lines', hint: 'tasks in fixed steps with gates', run: () => setView('lines'), module: 'lines' });
   if (on('lines')) cmds.push({ label: 'Lines: start a line', hint: 'from an issue or a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
+  go({ label: 'Tracks', hint: 'the questions your sessions have for you', run: () => setView('tracks'), module: 'tracks' });
   go({ label: 'Timesheet', hint: 'time by issue and day', run: () => setView('timesheet'), module: 'timesheet' });
   {   // Notes (module notes); the phone has the same screen (board 07)
     go({ label: 'Notes', hint: 'your own notes and stashed files on this computer', run: () => setView('notes'), module: 'notes' });

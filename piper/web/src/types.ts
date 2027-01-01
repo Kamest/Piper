@@ -415,6 +415,9 @@ export interface State {
   lines?: LinesSummary | null;
   /** Lead (module `lead`): null / absent while the module is off or no project has one */
   lead?: LeadSummary | null;
+  /** Tracks (module `tracks`): absent while the module is off; `v` changes when the list is worth reading again
+   *  (trackview.tracks_summary), not with every reading of the scribe */
+  tracks?: TracksSummary | null;
   /** Feed; `{on: false}` while the feature is off, absent on an older piperd */
   feed?: FeedSummary;
   /** the Overview queue's open actions (feed.derive_actions), also with the Feed off; absent on an older piperd */
@@ -473,7 +476,7 @@ export interface LimitsSummary {
   scoped?: (LimitWindow & { label: string })[];
 }
 
-export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines' | 'lead';
+export type Module = 'quiet' | 'workflow' | 'gitlab' | 'agent' | 'grid' | 'http' | 'db' | 'diag' | 'stack' | 'stack_overview' | 'prod' | 'timesheet' | 'usage' | 'mattermost' | 'codex' | 'github' | 'host' | 'composer' | 'notes' | 'lines' | 'lead' | 'tracks';
 
 /** 9.141 a session's `interrupted`: reboot = the machine restarted, ptyhost = Piper's terminal host did, piperd = Piper
  *  restarted during its start; was = the state it had; resumes = Continue resumes its conversation (else it starts again) */
@@ -1551,6 +1554,52 @@ export interface LeadProject {
 }
 export interface LeadSummary { projects: LeadProject[]; /** what a lead proposes: each is announced once */ asks?: LineAsk[] }
 export type LeadList = LeadSummary;
+
+// ---- Tracks (module `tracks`): the questions the sessions have for the human (tracks.py, trackview.py)
+export interface TracksSummary { open: number; blocking: number; v: string;
+  /** the left-out projects; null = the list is damaged and Tracks is off everywhere */
+  skip: string[] | null;
+  /** the sessions the user keeps out */
+  off: string[] }
+
+/** a piece of work of a session */
+export interface Track { id: string; title: string; parent: string; state: 'open' | 'closed'; session: string; opened: string }
+
+/** a question; withdrawn ones are not sent */
+export interface TrackPoint {
+  id: string;
+  title: string;
+  context: string;
+  kind: 'decision' | 'action' | 'review';
+  track: string;
+  session: string;
+  by: 'agent' | 'host' | 'scribe';
+  options: { id: string; text: string }[];
+  recommend: string;
+  blocking: boolean;
+  meanwhile: string;
+  state: 'open' | 'answered' | 'delivered' | 'resolved' | 'withdrawn';
+  opened: string;
+  changed: string;
+  answers: { text: string; option: string; at: string }[];
+}
+
+export type TracksSearchLimit = 'limit' | 'plan';
+
+export interface TracksList {
+  repos: { id: string; project: string; open: number; blocking: number }[];
+  repo: string;
+  tracks: Track[];
+  points: TrackPoint[];
+  over: TrackPoint[];
+  over_total: number;
+  damaged: number;
+  /** repositories whose log cannot be read */
+  unreadable: number;
+  settings_error: boolean;
+  scribe: { day: string; on: boolean; calls: number; daily: number; error: string; at: number; unread: number; newest: number;
+    until: number | null; lifted: Partial<Record<TracksSearchLimit, number>> };
+}
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates
 export interface LinesSummary { projects: string[]; open: number; waiting: number; shadow: boolean; /** the open lines, each one row of the session queue */ items?: LeadTask[]; /** open gates, stalled steps, the lead's questions: each is announced once */ asks?: LineAsk[] }

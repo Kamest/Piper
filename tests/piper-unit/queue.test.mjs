@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { scoped, scopeAction } from '../../piper/web/dist/environment.js';
 import { questionId } from '../../piper/web/dist/queue.js';
-import { ACTIVE, allowDanger, askLine, buildQueue, canDismiss, canForget, canStop, continueLabel, duration, emptyLine, firstLine, freeze, KILL_AFTER_S, laterSessions, matchesText, menuSession, netRestorable, restoreToast, rowSummary, sessionDate, sessionOrder } from '../../piper/web/dist/queue.js';
+import { ACTIVE, allowDanger, askLine, buildQueue, canDismiss, canForget, canStop, continueLabel, duration, emptyLine, firstLine, freeze, isTurn,
+  KILL_AFTER_S, laterSessions, matchesText, menuSession, netRestorable, restoreToast, rowSummary, sessionDate, sessionOrder } from '../../piper/web/dist/queue.js';
 
 const NOW = 1_800_000_000;
 const sess = (id, extra = {}) => ({ id, kind: 'project', project: 'shop', path: '/p/shop', title: id, task: '', state: 'working', phase: '', detail: '',
@@ -106,6 +107,21 @@ test('blocking requests suppress only that sessions duplicate waiting row', () =
   ] }));
   assert.deepEqual(q.needs.map(x => x.key), ['a:security:s1', 'a:confirm:s1', 'a:wait:s2']);
   assert.equal(q.running.length, 0);
+});
+
+test('a Tracks search stop is a dismissible turn with its own detail and no session', () => {
+  const question = act('track:r1:q1', 'blocked', 'track', { type: 'track', key: 'r1:q1', label: 'Shop' });
+  const search = act('track-search:1', 'waiting', 'track', { type: 'track', key: '', label: 'Tracks' }, {
+    body: 'The daily search limit was reached. Tracks offers to read them.', actions: [{ op: 'track', label: 'Open Tracks', args: {} }],
+  });
+  const q = buildQueue(input({ actions: [question, search] }));
+  assert.deepEqual(q.needs.map(r => [r.action.key, r.glyph, isTurn(r)]), [[question.key, 'stuck', false], [search.key, 'wait', true]]);
+  const row = q.needs[1];
+  assert.equal(row.session, '');
+  assert.equal(rowSummary(row), search.body);
+  assert.ok(canDismiss(row, false));
+  assert.ok(canDismiss(row, true));
+  assert.equal(canDismiss(q.needs[0], true), false);
 });
 
 test('a waiting session says what Claude asks (its last question), from the board card', () => {
@@ -318,7 +334,7 @@ test('N9 (B-N8-1): a start that failed after Allow is dismissable with the Feed 
   assert.equal(canDismiss({ key: 'a:y', action: act('stuck:s1', 'blocked', 'session', { type: 'session', key: 's1', label: '' }) }, false), false,
     'any other blocked session row still needs the Feed');
   const src = readFileSync(new URL('../../piper/web/src/main.ts', import.meta.url), 'utf8');
-  assert.match(src, /if \(state\.feed\?\.on \|\| allowedFailed\(a\)\) \{\s*void feedApi\.dismiss\(a\.key\)/, 'the queue\'s dismiss posts it without the Feed');
+  assert.match(src, /if \(state\.feed\?\.on \|\| allowedFailed\(a\) \|\| isTrackSearch\(a\)\) \{\s*void feedApi\.dismiss\(a\.key\)/);
 });
 
 test('Ended sessions identify work and support project, task, branch, date and multiword search', () => {

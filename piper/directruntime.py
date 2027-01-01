@@ -16,6 +16,7 @@ from functools import lru_cache
 import common
 import extensions
 import sessioncfg
+import tracks
 
 RUNTIMES = ("hole", "direct")
 INSTRUCTIONS = """You are running directly on this machine, in the session's project directory.
@@ -49,7 +50,8 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None, op
         raise ValueError("project directory does not exist")
     if s.opts:
         raise ValueError("Hole start options do not apply to direct sessions")
-    sessioncfg.build_box(s.box, common.REAL_HOME, s.box, role, guard_git=True)
+    sessioncfg.build_box(s.box, common.REAL_HOME, s.box, role, guard_git=True,
+                         tracks=role == "session" and tracks.offered(s))
     # A new CLI owns this mailbox. Unlike daemon reattachment, a retry must
     # never dispatch requests that the previous process left in its outbox.
     outbox = s.names["mailbox"] + "/out"
@@ -68,9 +70,10 @@ def prepare(s, role: str, extra: str = "", add_dirs: list[str] | None = None, op
     for ev, entries in settings["hooks"].items():
         for entry in entries:
             for hook in entry["hooks"]:
-                action = "QuietCheckpoint" if "QuietCheckpoint" in hook["command"] else "PostToolUse" if ev == "PostToolUse" else ev
+                action = next((a for a in ("QuietCheckpoint", "TrackAnswers") if a in hook["command"]), ev)
                 hook["command"] = shlex.join([sys.executable, os.path.join(s.box, "piper", "piper-event.py"),
-                                               action, os.path.join(s.box, s.names["events"])])
+                                               action, os.path.join(s.box, s.names["events"]),
+                                               *(["--last-message"] if hook["command"].endswith(" --last-message") else [])])
     common.write_json(settings_path, settings)
     local_provider(s)
     with open(os.path.join(s.box, "piper", "system-prompt.md"), "w", encoding="utf-8") as f:

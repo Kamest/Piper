@@ -66,11 +66,13 @@ export function restoreToast(done, failed) {
     const bad = failed.map((f) => `${showBidi(f.path)} not restored: ${showBidi(f.error)}`).join(' · ');
     return [ok, bad].filter(Boolean).join(' · ') || 'Nothing to restore';
 }
-/** the Dismiss button and the `e` key: only where something can act on it - the Feed hides any open
- *  item; without it only GitLab can (marked read in the inbox) and piperd's failed allowed start */
+export const isTrackSearch = (a) => a.source === 'track' && a.level === 'waiting' && a.subject.type === 'track' && !a.subject.key;
+/** the Dismiss button and the `e` key: a Tracks search stop can be hidden for its duration.
+ *  Lines and questions are settled in their own views. */
 export function canDismiss(it, feedOn) {
     const a = it.action;
-    return !!a && a.source !== 'line' && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) && (feedOn || a.source === 'gitlab' || allowedFailed(a));
+    return !!a && (isTrackSearch(a) || !['line', 'track'].includes(a.source) && ['blocked', 'ci', 'gitlab', 'prod'].includes(a.level) &&
+        (feedOn || a.source === 'gitlab' || allowedFailed(a)));
 }
 const IDLE = ['ready', 'waiting', 'attention'];
 /** piperd sends KILL this long after the first TERM (sessions._stop_nudge) */
@@ -563,6 +565,8 @@ export function rowSummary(it) {
     }
     if (it.status)
         return it.status; // F01: a session row's second line is its state + time
+    if (it.action && isTrackSearch(it.action))
+        return it.sub;
     if (it.action?.level === 'waiting' || it.action?.level === 'confirm' && it.action.body)
         return '';
     return it.action || it.led || it.glyph === 'stuck' ? it.sub : ''; // the lead and a led line have no session status of their own
@@ -846,7 +850,7 @@ export function createQueue(deps) {
                 title: showBidi(`put the original of ${t.path} back from Piper's trash, over what git left there`), 'aria-label': showBidi(`Restore ${t.path}`),
                 onclick: go([t]) }, restorable.length > 1 ? `Restore ${showBidi(base(t.path))}` : 'Restore')));
         }
-        const icon = !it.status && it.source !== 'session' && it.source !== 'agent' ? h('span', { class: 'qi-src', 'aria-hidden': 'true', title: it.source }, a ? LEVEL[a.level]?.icon ?? SOURCE_ICON[it.source] ?? '' : SOURCE_ICON[it.source] ?? '') : null;
+        const icon = !it.status && it.source !== 'session' && it.source !== 'agent' ? h('span', { class: 'qi-src', 'aria-hidden': 'true', title: it.source }, (a && a.source !== 'track' ? LEVEL[a.level]?.icon : undefined) ?? SOURCE_ICON[it.source] ?? '') : null;
         // ⌘1–9: the session's place in sessionOrder (the strip's numbers too), on its Needs you row as well
         const runIdx = it.session && (it.section === 'running' || it.section === 'needs' || it.section === 'led') ? (deps.numberOf?.(it.session) ?? -1) : -1;
         // Overview: the tab number of another workspace that shows this session (only with 2+ workspaces)
@@ -1001,9 +1005,9 @@ export function createQueue(deps) {
             void decide(it, false);
         else if (e.key === 'e' && it && canDismiss(it, feedOn))
             deps.dismiss(it);
-        else if (e.key === 'm' && it?.action && it.action.level !== 'security' && feedOn)
+        else if (e.key === 'm' && it?.action?.subject.key && it.action.level !== 'security' && feedOn)
             deps.mute(it);
-        else if (e.key === 'a' && it && feedOn)
+        else if (e.key === 'a' && it && it.action?.subject.key !== '' && feedOn)
             deps.handOver((it.action?.subject ?? it.event?.subject ?? { type: 'session', key: it.session, label: it.title }));
         else if (e.key === '/')
             openSearch();
