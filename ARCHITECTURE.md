@@ -267,6 +267,39 @@ power `start` or `lines`; `lead_take` only the message. Never without a sandbox,
 work came from, not by whether it is still led. A line keeps every gate of its own. `_lead_idle` tells the lead once per state of the plan
 that items are left and nothing works.
 
+Tracks (module `tracks`, `tracks.py`, off by default and in no preset) keep the questions of a repository's sessions
+and the work they belong to. `$PIPER_HOME/tracks/<repository>/log.jsonl` is append-only and written only by piperd,
+under a file lock; `state.json` is computed from it and discarded when its version or hash does not fit. The checks
+and `apply(state, event)` are pure, and `tracks.schema.json` documents a line. A session writes to it on purpose only
+through the MCP tool `track` (`piper-mcp --tracks`). Two more inputs come from its box and are untrusted: the closing
+message, which the scribe reads, and the name of a claimed answer file. The repository comes from the host's record of
+the session's checkout, so its worktrees share one log and another repository is out of reach; the number, origin,
+time, author, project and session of an event come from the host; an answer can be written only as the human. A session closes
+only what it opened or what the scribe found in its messages. The module works in every project except those left out
+in Settings > Tracks (`tracks/config.json`; `tracks.enabled`), asked at a session's start and on every call. New
+questions are kept only while `Manager._tracks_keep` holds: not for a session under its project's lead (`lead_leads`)
+nor for one the human keeps out (`tracks_off`), so Tracks and the lead never watch the same session. The sessions Lines
+and the lead start (`tracks.GUIDED`) never get the tool: an answer the hook delivers would not reach
+`_line_human_prompt`, and the line would not know that the human stepped in. For the others reading, closing and the delivery of answers go on. `POST /api/tracks/use` moves a session between the two or out of both.
+The switch and all settings of Tracks are in `settings.AGENT_DENY`. `Manager._deliver_answers` (poll loop) hands an answer
+to the session that asked: as a file in `piper-mailbox/answers/`, which the hook `piper-event.py TrackAnswers` claims
+by renaming it, or at the prompt, after piperd removed that file. `delivered` is recorded only then, or when the
+session reads the answer with `track`; a crash of piperd while it types repeats an answer rather than losing it.
+`trackscribe.py` finds the questions an agent only wrote: the Stop hook of a Claude session keeps the closing message
+(`--last-message`), a worker thread has a model (`claude -p`) list its points against a schema, and `tracks.found`
+stores them `by` the scribe in the session that wrote the message; it can settle only its own points there, and only
+after the human wrote again. It is off until enabled. A budget stop holds replies in bounded queues, including for ended
+sessions. A repeatedly failed reply waits for a retry without holding up newer ones. The GUI can ask once for the
+replies it showed or lift the daily or 90 % plan stop for the window shown (`tracks/scribe.json`); Claude's full plan still holds.
+`trackview.py` is the GUI's side: `GET /api/tracks` and the answer, dismissal and search controls use the full GUI token.
+A repository is named by the projects the host recorded for it, and one left out is not found. Every event carries the project key, without the
+worktree and as it was then: where a left-out project shares the repository, only what stands under a key known to be
+another project's is shown, because the left-out one may have been renamed. A log that cannot be read is counted and said, and
+holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
+list only while its view is open, when the version changed or the last reading failed. A question that blocks an
+agent is a row of Needs you (`feed._queue_all`) until it is answered. Unread replies from a stop or a repeated
+failure have one computer-wide row. The side conversation about a question is still to be built.
+
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`
 before running it; `restart` reinstalls a login service that was installed without the

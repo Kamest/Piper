@@ -8,6 +8,7 @@ fresh copy plus Piper's own pieces:
   piper/piper-mcp.py, piper/piper-event.py, piper/mcp.json   (MCP server + hook writer)
   settings.json hooks -> piper-events.jsonl              (state without a network)
   piper-mailbox/{in,out}                                 (GitLab + advisor tools)
+  piper-mailbox/answers                                  (module `tracks`: the user's answers for a hook)
   CLAUDE.md block "orchestrated session"                (git rules, GitLab via tools)
 
 Login: the template's .credentials.json (the last one any session saved) is what a session
@@ -63,6 +64,17 @@ def git_ask_hook(in_home: str) -> str:
 def edit_hook(in_home: str) -> str:
     """The PostToolUse hook of the editing tools (EDIT_MATCHER) - into the same events file."""
     return "python3 %s/piper/piper-event.py PostToolUse %s/piper-events.jsonl" % (in_home, in_home)
+
+
+def event_hook(ev: str, in_home: str, tracks: bool = False) -> str:
+    """A lifecycle hook of EVENTS. With the module `tracks` the Stop hook also keeps the closing message."""
+    return "python3 %s/piper/piper-event.py %s %s/piper-events.jsonl%s" % (
+        in_home, ev, in_home, " --last-message" if tracks and ev == "Stop" else "")
+
+
+def answers_hook(in_home: str) -> str:
+    """The PostToolUse hook of every tool that brings the user's answers (module `tracks`)."""
+    return "python3 %s/piper/piper-event.py TrackAnswers %s/piper-events.jsonl" % (in_home, in_home)
 
 
 CLAUDE_MD_BLOCK = """
@@ -682,11 +694,11 @@ def github_enabled(role: str) -> bool:
     return role not in ("prodcheck", "local-provider") and features.on("github")
 
 
-def mcp_args(box_in: str, role: str) -> list[str]:
+def mcp_args(box_in: str, role: str, tracks: bool = False) -> list[str]:
     """Shared by mcp.json and both Codex configuration modes."""
     return ([box_in + "/piper/piper-mcp.py", "--role", role, "--mailbox", box_in + "/piper-mailbox"]
             + (["--github"] if github_enabled(role) else []) + notes_flag(role) + host_run_flag(role)
-            + prod_flag(role))
+            + prod_flag(role) + tracks_flag(role, tracks))
 
 
 def notes_flag(role: str) -> list[str]:
@@ -697,6 +709,11 @@ def notes_flag(role: str) -> list[str]:
 def host_run_flag(role: str) -> list[str]:
     """piper-mcp's --host-run: a project session lists host_run while Host shells and Agent host commands are on."""
     return ["--host-run"] if role == "session" and features.on("host") and features.on("host_run") else []
+
+
+def tracks_flag(role: str, on: bool) -> list[str]:
+    """piper-mcp's --tracks: a project session lists the `track` tool. `on`: tracks.enabled for its project."""
+    return ["--tracks"] if role == "session" and on else []
 
 
 DROP_DIR = "piper-drop"   # files the user dropped on the session (sessions.drop)
@@ -712,7 +729,7 @@ def _carry(prev: str, new: str, name: str) -> None:
 
 
 def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea: list | None = None,
-          guard_git: bool = True) -> None:
+          guard_git: bool = True, tracks: bool = False) -> None:
     """Create a FRESH session config dir (on every start, including retry/resume).
 
     The previous dir was mounted read-write into the sandbox, so nothing in it is reused by
@@ -748,10 +765,11 @@ def build(cfg_dir: str, container_home: str, role: str, extra_md: str = "", idea
             pass
         shutil.rmtree(prev, ignore_errors=True)   # fd-based, does not follow symlinks
     build_box(cfg_dir, in_home_claude=container_home.rstrip("/") + "/.claude", box_in=container_home.rstrip("/") + "/.claude",
-              role=role, extra_md=extra_md, idea=idea, guard_git=guard_git)
+              role=role, extra_md=extra_md, idea=idea, guard_git=guard_git, tracks=tracks)
     rewrite_host_paths(os.path.join(cfg_dir, "settings.json"), os.path.join(common.REAL_HOME, ".claude"),
                        container_home.rstrip("/") + "/.claude")
-    _settings_hooks(os.path.join(cfg_dir, "settings.json"), container_home.rstrip("/") + "/.claude", guard_git)
+    _settings_hooks(os.path.join(cfg_dir, "settings.json"), container_home.rstrip("/") + "/.claude", guard_git,
+                    tracks=bool(tracks_flag(role, tracks)))
     md = os.path.join(cfg_dir, "CLAUDE.md")
     text = ""
     if os.path.exists(md):
@@ -781,18 +799,20 @@ def fresh_dir(path: str, carry: tuple = ()) -> None:
 
 
 def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_md: str = "",
-              idea: list | None = None, guard_git: bool = True) -> None:
+              idea: list | None = None, guard_git: bool = True, tracks: bool = False) -> None:
     """Piper's own pieces of a session: piper/{piper-mcp.py, piper-event.py, idea-bridge.py, mcp.json,
     settings.json}, piper-mailbox/{in,out}, piper-drop. `box_in` is where box_dir appears in the
     container: the session's ~/.claude, or ~/.piper when the sandbox uses the host's ~/.claude.
     `idea` (idea-bridge.py args, policy idea_in_sessions) adds IntelliJ's MCP server as `idea`.
-    The github module on (W23): piper-mcp also lists the github_* tools (--github)."""
+    The github module on (W23): piper-mcp also lists the github_* tools (--github).
+    `tracks` (the module, and the project is not left out): the tool `track`, piper-mailbox/answers with the
+    PostToolUse hook TrackAnswers, and a Stop hook that keeps the closing message."""
     piper = os.path.join(box_dir, "piper")
     os.makedirs(piper, exist_ok=True)
     for f in ("piper-mcp.py", "piper-event.py", "idea-bridge.py"):
         shutil.copy2(os.path.join(PIPER_DIR, "sandbox", f), os.path.join(piper, f))
     servers = {"piper": {"type": "stdio", "command": "python3",
-                         "args": mcp_args(box_in, role)}}
+                         "args": mcp_args(box_in, role, tracks)}}
     if idea:
         servers["idea"] = {"type": "stdio", "command": "python3", "args": [box_in + "/piper/idea-bridge.py"] + list(idea)}
     if role == "prodcheck":   # its observability server, so the check can run with --strict-mcp-config
@@ -809,14 +829,17 @@ def build_box(box_dir: str, in_home_claude: str, box_in: str, role: str, extra_m
     s = {"hooks": {}, "permissions": {"ask": list(GIT_ASK) if guard_git else []}}
     if role == "lead":   # --strict-mcp-config does not cover them: the account's mail, calendar, deployments...
         s["disableClaudeAiConnectors"] = True
+    tracks = bool(tracks_flag(role, tracks))
     for ev in EVENTS:
-        s["hooks"][ev] = [{"hooks": [{"type": "command",
-                                      "command": "python3 %s/piper/piper-event.py %s %s/piper-events.jsonl" % (box_in, ev, box_in)}]}]
+        s["hooks"][ev] = [{"hooks": [{"type": "command", "command": event_hook(ev, box_in, tracks)}]}]
     if guard_git:
         s["hooks"]["PreToolUse"] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": git_ask_hook(box_in)}]}]
     s["hooks"].setdefault("PreToolUse", []).append({"hooks": [{"type": "command", "command":
         "python3 %s/piper/piper-event.py QuietCheckpoint %s/piper-events.jsonl" % (box_in, box_in)}]})
     s["hooks"]["PostToolUse"] = [{"matcher": EDIT_MATCHER, "hooks": [{"type": "command", "command": edit_hook(box_in)}]}]
+    if tracks:
+        os.makedirs(os.path.join(box_dir, "piper-mailbox", "answers"), exist_ok=True)
+        s["hooks"]["PostToolUse"].append({"hooks": [{"type": "command", "command": answers_hook(box_in)}]})
     with open(os.path.join(piper, "settings.json"), "w") as f:
         json.dump(s, f, indent=1)
     with open(os.path.join(piper, "system-prompt.md"), "w") as f:
@@ -833,7 +856,7 @@ def _write_private(path: str, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def _settings_hooks(path: str, in_home: str, guard_git: bool = True) -> None:
+def _settings_hooks(path: str, in_home: str, guard_git: bool = True, tracks: bool = False) -> None:
     try:
         with open(path) as f:
             s = json.load(f)
@@ -851,7 +874,7 @@ def _settings_hooks(path: str, in_home: str, guard_git: bool = True) -> None:
         return any(isinstance(h, dict) and cmd == h.get("command")
                    for e in lst for h in (e.get("hooks") if isinstance(e.get("hooks"), list) else []))
     for ev in EVENTS:
-        cmd = "python3 %s/piper/piper-event.py %s %s/piper-events.jsonl" % (in_home, ev, in_home)
+        cmd = event_hook(ev, in_home, tracks)
         lst = entries(ev)
         if not has(lst, cmd):
             lst.append({"hooks": [{"type": "command", "command": cmd}]})
@@ -866,6 +889,8 @@ def _settings_hooks(path: str, in_home: str, guard_git: bool = True) -> None:
     post = entries("PostToolUse")
     if not has(post, edit_hook(in_home)):
         post.append({"matcher": EDIT_MATCHER, "hooks": [{"type": "command", "command": edit_hook(in_home)}]})
+    if tracks and not has(post, answers_hook(in_home)):
+        post.append({"hooks": [{"type": "command", "command": answers_hook(in_home)}]})
     perms = s.get("permissions") if isinstance(s.get("permissions"), dict) else {}
     ask = perms.get("ask") if isinstance(perms.get("ask"), list) else []
     perms = dict(perms, ask=ask + ([d for d in GIT_ASK if d not in ask] if guard_git else []))

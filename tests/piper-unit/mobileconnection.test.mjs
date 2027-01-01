@@ -24,6 +24,7 @@ function pollHarness(mobile = true) {
     connectionLost: () => connections.push('lost'), connectionRestored: () => connections.push('restored'),
     restarting: () => false, restartAnswered: () => false, restartFailed() {}, extensionRequests() {}, toast() {},   // 9.168
     updateNotice() {}, localState: {},   // 9.171
+    view: 'term',   // a poll without news goes on to Tracks only while they are shown
   };
   vm.runInNewContext(polling, context);
   return { context, timers, reports, banners, connections, settle: () => settle, calls: () => calls,

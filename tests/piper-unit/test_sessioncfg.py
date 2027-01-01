@@ -178,6 +178,21 @@ class SessionCfgTest(unittest.TestCase):
             self.assertEqual("--notes" in toml["mcp_servers"]["piper"]["args"], want, (mod, role))
             self.assertEqual(any("--notes" in a for a in over), want, (mod, role))
 
+    def test_the_track_tool_only_for_a_project_session_while_the_module_is_on(self):
+        # the same ways as notes_*: mcp.json (Hole Claude, Direct), Codex's config.toml and its -c overrides
+        import codexcfg
+        import tomllib
+        # `tracks` says whether the module is on for the session's project (Manager._tracks_on)
+        for on, role, want in ((True, "session", True), (False, "session", False), (True, "advisor", False),
+                               (True, "workspace", False), (True, "prodcheck", False)):
+            sessioncfg.build(self.cfg, "/home/u", role, tracks=on)
+            toml = tomllib.loads(codexcfg.config_toml("", "/home/u/.piper", role, "/p/proj", tracks=on))
+            over = codexcfg.overrides("/home/u/.piper", role, "/p/proj", "piper-events.jsonl", tracks=on)
+            args = json.loads(_read(os.path.join(self.cfg, "piper", "mcp.json")))["mcpServers"]["piper"]["args"]
+            self.assertEqual("--tracks" in args, want, (on, role))
+            self.assertEqual("--tracks" in toml["mcp_servers"]["piper"]["args"], want, (on, role))
+            self.assertEqual(any("--tracks" in a for a in over), want, (on, role))
+
     def test_build_survives_odd_settings_in_the_template(self):
         # the template is the user's own ~/.claude/settings.json: valid JSON of an unexpected shape
         # must not stop every session from starting

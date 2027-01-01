@@ -1851,6 +1851,10 @@ button.pill:hover { color: var(--fg); }
 .qi-src { color: var(--mut); font-weight: 400; margin-right: 6px; font-size: var(--t-sm); }
 .qi-age { grid-column: 3; align-self: start; padding-top: 2px; font-size: var(--t-xs); color: var(--faint-t); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .qi-sub { grid-column: 2 / 4; font-size: var(--t-sm); color: var(--mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qi[data-key^="a:track-search:"] .qi-sub { white-space: normal; }
+@media (max-width: 640px), (pointer: coarse) {
+  .qi[data-key^="a:track-search:"] .qi-ops button { min-width: 44px; min-height: 44px; }
+}
 .qi-chips { grid-column: 2 / 4; display: flex; gap: 4px 8px; align-items: center; flex-wrap: wrap; margin-top: 3px; }
 .qi-meta { font-size: var(--t-sm); color: var(--mut); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .qi-meta.warn { color: var(--warn); }
@@ -5750,6 +5754,67 @@ body.pending-inline #toasts .toast { flex: none; }
 .fleft .tnode.gone .nm { text-decoration: line-through; color: var(--bad); }
 .files .fstatus .pos { cursor: pointer; }
 
+/* Tracks (module `tracks`): the sessions with their open work | their questions. Narrow: the questions lie over the sessions */
+.tk-view { position: relative; display: flex; height: 100%; min-height: 0; container: tracks / inline-size; }
+.body:has(> .view > .tk-view) { padding: 0; }
+.tk-map { flex: 1; min-width: 0; overflow-y: auto; padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
+.tk-map > * { flex: none; }
+.tk-map p, .tk-side p { margin: 0; max-width: 72ch; }
+.tk-top, .tk-head, .tk-counts, .tk-acts { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.tk-top h2, .tk-head h3 { margin: 0; font-size: var(--t-lg); }
+.tk-top select { max-width: 100%; }
+.tk-search, .tk-search-notice { display: grid; gap: var(--s2); min-width: 0; overflow-wrap: anywhere; }
+.tk-search-notice { padding: var(--s3); border: 1px solid var(--line); border-left-color: var(--warn); border-radius: var(--r-md); background: var(--card); }
+.tk-search-notice h3 { margin: 0; font: inherit; font-weight: 600; }
+.tk-root { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); }
+.tk-root.sel { border-color: var(--mut); }
+.tk-root > header { display: flex; align-items: center; gap: 10px; padding: 10px var(--s3); flex-wrap: wrap; }
+.tk-name { flex: 1 1 160px; min-width: 0; display: grid; }
+.tk-name > * { overflow-wrap: anywhere; }
+.tk-name > .mut { font-size: var(--t-sm); }
+.tk-root > ul { list-style: none; margin: 0; padding: 0 0 6px; border-top: 1px solid var(--line); }
+.tk-root li { display: flex; align-items: center; gap: 10px; padding: 6px var(--s3) 6px calc(32px + var(--d, 0) * 18px); }
+.tk-root li > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tk-root li.sel { background: var(--tile); }
+.tk-age { color: var(--mut); font-size: var(--t-sm); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tk-side { flex: none; width: min(var(--tk-w, 420px), calc(100% - 380px)); min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--page); }
+.tk-side:focus { outline: none; }
+.tk-view.closed > .tk-side { display: none; }
+.tk-head { flex: none; padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+.tk-list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s4); display: flex; flex-direction: column; gap: var(--s4); }
+.tk-list > * { flex: none; }
+.tk-group { display: grid; gap: var(--s2); }
+.tk-group > header { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.tk-card { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); min-width: 0; }
+.tk-card.on { border-color: var(--mut); }
+.tk-card.block { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+.tk-card.block.on { border-color: var(--warn); }
+button.tk-q { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; justify-items: start; gap: 6px var(--s3); width: 100%; padding: 10px var(--s3); border: 0; background: none; text-align: left; white-space: normal; }
+.tk-q > .chip { margin: 0; }
+.tk-q > b { grid-column: 1 / -1; font-weight: 600; overflow-wrap: anywhere; }
+.tk-body { display: grid; gap: var(--s3); padding: 2px var(--s3) var(--s3); min-width: 0; }
+.tk-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-body > blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--ok); }
+.tk-opts { display: grid; gap: 6px; }
+button.tk-opt { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: var(--s2); padding: 8px 10px; text-align: left; white-space: normal; background: var(--page); }
+button.tk-opt.on { border-color: var(--fg); box-shadow: inset 0 0 0 1px var(--fg); }
+.tk-opt small { display: block; font-size: var(--t-sm); }
+.tk-body textarea { width: 100%; min-height: 64px; resize: vertical; }
+.tk-more { align-self: flex-start; }
+.tk-over { list-style: none; margin: 0; padding: 0; }
+.tk-over > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s3); padding: var(--s2) 0; border-top: 1px solid var(--line); }
+.tk-over > li > :first-child { grid-column: 1 / -1; overflow-wrap: anywhere; }
+@container tracks (max-width: 759px) {
+  .tk-side { position: absolute; inset: 0; width: auto; border-left: 0; z-index: 2; display: none; }
+  .tk-view.asked > .tk-side { display: flex; }
+  .tk-view > .side-splitter { display: none; }
+  .tk-search button { min-height: 44px; min-width: 44px; }
+}
+@media (pointer: coarse) {
+  .tk-view :is(button:not(.link), select) { min-height: 44px; }
+  .tk-view button.icon { min-width: 44px; }
+  .tk-body textarea { font-size: calc(16px * var(--ui-scale, 1)); }   /* iOS zooms into a smaller field */
+}
 /* Lines (module `lines`): the list of lines | one line's rail of steps, its open gate's card, its timeline */
 .cflow .fstep.bad { color: var(--bad); }
 .fbar li.bad { background: var(--bad); }

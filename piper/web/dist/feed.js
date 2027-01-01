@@ -168,7 +168,7 @@ export const DANGER_LABEL = { http_prod: 'Allow on PROD', http_host: 'Allow host
     db_read_prod: 'Allow on PROD', db_unmask: 'Unmask', write_exec: 'Allow, the host runs it',
     gitlab_job_protected: 'Allow on protected branch', host_run: 'Run on this Mac' };
 export const SOURCE_ICON = {
-    session: '●', confirm: '⚑', ci: '⚙', gitlab: '◆', prod: '▲', agent: '✦', system: '·',
+    session: '●', confirm: '⚑', ci: '⚙', gitlab: '◆', prod: '▲', agent: '✦', system: '·', track: '?',
 };
 export const FILTERS = [
     { id: 'all', label: 'All', title: 'actions, events and chat' },
@@ -528,7 +528,7 @@ export function createFeed(deps) {
         ...orderOps(a.actions).map((op, i) => h('button', {
             class: 'mini' + (dangerAllow(op) ? ' danger' : opRole(op) === 'allow' || (i === 0 && !opRole(op)) ? ' primary' : ''),
             onclick: (e) => { e.stopPropagation(); run(op); },
-        }, (opRole(op) === 'session' ? op.label : dangerAllow(op)) || (opRole(op) === 'deny' ? 'Deny' : op.label))), h('span', { class: 'feed-spacer' }), h('button', { class: 'mini link', title: 'hand over to the Global agent as a reference (a)', onclick: () => handOver(a.subject) }, '→ agent'), a.level !== 'security' ? h('button', { class: 'mini link', title: 'dismiss (e)', onclick: () => void dismiss(a) }, 'dismiss') : null, a.level !== 'security' ? h('button', { class: 'mini link', title: 'mute this subject for an hour (m)', onclick: () => void mute(a.subject) }, 'mute 1 h') : null));
+        }, (opRole(op) === 'session' ? op.label : dangerAllow(op)) || (opRole(op) === 'deny' ? 'Deny' : op.label))), h('span', { class: 'feed-spacer' }), a.subject.key ? h('button', { class: 'mini link', title: 'hand over to the Global agent as a reference (a)', onclick: () => handOver(a.subject) }, '→ agent') : null, a.level !== 'security' ? h('button', { class: 'mini link', title: 'dismiss (e)', onclick: () => void dismiss(a) }, 'dismiss') : null, a.level !== 'security' && a.subject.key ? h('button', { class: 'mini link', title: 'mute this subject for an hour (m)', onclick: () => void mute(a.subject) }, 'mute 1 h') : null));
         if (replyOpen === a.key)
             c.append(replyBox(a));
         c.addEventListener('focus', () => { focusKey = a.key; });
@@ -578,6 +578,8 @@ export function createFeed(deps) {
             deps.openProd();
         else if (s.type === 'line')
             deps.openLine?.(s.key);
+        else if (s.type === 'track')
+            deps.openTrack?.(s.key);
     }
     /** F21: "Started by the agent" - its sessions with their state and a link (the toast alone used to vanish) */
     function drawStarted() {
@@ -730,10 +732,14 @@ export function createFeed(deps) {
             deps.openProd();
         else if (op.op === 'line')
             deps.openLine?.(String(op.args.line));
+        else if (op.op === 'track')
+            openSubject(a.subject);
         else if (op.op === 'url' && /^https?:\/\//.test(String(op.args.url)))
             window.open(String(op.args.url), '_blank', 'noopener');
     }
     function handOver(s) {
+        if (!s.key)
+            return;
         const r = refFor(s);
         if (!refs.includes(r))
             refs.push(r);
@@ -769,6 +775,8 @@ export function createFeed(deps) {
         }
     }
     async function mute(s) {
+        if (!s.key)
+            return;
         try {
             await feedApi.mute(s.key, 60);
             deps.toast(`${s.label || s.key}: muted for an hour`);

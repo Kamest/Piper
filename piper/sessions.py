@@ -86,6 +86,9 @@ import sessioncfg
 import security
 import settings
 import timesheet
+import tracks
+import trackscribe
+import trackview
 import transfer
 import workbench
 from common import audit, read_json, write_json
@@ -639,6 +642,8 @@ class Session:
               "review_pending", "review_summary", "reverts", "revert_note",
               "turn_failures",   # [{ts, event, reason}] turn snapshots that could not be taken (Review says so)
               "settings", "texts",   # the blocked settings files' hashes/texts: approve() after a restart
+              "tracks_off",    # tracks: the user keeps no questions of this session (Manager.track_use)
+              "scribe_seen",   # tracks: hash of the last closing message that was read, given up, or whose turn asked
               "parent",   # handoff: id of the project session whose propose_session opened this one
               "handoff",  # handoff: {summary, reported, at, state, rc, facts} for the parent's handoff_result
               "handoff_notify",   # handoff: child ids the parent still has to be told about
@@ -731,6 +736,7 @@ class Session:
         self.hidden = kw.get("hidden", False)
         later = kw.get("later")
         self.later = float(later) if isinstance(later, (int, float)) and not isinstance(later, bool) and later > 0 else 0.0
+        self.tracks_off = kw.get("tracks_off") is True
         self.seen_since = 0.0   # the `since` of the finished turn somebody looked at (mobilepush.py); not saved
         self.notice = kw.get("notice", "")
         self.handed: dict | None = None   # hostenv.py: the values themselves, during a start only - never a FIELD
@@ -881,6 +887,17 @@ class Session:
         self.hook_problems: list[str] = []   # guard.hook_problems of this start (diagnostics only)
         self.agent_log: threading.Thread | None = None   # _capture_agent_log of this start
         self.handoff_sending = False
+        self.track_asked = False                     # tracks: the agent reported a question itself in this turn
+        self.scribe_queue: list[dict] = []           # ... closing messages waiting for the scribe (trackscribe.py)
+        self.scribe_replay: dict | None = None       # only the last replayed reply can be recovered
+        self.scribe_busy = False
+        self.scribe_seen = str(kw.get("scribe_seen") or "")
+        self.scribe_seen_at = 0.0                    # retrying an older reply must not replace the newest digest
+        self.answers: dict[str, str] | None = None   # tracks: the user's answers to hand over; None = ask the log
+        self.answers_offered: set[str] = set()       # ... those lying in the box for the agent's hook
+        self.answers_off = False                     # ... Tracks is off here, and nothing is left in the box
+        self.answers_next = 0.0                      # ... not looked at before (monotonic)
+        self.answers_lock = threading.Lock()         # taken before turn_action_lock and lock
         self.hold = Manager.HOLD_SUBMIT_TEXT if self.task_held else ""   # 9.12: automatic text waits for the human's half-written prompt
         self.hold_try = 0.0       # the last check of it (the poll loop retries every 2 s)
         for name in ("submit_at", "clear_at"):
@@ -982,7 +999,7 @@ def _unseen_warnings(preview: str, message: str, unshown: list[str]) -> list[str
 
 
 class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, stackreap.StackReap, workbench.Workbench, inbox.Inbox, issuestate.IssueState, lineconductor.LineConductor, lineevents.LineEvents, linesched.LineScheduler, linelap.LineParts, linedeploy.LineDeploy, linerun.LineRunner, lines.Lines, lead.Lead, leadwork.LeadWork, prodcheck.ProdCheck, timesheet.Timesheet,
-              feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
+              trackscribe.TrackScribe, trackview.TrackView, feed.Feed, httpclient.HttpRunner, dbtools.DbTools, transfer.Transfers, delegation.Delegations):
     def __init__(self, connect_fn=None, *, background: bool = True):
         """background=False initializes state without connecting or starting services.
 
@@ -1033,7 +1050,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         self._git_count: dict = {}     # session id -> (time, changed files)
         self._roots: dict | None = None   # repo_top: project realpath -> recorded root ("" = none)
         self._roots_audited: dict = {}      # project -> the last audited answer (_audit_once)
-        self._roots_lock = threading.Lock()
+        self._roots_lock = threading.RLock()   # worktree renewal checks the guard, which reads the roots
         self._tree_views: dict = {}   # git_view: `<sid>~<name>` -> TreeView
         self._tree_views_lock = threading.Lock()
         self._stack_mode_lock = threading.Lock()
@@ -1758,7 +1775,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         if s.kind == "workspace":   # the folders as they are now; a project added since the last start is included
             s.path, dirs = projects.workspace_roots(PROJECT_PATH)
             extra = WORKSPACE_MD % "\n".join("- " + d for d in [s.path, *dirs])
-        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.lead_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s),
+        argv, env = directruntime.prepare(s, self._mcp_role(s), extra + self._lang_md(s) + self.lead_md(s) + self.issue_md(s) + self._notes_md(s) + self._host_run_md(s) + self._tracks_md(s),
                                           add_dirs=dirs, options=lead.LEAD_ARGS if s.kind == "lead" else None)
         env.update(self._env_files(s))
         self._place_handoff(s)
@@ -2241,7 +2258,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                "They also reach commands in worktrees. Use them without printing values, cookies or "
                "authorization headers. Other credentials remain unavailable.\n" % ", ".join(names)) if names else ""
         return (self._lang_md(s) + self.lead_md(s) + self.issue_md(s) + api + ("\n" + s.git_note + "\n" if s.git_note else "") +
-                "".join(extensions.call("session_md", self, s)) + ("" if s.kind == "lead" else self._hidden_md(s)) + self._notes_md(s) + self._host_run_md(s))
+                "".join(extensions.call("session_md", self, s)) + ("" if s.kind == "lead" else self._hidden_md(s)) + self._notes_md(s) + self._host_run_md(s) + self._tracks_md(s))
 
     def _host_run_md(self, s: Session) -> str:
         """host_run exists (piper-mcp --host-run, sessioncfg.host_run_flag): a project session, both modules on."""
@@ -2256,6 +2273,242 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     def _notes_md(self, s: Session) -> str:
         """The notes_* tools exist (piper-mcp --notes, sessioncfg.notes_flag): a project session, the module on."""
         return self.NOTES_MD if s.kind == "project" and features.on("notes") else ""
+
+    @staticmethod
+    def _tracks_on(s: Session) -> bool:
+        """The tool `track` exists (piper-mcp --tracks)."""
+        return tracks.offered(s)
+
+    def _tracks_keep(self, s: Session) -> bool:
+        """New questions of this session go to Tracks: not when the user chose neither, nor while its project's lead has
+        it, so that one question never waits in two places. What it asked before stays, and its answers still arrive."""
+        return self._tracks_on(s) and not s.tracks_off and not self.lead_leads(s)
+
+    def _tracks_md(self, s: Session) -> str:
+        return tracks.MD if self._tracks_keep(s) else ""
+
+    TRACK_USES = ("tracks", "lead", "none")
+
+    def track_use(self, sid: str, use: str) -> dict:
+        """POST /api/tracks/use: who keeps an eye on this session - Tracks, its project's lead, or neither. Never both."""
+        if use not in self.TRACK_USES:
+            raise ValueError("use must be one of %s" % ", ".join(self.TRACK_USES))
+        s = self.get(sid)
+        if s.origin in tracks.GUIDED:
+            raise ValueError("this session works for a line or the lead: Tracks does not watch it")
+        if not self._tracks_on(s):
+            raise ValueError("Tracks is off for this project (Settings › Tracks)")
+        led = self.lead_leads(s)
+        if led != (use == "lead"):
+            self.lead_member(lead.base(s.project), "session", s.id, use == "lead")   # may refuse: nothing changed yet
+        off = use == "none"
+        if s.tracks_off != off:
+            s.tracks_off = off
+            s.save()
+        self._tracks_audit("track-use", s.id, use)
+        self.bump()
+        return {"use": use}
+
+    def _tracks_repo(self, s: Session) -> str:
+        """The repository whose tracks this session reaches: from the host's record of its checkout, never from what
+        the sandbox says or can write. All worktrees of a repository share one."""
+        real = os.path.realpath(s.path)
+        top = self._session_top(s)
+        with self._roots_lock:
+            rec = dict((self._roots or {}).get(real) or {})
+        base_key, linked, _ = s.project.partition("@")
+        if not top:
+            if rec.get("top") == "" and not linked:   # recorded as a folder without a repository
+                return tracks.repo_id("dir:" + real)
+            raise ValueError("no trusted repository for this project: %s" % self.repo_top_why(s.path))
+        if linked:   # the worktree's folder lies where the checkout's sandbox writes: a link planted there is no way out
+            base = projects.find(base_key, PROJECT_PATH)
+            base_real = os.path.realpath(base["path"]) if base else ""
+            known = bool(base_real and self.repo_top(base_real))
+            with self._roots_lock:
+                base_rec = (self._roots or {}).get(base_real) or {}
+            if not known or base_rec.get("common") != rec.get("common"):
+                raise ValueError("this worktree is not proven to belong to the repository of %s" % base_key)
+        return tracks.repo_id(rec["common"])
+
+    def _track_tool(self, s: Session, args: dict) -> dict:
+        if not features.on(tracks.MODULE):   # also a session that got the tool before the module went off
+            raise ValueError("the Tracks module is off (Settings › Features)")
+        if s.kind != "project":
+            raise ValueError("only a project session has a repository to keep tracks of")
+        if s.origin in tracks.GUIDED:
+            raise ValueError("Tracks does not watch the sessions of a line or the lead: write your question in your reply")
+        if not self._tracks_on(s):   # also left out while the session runs
+            raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
+        if args.get("op") in ("open", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
+            raise ValueError("the user does not keep this session in Tracks: write your question in your reply")
+        op, out = tracks.agent(self._tracks_repo(s), lead.base(s.project), s.id, args)
+        if op == "read":
+            told = [q["id"] for q in out["questions"] if "answer" in q]
+        else:
+            told = [out["id"]] if "answer" in out else []
+            s.track_asked = s.track_asked or op == "ask"
+            self._tracks_audit("track", s.id, out["id"], op=op)
+        if told:
+            with s.answers_lock:   # it has them now: no hook and no prompt brings them again
+                self._drop_answers(s, told)
+        return out
+
+    @staticmethod
+    def _tracks_audit(event: str, session: str, ident: str, **more) -> None:
+        """Never the text. The event of the log is stored already: nobody may hear that it failed."""
+        try:
+            audit({"event": event, "session": session, "id": ident, **more})
+        except OSError as e:
+            print("piperd: tracks: audit write failed (%s)" % type(e).__name__, flush=True)
+
+    def track_dismiss(self, repo: str, ident: str) -> dict:
+        """The human takes a question off the list (tracks.dismiss); the agent is not told."""
+        if not features.on(tracks.MODULE):
+            raise ValueError("the Tracks module is off (Settings › Features)")
+        tracks.dismiss(repo, ident)
+        self._tracks_audit("track-dismiss", "", ident)
+        return {"id": ident, "state": "withdrawn"}
+
+    def track_answer(self, repo: str, ident: str, text: str = "", option: str = "") -> dict:
+        """The human answers a question; the session that asked gets it from the poll loop, or once it runs again."""
+        if not features.on(tracks.MODULE):
+            raise ValueError("the Tracks module is off (Settings › Features)")
+        point = tracks.answer(repo, ident, text, option)
+        self._tracks_audit("track-answer", point["session"], ident)
+        s = self.sessions.get(point["session"])
+        if s is not None:
+            with s.answers_lock:
+                s.answers, s.answers_next = None, 0.0
+        return {"id": ident, "state": "answered", "session": point["session"]}
+
+    ANSWERS_MAX = 8000   # characters typed in one go
+    ANSWERS_RETRY_S = 2.0
+    ANSWERS_ERROR_S = 30.0
+
+    def _deliver_answers(self, s: Session) -> None:
+        """Hand the user's answers to the session that asked, each one once. A working Claude gets it from its hook
+        after the next tool: the text lies in the box as q1.json, and the hook that renames it to q1.taken has it. At
+        the prompt it is typed, after its file was removed here - who removes or renames the file delivers. An answer
+        counts as delivered only then: when piperd dies in the middle of typing it, it comes again. A hook that dies
+        after its rename has it delivered; `track` op `read` still shows it. Never waits for a turn snapshot or a
+        revert. Poll loop only."""
+        if s.state not in ("ready", "working", "waiting", "attention"):
+            s.answers = None   # the next start builds a new box
+            return
+        if s.answers == {} or time.monotonic() < s.answers_next:
+            return
+        with s.answers_lock:
+            s.answers_next = time.monotonic() + self.ANSWERS_RETRY_S   # unless something is under way (below)
+            try:
+                if not self._tracks_on(s):
+                    if not s.answers_off:   # once: what piperd remembers may not be all that lies there
+                        s.answers_offered |= {n[:-5] for n in self._answer_names(s) or [] if n.endswith(".json")}
+                        self._withdraw_answers(s)
+                    s.answers, s.answers_off = None, True
+                    return
+                s.answers_off = False
+                self._deliver_answers_locked(s)
+            except (OSError, ValueError, PtyHostError) as e:
+                print("piperd: tracks: answers for %s wait (%s)" % (s.id, type(e).__name__), flush=True)
+                s.answers_next = time.monotonic() + self.ANSWERS_ERROR_S
+
+    def _deliver_answers_locked(self, s: Session) -> None:
+        try:
+            repo = self._tracks_repo(s)
+        except ValueError:   # no trusted repository, or git failed just now: an answer may still wait
+            s.answers_next = time.monotonic() + self.ANSWERS_ERROR_S
+            return
+        names = self._answer_names(s)
+        if s.answers is None:
+            s.answers = tracks.undelivered(repo, s.id)
+            s.answers_offered = {n[:-5] for n in names or [] if n.endswith(".json")}
+            self._drop_answers(s, [i for i in s.answers_offered if i not in s.answers])   # left by a crash
+        taken = [i for i in s.answers if i + ".taken" in (names or [])]
+        if taken:   # a hint from the sandbox: `delivered` takes only this session's answered questions
+            self._answers_told(s, repo, taken, "hook")
+        if not s.answers:
+            return
+        if self.quiet.blocked(s.id):
+            self._withdraw_answers(s)
+        elif self._answers_typable(s):
+            self._type_answers(s, repo)
+        elif s.agent == "claude" and names is not None:   # Codex has the folder but no hook: only at its prompt
+            for ident in [i for i in s.answers if i not in s.answers_offered]:
+                common.safe_write(s.box, self._answer_file(s, ident), json.dumps({"text": s.answers[ident]}).encode())
+                s.answers_offered.add(ident)
+            s.answers_next = 0.0   # the hook may take it any moment
+
+    @staticmethod
+    def _answer_names(s: Session) -> list[str] | None:
+        """The files in the box's folder for answers; None without one (a session started before it existed)."""
+        try:
+            return common.safe_listdir(s.box, s.names["mailbox"] + "/answers")
+        except OSError:
+            return None
+
+    @staticmethod
+    def _answer_file(s: Session, ident: str, end: str = "json") -> str:
+        return "%s/answers/%s.%s" % (s.names["mailbox"], ident, end)
+
+    def _answers_typable(self, s: Session) -> bool:
+        return not (s.handoff_sending or s.compact_wait or self._dialog_up(s) or self._turn_running(s)
+                    ) and self._istate_at_prompt(s) and self.auto_type_ok(s)
+
+    def _claim_answer(self, s: Session, ident: str) -> bool:
+        """Take an answer back from the hook; False when the hook was faster (its .taken is seen next time)."""
+        if ident not in s.answers_offered:
+            return True
+        s.answers_offered.discard(ident)
+        try:
+            common.safe_unlink(s.box, self._answer_file(s, ident))
+            return True
+        except FileNotFoundError:
+            return False
+
+    def _withdraw_answers(self, s: Session) -> None:
+        for ident in list(s.answers_offered):
+            self._claim_answer(s, ident)
+
+    def _type_answers(self, s: Session, repo: str) -> None:
+        if not s.turn_action_lock.acquire(blocking=False):
+            return   # a turn snapshot or a revert: type_text would wait for it, and all sessions with this thread
+        try:
+            told: list[str] = []
+            for ident, text in s.answers.items():
+                if told and sum(len(s.answers[i]) for i in told) + len(text) > self.ANSWERS_MAX:
+                    break
+                if self._claim_answer(s, ident):
+                    told.append(ident)
+            text = "\n\n".join(s.answers[i] for i in told)
+            # type_text, not send(): the prompt quotes the agent's own title, so it must not count as typed by the human
+            # (an issue number in it would become the session's)
+            if not told or not self.type_text(s, text, idle_only=True):
+                return   # offered again, or tried again at the prompt
+        finally:
+            s.turn_action_lock.release()
+        self._answers_told(s, repo, told, "prompt")
+        try:   # a line that waits for the human has heard from them
+            self._line_human_prompt(s, text, time.time(), live=True)
+        except Exception as e:  # noqa: BLE001 - the answer is delivered
+            print("piperd: line of %s: %s" % (s.id, e), flush=True)
+
+    def _answers_told(self, s: Session, repo: str, idents: list[str], way: str) -> None:
+        """Handed over: forgotten here first, so that a log that cannot be written does not repeat it every poll."""
+        self._drop_answers(s, idents)
+        for ident in tracks.delivered(repo, s.id, idents):
+            self._tracks_audit("track-delivered", s.id, ident, way=way)
+
+    def _drop_answers(self, s: Session, idents: list[str]) -> None:
+        for ident in idents:
+            if s.answers:
+                s.answers.pop(ident, None)
+            s.answers_offered.discard(ident)
+            for end in ("json", "taken"):
+                try:
+                    common.safe_unlink(s.box, self._answer_file(s, ident, end))
+                except OSError:
+                    pass
 
     def _hidden_md(self, s: Session) -> str:
         """Which of the project's files this sandbox cannot see (the effective hole excludes): the agent otherwise
@@ -2562,7 +2815,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if s.claude_mode in ("host", "none"):
                 sessioncfg.fresh_dir(s.box, (sessioncfg.DROP_DIR,))   # it was mounted rw: never write into the old one
                 sessioncfg.build_box(s.box, home_in + "/.claude", self.box_in(s), self._mcp_role(s),
-                                     extra_md=self._extra_md(s), idea=self._idea_args(s),
+                                     extra_md=self._extra_md(s), idea=self._idea_args(s), tracks=self._tracks_on(s),
                                      guard_git=not isinstance(self.policy.get("ask"), list) or not self._git_hole())
             if (s.claude_mode == "none" or self.codex_subagent(s)) and not s.host_codex:   # host: -c (_argv) or nothing
                 try:   # the template follows ~/.codex (configuration only - never auth.json, sessions, history)
@@ -2574,7 +2827,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     audit({"event": "codex-template-sync-failed", "session": s.id, "error": str(e)})
             if s.claude_mode == "none" and not s.host_codex:
                 codexcfg.build(s.codex_dir, self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
-                               extra_md=self._extra_md(s), idea=self._idea_args(s), cli_approvals=s.hole_cli_approvals)
+                               extra_md=self._extra_md(s), idea=self._idea_args(s), cli_approvals=s.hole_cli_approvals, tracks=self._tracks_on(s))
                 self._collect_logins(s)
                 # what the session starts with, host-side (<session>/ is not mounted): copy-back compares it
                 common.safe_write(s.dir, self._login_file(s), codexcfg.seed_credentials(s.codex_dir).encode())
@@ -2591,6 +2844,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     audit({"event": "template-sync-failed", "session": s.id, "error": str(e)})
             if s.claude_mode == "session":
                 sessioncfg.build(s.cfg, home_in, self._mcp_role(s), extra_md=self._extra_md(s), idea=self._idea_args(s),
+                                 tracks=self._tracks_on(s),
                                  guard_git=not isinstance(self.policy.get("ask"), list) or not self._git_hole())
                 self._collect_logins(s)
                 common.safe_write(s.dir, self._login_file(s), sessioncfg.seed_credentials(s.cfg).encode())
@@ -2599,7 +2853,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 # under codex_dir=host (mounted as it is, nothing written); no hooks.json: its events would
                 # drive this Claude session's state
                 codexcfg.build(s.codex_dir, self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
-                               extra_md=self._extra_md(s), idea=self._idea_args(s))
+                               extra_md=self._extra_md(s), idea=self._idea_args(s), tracks=self._tracks_on(s))
                 try:
                     os.unlink(os.path.join(s.codex_dir, "hooks.json"))
                 except FileNotFoundError:
@@ -2750,7 +3004,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             argv += ["--no-alt-screen"]
             if s.host_codex:   # the real ~/.codex (codex_dir=host): Piper's config, hooks and block as overrides
                 argv += codexcfg.overrides(self.box_in(s), self._mcp_role(s), s.path, s.names["events"],
-                                           extra_md=self._extra_md(s), idea=self._idea_args(s),
+                                           extra_md=self._extra_md(s), idea=self._idea_args(s), tracks=self._tracks_on(s),
                                            local=read_json(os.path.join(s.box, "piper/mcp.json"), {}).get("mcpServers", {}).get("piper_local"))
             if s.model:
                 argv += ["--model", s.model]
@@ -4152,7 +4406,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         (common dir) and exactly what git answers now; anything else stays refused."""
         if record not in ("start", "view") or not rec.get("common") or not live:
             return None
-        with self._roots_lock:
+        with self._guard_lock, self._roots_lock:   # same order as _git_guard -> _guard_writers
             new = self._linked_worktree_rec(proj)
             if not new or new["common"] != rec["common"] or (new["top"], new["gitdir"], new["common"]) != tuple(live):
                 return None
@@ -4915,7 +5169,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 "withheld": held, "truncated": cut}
 
     def _haiku(self, prompt: str, system: str) -> str:
-        """A host `claude -p` draft: Haiku, no tools, no MCP, no project config, an empty cwd."""
+        return self._claude_p(prompt, system, "haiku")
+
+    def _claude_p(self, prompt: str, system: str, model: str, more: tuple = ()) -> str:
+        """A host `claude -p`: no tools, no MCP, no project config, an empty cwd. `more`: further options."""
         exe = self._claude_bin()
         if not exe:
             raise ValueError("claude is not installed on the host (PIPER_CLAUDE_BIN)")
@@ -4925,7 +5182,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         env["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] = "1"   # the user's advisorModel adds a paid call even with --tools "" (#38)
         with tempfile.TemporaryDirectory(prefix="piper-msg-") as cwd:
             try:
-                r = subprocess.run([exe, "-p", "--model", "haiku", "--tools", "", "--safe-mode", "--strict-mcp-config",
+                r = subprocess.run([exe, "-p", "--model", model, *more, "--tools", "", "--safe-mode", "--strict-mcp-config",
                                     "--no-session-persistence", "--system-prompt", system],
                                    input=prompt.encode("utf-8"), capture_output=True, cwd=cwd, env=env,
                                    timeout=self.MESSAGE_TIMEOUT)
@@ -8319,6 +8576,13 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 print("piperd: quiet coordinator: %s" % common.brief_error(e), flush=True)
             for s in list(self.sessions.values()):
                 if s.state not in ACTIVE:
+                    if s.scribe_queue or s.scribe_replay is not None:
+                        try:
+                            if not s.ev_live:
+                                self._events(s)
+                            self._scribe_tick(s)
+                        except Exception as e:  # noqa: BLE001
+                            print("piperd: scribe %s: %s" % (s.id, common.brief_error(e)), flush=True)
                     continue
                 try:
                     self._stop_nudge(s)
@@ -8333,6 +8597,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                     if s.revert_note and not s.turn_busy and self._istate_at_prompt(s):
                         self.send(s.id, s.revert_note, idle_only=True)
                     self._desktop_notify(s)
+                    self._deliver_answers(s)
+                    self._scribe_tick(s)
                     if s.kind == "advisor":
                         self._chat_flush(s)   # 9.14: queued chat messages, same thread as the handoff line
                     if s.hold and time.time() - s.hold_try > 2:
@@ -8673,6 +8939,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             s.codex_permissions.clear()
             s.codex_review.clear()
             s.ev_live = False   # live once _events has caught up with the (new) hook file
+            s.scribe_replay = None
 
     def _questions(self, s: Session) -> None:
         """Index explicit question tools without pretending a working agent is idle.
@@ -9167,12 +9434,16 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         # the file is sandbox-written: symlink-safe reads only (common.safe_*)
         try:
             size = common.safe_size(s.box, s.names["events"])
+        except FileNotFoundError:
+            if not s.ev_live:
+                self._scribe_caught_up(s)
+            return
         except OSError:
-            s.ev_live = True   # no hook file yet: nothing to replay, the first events are live
             return
         if size <= s.events_off:
             s.events_off = min(s.events_off, size)
-            s.ev_live = True   # caught up (a replay after a piperd restart is over)
+            if not s.ev_live:
+                self._scribe_caught_up(s)
             return
         live = s.ev_live
         try:
@@ -9304,6 +9575,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                 if e.get("source") != "clear" and isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts):
                     # Match the transcript's sandbox clock, even when its hook timestamp needed host correction.
                     s.background_since = float(ts)
+            if ev == "UserPromptSubmit":
+                s.track_asked = False
+                self._scribe_submit(s, e, live)
+            elif ev == "Stop":
+                self._scribe_stop(s, e, live)
             if ev in ("Stop", "UserPromptSubmit", "Notification"):
                 # a permission prompt is not idle: nothing may be typed into it
                 # a resumed session sits in "ready" with no Stop yet: its idle_prompt is idle too
@@ -9364,6 +9640,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                         except Exception as x:  # noqa: BLE001 - never at the cost of the lines after it
                             print("piperd: line of %s: %s" % (s.id, x), flush=True)
                     self.ts_prompt_event(s, e, e.get("_human"))   # 9.12 A: when the user worked on what
+        if not live and s.events_off >= size:
+            self._scribe_caught_up(s)
         if chunk:
             # a /login (or a refreshed token) serves the next start right away, not only after this
             # session ends - a second session started meanwhile would ask for a login again
@@ -9772,6 +10050,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
                                      view=view, hidden=hidden)
         if tool in notes.TOOLS:   # the human's Notes folder, by card (notes.py); never the filesystem
             return notes.tool(self, s, tool, args)
+        if tool == tracks.TOOL:
+            return self._track_tool(s, args)
         if tool in DB_TOOLS:
             return self.db_tool(s, tool, args)
         if tool in SETTINGS_TOOLS:

@@ -85,7 +85,7 @@ paths are needed because the wrapper changes the test's working directory to its
     PIPER_IJHTTP=/path/to/ijhttp python3 scripts/piper-sandbox.py -- python3 "$PWD/tests/piper-e2e/http_e2e.py"
 
 `serve.py --lines` also switches Lines on and seeds lines (one at gate G3 after a fix round). `run.py --only LINES`
-runs the Lines scenarios alone.
+runs the Lines scenarios alone. `serve.py --tracks` switches Tracks on and seeds questions in three projects.
 `serve.py` prints `SERVE http://127.0.0.1:17961/#token=...`; `gui.py` starts its own `serve.py` and
 `--url URL` reuses an existing isolated fixture. Database scenarios use `task piper:e2e`, which starts
 the database seeds and `dbprod.py` together inside a throwaway DinD sandbox and cleans up that sandbox.

@@ -300,9 +300,21 @@ def composer():
     b += button(372, 226, "Send ⌘↵", OK)
     return frame(a, b)
 
+def tracks():
+    a = "#a371f7"
+    b = win(36, 30, 428, 240, "Tracks · acme/shop", a)
+    b += txt(54, 82, "Order export", 12, FG, "600") + txt(54, 108, "Rounding of totals", 11, MUT) + txt(54, 134, "Import retry", 11, MUT)
+    b += f'<line x1="186" y1="68" x2="186" y2="258" stroke="{LINE}"/>'
+    b += pill(202, 68, "waits for you", WARN) + txt(202, 108, "Which currency for the total?", 13, FG, "600")
+    b += txt(202, 128, "The order has two. The export needs one.", 10.5, MUT)
+    for y, s, on in ((142, "a   The order's", False), (174, "b   The customer's", True)):
+        b += f'<rect x="202" y="{y}" width="244" height="26" rx="6" fill="{a if on else TILE}" fill-opacity="{0.16 if on else 1}" stroke="{a if on else LINE}"/>'
+        b += txt(214, y + 17, s, 11, FG)
+    return frame(a, b + txt(202, 222, "Meanwhile: the export without totals", 10.5, MUT))
+
 
 ART = {"gitlab": gitlab, "github": github, "agent": agent, "grid": grid, "http": http, "db": db, "diag": diag, "stack": stack, "prod": prod,
-       "timesheet": timesheet, "usage": usage, "mattermost": mattermost, "codex": codex, "composer": composer}
+       "timesheet": timesheet, "usage": usage, "mattermost": mattermost, "codex": codex, "composer": composer, "tracks": tracks}
 
 if __name__ == "__main__":
     out = sys.argv[1]

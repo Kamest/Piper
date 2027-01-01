@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import _env  # noqa: F401
+import tracks
 
 MCP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "piper", "sandbox", "piper-mcp.py")
 
@@ -94,6 +95,20 @@ class McpTest(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         self.assertLessEqual(want, mod.CONFIRMED)
+
+    def test_the_track_tool_only_with_the_module_flag_in_a_project_session(self):
+        lst = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        for role, extra, listed in (("session", ["--tracks"], True), ("session", [], False), ("advisor", ["--tracks"], False),
+                                    ("workspace", ["--tracks"], False), ("prodcheck", ["--tracks"], False)):
+            with self.subTest(role=role, extra=extra):
+                tools = {t["name"]: t for t in self.run_mcp(role, [lst], extra=extra)[0]["result"]["tools"]}
+                self.assertEqual("track" in tools, listed)
+                if listed:
+                    props = tools["track"]["inputSchema"]["properties"]   # a copy by hand of what the daemon takes
+                    self.assertEqual(set(props), {"op"} | {a for need, may in tracks.OPS.values() for a in need + may})
+                    for name, values in (("op", tracks.OPS), ("kind", tracks.KINDS), ("outcome", tracks.OUTCOMES)):
+                        self.assertEqual(props[name]["enum"], list(values))
+                    self.assertFalse({"project", "repo", "session", "by", "at", "seq", "origin", "answer"} & set(props))
 
     def test_session_creation_tools_offer_runtime_without_hole_to_direct_escalation(self):
         for role, name in (("session", "propose_session"), ("advisor", "spawn_session")):
