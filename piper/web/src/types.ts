@@ -1523,6 +1523,8 @@ export interface LeadChat { id: string; /** the session outside a line that your
 /** one thing of today that Piper did for the lead without your click, or (left) did not and why */
 export interface LeadAct { at: number; line: string; title: string; did: string; wrote: string; left: string }
 export interface LeadScore { same: number; different: number; judged: number; asked: number; stale: number; /** carried out under a power */ acted?: number; /** followed "go on" after which the line came to its end, or its work came back */ held?: number; back?: number }
+/** one piece of the plan a lead wrote for a bigger job; ref: a session, a line or "#12" */
+export interface LeadPlanItem { id: string; text: string; state: 'todo' | 'doing' | 'waiting' | 'done' | 'dropped'; ref?: string; note?: string; at?: number }
 export interface LeadProject {
   project: string;
   session: string;
@@ -1540,6 +1542,8 @@ export interface LeadProject {
   advice: LeadAdvice[];
   /** what Piper may carry out for this lead without your click (lead.ts POWERS); all off until you switch them on */
   powers?: string[];
+  /** the plan it keeps of a job with several pieces; empty while there is none */
+  plan?: { title?: string; items?: LeadPlanItem[]; at?: number };
   /** GET /api/lead only */
   history?: LeadAdvice[];
   acts?: LeadAct[];
