@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.77 (2027-01-02)
+
 - Phone: an approval card shown over the Agent takes taps. The Agent makes the detail it covers inactive, and the card was
   part of that detail: drawn on top, yet Deny and Allow did nothing, also after turning the phone to landscape (where they
   worked) and back. Verified by `test_approval_card_browser.py` (390 x 844, 844 x 390 and back).
