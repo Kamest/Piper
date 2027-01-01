@@ -92,6 +92,7 @@ test('the phone Agent drawer removes its covered detail from keyboard navigation
   let focused = 0;
   const make = (phone) => new Function('main', 'drawerPhone', 'document', 'feed', 'phoneShell', `
     let drawer = false;
+    const placePending = () => {};   // the card's own move: test_approval_card_browser.py
     ${fn(dist, 'syncDrawerAccess')};
     return { sync: syncDrawerAccess, open(value) { drawer = value; syncDrawerAccess(); } };
   `)(main, media, document, { focusInput() { focused++; document.activeElement = composer; } }, () => phone);

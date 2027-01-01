@@ -104,6 +104,37 @@ test('opened again with Safari stuck on a keyboard-sized visual viewport: the sh
   });
 });
 
+test('rotation back to portrait: a stale height and a leftover page offset are corrected, typing and zoom are left alone', () => {
+  const props = new Map(), timers = [], orientation = new EventTarget(), scrolls = [];
+  const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+  const browser = Object.assign(new EventTarget(), { innerHeight: 844, scrollX: 0, scrollY: 0, visualViewport: viewport,
+    setTimeout: fn => timers.push(fn), matchMedia: () => orientation,
+    scrollTo(x, y) { scrolls.push([x, y]); this.scrollX = x; this.scrollY = y; } });
+  const body = { tagName: 'BODY' };
+  const doc = Object.assign(new EventTarget(), { hidden: false, activeElement: body, querySelector: () => null,
+    documentElement: { clientHeight: 844, style: { setProperty: (key, value) => props.set(key, value) } } });
+  globalThis.window = browser; globalThis.document = doc;
+  return import('../../piper/web/dist/mobileui.js?rotation').then(({ installMobileViewport: install }) => {
+    install(); timers.splice(0).forEach(fn => fn());
+    // the only resize still carries the landscape size, and the page keeps an offset
+    doc.documentElement.clientHeight = 390; viewport.height = 390; browser.scrollY = 59;
+    browser.dispatchEvent(new Event('resize'));
+    orientation.dispatchEvent(new Event('change'));
+    assert.equal(props.get('--mobile-viewport-height'), '390px');
+    assert.equal(browser.scrollY, 0, 'touch targets match what is drawn');
+    doc.documentElement.clientHeight = 844; viewport.height = 844; browser.scrollY = 20;   // both settle later, without an event
+    timers.splice(0).forEach(fn => fn());
+    assert.equal(props.get('--mobile-viewport-height'), '844px');
+    assert.equal(browser.scrollY, 0, 'an offset that appears during the animation goes too');
+    scrolls.length = 0; browser.scrollY = 59;
+    doc.activeElement = { tagName: 'TEXTAREA' };
+    orientation.dispatchEvent(new Event('change')); timers.splice(0).forEach(fn => fn());
+    doc.activeElement = body; viewport.scale = 2;
+    orientation.dispatchEvent(new Event('change')); timers.splice(0).forEach(fn => fn());
+    assert.deepEqual(scrolls, [], 'the keyboard and pinch zoom own the offset');
+  });
+});
+
 test('connection notice has a grace period, escalates once, and clears all timers on verified recovery', async () => {
   const { mobileOffline } = await import('../../piper/web/dist/mobileui.js');
   const timers = new Map(); let serial = 0;

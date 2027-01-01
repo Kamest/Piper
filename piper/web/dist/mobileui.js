@@ -53,6 +53,20 @@ export function installMobileViewport() {
     // the keyboard hides after blur; Safari does not always send a resize for it, nor after returning from the
     // background with the keyboard gone - a keyboard-sized height would keep the app in half the screen
     const settle = () => { update(); window.setTimeout(update, 350); window.setTimeout(update, 1000); };
+    // Rotation: iOS can report the old size in its only resize and keep the page offset of the other orientation. The page
+    // itself never scrolls (mobile.css), so a leftover offset only moves the touch targets away from what is drawn.
+    const still = () => {
+        const scale = window.visualViewport?.scale ?? 1;
+        if (!editing() && Math.abs(scale - 1) <= .01 && (window.scrollX || window.scrollY))
+            window.scrollTo(0, 0);
+    };
+    const rotated = () => {
+        settle();
+        still();
+        window.setTimeout(still, 350);
+        window.setTimeout(still, 1000);
+    };
+    window.matchMedia?.('(orientation: portrait)').addEventListener('change', rotated);
     window.addEventListener('resize', update);
     window.visualViewport?.addEventListener('resize', update);
     window.visualViewport?.addEventListener('scroll', update);

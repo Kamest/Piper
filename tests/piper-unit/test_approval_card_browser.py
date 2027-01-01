@@ -116,6 +116,10 @@ class ApprovalCardBrowserTest(unittest.TestCase):
                 screenWidth:innerWidth,screenHeight:innerHeight,bodyOverflow:document.documentElement.scrollWidth>innerWidth};
         })()''')
 
+    def settled(self):
+        # the card's entrance animation runs again when a rotation changes its layout
+        self.ready('!document.querySelector("#pending .pending").getAnimations().length')
+
     def visible_toast(self, animation_duration=''):
         # A synthetic toast bypasses toast(); resize schedules the same layout callback.
         # Keep its real entrance animation and wait for visibility/geometry rather than just an inline style.
@@ -400,6 +404,89 @@ class ApprovalCardBrowserTest(unittest.TestCase):
         self.shot('phone-permission-question')
         self.cli('click', '#pending [aria-label="previous card"]')
         self.assertEqual(self.cli('eval', 'document.querySelector("#pending").dataset.request'), request)
+
+    def test_phone_card_stays_tappable_after_rotation_in_a_session_and_over_the_agent(self):
+        # Rotating to landscape and back: in a session the card is a sheet again; over the Agent, which makes the covered
+        # detail inert at phone width, the card was drawn on top but every tap went through it to the Agent.
+        self.enterContext(mock.patch.object(piperd, 'PUBLIC', (*piperd.PUBLIC, 'mobile.css')))
+        self.cli('set', 'viewport', '390', '844')
+        self.cli('eval', '''(async()=>{const link=document.createElement('link');link.rel='stylesheet';link.href='/piper/mobile.css';
+          await new Promise((resolve,reject)=>{link.onload=resolve;link.onerror=reject;document.head.append(link)});
+          const {installMobileViewport}=await import('/piper/dist/mobileui.js');installMobileViewport();return true})()''')
+        self.ready('document.body.classList.contains("phone-detail")')
+
+        def tappable(where):
+            self.settled()
+            g = self.geometry()
+            self.assertEqual(len(g['controls']), 2, where)
+            self.assertTrue(all(c['visible'] for c in g['controls']), (where, g))
+            return g
+
+        def rotate(where):
+            tappable(where)
+            self.cli('set', 'viewport', '844', '390')
+            self.ready('!document.body.classList.contains("phone-shell")')
+            tappable(where + ' landscape')
+            self.cli('set', 'viewport', '390', '844')
+            self.ready('document.body.classList.contains("phone-shell")')
+            g = tappable(where + ' back in portrait')
+            self.assertEqual([g['pending']['x'], g['pending']['width'], g['pending']['bottom']], [0, 390, 844], where)
+
+        self.ask(suffix='session')
+        rotate('session')
+        self.cli('click', '#pending .pbtns > button:first-child')
+        self.ready('!document.querySelector("#pending")')
+
+        # the Agent opened beside the session in landscape covers it once the phone is upright again
+        self.cli('set', 'viewport', '844', '390')
+        self.ready('!document.body.classList.contains("phone-shell")')
+        self.cli('click', '#actbar [aria-label="Agent"]')
+        self.ready('document.querySelector("#drawer").checkVisibility()')
+        self.ask(suffix='agent')
+        self.cli('set', 'viewport', '390', '844')
+        self.ready('document.querySelector("#main").inert && document.body.classList.contains("phone-shell")')
+        rotate('agent')
+        self.assertTrue(self.cli('eval', 'document.querySelector("#main").inert'), 'the covered detail stays out of reach')
+        # focus on the card survives its move between the two places
+        self.cli('eval', 'document.querySelector("#pending .pending").focus();true')
+        self.cli('set', 'viewport', '844', '390')
+        self.ready('!document.querySelector("#main").inert')
+        self.assertTrue(self.cli('eval', 'document.querySelector("#main > #pending .pending")===document.activeElement'))
+        self.cli('set', 'viewport', '390', '844')
+        self.ready('document.querySelector("#main").inert')
+        self.assertTrue(self.cli('eval', 'document.querySelector("#app > #pending .pending")===document.activeElement'))
+        self.settled()
+        self.shot('phone-approval-over-agent-rotated')
+        self.cli('click', '#pending .pbtns > button:first-child')
+        self.ready('!document.querySelector("#pending")')
+
+        # the Agent tab opened from the Sessions list, where the detail is not displayed at all
+        self.cli('click', '#actbar .ab-tab[aria-label=Sessions]')
+        self.ready('document.querySelector("#queue").checkVisibility() && !document.querySelector("#main").inert')
+        self.cli('click', '#actbar .ab-tab[aria-label=Agent]')
+        self.ready('document.querySelector("#main").inert')
+        self.ask(suffix='tab')
+        tappable('agent tab')
+        self.cli('click', '#pending .pbtns > button:first-child')
+        self.ready('!document.querySelector("#pending")')
+        for thread in self.threads:
+            thread.join(3)
+        self.assertEqual(self.answers, [('session', False), ('agent', False), ('tab', False)])
+
+    def test_narrow_window_card_over_the_agent_keeps_off_the_rail(self):
+        self.cli('set', 'viewport', '1024', '800')
+        self.cli('click', '#actbar [aria-label="Agent"]')
+        self.ready('document.querySelector("#drawer").checkVisibility()')
+        self.ask(suffix='narrow')
+        for width in (640, 390):
+            self.cli('set', 'viewport', str(width), '800')
+            self.ready('document.querySelector("#main").inert && innerWidth===%d' % width)
+            self.settled()
+            g = self.geometry()
+            self.assertTrue(all(c['visible'] for c in g['controls']), (width, g))
+            rail = self.cli('eval', 'document.querySelector("#drawer").getBoundingClientRect().left')
+            self.assertGreaterEqual(g['pending']['x'], rail, (width, g))
+            self.shot('narrow-approval-over-agent-%d' % width)
 
     def test_mobile_overview_keeps_long_approval_actions_below_facts(self):
         self.cli('set', 'viewport', '390', '844')

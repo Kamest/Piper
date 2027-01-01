@@ -4621,6 +4621,9 @@ drawerPhone.addEventListener('change', syncDrawerAccess);
 /** On phones the Agent covers the detail; its hidden controls must leave keyboard navigation. */
 function syncDrawerAccess() {
     const covered = drawer && drawerPhone.matches;
+    if (!covered)
+        main.inert = false; // before the card returns into it, so its focus survives
+    placePending(covered);
     const focusCovered = covered && main.contains(document.activeElement);
     main.inert = covered;
     // a phone's Agent tab is a screen: the keyboard comes with a tap into the field, not with the tab
@@ -4630,6 +4633,23 @@ function syncDrawerAccess() {
         else
             feed.focusInput();
     }
+}
+/** The approval card floats over the Agent too: inside the covered (inert) detail it would be visible but dead to taps,
+ *  so it waits beside it in #app and returns when the detail is free. Moved, not rebuilt: a typed passphrase stays. */
+function placePending(covered, box = document.getElementById('pending')) {
+    const host = covered ? document.getElementById('app') : main;
+    if (!box || box.parentElement === host)
+        return;
+    const focused = box.contains(document.activeElement) ? document.activeElement : null;
+    const scroll = box.querySelector('.pscroll')?.scrollTop ?? 0;
+    if (covered)
+        host.append(box);
+    else
+        host.insertBefore(box, composer.el);
+    const body = box.querySelector('.pscroll');
+    if (body)
+        body.scrollTop = scroll;
+    focused?.focus({ preventScroll: true });
 }
 function toggleDrawer(on = !drawer) {
     if (on && !state.feed?.on)
@@ -5153,7 +5173,7 @@ function renderPending() {
     }
     if (!box) {
         box = h('div', { id: 'pending' });
-        main.insertBefore(box, composer.el);
+        placePending(drawer && drawerPhone.matches, box);
     }
     const pickedQuestion = asking.find((s) => `s:${s.id}` === pendingPick);
     const shown = pickedQuestion ? undefined : shownCard(list, picked, (p) => !!dangerLabel(p));
@@ -7323,8 +7343,7 @@ function scheduleToastPosition() {
 }
 /** Keep approvals above the composer and notifications above the card as the workspace resizes. */
 function syncToastPosition() {
-    const candidate = document.getElementById('pending');
-    const pending = candidate?.parentElement === main ? candidate : null;
+    const pending = document.getElementById('pending');
     const box = document.getElementById('toasts');
     const m = main.getBoundingClientRect();
     if (pending) {

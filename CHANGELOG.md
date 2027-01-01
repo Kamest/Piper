@@ -6,6 +6,13 @@ running sessions survive it.
 
 ## Unreleased
 
+- Phone: an approval card shown over the Agent takes taps. The Agent makes the detail it covers inactive, and the card was
+  part of that detail: drawn on top, yet Deny and Allow did nothing, also after turning the phone to landscape (where they
+  worked) and back. Verified by `test_approval_card_browser.py` (390 x 844, 844 x 390 and back).
+- iPhone: after a rotation the app measures the screen again until it settles and drops a leftover page offset, which can
+  put touch targets beside what is drawn. Needs a new mobile export and deploy. Verified by `mobileviewport.test.mjs`
+  with simulated stale values; a real iPhone not yet verified.
+
 ## 0.1.75 (2027-01-01)
 
 - **A worktree removed and added again no longer blocks Piper.** With the `.git` guard on and a session running in the same
