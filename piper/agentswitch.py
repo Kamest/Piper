@@ -18,7 +18,7 @@ SHORT = 600           # an older agent message, chars
 MSG_MAX = 20000       # any one message, chars
 DOC_MAX = 600_000     # the whole conversation part, chars (the oldest messages go first)
 NAMES = {"claude": "Claude", "codex": "Codex"}
-_SHELL_RUN = re.compile(r"\s*<user_shell_command>")
+SHELL_RUN = re.compile(r"\s*<user_shell_command>")
 # a worktree that no longer exists is still recognised by its usual place
 _WT_NAME = re.compile(r"(?:^|[\s\"'`=:,;(<|&\[{])((?:[^\s\"'`=:,;()<>|&\[\]{}]*/)?(?:\.claude/worktrees|worktrees)/[A-Za-z0-9._-]+)")
 
@@ -109,7 +109,7 @@ def messages(cfg: str, native: str, agent: str) -> list[dict]:
         row = digest.readable_record(rec, native, agent) if rec else None
         if not row or "role" not in row:
             continue
-        if row["role"] == "user" and _SHELL_RUN.match(row["text"]):
+        if row["role"] == "user" and SHELL_RUN.match(row["text"]):
             continue   # Codex's `!` shell: the command AND its output stored as a user message - tool output
         role = "summary" if rec.get("isCompactSummary") else row["role"]   # Claude's own compaction summary
         out.append({"role": role, "text": row["text"], "ts": row.get("ts") or 0})

@@ -192,6 +192,15 @@ export function parseMarkdown(src, base = 0) {
         }
         if (l.includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-')) {
             const head = tableCells(l);
+            let end = i + 2;
+            while (end < lines.length && lines[end].includes('|'))
+                end++;
+            // Short rows are padded to the header width when rendered.
+            if (head.length > 100 || head.length * (end - i - 1) > 5000) {
+                out.push({ t: 'p', c: [{ t: 'text', v: lines.slice(i, end).join(' ') }], line });
+                i = end;
+                continue;
+            }
             const align = tableCells(lines[i + 1]).map((c) => {
                 const a = c.startsWith(':');
                 const b = c.endsWith(':');
@@ -199,7 +208,7 @@ export function parseMarkdown(src, base = 0) {
             });
             i += 2;
             const rows = [];
-            while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+            while (i < end) {
                 rows.push(tableCells(lines[i]).map(parseInline));
                 i++;
             }
@@ -405,8 +414,10 @@ function renderInline(c, o) {
             case 'br': return h('br');
             case 'img': {
                 const kind = linkKind(x.src), label = x.alt || x.src.split('/').pop() || 'Image';
-                if (kind === 'rel')
-                    return h('button', { class: 'link md-image', title: x.src, onclick: () => o.openRel(x.src) }, fi('img'), label, x.alt ? h('span', { class: 'mut small' }, x.src.split('/').pop() || x.src) : null);
+                if (o.noImages)
+                    return label;
+                if (kind === 'rel' && o.openRel)
+                    return h('button', { class: 'link md-image', title: x.src, onclick: () => o.openRel?.(x.src) }, fi('img'), label, x.alt ? h('span', { class: 'mut small' }, x.src.split('/').pop() || x.src) : null);
                 if (kind === 'web')
                     return h('a', { href: x.src.trim(), target: '_blank', rel: 'noopener noreferrer' }, `[image: ${label}]`);
                 return h('span', { class: 'mut', title: x.src }, `[image: ${label}]`);
@@ -417,13 +428,19 @@ function renderInline(c, o) {
                 if (kind === 'web')
                     return h('a', { href: x.href.trim(), target: '_blank', rel: 'noopener noreferrer' }, ...kids);
                 if (kind === 'rel')
-                    return h('button', { class: 'link', title: x.href, onclick: () => o.openRel(x.href) }, ...kids);
+                    return o.openRel ? h('button', { class: 'link', title: x.href, onclick: () => o.openRel?.(x.href) }, ...kids)
+                        : h('span', {}, ...kids);
                 if (kind === 'anchor') {
                     return h('button', {
                         class: 'link', title: x.href,
                         onclick: (e) => {
                             const root = e.target.closest('.mdv');
-                            root?.querySelector(`[data-slug="${CSS.escape(decodeURIComponent(x.href.slice(1)))}"]`)?.scrollIntoView({ block: 'start' });
+                            let slug = x.href.slice(1);
+                            try {
+                                slug = decodeURIComponent(slug);
+                            }
+                            catch { /* a literal percent may be part of a link */ }
+                            root?.querySelector(`[data-slug="${CSS.escape(slug)}"]`)?.scrollIntoView({ block: 'start' });
                         },
                     }, ...kids);
                 }

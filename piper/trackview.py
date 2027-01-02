@@ -1,7 +1,7 @@
 """Tracks for the GUI: which repositories have questions, what waits for the human, and the rows in Needs you.
 
-Module `tracks`. Everything here is read from the logs (tracks.py) when it is asked for; nothing is stored and no thread
-runs. A repository is found by its folder in tracks/ and named by the projects and sessions whose RECORDED root
+Module `tracks`. Questions and tracks are read from the logs (tracks.py); the list adds private explanations
+(trackexplain.py). A repository is found by its folder in tracks/ and named by the projects and sessions whose RECORDED root
 (sessions.repo_top) it is: a request for /api/state never waits for git. A project left out in Settings > Tracks is not
 shown; what it recorded stays in the log. Every track and question names its project (TrackView._tracks_shown).
 """
@@ -108,7 +108,7 @@ class TrackView:
 
     def tracks_summary(self) -> dict | None:
         """/api/state `tracks`: None while the module is off. The view reads its list again when `v` changes: with an
-        event or a project shown or hidden, a log that cannot be read, what is said about the search, and settings that
+        event or a project shown or hidden, a log that cannot be read, the state of Explain, what is said about the search, and settings that
         cannot be read. `skip` and `off` are for a session's menu: the left-out projects (None: a damaged list, off
         everywhere) and the sessions the user keeps out. Not with a reading of the scribe alone, nor with a line that is only damaged."""
         if not features.on(tracks.MODULE):
@@ -119,8 +119,9 @@ class TrackView:
         said = [scribe[k] for k in ("on", "error", "at", "unread", "newest", "until", "lifted", "daily")]
         seen = [[r["id"], r["project"], r["state"]["seq"], len(r["state"]["points"]), len(r["state"]["tracks"])] for r in shown]
         off = [s.id for s in list(self.sessions.values()) if s.tracks_off]
+        explained = [self._explain_epoch, self._explain_version]
         return {"skip": tracks.skipped(), "off": off, "open": sum(c["open"] for c in counts), "blocking": sum(c["blocking"] for c in counts),
-                "v": hashlib.sha1(json.dumps([seen, unread, said, tracks.skipped() is None]).encode()).hexdigest()[:12]}
+                "v": hashlib.sha1(json.dumps([seen, unread, said, explained, tracks.skipped() is None]).encode()).hexdigest()[:12]}
 
     def tracks_list(self, repo: str = "") -> dict:
         """GET /api/tracks: the repositories, and one of them in full (`repo`, else the one that needs the human most)."""
@@ -130,9 +131,10 @@ class TrackView:
         picked = repo if any(r["id"] == repo for r in rows) else most["id"]
         state = next((r["state"] for r in shown if r["id"] == picked), tracks.empty())
         points = tracks.by_age(state["points"])
+        awaited = [p for p in points if p["state"] in tracks.AWAITED]
         over = sorted((p for p in points if p["state"] == "resolved" and p["answers"]), key=lambda p: p["changed"], reverse=True)
         return {"repos": rows, "repo": picked, "tracks": tracks.by_age(state["tracks"]),
-                "points": [p for p in points if p["state"] in tracks.AWAITED], "over": over[:OVER_MAX], "over_total": len(over),
+                "points": awaited, "over": over[:OVER_MAX], "over_total": len(over), "explained": self._explain_entries(picked, awaited),
                 "damaged": len(state["damaged"]), "unreadable": unread, "scribe": self.scribe_status(),
                 "settings_error": tracks.skipped() is None}
 
@@ -166,13 +168,16 @@ class TrackView:
         return out
 
     def tracks_post(self, op: str, body: dict) -> dict:
-        """POST /api/tracks/answer {repo, id, text, option} and /dismiss {repo, id}."""
-        given = {k: body.get(k, "") for k in ("repo", "id", "text", "option")}
+        """POST /api/tracks/answer {repo, id, text, option}, /dismiss {repo, id} or /explain {repo, id, focus}."""
+        fields = ("repo", "id", "focus") if op == "explain" else ("repo", "id", "text", "option")
+        given = {k: body.get(k, "") for k in fields}
         if not all(isinstance(v, str) for v in given.values()):
-            raise ValueError("repo, id, text and option must be texts")
-        points = self._tracks_shown_repo(given["repo"])["state"]["points"]
-        if given["id"] not in points:
-            raise KeyError(given["id"])
+            raise ValueError("%s and %s must be texts" % (", ".join(fields[:-1]), fields[-1]))
+        repo, ident = given["repo"], given["id"]
+        state = self._tracks_shown_repo(repo)["state"]
+        point = state["points"][ident]
+        if op == "explain":
+            return self.track_explain(repo, state, point, given["focus"])
         if op == "dismiss":
-            return self.track_dismiss(given["repo"], given["id"])
-        return self.track_answer(given["repo"], given["id"], given["text"], given["option"])
+            return self.track_dismiss(repo, ident)
+        return self.track_answer(repo, ident, given["text"], given["option"])

@@ -20,15 +20,12 @@ class Element {
   removeChild(c) { this.drop(c); }
   replaceChildren() { for (const c of [...this.children]) this.drop(c); }
   contains(n) { return walk(this).includes(n); }
-  querySelector(sel) {
-    const field = sel.match(/^\[data-f="([^"]+)"\]$/)?.[1];
-    if (field) return walk(this).find(e => e.dataset?.f === field) ?? null;
-    if (sel === 'button[data-f^="search:"]') return walk(this).find(e => e.tagName === 'button' && e.dataset?.f?.startsWith('search:')) ?? null;
-    return null;
-  }
-  querySelectorAll(sel) { return walk(this).filter(e => sel === '[data-f]' ? e.dataset?.f : sel === 'time[data-at]' ? e.tagName === 'time' : false); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+  querySelectorAll(sel) { return walk(this).slice(1).filter(e => sel === '[data-f]' ? e.dataset?.f : sel === 'time[data-at]' ? e.tagName === 'time'
+    : sel.startsWith('[data-f="') ? e.dataset?.f === sel.slice(9, -2)
+    : sel === 'button[data-f^="search:"]' ? e.tagName === 'button' && e.dataset?.f?.startsWith('search:') : sel === '.tk-list' ? e.className === 'tk-list' : sel === 'a, button' ? ['a', 'button'].includes(e.tagName) : false); }
   getBoundingClientRect() { return { width: 0, height: 0 }; }
-  setSelectionRange() {}
+  setSelectionRange(start, end, direction) { this.selectionStart = start; this.selectionEnd = end; this.selectionDirection = direction; }
   scrollIntoView() {}
   focus() { if (!this.disabled) document.activeElement = this; }
   get textContent() { return this.children.map(c => c.textContent).join(''); }
@@ -38,7 +35,8 @@ const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
 globalThis.HTMLElement = Element;
 globalThis.HTMLTextAreaElement = class extends Element {};
 globalThis.HTMLInputElement = class extends Element {};
-globalThis.document = { createElement: tag => tag === 'textarea' ? new HTMLTextAreaElement(tag) : new Element(tag), createTextNode: t => new Text(t), activeElement: null, documentElement: new Element('html'), addEventListener() {} };
+globalThis.document = { createElement: tag => tag === 'textarea' ? new HTMLTextAreaElement(tag) : tag === 'input' ? new HTMLInputElement(tag) : new Element(tag),
+  createTextNode: t => new Text(t), activeElement: null, documentElement: new Element('html'), addEventListener() {} };
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 globalThis.addEventListener ??= () => {};
 globalThis.location = { origin: 'http://127.0.0.1:1', protocol: 'http:', host: '127.0.0.1:1', hash: '', search: '' };
@@ -62,7 +60,7 @@ const point = (id, more = {}) => ({ id, title: `Question ${id}`, context: 'Why i
   blocking: false, meanwhile: '', state: 'open', opened: at(1), changed: at(1), answers: [], ...more });
 const SCRIBE = (more = {}) => ({ day: '2026-01-01', on: true, calls: 1, daily: 200, error: '', at: 0, unread: 0, newest: 0, until: null, lifted: {}, ...more });
 const LIST = (points, more = {}) => ({ repos: [{ id: 'r1', project: 'acme/shop', open: points.length, blocking: 0 }], repo: 'r1', tracks: [], points, over: [], over_total: 0,
-  damaged: 0, unreadable: 0, settings_error: false, scribe: SCRIBE(), ...more });
+  explained: {}, damaged: 0, unreadable: 0, settings_error: false, scribe: SCRIBE(), ...more });
 const SESSION = { title: 'Checkout', project: 'acme/shop', word: 'working', glyph: 'run', live: true };
 
 function view(more = {}) {
@@ -77,6 +75,7 @@ const SHOP = () => LIST([point('q1', { title: 'Of the shop' })], { repos: REPOS 
 const BLOG = () => LIST([point('q1', { title: 'Of the blog', blocking: true })], { repos: REPOS, repo: 'r2' });
 const open = f => f('text:q1')?.parent && f('card:q1').attrs['aria-expanded'] === 'true';
 const type = (box, text) => { box.value = text; box.listeners.input?.({ target: box }); };
+const explanation = (more = {}) => ({ state: 'ready', text: 'The cart has a **timeout**.', focus: '', files: [], conversation: true, at: at(3), error: '', ...more });
 
 test('questions stand under their work: a group that stands still first, then the longest waiting', () => {
   const p = [point('q1', { opened: at(5), track: 't1' }), point('q2', { opened: at(1), track: 't2' }), point('q3', { opened: at(9), track: 't1', blocking: true })];
@@ -359,6 +358,7 @@ test('a session that is gone cannot be answered; a question the scribe found can
   o.v.show(); await later();
   assert.match(o.text(), /would reach nobody/);
   assert.equal(o.f('text:q1'), undefined);
+  assert.equal(o.f('explain:q1'), undefined);
   assert.ok(o.f('drop:q1'));
   list = LIST([point('q2', { by: 'scribe' })]);
   o = view();
@@ -367,6 +367,159 @@ test('a session that is gone cannot be answered; a question the scribe found can
   assert.equal(no.textContent, 'Not a question');
   no.listeners.click(); await later();
   assert.deepEqual(asked.find(a => a[0] === 'POST'), ['POST', '/api/tracks/dismiss', { repo: 'r1', id: 'q2' }]);
+});
+
+test('Explain starts from the card or Enter and the answer can still be sent', async () => {
+  const q = point('q1', { meanwhile: 'Work on shipping.', options: [{ id: 'a', text: 'Keep it' }] });
+  list = LIST([q]);
+  const { v, f, text } = view();
+  v.show(); await later();
+  const box = f('focus:q1'), answer = f('text:q1');
+  assert.equal(box.attrs.placeholder, 'What is unclear? (optional)');
+  assert.equal(box.attrs['aria-label'], box.attrs.placeholder);
+  assert.equal(box.attrs.maxlength, '300');
+  assert.match(f('explain:q1').attrs.title, /a separate Claude.*the agent is not told/);
+  assert.match(text(), /Meanwhile: Work on shipping\.Explain.*Keep it/);
+  type(box, '  Why now?  ');
+  type(answer, 'Half a sentence');
+  const enter = more => box.listeners.keydown({ key: 'Enter', preventDefault() {}, ...more });
+  enter({ isComposing: true }); enter({ keyCode: 229 });
+  assert.equal(asked.filter(a => a[0] === 'POST').length, 0);
+  list = LIST([q], { explained: { q1: explanation({ state: 'running', text: '', at: '' }) } });
+  box.focus(); enter({}); await later();
+  assert.deepEqual(asked.find(a => a[0] === 'POST'), ['POST', '/api/tracks/explain', { repo: 'r1', id: 'q1', focus: 'Why now?' }]);
+  assert.equal(f('focus:q1'), box);
+  assert.equal(document.activeElement, box);
+  assert.equal(box.value, '');
+  assert.ok(f('explain:q1').disabled);
+  assert.match(text(), /Reading the conversation and the project's files\. This takes a minute or two\./);
+  assert.ok(walk(v.el).some(e => e.attrs?.role === 'status' && e.textContent.startsWith('Reading the conversation')));
+  enter({});
+  assert.equal(asked.filter(a => a[0] === 'POST').length, 1);
+  assert.equal(f('text:q1'), answer);
+  assert.equal(answer.value, 'Half a sentence');
+  assert.equal(answer.readOnly, false);
+  f('opt:q1:a').listeners.click();
+  f('go:q1').listeners.click(); await later();
+  assert.deepEqual(asked.filter(a => a[0] === 'POST').at(-1), ['POST', '/api/tracks/answer', { repo: 'r1', id: 'q1', text: 'Half a sentence', option: 'a' }]);
+});
+
+test('a refused Explain restores the focus and keeps the optional text', async () => {
+  list = LIST([point('q1')]);
+  const { v, f, toasts } = view();
+  v.show(); await later();
+  const box = f('focus:q1'), button = f('explain:q1');
+  type(box, 'Why?');
+  refuse = 409;
+  button.focus(); button.listeners.click(); await later();
+  assert.match(toasts[0], /could not be started: .*closed/);
+  assert.equal(f('focus:q1'), box);
+  assert.equal(document.activeElement, box);
+  assert.equal(box.value, 'Why?');
+  assert.equal(f('explain:q1').disabled, false);
+});
+
+test('an explanation update preserves composition, selection and scroll', async () => {
+  const q = point('q1');
+  list = LIST([q]);
+  const { v, f, text } = view();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); v.show(); await later();
+  const box = f('focus:q1');
+  type(box, 'Why is it unclear?');
+  box.focus(); box.setSelectionRange(4, 8, 'backward'); box.scrollLeft = 5;
+  box.listeners.compositionstart();
+  v.el.querySelector('.tk-list').scrollTop = 73;
+  list = LIST([q], { explained: { q1: explanation() } });
+  v.sync({ open: 1, blocking: 0, v: 'b' }); await later();
+  f('oldest').listeners.click();
+  box.listeners.keydown({ key: 'Enter', preventDefault() {} });
+  assert.equal(asked.filter(a => a[0] === 'POST').length, 0);
+  assert.doesNotMatch(text(), /Explanation by Claude/);
+  box.listeners.compositionend(); await later();
+  assert.match(text(), /Explanation by Claude/);
+  assert.equal(f('focus:q1'), box);
+  assert.equal(document.activeElement, box);
+  assert.equal(box.value, 'Why is it unclear?');
+  assert.deepEqual([box.selectionStart, box.selectionEnd, box.selectionDirection, box.scrollLeft], [4, 8, 'backward', 5]);
+  assert.equal(v.el.querySelector('.tk-list').scrollTop, 73);
+});
+
+test('provenance and safe Markdown stay visible while Explain retries or fails', async t => {
+  const q = point('q1'), now = Date.parse(at(4));
+  const note = explanation({ text: '**Timeout** \u202e <script>code</script> ![Picture](https://example.com/image.png) '
+    + '[Web](https://example.com/info) [File](docs/a.md) [Bad](javascript:bad())', focus: 'Why \u202e now?',
+    files: ['a.py', 'b.ts', 'c\u202e.md', 'd.sh', 'e.css', 'f.txt', 'g.json', 'h.html'], conversation: false });
+  const result = () => LIST([q], { explained: { q1: note } });
+  t.mock.method(Date, 'now', () => now);
+  list = result();
+  const { v, f, text } = view();
+  v.sync({ open: 1, blocking: 0, v: 'a' }); v.show(); await later();
+  assert.match(text(), /Explanation by Claude, .*about: Why \[U\+202E\] now\?/);
+  assert.match(text(), /Read: a\.py, b\.ts, c\[U\+202E\]\.md, d\.sh, e\.css, and 3 more/);
+  assert.match(text(), /The conversation could not be read/);
+  assert.ok(walk(v.el).some(e => e.tagName === 'strong' && e.textContent === 'Timeout'));
+  assert.match(text(), /\[U\+202E\] <script>code<\/script> Picture/);
+  assert.ok(!walk(v.el).some(e => ['img', 'script'].includes(e.tagName)));
+  assert.deepEqual(walk(v.el).filter(e => e.tagName === 'a').map(e => e.attrs.href), ['https://example.com/info']);
+  const age = () => walk(v.el).find(e => e.tagName === 'time' && e.parent.textContent.startsWith('Explanation by Claude')).textContent;
+  const first = age();
+  t.mock.method(Date, 'now', () => now + 3600e3);
+  v.sync({ open: 1, blocking: 0, v: 'a' });
+  assert.notEqual(age(), first);
+  assert.equal(f('explain:q1').textContent, 'Explain again');
+  note.state = 'running'; list = result();
+  f('explain:q1').listeners.click(); await later();
+  assert.ok(f('explain:q1').disabled);
+  assert.match(text(), /Timeout/);
+  note.state = 'failed'; note.error = 'Could not read \u202e the files'; list = result();
+  v.sync({ open: 1, blocking: 0, v: 'b' }); await later();
+  assert.match(text(), /The explanation could not be written: Could not read \[U\+202E\] the files/);
+  assert.match(text(), /Timeout/);
+  assert.equal(f('explain:q1').disabled, false);
+});
+
+test('the explanation and its fold belong to one question in one repository', async () => {
+  list = repo => repo === 'r2' ? BLOG() : { ...SHOP(), explained: { q1: explanation({ text: 'About the shop cart.' }) } };
+  const { v, f, text } = view();
+  const pick = async value => { f('repo').listeners.change({ target: { value } }); await later(); };
+  v.show(); await later();
+  type(f('focus:q1'), 'Why this cart?');
+  f('fold:q1').focus(); f('fold:q1').listeners.click();
+  assert.equal(f('fold:q1').attrs['aria-expanded'], 'false');
+  assert.equal(document.activeElement, f('fold:q1'));
+  await pick('r2');
+  assert.doesNotMatch(text(), /Explanation by Claude|About the shop cart/);
+  assert.equal(f('focus:q1').value, '');
+  await pick('r1');
+  assert.equal(f('focus:q1').value, 'Why this cart?');
+  assert.equal(f('fold:q1').attrs['aria-expanded'], 'false');
+  f('fold:q1').listeners.click();
+  assert.match(text(), /About the shop cart/);
+});
+
+test('a retained draft loses its explanation when the current list omits the question', async () => {
+  const q = point('q1'), explained = { q1: explanation() };
+  list = LIST([q], { explained });
+  const { v, f, text } = view();
+  v.show(); await later();
+  assert.match(text(), /The cart has a timeout/);
+  type(f('text:q1'), 'Half an answer');
+  list = LIST([point('q2')]);
+  v.sync({ open: 1, blocking: 0, v: 'b' }); await later();
+  assert.equal(f('explain:q1'), undefined);
+  assert.equal(f('focus:q1'), undefined);
+  assert.equal(f('fold:q1'), undefined);
+  assert.doesNotMatch(text(), /The cart has a timeout/);
+  assert.equal(f('text:q1').value, 'Half an answer');
+});
+
+test('an explanation listed for an answered card starts folded', async () => {
+  list = LIST([point('q1', { state: 'answered' })], { explained: { q1: explanation() } });
+  const answered = view();
+  answered.v.show('r1:q1'); await later();
+  assert.equal(answered.f('focus:q1'), undefined);
+  assert.equal(answered.f('explain:q1'), undefined);
+  assert.equal(answered.f('fold:q1').attrs['aria-expanded'], 'false');
 });
 
 test('settings that cannot be read are said, not shown as an empty list', async () => {

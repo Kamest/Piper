@@ -291,14 +291,16 @@ stores them `by` the scribe in the session that wrote the message; it can settle
 after the human wrote again. It is off until enabled. A budget stop holds replies in bounded queues, including for ended
 sessions. A repeatedly failed reply waits for a retry without holding up newer ones. The GUI can ask once for the
 replies it showed or lift the daily or 90 % plan stop for the window shown (`tracks/scribe.json`); Claude's full plan still holds.
-`trackview.py` is the GUI's side: `GET /api/tracks` and the answer, dismissal and search controls use the full GUI token.
+`trackview.py` is the GUI's side: `GET /api/tracks` and the answer, dismissal, Explain and search controls use the full GUI token. Explain
+(`trackexplain.py`) reads the session's conversation and project files under the project's hidden-files rule using up to
+five tool-free Sonnet calls, and stores the explanation for the human in `explained/` beside the log.
 A repository is named by the projects the host recorded for it, and one left out is not found. Every event carries the project key, without the
 worktree and as it was then: where a left-out project shares the repository, only what stands under a key known to be
 another project's is shown, because the left-out one may have been renamed. A log that cannot be read is counted and said, and
 holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
 list only while its view is open, when the version changed or the last reading failed. A question that blocks an
 agent is a row of Needs you (`feed._queue_all`) until it is answered. Unread replies from a stop or a repeated
-failure have one computer-wide row. The side conversation about a question is still to be built.
+failure have one computer-wide row.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

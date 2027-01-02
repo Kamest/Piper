@@ -6,6 +6,16 @@ running sessions survive it.
 
 ## Unreleased
 
+- Tracks: **Explain** in an open question's card. A separate Claude Sonnet reads the session's conversation and the
+  project's files and writes what you need to know to decide, with an optional focus ("What is unclear?"). It has no
+  tools: it asks for excerpts in up to five calls, and piperd serves them from the session's own checkout under the
+  hidden-files rule, which is checked again before each round. It says what it could not find, and the card names the files
+  it read. The text stays with the question, only for you: the agent does not get it. You can write or send your answer
+  meanwhile. At list prices one explanation cost 0.15 to 0.60 USD (measured 2026-12-31 with Claude Code 2.1.358). Of a
+  long conversation it reads the first message, what led to the question, and both ends of what followed. Verified by
+  `test_tracks_explain.py`, `tracks.test.mjs` and `editor.test.mjs`, in headless Chromium (1440 and 390 px, dark and light)
+  and with real Claude Sonnet calls. Not tried yet: a real phone, companion extensions.
+
 ## 0.1.77 (2027-01-02)
 
 - Phone: an approval card shown over the Agent takes taps. The Agent makes the detail it covers inactive, and the card was

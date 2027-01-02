@@ -381,17 +381,19 @@ def posix_to_python(pattern: str) -> str | None:
 
 
 def _walk_grep(real_root: str, full: str, hidden, rx, glob, out: dict, limit: int, deadline: float | None = None,
-               all: bool = False, per_file: int = 0) -> bool:
+               all: bool = False, per_file: int = 0, clean=None) -> bool:
     """Matches below `full` (a dir or one regular file) into out["matches"]; out["files"] is the
     file budget shared by every pass of one search, out["skipped_large"] / ["skipped_links"]
     count what was not searched. True when the search must stop (truncated: the budget, the
     limit or the deadline). NOISE is not entered unless `all`. per_file > 0: a file shows at most that many
     matches, the rest are counted in out["more"][path] (S2: one file never eats the whole limit)."""
-    import time
     matches = out["matches"]
 
+    def expired() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
     def one(dirpath: str, frel: str, fn: str) -> bool:
-        if deadline is not None and time.monotonic() > deadline:
+        if expired():
             return True
         # a `.git` FILE (a worktree's or submodule's gitlink) is git's, never a search hit
         if fn == ".git" or guard.is_git_path(frel) or hidden(frel) or (not all and fn in NOISE) \
@@ -414,6 +416,8 @@ def _walk_grep(real_root: str, full: str, hidden, rx, glob, out: dict, limit: in
         if b"\0" in raw[:8192]:
             return False
         for i, line in enumerate(split_lines(raw.decode("utf-8", "replace")), 1):
+            if expired():
+                return True
             if rx.search(line):
                 if per_file and out.setdefault("per", {}).get(frel, 0) >= per_file:
                     more = out.setdefault("more", {})
@@ -421,7 +425,7 @@ def _walk_grep(real_root: str, full: str, hidden, rx, glob, out: dict, limit: in
                     continue
                 if per_file:
                     out["per"][frel] = out["per"].get(frel, 0) + 1
-                matches.append({"path": frel, "line": i, "text": line[:400]})
+                matches.append({"path": frel, "line": i, "text": (clean(line) if clean else line)[:400]})
                 if len(matches) >= limit:
                     return True
         return False
@@ -430,10 +434,17 @@ def _walk_grep(real_root: str, full: str, hidden, rx, glob, out: dict, limit: in
         frel = os.path.relpath(full, real_root)
         return one(os.path.dirname(full), frel, os.path.basename(full))
     for dirpath, dirnames, filenames in os.walk(full, followlinks=False):
+        if expired():
+            return True
         drel = os.path.relpath(dirpath, real_root)
         drel = "" if drel == "." else drel
-        dirnames[:] = [d for d in dirnames if d != ".git" and (all or d not in NOISE)
-                       and not hidden(os.path.join(drel, d) if drel else d)]
+        keep = []
+        for d in dirnames:
+            if expired():
+                return True
+            if d != ".git" and (all or d not in NOISE) and not hidden(os.path.join(drel, d) if drel else d):
+                keep.append(d)
+        dirnames[:] = keep
         for fn in filenames:
             if one(dirpath, os.path.join(drel, fn) if drel else fn, fn):
                 return True
@@ -442,15 +453,16 @@ def _walk_grep(real_root: str, full: str, hidden, rx, glob, out: dict, limit: in
 
 def grep(root: str, pattern: str, hidden, rel: str = ".", glob: str | None = None,
          ignore_case: bool = False, limit: int = MAX_MATCHES, all: bool = False,
-         literal: bool = False, word: bool = False, per_file: int = 0) -> dict:
+         literal: bool = False, word: bool = False, per_file: int = 0, *, deadline: float | None = None, clean=None) -> dict:
     """Agents' grep tool and the GUI's fallback: a regex unless the GUI asks for `literal` text / whole `word`s
-    (the defaults stay a regex - S6). per_file: see _walk_grep; "more" then counts the matches past the cap."""
+    (the defaults stay a regex - S6). per_file: see _walk_grep; "more" then counts the matches past the cap.
+    A deadline bounds the walk, and clean can scrub matching lines before they are clipped."""
     if len(pattern) > 500:
         raise FsError("pattern longer than 500 characters")
     rx = _compile(search_regex(pattern, literal, word), ignore_case, checked=True)   # the limit is the typed query's
     full, base = _resolve(root, rel, hidden)
     out = {"matches": [], "files": 0}
-    cut = _walk_grep(os.path.realpath(root), full, hidden, rx, glob, out, limit, all=all, per_file=per_file)
+    cut = _walk_grep(os.path.realpath(root), full, hidden, rx, glob, out, limit, deadline, all=all, per_file=per_file, clean=clean)
     res = {"matches": out["matches"], "truncated": cut, "engine": "python",
            "skipped_large": out.get("skipped_large", 0), "skipped_links": out.get("skipped_links", 0)}
     if per_file:

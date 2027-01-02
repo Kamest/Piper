@@ -188,8 +188,9 @@ Routes:
   POST /api/feed/seen {ts}        POST /api/feed/dismiss {key}   POST /api/feed/undismiss {}   POST /api/feed/mute {key, minutes} (0 = unmute)
   POST /api/feed/chat {text}      queue a message   POST /api/feed/chat/cancel {id}   POST /api/feed/chat/retry {id}   POST /api/feed/chat/start {}
   Tracks (tracks.py, trackview.py; module off = 404 and no field; /api/state carries `tracks` {open, blocking, v, skip, off}):
-  GET  /api/tracks ?repo=         the repositories, and one of them: its questions, tracks and answered questions
+  GET  /api/tracks ?repo=         the repositories, and one of them: its questions, tracks, answers and explanations
   POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   off the list
+  POST /api/tracks/explain {repo, id, focus?}   start a private explanation of an open question
   POST /api/tracks/use {id, use}  who keeps an eye on a session: `tracks`, `lead` (its project's) or `none`
   POST /api/tracks/search {do: read|go|rest|retry, newest (read), why: limit|plan and until (go)}   -> {ok, scribe}; 409 while off
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
@@ -1370,7 +1371,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if body is None and len(parts) == 2:
                 self._json(200, MANAGER.tracks_list(((q or {}).get("repo") or [""])[0]))
-            elif body is not None and parts[2:] in (["answer"], ["dismiss"]):
+            elif body is not None and parts[2:] in (["answer"], ["dismiss"], ["explain"]):
                 self._json(200, MANAGER.tracks_post(parts[2], body))
             elif body is not None and parts[2:] == ["use"]:
                 self._json(200, MANAGER.track_use(str(body.get("id") or ""), str(body.get("use") or "")))
