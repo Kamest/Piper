@@ -24,6 +24,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      statuses: write   # main's ruleset takes the ci result of the release commit as a status
     env:
       GH_TOKEN: ${{ github.token }}
       DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}

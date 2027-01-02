@@ -105,7 +105,13 @@ class CoreRunTest(unittest.TestCase):
         def sh(*argv, check=True):
             if argv[0] != "gh":
                 return real(*argv, check=check)
-            self.events.append(argv[1:3] + (argv[argv.index("--target") + 1],))
+            if argv[1] == "api":
+                sha = argv[4].rsplit("/", 1)[1]
+                self.assertIn("state=success", argv)
+                self.assertNotEqual(self.run_git(self.origin, "rev-parse", "main"), sha, "statuses come before main")
+                self.events.append(("status", argv[argv.index("state=success") + 2], sha))
+            else:
+                self.events.append(argv[1:3] + (argv[argv.index("--target") + 1],))
             return subprocess.CompletedProcess(argv, 0, "", "")
         for p in (mock.patch.object(R, "sh", sh), mock.patch.object(R, "dispatch", self.dispatch)):
             p.start()
@@ -133,7 +139,8 @@ class CoreRunTest(unittest.TestCase):
     def test_ci_then_main_then_release_then_phones_all_on_one_commit(self):
         R.core(False, "2027-01-03")
         sha = self.run_git(self.origin, "rev-parse", "main")
-        self.assertEqual(self.events, [("ci.yml", "release/v0.1.78", sha), ("release", "create", "v0.1.78")[:2] + (sha,),
+        self.assertEqual(self.events, [("ci.yml", "release/v0.1.78", sha), ("status", "context=build-check", sha),
+                                       ("status", "context=unit", sha), ("release", "create", sha),
                                        ("mobile.yml", "v0.1.78", sha)])
         self.assertIn("## 0.1.78 (2027-01-03)\n\n- New.", self.run_git(self.origin, "show", "main:CHANGELOG.md"))
         self.assertEqual(self.run_git(self.origin, "branch", "--list", "release/*"), "")
@@ -161,7 +168,7 @@ class CoreRunTest(unittest.TestCase):
             self.run_git(other, "push", "-q", "origin", "HEAD:main")
         self.on_ci = merge
         R.core(False, "2027-01-03")
-        self.assertEqual([e[0] for e in self.events], ["ci.yml", "ci.yml", "release", "mobile.yml"])
+        self.assertEqual([e[0] for e in self.events], ["ci.yml", "status", "status"] * 2 + ["release", "mobile.yml"])
         self.assertIn("merged.txt", self.run_git(self.origin, "ls-tree", "--name-only", "main"))
 
     def test_a_core_change_without_an_entry_fails_instead_of_never_shipping(self):
@@ -224,6 +231,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("(github.ref == 'refs/heads/main' || inputs.dry_run)", release)
         self.assertIn("cancel-in-progress: false", release)
         self.assertNotIn("secrets.", release)
+        self.assertIn("statuses: write", release)
+        jobs = (flows / "ci.yml").read_text().split("\njobs:\n", 1)[1]
+        self.assertEqual(re.findall(r"^  ([\w-]+):$", jobs, re.M), R.REQUIRED)
         for name in ("ci.yml", "mobile.yml", "desktop.yml", "desktop-release.yml", "pages.yml"):
             self.assertRegex((flows / name).read_text(), r"(?m)^  workflow_dispatch:", name)
         self.assertIn("'--clobber'", (flows / "desktop.yml").read_text())

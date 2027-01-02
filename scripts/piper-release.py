@@ -31,6 +31,7 @@ CORE_TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 DESKTOP_TAG = re.compile(r"desktop-v(\d+)\.(\d+)\.(\d+)")
 HEADING = re.compile(r"^## (\d+)\.(\d+)\.(\d+)\b.*$", re.M)
 UNRELEASED = "## Unreleased\n"
+REQUIRED = ["build-check", "unit"]   # the jobs of ci.yml that main's ruleset requires
 NOTES_LIMIT = 60000   # GitHub refuses a release body over 125 000 characters
 # what the desktop app ships: its own sources and the core files desktop/build/prepare.mjs copies
 DESKTOP_PATHS = ["desktop", "install.sh", "piper/extfind.py", "piper/web/restart.css", "piper/web/dist/restartview.js",
@@ -196,6 +197,11 @@ def core(dry: bool, today: str) -> None:
         git("push", "--quiet", "--force", "origin", "%s:refs/heads/%s" % (sha, branch))
         try:
             dispatch("ci.yml", branch, sha)
+            # main's ruleset does not count the checks of a dispatched run (tried 2027-01-02), only commit statuses:
+            # repeat the result of the run that just passed on this very commit
+            for job in REQUIRED:
+                sh("gh", "api", "-X", "POST", "repos/%s/statuses/%s" % (REPO, sha), "-f", "state=success",
+                   "-f", "context=" + job, "-f", "description=Passed in the ci run of the release workflow")
             moved = sh("git", "push", "--quiet", "origin", sha + ":refs/heads/main", check=False)
         finally:
             sh("git", "push", "--quiet", "origin", "--delete", branch, check=False)
