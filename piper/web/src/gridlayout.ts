@@ -225,7 +225,7 @@ export function resetSplit(fr: GridFr, group: number, index: number): GridFr {
   return dragSplit(fr, group, index, (lo + hi) / 2);
 }
 
-export type PaneKind = 'session' | 'host' | 'db' | 'files' | 'http';
+export type PaneKind = 'session' | 'host' | 'db' | 'files' | 'http' | 'tracks';
 
 /** D1: the Files pane (one - it lends the Files view's browser) and the Database pane that follows the active
  *  session's project (⌘D; not counted in GRID_DB_MAX - its connection list is the project's) */
@@ -233,15 +233,16 @@ export const FILES_PANE = 'files';
 export const DB_HERE = 'db:here';
 /** 9.42: the HTTP pane - the HTTP tab's panel lent to the grid like Files, on the active session's project */
 export const HTTP_PANE = 'http';
+export const TRACKS_PANE = 'tracks';
 
 /** W26: what a grid pane shows, by its id - a host shell is `host-<hex>` (hostterm.py), a Database pane `db:<n>` /
  *  `db:here`, Files `files`, HTTP `http` (9.42) */
 export function paneKind(id: string): PaneKind {
-  return id === FILES_PANE ? 'files' : id === HTTP_PANE ? 'http' : id.startsWith('host-') ? 'host' : /^db:([1-9]|here)$/.test(id) ? 'db' : 'session';
+  return id === FILES_PANE ? 'files' : id === HTTP_PANE ? 'http' : id === TRACKS_PANE ? 'tracks' : id.startsWith('host-') ? 'host' : /^db:([1-9]|here)$/.test(id) ? 'db' : 'session';
 }
 
 /** the panes next to the active session that follow its project: Files, HTTP (9.42), its Database */
-const BESIDE = [FILES_PANE, HTTP_PANE, DB_HERE];
+const BESIDE = [FILES_PANE, HTTP_PANE, TRACKS_PANE, DB_HERE];
 
 /** 9.37: a beside pair - one session with Files / HTTP / its project's Database next to it, nothing else. The Basic preset
  *  (no grid module) keeps this; the grid module gates only the grid of several sessions, host shells and db:1..3 */
@@ -258,13 +259,13 @@ export function nextDbPane(ids: string[]): string {
 /** the grid's panes in order (9.45: the pick is the whole state, no Automatic). A pick keeps its live sessions, its listed host shells (`hosts` null = the host module off:
  *  none) and its Database panes (`db` false = the module is off), once each, GRID_DB_MAX Database panes at most;
  *  9.42: the HTTP pane while the http module is on */
-export function gridPanes(pick: string[], live: string[], hosts: string[] | null, db: boolean, http = true): string[] {
+export function gridPanes(pick: string[], live: string[], hosts: string[] | null, db: boolean, http = true, tracks = true): string[] {
   const out: string[] = [];
   let dbs = 0;
   for (const id of pick) {
     if (out.includes(id)) continue;
     const k = paneKind(id);
-    if (k === 'session' ? !live.includes(id) : k === 'host' ? !hosts?.includes(id) : k === 'files' ? false : k === 'http' ? !http
+    if (k === 'session' ? !live.includes(id) : k === 'host' ? !hosts?.includes(id) : k === 'files' ? false : k === 'http' ? !http : k === 'tracks' ? !tracks
       : !db || (id !== DB_HERE && ++dbs > GRID_DB_MAX)) continue;
     out.push(id);
   }
@@ -273,9 +274,9 @@ export function gridPanes(pick: string[], live: string[], hosts: string[] | null
 
 /** a changed pick, remembered: the host shells of the old pick are kept while the policy is off (they come back
  *  with it - a shell closed for good is gone from piperd's list and drops out then); the same for Database panes and HTTP */
-export function keepPick(next: string[], old: string[] | null, hostsOn: boolean, dbOn: boolean, httpOn = true): string[] {
+export function keepPick(next: string[], old: string[] | null, hostsOn: boolean, dbOn: boolean, httpOn = true, tracksOn = true): string[] {
   const keep = (old ?? []).filter((id) => !next.includes(id) && ((!hostsOn && paneKind(id) === 'host') || (!dbOn && paneKind(id) === 'db')
-    || (!httpOn && paneKind(id) === 'http')));
+    || (!httpOn && paneKind(id) === 'http') || (!tracksOn && paneKind(id) === 'tracks')));
   return [...next.slice(0, GRID_MAX), ...keep];
 }
 

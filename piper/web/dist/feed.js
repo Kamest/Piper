@@ -732,6 +732,8 @@ export function createFeed(deps) {
             deps.openProd();
         else if (op.op === 'line')
             deps.openLine?.(String(op.args.line));
+        else if (op.op === 'track' && (op.args.how === 'done' || op.args.how === 'declined'))
+            deps.openTrack?.(a.subject.key, op.args.how);
         else if (op.op === 'track')
             openSubject(a.subject);
         else if (op.op === 'url' && /^https?:\/\//.test(String(op.args.url)))

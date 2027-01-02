@@ -6,6 +6,13 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Tracks shows questions and tasks across projects and connected servers.** Answer questions, mark tasks Done or
+  Won't do, or put either off. Tracks shows when the agent will get your update and lets you undo a task update
+  while it is still queued. Everything that waits for an agent reaches it as one message, with the context of each
+  question. An agent can reread its recently delivered task updates. The pane beside a session
+  has separate cards for questions, tasks and Later. On the source computer, a moved session's points can be discarded.
+  Verified in the Tracks and GUI suites and in headless Chromium at desktop and 390 px widths.
+
 ## 0.1.78 (2027-01-02)
 
 - **Releases by themselves.** Once a day, or with a button in GitHub Actions, what stands under *Unreleased* becomes a release:

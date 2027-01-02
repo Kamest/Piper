@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import copy
 import datetime
+import fcntl
 import glob
 import gzip
 import hashlib
@@ -650,7 +651,7 @@ class Session:
               "idle",   # Claude sits at its prompt: after Stop, also through an idle_prompt Notification
               "submit_at", "clear_at",   # confirmed input boundaries survive controller restarts
               "task_held",       # an initial submission must not replay without a manual check
-              "pending_input",   # refused/uncertain automatic submit: fingerprints only, never prompt text
+              "pending_input",   # refused/uncertain automatic submit: fingerprint and metadata, never prompt text
               "subagents",   # native Claude / Codex agents still executing, preserved across piperd restarts
               "background_tasks",   # Claude shell/monitor tasks indexed from this session's transcript
               "background_since",   # current agent process: old resumed tasks are no longer running
@@ -893,8 +894,9 @@ class Session:
         self.scribe_busy = False
         self.scribe_seen = str(kw.get("scribe_seen") or "")
         self.scribe_seen_at = 0.0                    # retrying an older reply must not replace the newest digest
-        self.answers: dict[str, str] | None = None   # tracks: the user's answers to hand over; None = ask the log
+        self.answers: dict[str, dict] | None = None  # tracks: the user's answers to hand over; None = ask the log
         self.answers_offered: set[str] = set()       # ... those lying in the box for the agent's hook
+        self.answers_typed: set[str] = set()         # ... those the terminal got before the log could be written
         self.answers_off = False                     # ... Tracks is off here, and nothing is left in the box
         self.answers_next = 0.0                      # ... not looked at before (monotonic)
         self.answers_lock = threading.Lock()         # taken before turn_action_lock and lock
@@ -2336,22 +2338,30 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("the Tracks module is off (Settings › Features)")
         if s.kind != "project":
             raise ValueError("only a project session has a repository to keep tracks of")
+        if s.hidden:
+            raise ValueError("This session is no longer in Piper.")
         if s.origin in tracks.GUIDED:
             raise ValueError("Tracks does not watch the sessions of a line or the lead: write your question in your reply")
         if not self._tracks_on(s):   # also left out while the session runs
             raise ValueError("Tracks is off for this project (Settings › Tracks); only the user can change it")
         if args.get("op") in ("open", "ask") and not self._tracks_keep(s):   # read and close: what it asked before
             raise ValueError("the user does not keep this session in Tracks: write your question in your reply")
-        op, out = tracks.agent(self._tracks_repo(s), lead.base(s.project), s.id, args)
-        if op == "read":
-            told = [q["id"] for q in out["questions"] if "answer" in q]
-        else:
-            told = [out["id"]] if "answer" in out else []
-            s.track_asked = s.track_asked or op == "ask"
-            self._tracks_audit("track", s.id, out["id"], op=op)
-        if told:
-            with s.answers_lock:   # it has them now: no hook and no prompt brings them again
+        repo, project = self._tracks_repo(s), lead.base(s.project)
+        if args.get("op") in ("read", "close"):
+            with s.answers_lock:
+                pasted = self._answer_paste(s, repo) if args.get("op") == "read" else ()
+                op, out = tracks.agent(repo, project, s.id, args,
+                                       claim=lambda ident: None if ident in pasted else self._claim_settlement(s, ident))
+                if op == "read":
+                    told = [q["id"] for q in out["questions"] if "answer" in q] + [p["id"] for p in out.get("settlements", [])]
+                else:
+                    told = [out["id"]] if "answer" in out else []
                 self._drop_answers(s, told)
+        else:
+            op, out = tracks.agent(repo, project, s.id, args)
+            s.track_asked = s.track_asked or op == "ask"
+        if op != "read":
+            self._tracks_audit("track", s.id, out["id"], op=op)
         return out
 
     @staticmethod
@@ -2376,13 +2386,42 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("the Tracks module is off (Settings › Features)")
         point = tracks.answer(repo, ident, text, option)
         self._tracks_audit("track-answer", point["session"], ident)
-        s = self.sessions.get(point["session"])
+        self._tracks_refresh_answers(point["session"])
+        return {"id": ident, "state": "answered", "session": point["session"]}
+
+    def _tracks_refresh_answers(self, session: str) -> None:
+        s = self.sessions.get(session)
         if s is not None:
             with s.answers_lock:
                 s.answers, s.answers_next = None, 0.0
-        return {"id": ident, "state": "answered", "session": point["session"]}
 
-    ANSWERS_MAX = 8000   # characters typed in one go
+    def track_settle(self, repo: str, ident: str, how: str, session: str) -> dict:
+        tracks.settle(repo, ident, how)
+        self._tracks_audit("track-settled", session, ident, how=how)
+        self._tracks_refresh_answers(session)
+        return {"id": ident, "state": "answered", "session": session, "settled": how}
+
+    def track_reopen(self, repo: str, ident: str, how: str, session: str) -> dict:
+        s = self.sessions.get(session)
+        if s is None:
+            tracks.reopen(repo, ident, how)
+        else:
+            with s.answers_lock:
+                tracks.reopenable(tracks.load(repo)["points"][ident], how)
+                if ident in self._answer_paste(s, repo):
+                    raise ValueError("The task update may still be in the terminal prompt.")
+                if not self._claim_settlement(s, ident):
+                    try:
+                        self._answers_told(s, repo, [ident], "prompt" if ident in s.answers_typed else "hook")
+                    except OSError:
+                        pass   # the poll retries recording the receipt; Undo is already too late
+                    raise ValueError("The agent already got the task update.")
+                tracks.reopen(repo, ident, how)
+                self._drop_answers(s, [ident])
+        self._tracks_audit("track-reopened", session, ident)
+        return {"id": ident, "state": "open", "session": session}
+
+    ANSWERS_LIVE = ("ready", "working", "waiting", "attention")
     ANSWERS_RETRY_S = 2.0
     ANSWERS_ERROR_S = 30.0
 
@@ -2393,7 +2432,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         counts as delivered only then: when piperd dies in the middle of typing it, it comes again. A hook that dies
         after its rename has it delivered; `track` op `read` still shows it. Never waits for a turn snapshot or a
         revert. Poll loop only."""
-        if s.state not in ("ready", "working", "waiting", "attention"):
+        if s.hidden or s.moved or s.pid is None or s.state not in self.ANSWERS_LIVE:
             s.answers = None   # the next start builds a new box
             return
         if s.answers == {} or time.monotonic() < s.answers_next:
@@ -2421,39 +2460,85 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             return
         names = self._answer_names(s)
         if s.answers is None:
-            s.answers = tracks.undelivered(repo, s.id)
+            s.answers = tracks.answer_parts(tracks.pending(repo, s.id))
             s.answers_offered = {n[:-5] for n in names or [] if n.endswith(".json")}
             self._drop_answers(s, [i for i in s.answers_offered if i not in s.answers])   # left by a crash
+        if s.answers_typed:
+            self._answers_told(s, repo, list(s.answers_typed), "prompt")
         taken = [i for i in s.answers if i + ".taken" in (names or [])]
         if taken:   # a hint from the sandbox: `delivered` takes only this session's answered questions
             self._answers_told(s, repo, taken, "hook")
+        if self._answer_paste(s, repo):
+            return   # a paste still in the prompt must not be offered to the hook
         if not s.answers:
             return
-        if self.quiet.blocked(s.id):
+        route = self._answers_route(s, names, mark_hold=True)
+        if route == "type" and any(not part["passive"] for part in s.answers.values()):
+            self._type_answers(s, repo, names is not None)
+        elif route == "step":
+            self._offer_answers(s)
+        else:
             self._withdraw_answers(s)
-        elif self._answers_typable(s):
-            self._type_answers(s, repo)
-        elif s.agent == "claude" and names is not None:   # Codex has the folder but no hook: only at its prompt
-            for ident in [i for i in s.answers if i not in s.answers_offered]:
-                common.safe_write(s.box, self._answer_file(s, ident), json.dumps({"text": s.answers[ident]}).encode())
-                s.answers_offered.add(ident)
-            s.answers_next = 0.0   # the hook may take it any moment
+
+    def _offer_answers(self, s: Session) -> None:
+        missing = [ident for ident in s.answers if ident not in s.answers_offered]
+        if missing:
+            with self._answer_mailbox_lock(s) as locked:
+                if not locked:
+                    return
+                now = time.time()
+                for ident in missing:
+                    part = s.answers[ident]
+                    offer = dict(part, text=tracks.answer_message([part], now))
+                    common.safe_write(s.box, self._answer_file(s, ident), json.dumps(offer).encode())
+                    s.answers_offered.add(ident)
+        s.answers_next = 0.0   # the hook may take it any moment
+
+    @staticmethod
+    @contextmanager
+    def _answer_mailbox_lock(s: Session, exists: bool = True):
+        """Publish or claim a batch without another new hook seeing only half of it."""
+        if not exists:
+            yield True
+            return
+        fd = common._open_dir(s.box, [s.names["mailbox"], "answers"])
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+        finally:
+            os.close(fd)
 
     @staticmethod
     def _answer_names(s: Session) -> list[str] | None:
         """The files in the box's folder for answers; None without one (a session started before it existed)."""
         try:
             return common.safe_listdir(s.box, s.names["mailbox"] + "/answers")
-        except OSError:
+        except FileNotFoundError:
             return None
 
     @staticmethod
     def _answer_file(s: Session, ident: str, end: str = "json") -> str:
         return "%s/answers/%s.%s" % (s.names["mailbox"], ident, end)
 
-    def _answers_typable(self, s: Session) -> bool:
-        return not (s.handoff_sending or s.compact_wait or self._dialog_up(s) or self._turn_running(s)
-                    ) and self._istate_at_prompt(s) and self.auto_type_ok(s)
+    def _answers_route(self, s: Session | None, names: list[str] | None, *, mark_hold: bool = False) -> str:
+        if s is None or s.hidden or s.moved:
+            return "gone"
+        if s.pid is None or s.state not in ACTIVE:
+            return "resume"
+        if (s.state not in self.ANSWERS_LIVE or self.quiet.blocked(s.id, refresh=mark_hold)
+                or s.handoff_sending or s.compact_wait or self._dialog_up(s) or s.state == "attention" and not s.idle):
+            return "prompt"
+        if self._turn_running(s):
+            return "step" if s.agent == "claude" and names is not None else "turn"
+        if self._istate_at_prompt(s):
+            ready = self.auto_type_ok(s) if mark_hold else not (s.task_held or self.input_pending(s))
+            if ready:
+                return "type"
+        return "prompt"
 
     def _claim_answer(self, s: Session, ident: str) -> bool:
         """Take an answer back from the hook; False when the hook was faster (its .taken is seen next time)."""
@@ -2470,21 +2555,40 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         for ident in list(s.answers_offered):
             self._claim_answer(s, ident)
 
-    def _type_answers(self, s: Session, repo: str) -> None:
+    def _claim_settlement(self, s: Session, ident: str) -> bool:
+        if ident in s.answers_typed:
+            return False
+        # A restarted daemon may not remember a file that is still in the mailbox.
+        s.answers_offered.add(ident)
+        self._claim_answer(s, ident)
+        try:
+            common.safe_stat(s.box, self._answer_file(s, ident, "taken"))
+        except FileNotFoundError:
+            return True
+        return False
+
+    def _type_answers(self, s: Session, repo: str, mailbox: bool) -> None:
         if not s.turn_action_lock.acquire(blocking=False):
             return   # a turn snapshot or a revert: type_text would wait for it, and all sessions with this thread
         try:
-            told: list[str] = []
-            for ident, text in s.answers.items():
-                if told and sum(len(s.answers[i]) for i in told) + len(text) > self.ANSWERS_MAX:
-                    break
-                if self._claim_answer(s, ident):
-                    told.append(ident)
-            text = "\n\n".join(s.answers[i] for i in told)
+            with self._answer_mailbox_lock(s, mailbox) as locked:
+                if not locked:
+                    return
+                told, parts, text, now = [], [], "", time.time()
+                for ident, part in s.answers.items():
+                    if part["passive"] and not told:
+                        break   # the hook may have taken every answer that would start a turn
+                    joined = tracks.answer_message([*parts, part], now)
+                    if told and len(joined) > tracks.ANSWERS_MAX:
+                        break
+                    if self._claim_answer(s, ident):
+                        told.append(ident)
+                        parts.append(part)
+                        text = joined
             # type_text, not send(): the prompt quotes the agent's own title, so it must not count as typed by the human
             # (an issue number in it would become the session's)
-            if not told or not self.type_text(s, text, idle_only=True):
-                return   # offered again, or tried again at the prompt
+            if not told or not self.type_text(s, text, idle_only=True, _answer_ids=told):
+                return
         finally:
             s.turn_action_lock.release()
         self._answers_told(s, repo, told, "prompt")
@@ -2493,10 +2597,42 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
         except Exception as e:  # noqa: BLE001 - the answer is delivered
             print("piperd: line of %s: %s" % (s.id, e), flush=True)
 
+    def _answer_paste(self, s: Session, repo: str) -> list[str]:
+        """Use the same confirmed prompt boundaries as automatic typing."""
+        pending = s.pending_input
+        idents = pending.get("answer_ids", [])
+        if not idents or pending.get("generation") != quietwindow.Coordinator.generation(s):
+            return []
+        at = pending["at"]
+        if self._answer_submitted(s, at):
+            self._answers_told(s, repo, idents, "prompt")
+            pending.pop("answer_ids", None)
+            s.save_activity()
+            return []
+        return [] if s.clear_at > at else idents
+
+    @staticmethod
+    def _answer_submitted(s: Session, at: float) -> bool:
+        return s.submit_at > at and (s.clear_at <= at or s.submit_at <= s.clear_at)
+
+    def _answers_before_start(self, s: Session) -> None:
+        """Record claims from the previous box before rebuilding its config."""
+        with s.answers_lock:
+            try:
+                taken = [n[:-6] for n in self._answer_names(s) or [] if n.endswith(".taken") and tracks.POINT_RX.fullmatch(n[:-6])]
+                if taken:
+                    self._answers_told(s, self._tracks_repo(s), taken, "hook")
+            except (OSError, ValueError) as e:   # an answer that may come twice must not keep the session from starting
+                print("piperd: tracks: receipts of %s (%s)" % (s.id, type(e).__name__), flush=True)
+            s.answers, s.answers_offered, s.answers_next = None, set(), 0.0
+
     def _answers_told(self, s: Session, repo: str, idents: list[str], way: str) -> None:
-        """Handed over: forgotten here first, so that a log that cannot be written does not repeat it every poll."""
+        """Keep the receipt until the delivery is in the log so retries and Undo know it was handed over."""
+        if way == "prompt":
+            s.answers_typed.update(idents)
+        done = tracks.delivered(repo, s.id, idents)
         self._drop_answers(s, idents)
-        for ident in tracks.delivered(repo, s.id, idents):
+        for ident in done:
             self._tracks_audit("track-delivered", s.id, ident, way=way)
 
     def _drop_answers(self, s: Session, idents: list[str]) -> None:
@@ -2504,6 +2640,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if s.answers:
                 s.answers.pop(ident, None)
             s.answers_offered.discard(ident)
+            s.answers_typed.discard(ident)
             for end in ("json", "taken"):
                 try:
                     common.safe_unlink(s.box, self._answer_file(s, ident, end))
@@ -2666,9 +2803,11 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
     @quietwindow.managed("start")
     def _start(self, s: Session) -> None:
         s.quiet_generation = secrets.token_hex(16)  # runtime identity, even if a PID is reused
-        s.layout = "piper"   # a new process: the current box names, whatever the previous one used
         reserved = False
         try:
+            if s.kind == "project":
+                self._answers_before_start(s)
+            s.layout = "piper"   # a new process: the current box names, whatever the previous one used
             if s.runtime == "hole":
                 s.hole_cli_approvals = s.hole_cli_approvals or HOLE_CLI_APPROVALS
                 reserved = self._reserve_hole_image(s)
@@ -7273,7 +7412,7 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             raise ValueError("Submission unconfirmed. Check the terminal before sending again.")
 
     def type_text(self, s: Session, text: str, *, idle_only: bool = False, _quiet_control: bool = False,
-                  expected_run=None, expected_hold: str = "") -> bool:
+                  expected_run=None, expected_hold: str = "", _answer_ids: list[str] | None = None) -> bool:
         """Paste `text` and press Enter; False when the human typed meanwhile (left in the prompt, not submitted)."""
         expected_run = expected_run or s.request_run
         with s.turn_action_lock:
@@ -7283,9 +7422,10 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             if extensions.LOCAL_MVP and not self.verified_hole(s):
                 raise ValueError("local MVP requires verified Hole")
             return self._type_text(s, text, idle_only=idle_only, _quiet_control=_quiet_control, run=expected_run,
-                                   expected_hold=expected_hold)
+                                   expected_hold=expected_hold, answer_ids=_answer_ids)
 
-    def _type_text(self, s: Session, text: str, *, idle_only: bool, _quiet_control: bool, run: str, expected_hold: str) -> bool:
+    def _type_text(self, s: Session, text: str, *, idle_only: bool, _quiet_control: bool, run: str, expected_hold: str,
+                   answer_ids: list[str] | None = None) -> bool:
         if not _quiet_control and hasattr(self, "quiet") and (why := self.quiet.blocked(s.id)):
             raise ValueError(why)
         t0 = time.time()
@@ -7319,6 +7459,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
 
         pending = s.pending_input
         if pending and (pending.get("generation") != generation or max(s.submit_at, s.clear_at) > pending.get("at", 0)):
+            if pending.get("answer_ids") and pending.get("generation") == generation and self._answer_submitted(s, pending["at"]):
+                return False   # the Tracks poll still has to record this confirmed submit
             s.pending_input = pending = {}
             s.save_activity()
         if pending:
@@ -7340,6 +7482,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             # only a fingerprint, never replay the text into an unknown prompt.
             s.pending_input = {"fingerprint": fingerprint, "generation": generation, "keys": before,
                                "at": t0, "retry": False}
+            if answer_ids:
+                s.pending_input["answer_ids"] = answer_ids
             s.save_activity()
             r = deliver(paste.encode(), before)
             if not r.get("ok"):
@@ -7357,6 +7501,8 @@ class Manager(*extensions.mixins(), hostrun.HostRun, quietwindow.QuietWindows, s
             audit({"event": "auto-type-unsent", "session": s.id})   # left in the prompt, not submitted: they decide
             return False
         receipt = {"fingerprint": fingerprint, "generation": generation, "keys": k, "at": t0, "retry": False}
+        if s.pending_input.get("answer_ids"):
+            receipt.update(answer_ids=s.pending_input["answer_ids"], at=s.pending_input["at"])
         try:
             r = deliver(b"\r", k)
         except (PtyHostError, OSError):

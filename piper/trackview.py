@@ -14,6 +14,7 @@ import os
 import time
 
 import common
+import digest
 import features
 import projects
 import tracks
@@ -31,6 +32,10 @@ def repos() -> list[str]:
         return sorted(n for n in os.listdir(tracks.DIR) if tracks.REPO_RX.fullmatch(n))
     except OSError:
         return []
+
+
+def _answered(point: dict) -> bool:
+    return point["state"] == "resolved" and bool(point["answers"]) and not point.get("settled")
 
 
 class TrackView:
@@ -59,14 +64,15 @@ class TrackView:
                 add(p["key"], p["path"])
         return out
 
-    def _tracks_shown(self) -> tuple[list[dict], int]:
+    def _tracks_shown(self, *, skip: list[str] | None = None) -> tuple[list[dict], int]:
         """Every repository to show, {id, project, state}, and how many logs could not be read. `state` is shared
         (tracks.look) and must not be changed. A row of a left-out project is hidden. A project can have been renamed
         since: where a left-out one shares the repository, only rows under a key known to be another project's are
         shown."""
         if not features.on(tracks.MODULE):
             return [], 0
-        skip = tracks.skipped()
+        if skip is None:
+            skip = tracks.skipped()
         if skip is None:   # a damaged list: off everywhere
             return [], 0
         found = repos()
@@ -101,55 +107,165 @@ class TrackView:
         """KeyError unless the view shows it: a request must not create a log or reach a left-out project."""
         return {r["id"]: r for r in self._tracks_shown()[0]}[repo]
 
+    def _tracks_session(self, sid: str) -> dict:
+        s = self.sessions.get(sid)
+        return {"session": sid, "title": (s.title or s.project) if s else sid, "agent": s.agent if s else "",
+                "state": s.state if s else "", "gone": s is None or s.hidden, "moved": bool(s and s.moved)}
+
+    def _tracks_restorable(self, sid: str) -> bool:
+        s = self.sessions.get(sid)
+        if s is None or not s.hidden or s.moved or s.kind != "project":
+            return False
+        try:
+            src = self._transcript_src(s)
+            return bool(src and digest.validate_conversation(*src, s.agent))
+        except (OSError, ValueError):
+            return False
+
+    def _tracks_waits(self, points: list[dict], now: float) -> dict[str, dict]:
+        """A snapshot of each undelivered point's route and message size in points."""
+        sessions, out = {}, {}
+        for point in points:
+            if point["state"] == "answered":
+                sessions.setdefault(point["session"], []).append(point)
+        for sid, waiting in sessions.items():
+            s = self.sessions.get(sid)
+            try:
+                names = self._answer_names(s) if s and not s.moved else None
+            except OSError:
+                out.update(self._tracks_wait_batch(dict.fromkeys(p["id"] for p in waiting), "prompt"))
+                continue
+            receipts = {name[:-6] for name in names or [] if name.endswith(".taken")}
+            if s:
+                receipts.update(s.answers_typed.copy())
+            parts = tracks.answer_parts([p for p in waiting if p["id"] not in receipts])
+            if not parts:
+                continue
+            route = self._answers_route(s, names)
+            batch = {}
+            for ident, part in parts.items():
+                if batch and len(tracks.answer_message([*batch.values(), part], now)) > tracks.ANSWERS_MAX:
+                    out.update(self._tracks_wait_batch(batch, route))
+                    batch = {}
+                batch[ident] = part
+            out.update(self._tracks_wait_batch(batch, route))
+        return out
+
     @staticmethod
-    def _tracks_counts(state: dict) -> dict:
-        waiting = [p for p in state["points"].values() if p["state"] == "open"]
-        return {"open": len(waiting), "blocking": sum(1 for p in waiting if p["blocking"])}
+    def _tracks_wait_batch(batch: dict, route: str) -> dict[str, dict]:
+        waits = route
+        if route == "type":
+            waits = "next" if all(part["passive"] for part in batch.values()) else "prompt"
+        return {ident: {"waits": waits, "waits_count": len(batch)} for ident in batch}
 
     def tracks_summary(self) -> dict | None:
         """/api/state `tracks`: None while the module is off. The view reads its list again when `v` changes: with an
         event or a project shown or hidden, a log that cannot be read, what is said about the search, and settings that
         cannot be read. `skip` and `off` are for a session's menu: the left-out projects (None: a damaged list, off
-        everywhere) and the sessions the user keeps out. Not with a reading of the scribe alone, nor with a line that is only damaged."""
+        everywhere) and the sessions the user keeps out. A successful reading of the scribe alone need not refresh the view."""
         if not features.on(tracks.MODULE):
             return None
         shown, unread = self._tracks_shown()
-        counts = [self._tracks_counts(r["state"]) for r in shown]
+        now = time.time()
+        questions = tasks = blocking = 0
+        by_session, later, sids = {}, [], set()
+        for r in shown:
+            state = r["state"]
+            sids.update(t["session"] for t in state["tracks"].values() if t["state"] == "open")
+            for p in state["points"].values():
+                if tracks.awaited(p) or _answered(p):
+                    sids.add(p["session"])
+                if p["state"] != "open":
+                    continue
+                if tracks.is_later(p, now):
+                    later.append((r["id"], p["id"]))
+                    continue
+                is_question = p["kind"] == "decision"
+                questions += is_question
+                tasks += not is_question
+                blocking += p["blocking"]
+                by_session.setdefault(p["session"], [0, 0])[0 if is_question else 1] += 1
         scribe = self.scribe_status()
         said = [scribe[k] for k in ("on", "error", "at", "unread", "newest", "until", "lifted", "daily")]
-        seen = [[r["id"], r["project"], r["state"]["seq"], len(r["state"]["points"]), len(r["state"]["tracks"])] for r in shown]
+        seen = [[r["id"], r["project"], r["state"]["seq"], len(r["state"]["points"]), len(r["state"]["tracks"]),
+                 len(r["state"]["damaged"])] for r in shown]
+        sessions = [self._tracks_session(sid) for sid in sorted(sids)]
         off = [s.id for s in list(self.sessions.values()) if s.tracks_off]
-        return {"skip": tracks.skipped(), "off": off, "open": sum(c["open"] for c in counts), "blocking": sum(c["blocking"] for c in counts),
-                "v": hashlib.sha1(json.dumps([seen, unread, said, tracks.skipped() is None]).encode()).hexdigest()[:12]}
+        skip = tracks.skipped()
+        return {"skip": skip, "off": off, "open": questions + tasks, "questions": questions, "tasks": tasks, "blocking": blocking,
+                "sessions": by_session, "v": hashlib.sha1(json.dumps([seen, sessions, later, unread, said, skip]).encode()).hexdigest()[:12]}
 
     def tracks_list(self, repo: str = "") -> dict:
         """GET /api/tracks: the repositories, and one of them in full (`repo`, else the one that needs the human most)."""
         shown, unread = self._tracks_shown()
-        rows = [dict(self._tracks_counts(r["state"]), id=r["id"], project=r["project"]) for r in shown]
+        now = time.time()
+        rows = []
+        for r in shown:
+            waiting = [p for p in r["state"]["points"].values() if p["state"] == "open" and not tracks.is_later(p, now)]
+            rows.append({"id": r["id"], "project": r["project"], "open": len(waiting), "blocking": sum(p["blocking"] for p in waiting)})
         most = max(rows, key=lambda r: (r["blocking"], r["open"]), default={"id": ""})
         picked = repo if any(r["id"] == repo for r in rows) else most["id"]
         state = next((r["state"] for r in shown if r["id"] == picked), tracks.empty())
         points = tracks.by_age(state["points"])
-        over = sorted((p for p in points if p["state"] == "resolved" and p["answers"]), key=lambda p: p["changed"], reverse=True)
+        waits = self._tracks_waits(points, now)
+        over = sorted((p for p in points if _answered(p)), key=lambda p: p["changed"], reverse=True)
         return {"repos": rows, "repo": picked, "tracks": tracks.by_age(state["tracks"]),
-                "points": [p for p in points if p["state"] in tracks.AWAITED], "over": over[:OVER_MAX], "over_total": len(over),
+                "points": [dict(p, **waits.get(p["id"], {})) for p in points
+                           if tracks.awaited(p) and not p.get("settled") and not tracks.is_later(p, now)],
+                "over": over[:OVER_MAX], "over_total": len(over),
                 "damaged": len(state["damaged"]), "unreadable": unread, "scribe": self.scribe_status(),
                 "settings_error": tracks.skipped() is None}
 
-    def tracks_queue(self, now: float) -> list[dict]:  # noqa: ARG002 - like lines_queue
+    def tracks_all(self, session: str = "") -> dict:
+        """GET /api/tracks?all=1: points and open work, grouped by repository and session."""
+        if session and not tracks.SESSION_RX.fullmatch(session):
+            raise ValueError("session must be a session id")
+        skip = tracks.skipped()
+        shown, unread = self._tracks_shown(skip=skip) if skip is not None else ([], 0)
+        now, groups, later, damaged, over_total = time.time(), [], 0, 0, 0
+        for r in shown:
+            state = r["state"]
+            damaged += len(state["damaged"])
+            sessions = {}
+            for t in tracks.by_age(state["tracks"]):
+                if t["state"] == "open" and (not session or session == t["session"]):
+                    sessions.setdefault(t["session"], {"points": [], "tracks": []})["tracks"].append(t)
+            mine = [p for p in tracks.by_age(state["points"]) if not session or session == p["session"]]
+            over = sorted((p for p in mine if _answered(p)), key=lambda p: p["changed"], reverse=True)
+            over_total += len(over)
+            kept = {p["id"] for p in over[:OVER_MAX]}
+            points = [p for p in mine if tracks.awaited(p) or p["id"] in kept]
+            waits = self._tracks_waits(points, now)
+            points.sort(key=lambda p: not p["blocking"])
+            for p in points:
+                is_later = tracks.is_later(p, now)
+                later += is_later
+                sessions.setdefault(p["session"], {"points": [], "tracks": []})["points"].append(
+                    dict(p, later=is_later, **waits.get(p["id"], {})))
+            if sessions:
+                groups.append({"repo": r["id"], "project": r["project"], "sessions": [
+                    dict(self._tracks_session(sid), restorable=self._tracks_restorable(sid), **rows) for sid, rows in sessions.items()]})
+        return {"groups": groups, "later": later, "over_total": over_total, "scribe": self.scribe_status(), "damaged": damaged,
+                "unreadable": unread, "skip": skip, "settings_error": skip is None}
+
+    def tracks_queue(self, now: float) -> list[dict]:
         """Needs you (feed._queue_all): blocking questions with a session to answer, and one row for unread replies."""
         out = []
         for r in self._tracks_shown()[0]:
             for p in tracks.by_age(r["state"]["points"]):
                 s = self.sessions.get(p["session"])
-                if p["state"] != "open" or not p["blocking"] or s is None or s.hidden:
+                if p["state"] != "open" or not p["blocking"] or s is None or s.hidden or s.moved or tracks.is_later(p, now):
                     continue
                 key, label = "%s:%s" % (r["id"], p["id"]), s.title or s.project
+                args = {"repo": r["id"], "point": p["id"]}
+                actions = [{"op": "track", "label": "Answer", "args": args}] if p["kind"] == "decision" else [
+                    {"op": "track", "label": text, "args": dict(args, how=how)}
+                    for how, text in (("done", "Done"), ("declined", "Won't do"))]
                 # no `session` in the subject: the session's own rows (a permission, its terminal) stay
                 out.append({"key": "track:" + key, "kind": "action", "level": "blocked", "source": "track",
                             "title": p["title"], "body": label, "quote": None, "since": seconds(p["opened"]),
                             "subject": {"type": "track", "key": key, "label": label, "project": s.project},
-                            "actions": [{"op": "track", "label": "Answer", "args": {"repo": r["id"], "point": p["id"]}}]})
+                            "actions": actions})
         if features.on(tracks.MODULE):
             scribe = self.scribe_status()
             n, reason = scribe["unread"], scribe["error"]
@@ -166,13 +282,45 @@ class TrackView:
         return out
 
     def tracks_post(self, op: str, body: dict) -> dict:
-        """POST /api/tracks/answer {repo, id, text, option} and /dismiss {repo, id}."""
-        given = {k: body.get(k, "") for k in ("repo", "id", "text", "option")}
+        fields = {"answer": ("id", "text", "option"), "dismiss": ("id",), "settle": ("id", "how"),
+                  "reopen": ("id", "how"), "later": ("id", "until"), "discard": ("session",)}
+        given = {k: body.get(k, "") for k in ("repo", *fields[op])}
         if not all(isinstance(v, str) for v in given.values()):
-            raise ValueError("repo, id, text and option must be texts")
-        points = self._tracks_shown_repo(given["repo"])["state"]["points"]
-        if given["id"] not in points:
-            raise KeyError(given["id"])
+            raise ValueError("%s must be texts" % ", ".join(given))
+        repo = given.pop("repo")
+        state = self._tracks_shown_repo(repo)["state"]
+        if op == "discard":
+            if "session" not in body:
+                raise ValueError("session is required")
+            sid = given["session"]
+            mine = [p for p in state["points"].values() if p["session"] == sid]
+            if not mine and not any(t["session"] == sid and t["state"] == "open" for t in state["tracks"].values()):
+                raise KeyError(sid)
+            session = self._tracks_session(sid)
+            if not (session["gone"] or session["moved"]):
+                raise ValueError("Discard all is only available for a session no longer in Piper.")
+            discarded = tracks.discard(repo, sid, {p["id"] for p in mine if p["state"] == "open"})
+            for ident in discarded:
+                self._tracks_audit("track-dismiss", sid, ident)
+            return {"session": sid, "discarded": discarded}
+        ident = given["id"]
+        point = state["points"][ident]
+        sid = point["session"]
         if op == "dismiss":
-            return self.track_dismiss(given["repo"], given["id"])
-        return self.track_answer(given["repo"], given["id"], given["text"], given["option"])
+            return self.track_dismiss(repo, ident)
+        if op == "settle":
+            return self.track_settle(repo, ident, given["how"], sid)
+        if op == "reopen":
+            return self.track_reopen(repo, ident, given["how"], sid)
+        if op == "later":
+            until = given["until"]
+            tracks.later(repo, ident, until)
+            self._tracks_audit("track-later", sid, ident)
+            return {"id": ident, "state": "open", "session": sid, "until": until,
+                    "later": tracks.is_later(dict(point, until=until), time.time())}
+        session = self._tracks_session(sid)
+        if session["moved"]:
+            raise ValueError("Moved to another computer. Discard the question here.")
+        if session["gone"]:
+            raise ValueError("The agent is gone. Discard the question or restore the session.")
+        return self.track_answer(repo, ident, given["text"], given["option"])

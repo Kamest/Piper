@@ -1,6 +1,7 @@
 """Tracks (tracks.py): the format against its schema, the pure state, the append-only log after a crash and
 under concurrent writers."""
 import copy
+import datetime
 import json
 import os
 import re
@@ -36,6 +37,9 @@ VALID = [
     event("point.opened", {"point": "q3", "kind": "review", "title": "Which draft?", "context": "All are ready.",
                            "options": [{"id": i, "text": "draft " + i} for i in "abcde"]}),
     event("point.message", {"point": "q1", "text": "The order's.\nAlways.", "option": "a"}, by="human"),
+    event("point.settled", {"point": "q2", "how": "done"}, by="human"),
+    event("point.reopened", {"point": "q2"}, by="human"),
+    event("point.later", {"point": "q2", "until": "2026-12-27T00:00:00.000Z"}, by="human"),
     event("point.state", {"point": "q1", "state": "delivered"}, by="host"),
     event("point.state", {"point": "q1", "state": "withdrawn", "note": "not a question"}, by="human"),
 ]
@@ -68,6 +72,16 @@ class Schema:
 
     def k_pattern(self, v, arg, _s):   # `$` is the end of the text in JSON Schema, not "before a last newline"
         return not isinstance(v, str) or bool(re.search(re.sub(r"\$$", r"\\Z", arg), v))
+
+    def k_format(self, v, arg, _s):
+        assert arg == "date-time"
+        if not isinstance(v, str):
+            return True
+        try:
+            datetime.datetime.fromisoformat(v.removesuffix("Z") + "+00:00")
+        except ValueError:
+            return False
+        return True
 
     def k_maxLength(self, v, arg, _s):
         return not isinstance(v, str) or len(v) <= arg
@@ -102,7 +116,7 @@ ODD = [None, True, False, 0, -1, 2, 1.5, "", " ", "\n", "x", "a\nb", "a\n", "a\t
        *("x" * n for limit in (40, 80, 160, 300, 2000, 4000) for n in (limit, limit + 1)),   # each limit from both sides
        [], [1], {}, {"id": "a"}, "t1", "t0", "t1\n", "t9999999", "t10000000", "q1", "q01", "q9999999", "q10000000", "a", "f",
        "agent", "host", "human", "scribe", "root", "open", "answered", "resolved", "done", "2026-12-26T10:00:00Z",
-       "2026-12-26"]
+       "2026-12-26", "2026-02-29T00:00:00Z", "2026-12-26T24:00:00Z", "hold", "none", "declined"]
 
 
 def paths(v, at=()):
@@ -228,6 +242,43 @@ class ApplyTest(unittest.TestCase):
             with self.subTest(ev=ev["data"], by=ev["by"]), self.assertRaises(tracks.TrackError):
                 fold(ev, state=state)
 
+    def test_only_undelivered_task_settlements_can_be_undone(self):
+        for kind, how in (("action", "done"), ("review", "declined")):
+            with self.subTest(kind=kind, how=how):
+                settle = event("point.settled", {"point": "q1", "how": how}, by="human")
+                reopen = event("point.reopened", {"point": "q1"}, by="human")
+                opened = fold(event("point.opened", dict(QUESTION, kind=kind), session="s1"))
+                settled = fold(settle, state=opened)
+                done = fold(self.move("delivered", "host"), state=settled)
+                p = settled["points"]["q1"]
+                self.assertEqual((p["state"], p["settled"], p["answers"]), ("answered", how, []))
+                self.assertTrue(tracks.awaited(p))
+                self.assertFalse(tracks.awaited(done["points"]["q1"]))
+                p = fold(reopen, state=settled)["points"]["q1"]
+                self.assertEqual(p["state"], "open")
+                self.assertNotIn("settled", p)
+                for state, ev in ((opened, reopen), (fold(*self.OPENED, self.ANSWER), reopen), (done, reopen),
+                                  (settled, settle), (fold(*self.OPENED), settle), (settled, self.move("resolved", "agent")),
+                                  (done, self.move("resolved", "agent"))):
+                    with self.assertRaises(tracks.TrackError):
+                        fold(ev, state=state)
+
+    def test_later_applies_only_to_an_open_point_and_expires_at_read_time(self):
+        state = fold(*self.OPENED)
+        def later(until):
+            return event("point.later", {"point": "q1", "until": until}, by="human")
+        for until, early, late in (("hold", True, True), ("none", False, False),
+                                  ("2027-01-15T08:00:00Z", True, False)):
+            state = fold(later(until), state=state)
+            p = state["points"]["q1"]
+            self.assertEqual((p["state"], p["until"], tracks.is_later(p, NOW - .01), tracks.is_later(p, NOW)), ("open", until, early, late))
+        held = fold(later("hold"), state=state)
+        for move in (self.ANSWER, self.move("withdrawn", "human")):
+            closed = fold(move, state=held)
+            self.assertNotIn("until", closed["points"]["q1"])
+            with self.assertRaises(tracks.TrackError):
+                fold(later("none"), state=closed)
+
     def test_what_an_event_names_must_exist(self):
         opened = fold(*self.OPENED)
         for ev in (event("track.opened", {"title": "x"}, track="t1"),                      # taken
@@ -322,6 +373,30 @@ class LogTest(unittest.TestCase):
         self.assertEqual(self.snapshot()["state"], self.recomputed())
         self.assertEqual(tracks.load(REPO), self.recomputed())
         self.assertEqual(tracks.next_id(tracks.load(REPO), "q"), "q13")
+
+    def test_an_old_snapshot_is_rebuilt_from_the_old_log_without_changing_its_points(self):
+        self.ask()
+        tracks.answer(REPO, "q1", "The first.")
+        tracks.delivered(REPO, "s1", ["q1"])
+        old = self.snapshot()
+        lines = self.lines()
+        self.put(self.state, json.dumps(dict(old, v=3, state=dict(old["state"], points={}))).encode())
+        self.assertEqual(tracks.load(REPO), old["state"])
+        self.assertEqual(self.lines(), lines)
+        self.assertEqual(self.snapshot()["v"], 3)
+        self.ask("Another question?")
+        self.assertEqual(self.snapshot()["v"], tracks.STATE_V)
+        self.assertEqual(self.snapshot()["state"]["points"]["q1"], old["state"]["points"]["q1"])
+
+    def test_the_scribe_cannot_reopen_tasks_settled_or_declined_by_the_user(self):
+        for kind, how in (("action", "done"), ("review", "declined")):
+            qid = tracks.agent(REPO, "acme/shop", "s1", {"op": "ask", "kind": kind, "title": how, "context": "c"})[1]["id"]
+            tracks.settle(REPO, qid, how)
+            tracks.delivered(REPO, "s1", [qid])
+            self.assertEqual(tracks.known(REPO, "s1", 2 * NOW)[-1], {"id": qid, "title": how, "status": how + " by the user"})
+            repeated = {"points": [{"same_as": qid, "kind": kind, "title": "Rephrased", "context": "c"},
+                                   {"kind": kind, "title": how.upper(), "context": "c"}], "settled": [qid]}
+            self.assertEqual(tracks.found(REPO, "acme/shop", "s1", repeated, 2 * NOW, 2 * NOW), ([], []))
 
     def test_a_refused_event_leaves_the_log_alone(self):
         self.ask()

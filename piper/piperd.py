@@ -187,9 +187,14 @@ Routes:
   GET  /api/feed                  open actions, events, seen, mutes   GET /api/feed/chat   the Global agent's chat
   POST /api/feed/seen {ts}        POST /api/feed/dismiss {key}   POST /api/feed/undismiss {}   POST /api/feed/mute {key, minutes} (0 = unmute)
   POST /api/feed/chat {text}      queue a message   POST /api/feed/chat/cancel {id}   POST /api/feed/chat/retry {id}   POST /api/feed/chat/start {}
-  Tracks (tracks.py, trackview.py; module off = 404 and no field; /api/state carries `tracks` {open, blocking, v, skip, off}):
+  Tracks (tracks.py, trackview.py; module off = 404 and no field):
+  /api/state carries `tracks` {open, questions, tasks, blocking, sessions, v, skip, off}
   GET  /api/tracks ?repo=         the repositories, and one of them: its questions, tracks and answered questions
+  GET  /api/tracks ?all=1[&session=]   points and open work, grouped by repository and session
   POST /api/tracks/answer {repo, id, text, option}   POST /api/tracks/dismiss {repo, id}   off the list
+  POST /api/tracks/settle {repo, id, how}   POST /api/tracks/reopen {repo, id, how}   settle a task or undo before delivery
+  POST /api/tracks/later {repo, id, until}   put off an open point or bring it back
+  POST /api/tracks/discard {repo, session}   withdraw open points of a session gone from Piper
   POST /api/tracks/use {id, use}  who keeps an eye on a session: `tracks`, `lead` (its project's) or `none`
   POST /api/tracks/search {do: read|go|rest|retry, newest (read), why: limit|plan and until (go)}   -> {ok, scribe}; 409 while off
   9.12 E Mattermost (incoming webhook, outbound only) and the half-written prompt:
@@ -1109,7 +1114,7 @@ class Handler(BaseHTTPRequestHandler):
             lead_state = None if tty else getattr(MANAGER, "lead_summary", lambda: None)()   # the same rule
             if lead_state is not None:
                 st["lead"] = lead_state
-            track_state = None if tty else getattr(MANAGER, "tracks_summary", lambda: None)()   # the module off: no field
+            track_state = getattr(MANAGER, "tracks_summary", lambda: None)() if self._full_scope() else None
             if track_state is not None:
                 st["tracks"] = track_state
             raw = json.dumps(st, ensure_ascii=False, sort_keys=True).encode()
@@ -1369,8 +1374,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if body is None and len(parts) == 2:
-                self._json(200, MANAGER.tracks_list(((q or {}).get("repo") or [""])[0]))
-            elif body is not None and parts[2:] in (["answer"], ["dismiss"]):
+                query = q or {}
+                if query.get("all", [""])[0] == "1":
+                    self._json(200, MANAGER.tracks_all(query.get("session", [""])[0]))
+                else:
+                    self._json(200, MANAGER.tracks_list(query.get("repo", [""])[0]))
+            elif body is not None and len(parts) == 3 and parts[2] in ("answer", "dismiss", "settle", "reopen", "later", "discard"):
                 self._json(200, MANAGER.tracks_post(parts[2], body))
             elif body is not None and parts[2:] == ["use"]:
                 self._json(200, MANAGER.track_use(str(body.get("id") or ""), str(body.get("use") or "")))
@@ -1379,7 +1388,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._err(404, "not found")
         except KeyError:
-            self._err(404, "no such question")
+            self._err(404, "no such session" if parts[2:] == ["discard"] else "no such question")
         except ValueError as e:
             self._err(409, str(e))
         except OSError as e:   # its text names the file

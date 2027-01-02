@@ -267,7 +267,7 @@ power `start` or `lines`; `lead_take` only the message. Never without a sandbox,
 work came from, not by whether it is still led. A line keeps every gate of its own. `_lead_idle` tells the lead once per state of the plan
 that items are left and nothing works.
 
-Tracks (module `tracks`, `tracks.py`, off by default and in no preset) keep the questions of a repository's sessions
+Tracks (module `tracks`, `tracks.py`, off by default and in no preset) keep the questions and tasks of a repository's sessions
 and the work they belong to. `$PIPER_HOME/tracks/<repository>/log.jsonl` is append-only and written only by piperd,
 under a file lock; `state.json` is computed from it and discarded when its version or hash does not fit. The checks
 and `apply(state, event)` are pure, and `tracks.schema.json` documents a line. A session writes to it on purpose only
@@ -284,21 +284,33 @@ and the lead start (`tracks.GUIDED`) never get the tool: an answer the hook deli
 The switch and all settings of Tracks are in `settings.AGENT_DENY`. `Manager._deliver_answers` (poll loop) hands an answer
 to the session that asked: as a file in `piper-mailbox/answers/`, which the hook `piper-event.py TrackAnswers` claims
 by renaming it, or at the prompt, after piperd removed that file. `delivered` is recorded only then, or when the
-session reads the answer with `track`; a crash of piperd while it types repeats an answer rather than losing it.
+session reads the answer with `track`. Before rebuilding a stopped session's mailbox, piperd records any hook claims
+it still holds. The prompt's pending input records which points were pasted so an unsubmitted paste cannot be undone
+or offered again while it may still be there. A crash of piperd after submission and before logging can repeat an answer.
+The session can read back its newest 20 settled tasks delivered in the last 24 hours from the same log. One delivery
+can carry several answers and task updates with a receipt per point. A nonblocking task update can join a
+delivery to a working agent or another Tracks message. It never starts an idle turn on its own.
 `trackscribe.py` finds the questions an agent only wrote: the Stop hook of a Claude session keeps the closing message
 (`--last-message`), a worker thread has a model (`claude -p`) list its points against a schema, and `tracks.found`
-stores them `by` the scribe in the session that wrote the message; it can settle only its own points there, and only
+stores them `by` the scribe in the session that wrote the message; it can close only its own findings there, and only
 after the human wrote again. It is off until enabled. A budget stop holds replies in bounded queues, including for ended
 sessions. A repeatedly failed reply waits for a retry without holding up newer ones. The GUI can ask once for the
 replies it showed or lift the daily or 90 % plan stop for the window shown (`tracks/scribe.json`); Claude's full plan still holds.
-`trackview.py` is the GUI's side: `GET /api/tracks` and the answer, dismissal and search controls use the full GUI token.
-A repository is named by the projects the host recorded for it, and one left out is not found. Every event carries the project key, without the
-worktree and as it was then: where a left-out project shares the repository, only what stands under a key known to be
-another project's is shown, because the left-out one may have been renamed. A log that cannot be read is counted and said, and
-holds up nothing else. `trackview` adds the counts and a version to `/api/state`; the browser (`tracks.ts`) reads the
-list only while its view is open, when the version changed or the last reading failed. A question that blocks an
-agent is a row of Needs you (`feed._queue_all`) until it is answered. Unread replies from a stop or a repeated
-failure have one computer-wide row. The side conversation about a question is still to be built.
+`trackview.py` is the GUI's side. The full view reads `GET /api/tracks?all=1`; the pane beside the active project session
+uses the same list with a session filter. The lists, writes and search controls use the full GUI token. The client
+reads from each computer independently and routes a row's actions to the computer that owns its log. The host
+keeps the repository view for existing callers. The grouped view limits answered history per repository and carries
+the total count. A repository is named by the projects the host recorded for it.
+Every event carries the project key, without the worktree and as it was then. Where a left-out project shares a
+repository, only points under a key known to belong to another project are shown, because the left-out one may
+have been renamed. Log read failures are reported alongside the available lists.
+
+The host applies task settlement, Undo and Later as log events. Later is evaluated on read, so its expiry updates
+`/api/state` counts and the list version without writing an event. Questions and tasks that still block appear in
+Needs you until answered, settled or put off. The list supplies a delivery route and batch size for each waiting
+point, plus the recorded title and restore availability for removed sessions. The browser refreshes the owning
+list after actions and while delivery is pending. Moved sessions show the points left on the source computer and
+allow discard there. Restoring a removed session goes through conversation resume.
 
 `scripts/piper.sh` is the CLI and service manager. A wrapper may set `PIPER_SERVICE_LABEL`,
 `PIPER_LEGACY_LABEL`, `PIPER_EXTENSIONS`, `PIPER_SERVICE_ENV`, `PIPER_ENV_FILE` and `PIPER_CLI`

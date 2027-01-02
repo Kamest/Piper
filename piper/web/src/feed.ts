@@ -404,8 +404,8 @@ export interface FeedDeps {
   select(id: string): void;
   openInbox(key: string): void;
   openProd(): void;
-  /** a Tracks question ("repository:question") or the map (empty key) */
-  openTrack?(key: string): void;
+  /** a Tracks point ("repository:point") or the search notice (empty key) */
+  openTrack?(key: string, how?: 'done' | 'declined'): void;
   /** a line of the module `lines` (absent: the module's view is not wired) */
   openLine?(id: string): void;
   decide(id: string, ok: boolean, always?: boolean, sessionAlways?: boolean): Promise<void>;
@@ -856,6 +856,7 @@ export function createFeed(deps: FeedDeps) {
     } else if (op.op === 'inbox') deps.openInbox(String(op.args.key));
     else if (op.op === 'prod') deps.openProd();
     else if (op.op === 'line') deps.openLine?.(String(op.args.line));
+    else if (op.op === 'track' && (op.args.how === 'done' || op.args.how === 'declined')) deps.openTrack?.(a.subject.key, op.args.how);
     else if (op.op === 'track') openSubject(a.subject);
     else if (op.op === 'url' && /^https?:\/\//.test(String(op.args.url))) window.open(String(op.args.url), '_blank', 'noopener');
   }

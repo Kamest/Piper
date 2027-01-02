@@ -23,6 +23,9 @@
     {"properties": {"type": {"const": "track.closed"}, "by": {"enum": ["agent", "human"]}, "data": {"$ref": "#/$defs/trackClosed"}}, "required": ["track"]},
     {"properties": {"type": {"const": "point.opened"}, "by": {"enum": ["agent", "host", "scribe"]}, "data": {"$ref": "#/$defs/pointOpened"}}},
     {"properties": {"type": {"const": "point.message"}, "by": {"enum": ["human"]}, "data": {"$ref": "#/$defs/pointMessage"}}},
+    {"properties": {"type": {"const": "point.settled"}, "by": {"enum": ["human"]}, "data": {"$ref": "#/$defs/pointSettled"}}},
+    {"properties": {"type": {"const": "point.reopened"}, "by": {"enum": ["human"]}, "data": {"$ref": "#/$defs/pointReopened"}}},
+    {"properties": {"type": {"const": "point.later"}, "by": {"enum": ["human"]}, "data": {"$ref": "#/$defs/pointLater"}}},
     {"properties": {"type": {"const": "point.state"}, "by": {"enum": ["agent", "host", "human", "scribe"]}, "data": {"$ref": "#/$defs/pointState"}}}
   ],
   "$defs": {
@@ -74,9 +77,30 @@
         "option": {"$ref": "#/$defs/optionId"}
       }
     },
+    "pointSettled": {
+      "type": "object", "additionalProperties": false, "required": ["point", "how"],
+      "description": "The human settles an open action or review; the state becomes answered until the update is delivered or undone.",
+      "properties": {"point": {"$ref": "#/$defs/pointId"}, "how": {"enum": ["done", "declined"]}}
+    },
+    "pointReopened": {
+      "type": "object", "additionalProperties": false, "required": ["point"],
+      "description": "Undo a settlement that has not been delivered.",
+      "properties": {"point": {"$ref": "#/$defs/pointId"}}
+    },
+    "pointLater": {
+      "type": "object", "additionalProperties": false, "required": ["point", "until"],
+      "description": "Put off an open point until the given UTC time or indefinitely (hold), or bring it back (none).",
+      "properties": {
+        "point": {"$ref": "#/$defs/pointId"},
+        "until": {"oneOf": [
+          {"enum": ["hold", "none"]},
+          {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"}
+        ]}
+      }
+    },
     "pointState": {
       "type": "object", "additionalProperties": false, "required": ["point", "state"],
-      "description": "The state answered is not set here: a point.message does it.",
+      "description": "The state answered comes from point.message or point.settled.",
       "properties": {
         "point": {"$ref": "#/$defs/pointId"},
         "state": {"enum": ["delivered", "resolved", "withdrawn"]},

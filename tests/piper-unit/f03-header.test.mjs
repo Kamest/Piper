@@ -60,13 +60,15 @@ test('F03: Beside ▾ - tools, Another session…, separator, Restore previous l
 
 test('W02: the restore caption names saved tools and the grid count, with an explicit empty state', () => {
   const m = fn(main, 'besideMenu');
-  assert.match(m, /restoreMembers\(layoutCtx\(\)\)\.filter\(id => paneKind\(id\) !== 'session'\)/, 'the implicit session does not crowd the tool caption');
+  assert.match(m, /restoreMembers\(layoutCtx\(\)\)\.map\(paneKind\)\.filter\(k => k !== 'session'\)/,
+    'the implicit session does not crowd the tool caption');
+  assert.match(m, /tracks: 'Tracks'/);
   const expression = m.match(/const restoreCaption = ([^;]+);/);
   assert.ok(expression);
   const caption = new Function('rest', 'restoredTools', `return ${expression[1]};`);
   assert.equal(caption(2, ['Files']), 'Files · Grid 2');
   assert.equal(caption(3, []), 'Grid 3', 'sessions only has no redundant Session label');
-  assert.equal(caption(4, ['Files', 'Database', 'Database']), 'Files · Database · Grid 4');
+  assert.equal(caption(5, ['Files', 'Tracks', 'Database', 'Database']), 'Files · Tracks · Database · Grid 5');
   assert.equal(caption(1, []), 'No saved layout');
   assert.equal(caption(0, []), 'No saved layout');
 });
