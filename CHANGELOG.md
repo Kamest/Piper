@@ -6,6 +6,8 @@ running sessions survive it.
 
 ## Unreleased
 
+## 0.1.78 (2027-01-02)
+
 - **Releases by themselves.** Once a day, or with a button in GitHub Actions, what stands under *Unreleased* becomes a release:
   `ci` passes on the release commit, then the tag, the GitHub release and the phone client follow. The desktop app is built when it
   changed, installed on all six platforms and only then published. `ci` also checks that the desktop app's copies of the core
