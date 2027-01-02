@@ -221,7 +221,10 @@ test('distribution workflows verify macOS signatures and gate signing and submis
   const release = yaml.load(await fs.readFile(new URL('.github/workflows/desktop-release.yml', root), 'utf8'));
   assert.ok(release.jobs.smoke.steps.some(s => /codesign --verify --deep --strict "\$RUNNER_TEMP\/Piper.app"/.test(s.run || '')));
   const distribution = release.jobs.manifests;
-  assert.equal(distribution.needs, 'smoke');
+  assert.equal(release.jobs.publish.needs, 'smoke');
+  assert.match(release.jobs.publish.steps[0].run, /gh release edit "\$TAG".*--draft=false --latest=false/);
+  assert.equal(distribution.needs, 'publish');
+  assert.equal(release.jobs['update-manifest'].needs, 'publish');
   assert.deepEqual(distribution.strategy.matrix.os, ['macos-15', 'windows-2025']);
   assert.ok(distribution.steps.some(s => /winget validate/.test(s.run || '')));
   assert.ok(distribution.steps.some(s => /brew style[\s\S]*brew audit --cask/.test(s.run || '')));

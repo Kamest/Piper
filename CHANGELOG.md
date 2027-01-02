@@ -6,6 +6,11 @@ running sessions survive it.
 
 ## Unreleased
 
+- **Releases by themselves.** Once a day, or with a button in GitHub Actions, what stands under *Unreleased* becomes a release:
+  `ci` passes on the release commit, then the tag, the GitHub release and the phone client follow. The desktop app is built when it
+  changed, installed on all six platforms and only then published. `ci` also checks that the desktop app's copies of the core
+  styles are current. Verified by `test_release.py`.
+
 ## 0.1.77 (2027-01-02)
 
 - Phone: an approval card shown over the Agent takes taps. The Agent makes the detail it covers inactive, and the card was

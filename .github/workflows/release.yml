@@ -1,0 +1,56 @@
+# Releases by itself: once a day what main has under CHANGELOG's Unreleased (core and the phone client) and the
+# desktop app when it changed. At once: Actions > release > Run workflow. How: scripts/piper-release.py.
+# A v* tag installs itself on computers that follow releases: try changes here only with dry_run.
+name: release
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: only print what would be released
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  core:
+    if: github.repository == 'Kamest/Piper' && (github.ref == 'refs/heads/main' || inputs.dry_run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+    steps:
+      # the token stays in this checkout: the release commit is pushed with it
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - run: python3 scripts/piper-release.py core $DRY_RUN
+  desktop:
+    needs: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - run: python3 scripts/piper-release.py desktop $DRY_RUN

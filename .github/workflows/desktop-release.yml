@@ -1,6 +1,7 @@
 name: desktop-release
-# Installs a PUBLISHED desktop release on clean runners: the installer works, the packaged app starts and stays
-# up (asar integrity and fuses hold), and the bundled Python runs where Piper runs it (inside WSL on Windows).
+# Installs a desktop release on clean runners: the installer works, the packaged app starts and stays up (asar
+# integrity and fuses hold), and the bundled Python runs where Piper runs it (inside WSL on Windows). Dispatched
+# on a draft (release.yml does it), it publishes the draft once every platform passed.
 on:
   release:
     types: [published]
@@ -28,12 +29,15 @@ jobs:
           - { os: windows-11-arm, platform: win32, arch: arm64, asset: 'Piper-*-win-arm64.exe' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    permissions:
+      contents: write   # a draft release is visible only to a token that may write
     env:
-      GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
-      - name: Download the published installer
+      - name: Download the installer
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '${{ matrix.asset }}' -D "$RUNNER_TEMP/rel"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'Piper-*-linux-*.AppImage' -D "$RUNNER_TEMP/rel" || true
@@ -108,10 +112,29 @@ jobs:
           wsl -d Ubuntu --exec sh -c 'cp -R "$1" "$HOME/piper-python" && "$HOME/piper-python/bin/python3" -c "import ssl, sqlite3, venv; print(\"wsl python ok\")"' sh "$src"
           if ($LASTEXITCODE -ne 0) { throw 'bundled Python does not run inside WSL' }
 
+  # A release published by hand arrives here published; it is never changed.
+  publish:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft that installed on every platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          [[ "$TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [ "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
+            # Latest stays with the core releases
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          fi
+
   # Pages rebuilds desktop/latest.json, the file the desktop app checks for updates, now that this release
   # installed and started on every platform. Pages deploys from main only.
   update-manifest:
-    needs: smoke
+    needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -123,7 +146,7 @@ jobs:
         run: gh workflow run pages.yml --ref main -R "$GITHUB_REPOSITORY"
 
   manifests:
-    needs: smoke
+    needs: publish
     strategy:
       fail-fast: false
       matrix:

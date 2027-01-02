@@ -1,6 +1,6 @@
 # Contributing
 
-Development happens in this repository on `main` through reviewed pull requests. Questions and ideas go to
+Development happens in this repository on `main` through pull requests. Questions and ideas go to
 [Discussions](https://github.com/Kamest/Piper/discussions).
 
 - Describe the behavior change and how you verified it.
@@ -14,6 +14,10 @@ Development happens in this repository on `main` through reviewed pull requests.
   `VERSIONS`, NOTICE when a license changes, and passes `sh scripts/piper-build.sh --check`.
 - Add a line to the *Unreleased* section of [CHANGELOG.md](CHANGELOG.md), and say there when a change touches
   `piper/ptyhost.py`.
+- What stands under *Unreleased* on `main` is released by itself once a day (core and the phone client; the desktop
+  app when it changed), or at once with **Actions › release › Run workflow**. Computers that follow releases install
+  it without asking and there is no way back but a higher version, so merge only what may ship. For a new minor
+  version, write its `## 0.2.0 (date)` heading under an empty *Unreleased* yourself.
 - Use synthetic fixtures and neutral example hosts. Never include session state, private
   infrastructure details or credentials in code, examples, test results or reports.
 

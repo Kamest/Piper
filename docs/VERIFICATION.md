@@ -1,6 +1,8 @@
 # Release verification
 
-The checklist for every release and for every change to installation or upgrades. Copy it into the release's
+The checklist for every change to installation or upgrades and for a release made by hand. The daily releases
+(`.github/workflows/release.yml`) require `ci` on the exact commit, and for the desktop app its build and install tests;
+they do not run `piper:e2e`, so run that before merging a larger change. Copy it into the release's
 tracking issue and tick it there; this file stays unticked. Use synthetic projects and isolated test homes;
 never put local configuration or runtime state in a source archive. The record of the first release is in
 [RELEASE.md](RELEASE.md).

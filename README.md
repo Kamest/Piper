@@ -288,18 +288,10 @@ implicitly. Use `--no-extensions` to run the core alone, or manage consent later
 
 ## Desktop app
 
-The same Piper GUI in its own window, with a tray that counts what is waiting for you. Get the
-[latest desktop downloads](https://kamest.github.io/Piper/#desktop) or use these direct links for
-[desktop-v0.1.24](https://github.com/Kamest/Piper/releases/tag/desktop-v0.1.24):
-
-| System | Download |
-| --- | --- |
-| macOS, Apple silicon | [Piper-0.1.24-mac-arm64.dmg](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-mac-arm64.dmg) |
-| macOS, Intel | [Piper-0.1.24-mac-x64.dmg](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-mac-x64.dmg) |
-| Windows 10/11, x64 | [Piper-0.1.24-win-x64.exe](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-win-x64.exe) |
-| Windows 11, Arm | [Piper-0.1.24-win-arm64.exe](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-win-arm64.exe) |
-| Linux, x86_64 | [AppImage](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-linux-x86_64.AppImage) · [deb](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-linux-amd64.deb) |
-| Linux, arm64 | [AppImage](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-linux-arm64.AppImage) · [deb](https://github.com/Kamest/Piper/releases/download/desktop-v0.1.24/Piper-0.1.24-linux-arm64.deb) |
+The same Piper GUI in its own window, with a tray that counts what is waiting for you. Get it for macOS
+(Apple silicon, Intel), Windows 10/11 (x64, Arm) or Linux (x86_64 AppImage) from the
+[latest desktop downloads](https://kamest.github.io/Piper/#desktop). The Linux deb packages and the arm64 AppImage are
+among the files of the newest `desktop-v*` [release](https://github.com/Kamest/Piper/releases?q=desktop-v).
 
 On macOS, Homebrew works too: `brew install --cask kamest/piper/piper`.
 On Linux, take the AppImage: it updates itself. The app checks for a new version at start and every 6 hours and
