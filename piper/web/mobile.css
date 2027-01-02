@@ -364,25 +364,25 @@ body:has(#mobile-offline) > #mobile-push-welcome { display:none; }
   body.phone-shell.phone-detail #toasts { bottom: calc(66px + env(safe-area-inset-bottom)); }
   /* An approval card (board A): a bottom sheet over the app (the tab bar too); the facts scroll, Deny / Allow stay at its foot;
      ‹ 1 of N › above the card pages through the waiting ones */
-  body.phone-shell #main > #pending { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto;
+  body.phone-shell :is(#main, #app) > #pending { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto;
     max-height: calc(var(--mobile-viewport-height, 100dvh) * .85); gap: 0; z-index: 22; overflow: hidden;
     background: var(--card); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 24px rgba(0, 0, 0, .45); }
-  body.phone-shell #main > #pending::before { content: ''; flex: none; align-self: center; width: 36px; height: 5px; margin-top: 8px; border-radius: 3px; background: var(--faint); }
-  body.phone-shell #main > #pending .pending { border: 0; border-radius: 0; background: none; box-shadow: none; font-size: 14px; animation: none; }
-  body.phone-shell #main > #pending .phead { padding: 12px 16px 8px; }
-  body.phone-shell #main > #pending .phead strong { font-size: 17px; }
-  body.phone-shell #main > #pending .pscroll { gap: 12px; padding: 4px 16px 12px; }
-  body.phone-shell #main > #pending .pending pre { font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  body.phone-shell #main > #pending .row.pbtns { display: flex; gap: 12px; border-radius: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
-  body.phone-shell #main > #pending .row.pbtns > :is(button, .psplit) { flex: 1 1 0; min-width: 0; min-height: 44px; font-size: 14px; font-weight: 600; }
-  body.phone-shell #main > #pending .row.pbtns > .psplit > button { min-height: 44px; }
-  body.phone-shell #main > #pending .row.pbtns > .psplit > button:first-child { flex: 1; }
-  body.phone-shell #main > #pending .row.pbtns > .psplit > .pcaret { flex: none; width: 44px; padding: 0; }
-  body.phone-shell #main > #pending .pbtns kbd { display: none; }
-  body.phone-shell #main > #pending summary { display: flex; align-items: center; min-height: 44px; }
-  body.phone-shell #main > #pending .pwhy { line-height: 22px; }
-  body.phone-shell #main > #pending .ppager { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; color: var(--mut); font-size: 13px; }
-  body.phone-shell #main > #pending .ppager button { width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--fg); }
+  body.phone-shell :is(#main, #app) > #pending::before { content: ''; flex: none; align-self: center; width: 36px; height: 5px; margin-top: 8px; border-radius: 3px; background: var(--faint); }
+  body.phone-shell :is(#main, #app) > #pending .pending { border: 0; border-radius: 0; background: none; box-shadow: none; font-size: 14px; animation: none; }
+  body.phone-shell :is(#main, #app) > #pending .phead { padding: 12px 16px 8px; }
+  body.phone-shell :is(#main, #app) > #pending .phead strong { font-size: 17px; }
+  body.phone-shell :is(#main, #app) > #pending .pscroll { gap: 12px; padding: 4px 16px 12px; }
+  body.phone-shell :is(#main, #app) > #pending .pending pre { font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  body.phone-shell :is(#main, #app) > #pending .row.pbtns { display: flex; gap: 12px; border-radius: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  body.phone-shell :is(#main, #app) > #pending .row.pbtns > :is(button, .psplit) { flex: 1 1 0; min-width: 0; min-height: 44px; font-size: 14px; font-weight: 600; }
+  body.phone-shell :is(#main, #app) > #pending .row.pbtns > .psplit > button { min-height: 44px; }
+  body.phone-shell :is(#main, #app) > #pending .row.pbtns > .psplit > button:first-child { flex: 1; }
+  body.phone-shell :is(#main, #app) > #pending .row.pbtns > .psplit > .pcaret { flex: none; width: 44px; padding: 0; }
+  body.phone-shell :is(#main, #app) > #pending .pbtns kbd { display: none; }
+  body.phone-shell :is(#main, #app) > #pending summary { display: flex; align-items: center; min-height: 44px; }
+  body.phone-shell :is(#main, #app) > #pending .pwhy { line-height: 22px; }
+  body.phone-shell :is(#main, #app) > #pending .ppager { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; color: var(--mut); font-size: 13px; }
+  body.phone-shell :is(#main, #app) > #pending .ppager button { width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--fg); }
   /* the agent's open question (board 4): above the composer, options 44 pt with the dialog's number on the right */
   body.phone-shell #phone-question { flex: none; display: flex; flex-direction: column; gap: 8px; margin: 8px 16px; padding: 12px; max-height: 50%; overflow-y: auto;
     border: 1px solid var(--warn); border-radius: 12px; background: var(--page); }

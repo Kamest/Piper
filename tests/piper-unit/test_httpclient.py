@@ -2458,6 +2458,28 @@ class ManagerHttpTest(unittest.TestCase):
         self.assertEqual(self.asked, [])
         self.assertFalse(os.path.exists(self.log))
 
+    def test_an_unfilled_host_placeholder_stops_before_the_card_and_the_client(self):
+        # #21: `"domain": "!NOTSET!"` is what a project template ships; it ended as "HTTP cookie broker refused...".
+        import shutil
+        directory = 'unfilled-host'
+        self.addCleanup(shutil.rmtree, os.path.join(self.root, directory))
+        self.write(directory + '/main.http', 'GET {{shop.domain}}/api/x\nAuthorization: Basic {{u}} {{p}}\n')
+        for domain in ('!NOTSET!', 'http://!NOTSET!', 'http://<host>', 'https://shop_*.example.com'):
+            self.write(directory + '/http-client.env.json', json.dumps({'dev': {'shop': {'domain': domain}}}))
+            with self.subTest(domain=domain):
+                with self.assertRaisesRegex(hc.HttpError, 'not a host name.*no request was sent') as error:
+                    self.m.tool(self.session(), 'http_run', {'file': directory + '/main.http', 'env': 'dev'})
+                self.assertNotIn(domain.rpartition('/')[2], str(error.exception).replace('such as !NOTSET!', ''))
+                with self.assertRaisesRegex(hc.HttpError, 'not a host name'):
+                    self.m.http_gui_run(self.key, directory + '/main.http', 'dev', None)
+        self.assertEqual(self.asked, [])
+        self.assertFalse(os.path.exists(self.log))
+
+    def test_spelled_hosts_stay_valid_request_destinations(self):
+        for host in ('localhost', 'my-shop.dev.example.com', 'my_service', '127.0.0.1', '::1', 'täst.example', 'api.example.com.'):
+            with self.subTest(host=host):
+                self.assertEqual(hc.request_host(host), hc.destination_host(host))
+
     def test_a_host_outside_the_environment_needs_a_card_never_auto(self):
         import sessions
         s = self.session()

@@ -5385,32 +5385,34 @@ body:has(.turn-review) #toasts { bottom: 88px; }
 
 /* Claude approval cards: float above the composer; only the facts scroll. */
 #main { position: relative; }
-#main > #pending { position: absolute; right: 16px; left: auto; top: auto; bottom: calc(var(--pending-bottom, 0px) + 12px);
+:is(#main, #app) > #pending { position: absolute; right: 16px; left: auto; top: auto; bottom: calc(var(--pending-bottom, 0px) + 12px);
   width: min(calc(460px * var(--ui-scale, 1)), calc(100% - 32px)); max-width: none; align-self: auto;
   min-height: 0; max-height: calc(100% - var(--pending-top, 0px) - var(--pending-bottom, 0px) - 24px);
   overflow: visible; margin: 0; gap: 6px; z-index: 20; }
-#main > #pending .pending { flex: 0 1 auto; min-height: 0; overflow: hidden; padding: 0; gap: 0; box-shadow: 0 10px 28px rgba(0,0,0,.5); }
-#main > #pending .pending.pdanger { box-shadow: inset 3px 0 0 var(--bad), 0 10px 28px rgba(0,0,0,.5); }
-#main > #pending .phead { flex: none; padding: 12px 12px 6px; }
-#main > #pending .pscroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
+:is(#main, #app) > #pending .pending { flex: 0 1 auto; min-height: 0; overflow: hidden; padding: 0; gap: 0; box-shadow: 0 10px 28px rgba(0,0,0,.5); }
+:is(#main, #app) > #pending .pending.pdanger { box-shadow: inset 3px 0 0 var(--bad), 0 10px 28px rgba(0,0,0,.5); }
+:is(#main, #app) > #pending .phead { flex: none; padding: 12px 12px 6px; }
+:is(#main, #app) > #pending .pscroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 8px; padding: 2px 12px 10px; }
-#main > #pending .pscroll > * { flex-shrink: 0; }
-#main > #pending .row.pbtns { flex: none; position: static; background: var(--card); border-top: 1px solid var(--line);
+:is(#main, #app) > #pending .pscroll > * { flex-shrink: 0; }
+:is(#main, #app) > #pending .row.pbtns { flex: none; position: static; background: var(--card); border-top: 1px solid var(--line);
   margin: 0; padding: 8px 12px; border-radius: 0 0 var(--r-lg) var(--r-lg); }
-#main > #pending .pmore { flex: none; }
-#main > #pending .pfact { padding: 6px 10px; }
-#main > #pending .pevidence { padding: 6px 10px; gap: 2px; }
-#main > #pending .pe-row { line-height: 1.35; }
-#main > #pending .pevidence > :is(.pe-table, .pe-diff, .pe-diffstat) { margin-top: 4px; }
-#main > #pending .pe-chip { padding: 0 5px; }
+:is(#main, #app) > #pending .pmore { flex: none; }
+:is(#main, #app) > #pending .pfact { padding: 6px 10px; }
+:is(#main, #app) > #pending .pevidence { padding: 6px 10px; gap: 2px; }
+:is(#main, #app) > #pending .pe-row { line-height: 1.35; }
+:is(#main, #app) > #pending .pevidence > :is(.pe-table, .pe-diff, .pe-diffstat) { margin-top: 4px; }
+:is(#main, #app) > #pending .pe-chip { padding: 0 5px; }
 @media (max-width: 480px) {
-  #main > #pending { left: 8px; right: 8px; width: auto; bottom: calc(var(--pending-bottom, 0px) + 8px);
+  :is(#main, #app) > #pending { left: 8px; right: 8px; width: auto; bottom: calc(var(--pending-bottom, 0px) + 8px);
     max-height: calc(100% - var(--pending-top, 0px) - var(--pending-bottom, 0px) - 16px); }
-  #main > #pending .row.pbtns { display: flex; gap: 8px; }
-  #main > #pending .row.pbtns > :is(button, .psplit) { flex: 1 1 0; min-height: 36px; }
-  #main > #pending .row.pbtns > .psplit > button { min-height: 36px; }
-  #main > #pending .row.pbtns > .psplit > button:first-child { flex: 1; }
+  :is(#main, #app) > #pending .row.pbtns { display: flex; gap: 8px; }
+  :is(#main, #app) > #pending .row.pbtns > :is(button, .psplit) { flex: 1 1 0; min-height: 36px; }
+  :is(#main, #app) > #pending .row.pbtns > .psplit > button { min-height: 36px; }
+  :is(#main, #app) > #pending .row.pbtns > .psplit > button:first-child { flex: 1; }
 }
+/* over the Agent that covers the detail the card is in #app (main.ts placePending): in the Agent's column, off the rail and the queue */
+@media (max-width: 640px) { #app > #pending { left: auto; right: 8px; width: min(calc(460px * var(--ui-scale, 1)), calc(var(--drawer-w) - 16px)); } }
 body.pending-open .settings .st-bar, body.pending-open .settings .st-savebar { padding-right: 0; }
 /* Audit G01/W03: persistent search, independently scrollable navigation and exact feature recovery. */
 .settings nav.st-side { display: flex; flex-direction: column; flex-wrap: nowrap; min-height: 0; overflow: hidden; white-space: normal; }

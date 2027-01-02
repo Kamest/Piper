@@ -414,6 +414,13 @@ def authority_routes_check():
                 check('Strict trusts the native destination for ' + name,
                       record.get('ok') and len(hits) == before + 1 and
                       all(kind != 'http_host' for kind, _ in cards[approvals:]), record)
+        # #21: a project template's unfilled host must stop before the client, never end as a cookie refusal.
+        before, approvals = len(hits), len(cards)
+        with mock.patch.object(m, 'policy', original_policy):   # Strict would refuse any unknown host by itself
+            record = run('!NOTSET!')
+        check('an unfilled host placeholder is named before the run',
+              'the host of a request is not a host name' in record.get('exception', '') and
+              len(hits) == before and len(cards) == approvals, record)
         for name in ('LOCALHOST', '[::1]'):
             before = len(hits)
             record = run('https://' + name + ':8443', settings={'piper': {

@@ -225,20 +225,20 @@ Lead (module `lead`, `lead.py`, a Manager mixin, off by default and in no preset
 `$PIPER_HOME/lead/`: the led sessions and lines, what was judged and the pairs recommendation x decision. It
 recommends, speaks first when something happens on a line, answers what the human says and hands work over; no path in it decides a gate, types into a
 session or stops one, except the text a human sends from its view or the chat (`lead_send`), which goes the way of any message of theirs, and what
-piperd carries out under a power. Powers (`lead.POWERS`: continue, return, fix, handover, start) are switches per project in the lead's own
+piperd carries out under a power. Powers (`lead.POWERS`: continue, return, fix, handover, start, lines) are switches per project in the lead's own
 config, all off, written only by `POST /api/lead/powers` behind the GUI token and read anew at every act. `_lead_act` then does what the human's
 click does, behind the same guards (`_lead_type` never clears a prompt and never answers a dialog; `line_decide(by="lead")` takes Continue and
 Return at a gate that may be switched off, never at G1, G5, G7, G8 or an extra gate). `act_power` fixes in code which power covers which act;
-two returns or fixes in a row, or `ACT_RUN` acts without the human, leave the next one to them. An act is the outcome `acted` (outside the
+two returns or fixes in a row, or `acts_max` acts without the human, leave the next one to them. An act is the outcome `acted` (outside the
 score), an entry of the conversation and the audit event `lead-act`. An order is another way in: `lead_line` moves a line (skip, again, resume,
 continue, return, takeover, finish, stop) only while the human's own chat message is open, so no text of an agent can cause it; it goes through the
 same `line_decide(by="order")`, `line_skip` and `line_resume` as a click, never Continue at `lines.OUT_GATES` (G5, G7, G8), and words of the lead
 reach an agent without a sandbox only under a power. Prepared words go the same way (`lead_recommend` with `question`, `lead_answer` with
 `send_now`): into a sandbox only, never counted as an act. An open recommendation is rewritten by its `key` under a new id, so a click on the
 older card sends nothing. What the lead writes for the merge request (`mr`) only fills the fields of the card. A message about
-one session outside a line (`lead_say` with `session`) lets the lead read just that session, led or not; its answer never acts by itself. `lead_start` starts a work session only in a sandbox. The lead's session (kind `lead`) runs in an empty
+one session outside a line (`lead_say` with `session`) lets the lead read just that session, led or not; its answer never acts by itself. The lead's session (kind `lead`) runs in an empty
 folder of that directory with `lead.LEAD_ARGS`: no built-in tools, only the box's own MCP file and settings, everything
-not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from the led work of that
+not allowed denied; `piper-mcp.py --role lead` offers its tools (`lead.TOOLS`), answered by the host from that
 project only. In a direct session those options are the only fence, so they are passed to `directruntime.prepare` and
 stand before `--`. A subject has a key (question, turn or gate); a recommendation whose key is no longer open is stale.
 With a recommendation for a line it stores a `summary` for the user; `lines_list` reads the last one per line from that
@@ -255,7 +255,17 @@ start one (`lead_delegate`) only for a question that waits, with the runtime of 
 which goes into its task quoted, as claims to check. A comment for the issue is
 the lead's draft only (`lead_message`, after the human said what they tried); it leaves Piper through `inbox_comment`, by the
 human's click. The lead session itself, which reads what agents and
-issues wrote, never gets more tools.
+issues wrote, never gets a tool that runs, writes a file or sends anything out of Piper.
+
+`leadwork.py` (a second mixin of the same module) is the lead's view of the whole project. It reads, scrubbed and under the hidden-file
+rules, the issues of the repositories mapped to the project (`lead_issues`), every session and line of it, also ended or closed
+(`lead_sessions`, then `lead_read`), and its Markdown (`lead_documents`). `lead_plan` keeps the plan of a bigger job in the project's record
+(`plan`), so it outlives the lead's session, which is replaced after some turns; items change by id and none goes by being left out. Work starts through `lead_start` (a session, in its own
+worktree when it writes), `lead_line_start` (a line, run field `by: "lead"`) and `lead_take` (existing work comes under the lead); `lead_close` ends a
+session the lead started and judged done. `_lead_cover` is the one rule for all four: the human's own message that is still open, or the
+power `start` or `lines`; `lead_take` only the message. Never without a sandbox, whatever covers it, and at most `started_max` at once, counted by where the
+work came from, not by whether it is still led. A line keeps every gate of its own. `_lead_idle` tells the lead once per state of the plan
+that items are left and nothing works.
 
 Tracks (module `tracks`, `tracks.py`, off by default and in no preset) keep the questions of a repository's sessions
 and the work they belong to. `$PIPER_HOME/tracks/<repository>/log.jsonl` is append-only and written only by piperd,

@@ -165,8 +165,10 @@ release) is never offered one: whoever pinned it chooses the version.
 When a release changes ptyhost (the [CHANGELOG](../CHANGELOG.md) says so), run `task piper:stop -- all` and
 `task piper:open` once. That ends every session; **Continue** resumes them.
 
-To uninstall: `task piper:uninstall-service`, `task piper:stop -- all`, then delete the checkout and `~/.piper`
-(sessions, settings, the audit log, Piper's login templates).
+To uninstall: `task piper:uninstall-service`, `task piper:stop -- all`, then delete the checkout, `~/.piper`
+(sessions, settings, the audit log, Piper's login templates) and the link `~/.local/bin/piper`. The installer may also have
+added hole (`~/.local/bin/hole`, `~/.hole`, the Docker images `hole-sandbox/*`), and `piper demo` its project `piper-demo`
+next to the checkout; delete them too if nothing else uses them.
 
 ## FAQ
 
