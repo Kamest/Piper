@@ -162,7 +162,7 @@ test('compact rows keep project metadata and important detail, without last-mess
   const src = read('queue.ts');
   assert.match(src, /box\.append\(\.\.\.sec\.running\.flatMap\(rowOf\)\)/);
   assert.match(src, /const summary = rowSummary\(it\)/);
-  assert.match(src, /summary \|\| it\.session && refHost\(it\.session\) \? h\('span', \{ class: 'qi-sub'/);
+  assert.match(src, /summary \|\| owner && refHost\(owner\) \? h\('span', \{ class: 'qi-sub'/);
   assert.doesNotMatch(src, /h\('pre', \{ class: 'qi-body' \}/, 'F01: the whole card is the floating one (⌘J)');
   assert.match(src, /'Find & resume'\)/);
 });

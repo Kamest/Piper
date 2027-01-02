@@ -54,7 +54,7 @@ import { createUsage } from './usage.js';
 import { adviceFor, isLed, leadOf, leadSub } from './lead.js';
 import { createLead } from './leadview.js';
 import { createLines, lineBar, lineNews, lineStrip, seenAsks } from './lines.js';
-import { createTracks, trackUses, type TrackUse } from './tracks.js';
+import { createTracks, tracksCaption, tracksPaneAllowed, trackUses, type TracksSource, type TrackUse } from './tracks.js';
 import { createLimits } from './limits.js';
 import { createTimesheet, startFocusBeat } from './timesheet.js';
 import { canReveal, createNotes, isQuickNoteKey, notesApi, revealLabel, revealPath } from './notes.js';
@@ -64,7 +64,7 @@ import { coreUpdateNotice, loadExtensions, offerCard, pendingTitle, reinstallDia
 import { createHostView, exitText, hostItems, splitHosts, tildePath } from './hostterm.js';
 import { createQuiet, quietBadge } from './quiet.js';
 import { createSetup, keepOn, moduleOn, offModules } from './setup.js';
-import { besideOnly, DB_HERE, dragSplit, FILES_PANE, fitFr, GRID_DB_MAX, GRID_MAX, type GridFr, gridPanes, hasPty, HTTP_PANE, keepPick, layoutChoices, layoutFor, migratePick, nextDbPane, paneKind, type LayoutId, legacyFr, paneRects, presetOf, resetSplit, type Shape, shapeKey, shapeOf, type Split, splitBars, splitBlock, swapPanes } from './gridlayout.js';
+import { besideOnly, DB_HERE, dragSplit, FILES_PANE, fitFr, GRID_DB_MAX, GRID_MAX, type GridFr, gridPanes, hasPty, HTTP_PANE, TRACKS_PANE, keepPick, layoutChoices, layoutFor, migratePick, nextDbPane, paneKind, type LayoutId, legacyFr, paneRects, presetOf, resetSplit, type Shape, shapeKey, shapeOf, type Split, splitBars, splitBlock, swapPanes } from './gridlayout.js';
 import { filesKeymapFor, filterShortcuts, keyChips, keyGate, type KeyGate, type KeyRow, shownShortcuts } from './shortcuts.js';
 import { editMembers, restoreMembers, gridShown, LAYOUT_KEY, layoutCommands, layoutReduce, LEGACY_KEYS, migrateLayout, persisted, queueShown as layQueueShown, stripShown,
   type Layout, type LayoutAction, type LayoutResult, FOLD_VIEWS, QUEUE_VIEWS, overviewElsewhere } from './layout.js';
@@ -113,6 +113,8 @@ function remoteChanged(): void {
   state = projectHosts(localState);
   if (restoreHostSession && session(restoreHostSession)) { const id = restoreHostSession; restoreHostSession = ''; activate(id); }
   if (pendingSelect && session(pendingSelect)) { const id = pendingSelect; pendingSelect = ''; select(id); }
+  tracksView.sync();
+  if (view === 'tracks' && !viewOn(view)) { tracksView.hide(); view = 'term'; }
   notifyTransitions(); render();
   if (pendingHostLink) {
     const uri = pendingHostLink;
@@ -209,6 +211,7 @@ function viewOn(v: View): boolean {
   if (v === 'setup' && localMvp()) return false;
   if (mobileLimited() && (v === 'settings' || v === 'setup')) return false;
   if (v === 'quiet' && localState.quiet?.active) return true;
+  if (v === 'tracks') return trackSources().length > 0;
   if (sshOnly(active) && !GLOBAL_VIEWS.has(v)) return v === 'term';
   const vm = VIEW_MODULE[v];
   return !vm || vm.some((m) => on(m));
@@ -395,7 +398,7 @@ async function pollState(): Promise<void> {
       prod.sync(state.prod);
       leadView.sync(state.lead);
       linesView.sync(state.lines);
-      tracksView.sync(localState.tracks);
+      tracksView.sync();
       feed.sync(state.feed);
       limits.sync(on('usage') ? state.limits : null, on('usage') && on('codex') ? state.codex_limits : null);
       restoreLast();
@@ -428,7 +431,10 @@ async function pollState(): Promise<void> {
         const target = piperTarget(new URL(location.href));
         if (target.session || target.view || target.path || target.table || target.commit) sessionUrl(location.href);
       }
-    } else if (view === 'tracks') tracksView.sync(localState.tracks);   // nothing new: a failed load is tried again, the ages go on
+    } else {
+      tracksView.sync();
+      tracksSide.sync();
+    }
     if (polledOnce) updateNotice(localState, { toast });   // 9.171: piperd runs older code than its checkout
     if (polledOnce) coreUpdateNotice(localState, { toast });   // the update prompt: a newer release to pull
   } catch (e) {
@@ -598,7 +604,7 @@ function syncFeatures(): void {
     oneTimeThisPage = true;
     setView('setup');
   }
-  if (!viewOn(view)) view = 'term';
+  if (!viewOn(view)) { if (view === 'tracks') tracksView.hide(); view = 'term'; }
   reconcileLayout();   // a module / the Feed / the policy went off
   const sig = JSON.stringify([state.features ?? null, state.image_rebuild ?? {}]);   // 9.54: the Setup image row follows a claimed / finished rebuild
   if (sig !== featSig) {
@@ -803,6 +809,7 @@ async function chooseWindowWorkspace(slot: number): Promise<void> {
   if (window.__piperNative) {
     try { await window.__piperNative.workspace('claim', slot); } catch (e) { toast(String(e)); return; }
   }
+  tracksView.hide(); tracksSide.hide();
   if (fresh) clearWindowWorkspace(slot);
   const url = new URL(location.href); if (slot === 1) url.searchParams.delete('window'); else url.searchParams.set('window', String(slot));
   history.replaceState(history.state, '', url);
@@ -1420,7 +1427,7 @@ function navigationTools(): NavTool[] {
     on('http') && { id: 'http', label: 'HTTP', key: '', active: view === 'http', title: 'HTTP requests and environments', run: () => setView('http'), hint: httpFilesOf.get(session(active)?.project ?? '')?.has === false ? 'No requests' : '' },
     state.host_terms?.on && { id: 'host', label: 'Host shells', key: '⌥F12', active: view === 'host', title: 'login shells on this Mac, no sandbox', run: () => toggleHost(), danger: true },
     on('lines') && { id: 'lines', label: 'Lines', key: '', active: view === 'lines', title: 'a task from an issue to a merge request in fixed steps, with gates you decide at', run: () => setView('lines'), count: linesView.count() },
-    on('tracks') && { id: 'tracks', label: 'Tracks', key: '', active: view === 'tracks', title: 'the questions your sessions have for you, and the work they belong to', run: () => setView('tracks'), count: tracksView.count() },
+    viewOn('tracks') && { id: 'tracks', label: 'Tracks', key: '', active: view === 'tracks', title: 'questions and tasks across your projects', run: () => setView('tracks'), count: tracksView.count() },
     on('usage') && { id: 'usage', label: 'Usage', key: '', active: view === 'usage', title: 'tokens per day and project; plan limits under the sessions', run: () => setView('usage') },
     on('timesheet') && { id: 'time', label: 'Time', key: '', active: view === 'timesheet', title: 'timesheet: your time by issue and day', run: () => setView('timesheet') },
     { id: 'audit', label: 'Audit', key: '', active: view === 'audit', title: 'security and operations records of piperd', run: () => setView('audit') },
@@ -2478,6 +2485,8 @@ const filesPaneEl = h('div', { class: 'term filespane hidden' }, filesLabel);
 // 9.42: the grid's HTTP pane lends the HTTP tab's panel the same way
 const httpLabel = h('div', { class: 'tlabel' });
 const httpPaneEl = h('div', { class: 'term httppane hidden' }, httpLabel);
+const tracksLabel = h('div', { class: 'tlabel' });
+const tracksPaneEl = h('div', { class: 'term trackspane hidden' }, tracksLabel);
 let httpFor = '';    // the session the HTTP pane followed last
 let filesFor = '';   // the session the Files pane followed last (once per switch: a poll must not redraw the tree)
 // Files follows the agent into the linked worktree it edits (agent_worktree): per session the target Files
@@ -2735,7 +2744,7 @@ function renderMain(): void {
     if (k === 'session') continue;
     const t = k === 'host' ? hostView.term(id) : null;
     const d = k === 'db' ? dbPane(id) : null;
-    const el = t?.el ?? d?.el ?? (k === 'http' ? httpPane() : filesPane());
+    const el = t?.el ?? d?.el ?? (k === 'http' ? httpPane() : k === 'tracks' ? tracksPane() : filesPane());
     const was = el.parentElement === bodyEl && !el.classList.contains('hidden');
     if (el.parentElement !== bodyEl) bodyEl.append(el);
     if (t) t.mount(bodyEl);
@@ -2744,7 +2753,7 @@ function renderMain(): void {
     else if (k === 'http') httpPanel.resume();
     el.classList.toggle('hostpane', k === 'host');
     el.classList.toggle('focused', id === focusId);
-    paneLabel(t?.label ?? d?.label ?? (k === 'http' ? httpLabel : filesLabel), id);
+    paneLabel(t?.label ?? d?.label ?? (k === 'http' ? httpLabel : k === 'tracks' ? tracksLabel : filesLabel), id);
     wireGridFocus(el, id);
     if (t && !was) t.refit();
     // the active session's Database pane follows its project once per switch
@@ -3711,18 +3720,45 @@ function openLine(id: string): void {
   if (view !== 'lines') setView('lines');
   linesView.show(id);
 }
-/** Tracks: its view, and the way in from Needs you */
-const tracksView = createTracks({ on: () => on('tracks'), toast, open: (sid) => { select(sid); setView('convo'); },
-  session: (sid) => {
-    const s = session(sid);
-    if (!s) return null;
-    return { title: sessionName(s), project: s.project, word: LABEL[s.state] ?? s.state, glyph: glyphOf(s.state), live: LIVE.has(s.state) };
+function trackSources(): TracksSource[] {
+  const sources: TracksSource[] = on('tracks') ? [{ host: '', label: 'This computer', online: true, summary: localState.tracks }] : [];
+  for (const [host, e] of hosts) {
+    if (e.host.mode !== 'service' || (e.snapshot && !moduleOn(e.snapshot, 'tracks'))) continue;
+    sources.push({ host, label: e.host.label, online: e.online, summary: e.snapshot?.tracks });
+  }
+  return sources;
+}
+
+function tracksOf(s?: Session) {
+  if (s?.kind !== 'project' || s.hidden || sshOnly(s.id)) return null;
+  const owner = refHost(s.id) ? hostState(s.id) : localState;
+  return owner && moduleOn(owner, 'tracks') ? owner.tracks : null;
+}
+
+function hasTracksPane(s?: Session): boolean {
+  return s?.kind === 'project' && tracksPaneAllowed(tracksOf(s), rawProjectKey(s.project));
+}
+
+const tracksDeps = {
+  sources: trackSources, toast, read: readStore, write: writeStore,
+  open: (sid: string) => { select(sid); setView('convo'); },
+  status: (st: string) => ({ word: LABEL[st] ?? st, glyph: glyphOf(st), live: LIVE.has(st) || ['preflight', 'preparing', 'spawning', 'stopping'].includes(st) }),
+  openSettings: () => { settings.show('tracks'); setView('settings'); },
+  changed: (host: string) => {
+    if (host) void refreshHost(host, remoteChanged);
+    else { etag = ''; void poll(); }
   },
-  openSettings: () => { settings.show('tracks'); setView('settings'); } });
-function openTrack(key: string): void {
-  if (!on('tracks')) { toast('Tracks is switched off (Settings › Features)'); return; }
-  if (view !== 'tracks') setView('tracks');
-  if (view === 'tracks') tracksView.show(key);
+};
+const tracksView = createTracks(tracksDeps);
+const tracksSide = createTracks({ ...tracksDeps, beside: true });
+function openTrack(key: string, how?: 'done' | 'declined'): void {
+  if (!viewOn('tracks')) { toast('Tracks is switched off (Settings › Features)'); return; }
+  const open = () => {
+    tracksView.show(key);
+    if (how) void tracksView.settle(key, how);
+  };
+  if (view !== 'tracks') setView('tracks', open);
+  if (view === 'tracks') open();
 }
 const hostView = createHostView({
   state: () => state,
@@ -3994,6 +4030,12 @@ function httpPane(): HTMLElement {
   return httpPaneEl;
 }
 
+function tracksPane(): HTMLElement {
+  if (tracksSide.el.parentElement !== tracksPaneEl) tracksPaneEl.append(tracksSide.el);
+  tracksSide.showSession(active);
+  return tracksPaneEl;
+}
+
 /** the Database view: every connection of every project, tied to no session; `connection` picks one */
 function openDb(connection = ''): void {
   if (view !== 'db') setView('db');
@@ -4078,7 +4120,7 @@ const feed = createFeed({
   openInbox: (key) => openGitlab(key),
   openProd: () => setView('prod'),
   openLine: (id) => openLine(id),
-  openTrack: (key) => openTrack(key),
+  openTrack,
   decide: async (id, ok, always, sessionAlways) => {
     if (ok && state?.pending.some((p) => p.id === id && (p.kind === 'http_cert_passphrase' || p.kind === 'http_auth_signin'))) { openCredentialCard(id); return; }
     await api.decide(id, ok, always, sessionAlways);
@@ -4215,6 +4257,7 @@ const queue = createQueue({
   dismissed: () => state.queue?.dismissed ?? 0,
   selected: isSelected,
   open: openItem,
+  track: openTrack,
   canReply: (sid) => { const s = session(sid); return !!s && s.pid !== null && ['waiting', 'attention', 'ready', 'working'].includes(s.state); },
   numberOf: (sid) => sessionIds().indexOf(sid),
   workspaceOf: (sid) => workspaceOfSession(sid),
@@ -6802,7 +6845,7 @@ function liveIds(): string[] { return state.sessions.filter(hasTerminal).sort((a
  *  9.45: the whole state of the grid, also while Single shows */
 function gridMembers(): string[] {
   // Explicitly selected sessions stay on screen when they finish; only new split partners must be live.
-  return gridPanes(gridPick ?? migratePick(null, lay.center.kind === 'grid', liveIds()), state.sessions.filter((x) => !x.hidden).map((x) => x.id), hostsOn() ? hostItems(state).map((x) => x.id) : null, on('db'), on('http'));
+  return gridPanes(gridPick ?? migratePick(null, lay.center.kind === 'grid', liveIds()), state.sessions.filter((x) => !x.hidden).map((x) => x.id), hostsOn() ? hostItems(state).map((x) => x.id) : null, on('db'), on('http'), hasTracksPane(session(active)));
 }
 
 /** 9.45: the pane zoomed alone (⤢ on a Files / Database / HTTP / host-shell pane), '' = none */
@@ -6859,13 +6902,14 @@ function besideMenu(anchor: HTMLElement, s: Session, live: boolean): void {
   const open = grid && !zoomed() && view === 'term';
   const n = gridMembers().length;
   const rest = open ? n : restoreMembers(layoutCtx()).length;   // 9.45's "Grid n": what ⌘G brings back
-  const restoredTools = restoreMembers(layoutCtx()).filter(id => paneKind(id) !== 'session').map(id => paneKind(id) === 'files' ? 'Files' : paneKind(id) === 'http' ? 'HTTP' : paneKind(id) === 'db' ? 'Database' : 'Terminal');
+  const names = { files: 'Files', http: 'HTTP', tracks: 'Tracks', db: 'Database', host: 'Terminal' };
+  const restoredTools = restoreMembers(layoutCtx()).map(paneKind).filter(k => k !== 'session').map(k => names[k]);
   const restoreCaption = rest > 1 ? [...new Set(restoredTools), `Grid ${rest}`].join(' · ') : 'No saved layout';
   const full = editMembers(lay, layoutCtx()).length >= GRID_MAX;
-  const row = (icon: string, label: string, key: string, onNow: boolean, why: string, title: string, run: () => void, caption = '') =>
+  const row = (glyph: string, label: string, key: string, onNow: boolean, why: string, title: string, run: () => void, caption = '') =>
     h('button', { role: 'menuitemcheckbox', class: 'bitem', 'aria-checked': String(onNow), disabled: !!why, title: why || title,
       onclick: () => { close(); run(); } },
-    h('span', { class: 'bcheck', 'aria-hidden': 'true' }, onNow ? '✓' : ''), h('i', { class: `fi fi-${icon}`, 'aria-hidden': 'true' }), h('span', { class: 'grow' }, label,
+    h('span', { class: 'bcheck', 'aria-hidden': 'true' }, onNow ? '✓' : ''), glyph === 'tracks' ? icon('tracks') : fi(glyph), h('span', { class: 'grow' }, label,
       caption ? h('span', { class: 'small mut', style: 'display: block' }, caption) : null), key ? h('kbd', {}, kbd(key)) : null);
   const items = [
     proj ? row('dir', 'Files', '⌘O', paneShown(FILES_PANE), '', 'switch the beside tool to Files; use Choose panes for multiple tools',
@@ -6874,6 +6918,8 @@ function besideMenu(anchor: HTMLElement, s: Session, live: boolean): void {
       () => dispatch({ t: 'pane', pane: DB_HERE })) : null,
     proj && on('http') ? row('http', 'HTTP', '', paneShown(HTTP_PANE), '', 'switch the beside tool to HTTP; use Choose panes for multiple tools',
       () => dispatch({ t: 'pane', pane: HTTP_PANE })) : null,
+    hasTracksPane(s) ? row('tracks', 'Tracks', '', paneShown(TRACKS_PANE), '', 'show the questions and tasks of this session',
+      () => dispatch({ t: 'pane', pane: TRACKS_PANE }), tracksCaption(tracksOf(s), reference(s.id, 'session').raw)) : null,
     proj ? row('term', 'Terminal', '⌥⇧T', hostItems(state).some((x) => x.session === s.id && paneShown(x.id)), refHost(s.id) ? 'Open the remote Piper directly to use its host shells.' : full ? `${GRID_MAX} panes at most` : '', hostsOn() ? 'a host shell in this session’s working directory' : 'Enable Host shells in Settings to open a terminal beside this session', () => newGridShell(anchor)) : null,
     on('grid') ? row('grid', 'Another session…', '', false, full ? `${GRID_MAX} panes at most` : '',
       'Choose a session to add without restoring a previous layout', () => addPaneMenu(anchor)) : null,
@@ -6936,7 +6982,7 @@ function loadGridPick(): string[] | null {
 
 /** the grid's panes are `ids` from now on, remembered in this browser */
 function storePick(ids: string[]): void {
-  const next = keepPick(ids, gridPick, hostsOn(), on('db'), on('http'));
+  const next = keepPick(ids, gridPick, hostsOn(), on('db'), on('http'), hasTracksPane(session(active)));
   if (sharedWorkspace(next) && workspaceOwner) {
     rememberWorkspace();   // keep the one-session tools before joining a shared grid
     workspaceOwner = '';  // explicit multi-agent grids retain their global restore/capacity rules
@@ -7008,6 +7054,10 @@ function paneLabel(el: HTMLElement, id: string): void {
     const p = httpPanel.project();
     el.append(h('span', { class: 'name' }, 'HTTP'), h('span', { class: 'mut small' }, p ? `${p} · follows the active session` : 'follows the active session'));
     alone = ['the whole HTTP tab', () => setView('http')];
+  } else if (kind === 'tracks') {
+    el.append(h('span', { class: 'name' }, 'Tracks'), h('span', { class: 'mut small', title: 'follows the active session' }, 'follows the active session'),
+      h('button', { type: 'button', class: 'link tk-projects', onclick: () => setView('tracks') }, 'All projects'));
+    alone = ['Tracks for all projects', () => setView('tracks')];
   } else if (kind === 'db') {
     const c = dbPanes.get(id)?.view.current();
     const here = id === DB_HERE ? ' · follows the active session' : '';
@@ -7108,7 +7158,7 @@ function wireGridFocus(el: HTMLElement, id: string): void {
 function gridEl(id: string): HTMLElement | undefined {
   const k = paneKind(id);
   const s = k === 'session' ? session(id) : undefined;
-  return k === 'session' ? s && hasPty(s) ? terms.get(id)?.el : sessionPanels.get(id) : k === 'db' ? dbPanes.get(id)?.el : k === 'files' ? filesPaneEl : k === 'http' ? httpPaneEl : hostView.term(id)?.el;
+  return k === 'session' ? s && hasPty(s) ? terms.get(id)?.el : sessionPanels.get(id) : k === 'db' ? dbPanes.get(id)?.el : k === 'files' ? filesPaneEl : k === 'http' ? httpPaneEl : k === 'tracks' ? tracksPaneEl : hostView.term(id)?.el;
 }
 
 /** the project of the focused grid pane (⌥⇧T opens the shell there), else the active session's */
@@ -7118,7 +7168,7 @@ function gridProject(): string {
   if (gridFocus && k === 'db') return dbPanes.get(gridFocus)?.view.current()?.key ?? '';
   if (gridFocus && k === 'files') return files.project();
   if (gridFocus && k === 'http') return httpPanel.project();
-  const s = session(gridFocus || active);
+  const s = session(k === 'tracks' ? active : gridFocus || active);
   return s?.kind === 'project' ? s.project : '';
 }
 
@@ -7233,6 +7283,10 @@ function hideGridExtras(shown: string[]): void {
   for (const [id, p] of dbPanes) if (!shown.includes(id)) p.el.classList.add('hidden');
   if (!shown.includes(FILES_PANE)) filesPaneEl.classList.add('hidden');
   if (!shown.includes(HTTP_PANE)) httpPaneEl.classList.add('hidden');
+  if (!shown.includes(TRACKS_PANE)) {
+    tracksPaneEl.classList.add('hidden');
+    tracksSide.hide();
+  }
   for (const x of hostItems(state)) {
     if (shown.includes(x.id)) continue;
     const el = hostView.term(x.id, false)?.el;
@@ -7341,6 +7395,8 @@ function addPaneEntries(): MenuEntry[] {
     proj ? { group: 'Beside the active session' } : false,
     proj && !members.includes(FILES_PANE) ? { label: h('span', { class: 'ap-row' }, ic('dir'), `Files · ${pname}`), search: `files ${pname}`, keys: '⌘O', run: () => dispatch({ t: 'add', id: FILES_PANE }) } : false,
     proj && on('http') && !members.includes(HTTP_PANE) ? { label: h('span', { class: 'ap-row' }, ic('http'), `HTTP · ${pname}`), search: `http ${pname}`, run: () => dispatch({ t: 'add', id: HTTP_PANE }) } : false,
+    hasTracksPane(cur) && !members.includes(TRACKS_PANE) ? { label: h('span', { class: 'ap-row' }, icon('tracks'), 'Tracks'),
+      search: `tracks ${pname}`, run: () => dispatch({ t: 'add', id: TRACKS_PANE }) } : false,
     proj && on('db') && !members.includes(DB_HERE) ? { label: h('span', { class: 'ap-row' }, ic('db'), 'Database · this project'), search: 'database this project', keys: '⌘D', run: () => dispatch({ t: 'add', id: DB_HERE }) } : false,
     on('db') ? { group: 'Database' } : false,
     on('db') ? { label: h('span', { class: 'ap-row' }, ic('db'), '+ Database pane'), search: 'database pane', title: 'a Database pane with its own connection, picked in the pane', hint: `${dbs} of ${GRID_DB_MAX}`,
@@ -7367,6 +7423,7 @@ function makeActive(id: string): void {
   unseen.delete(id);
   lastActive = active;
   active = id;
+  syncLayout();
   if (composer.open()) composer.sync();
   queue.render();
   renderMain();
@@ -7423,8 +7480,10 @@ function gridChooser(fromSingle = false): void {
     }
     // 9.37: ⌘O / ⌘D's panes too - kept on Show, so they must be visible and removable here
     const proj = session(active)?.kind === 'project';
+    const tracks = hasTracksPane(session(active));
     const here = [proj || chosen.includes(FILES_PANE) ? item(FILES_PANE, 'Files', 'the active session\'s project · ⌘O', false) : null,
       on('http') && (proj || chosen.includes(HTTP_PANE)) ? item(HTTP_PANE, 'HTTP requests', 'the active session\'s project', false) : null,
+      tracks || chosen.includes(TRACKS_PANE) ? item(TRACKS_PANE, 'Tracks', 'follows the active session', !tracks) : null,
       on('db') && (proj || chosen.includes(DB_HERE)) ? item(DB_HERE, 'Database · this project', 'follows the active session · ⌘D', false) : null].filter((x) => !!x);
     if (here.length) list.append(h('div', { class: 'mut small sgroup' }, 'Beside the active session'), ...here);
     if (on('db')) {
@@ -7512,9 +7571,10 @@ function layoutCtx(): Parameters<typeof layoutReduce>[2] {
       const x = id ? session(id) : undefined;
       return x && hasPty(x) && !livePty(x) ? 'this session has no terminal (blocked, starting or ended)' : splitBlock(cur, x);
     },
-    paneBlock: (pane) => (!cur ? 'Open a session first' : cur.kind !== 'project' ? 'Files, HTTP and Database panes belong to a project session'
+    paneBlock: (pane) => (!cur ? 'Open a session first' : cur.kind !== 'project' ? 'Files, HTTP, Tracks and Database panes belong to a project session'
       : pane === DB_HERE && !on('db') ? 'The Database module is off (Settings > Features)'
-      : pane === HTTP_PANE && !on('http') ? 'The HTTP module is off (Settings > Features)' : ''),
+      : pane === HTTP_PANE && !on('http') ? 'The HTTP module is off (Settings > Features)'
+      : pane === TRACKS_PANE && !hasTracksPane(cur) ? 'Tracks is unavailable for this project' : ''),
     gridOn: on('grid'), feedOn: !!state.feed?.on, sessionView: !GLOBAL_VIEWS.has(view) && !!cur,
     narrow: matchMedia('(max-width: 640px)').matches,
   };
@@ -7549,6 +7609,7 @@ function reconcileLayout(): void {
 
 /** W12: every layout input (keys, rail, header, palette) - the reducer decides, this carries out the effects */
 function dispatch(a: LayoutAction): void {
+  if (a.t === 'add' && a.id === TRACKS_PANE && !hasTracksPane(session(active))) return;
   const c = layoutCtx();
   const first = layoutReduce(lay, a, c);
   if (first.fx.refuse) return toast(first.fx.refuse);
@@ -7710,6 +7771,7 @@ function commands(): Command[] {
   // D1: Files / the project's Database as a grid pane next to the session
   if (shown0?.kind === 'project') cmds.push({ label: filesPaneShown() ? 'Files pane: close' : 'Files pane beside the session', hint: '⌘O', run: () => dispatch({ t: 'pane', pane: FILES_PANE }) });
   if (shown0?.kind === 'project' && on('http')) cmds.push({ label: paneShown(HTTP_PANE) ? 'HTTP pane: close' : 'HTTP pane beside the session (this project\'s .http requests)', run: () => dispatch({ t: 'pane', pane: HTTP_PANE }) });
+  if (hasTracksPane(shown0)) cmds.push({ label: paneShown(TRACKS_PANE) ? 'Tracks pane: close' : 'Tracks pane beside the session', run: () => dispatch({ t: 'pane', pane: TRACKS_PANE }) });
   if (shown0?.kind === 'project' && on('db')) cmds.push({ label: paneShown(DB_HERE) ? 'Database pane: close' : 'Database pane beside the session (this project: dev / test / prod)', hint: '⌘D', run: () => dispatch({ t: 'pane', pane: DB_HERE }) });
   if (shown0) go({ label: 'Search the project…', hint: '⌘⇧F', run: () => { setView('files'); files.searchMode(); } });
   if (filesShown() && files.hasFile()) {
@@ -7730,7 +7792,7 @@ function commands(): Command[] {
   go({ label: 'Token usage', hint: 'per day and project', run: () => setView('usage'), module: 'usage' });
   go({ label: 'Lines', hint: 'tasks in fixed steps with gates', run: () => setView('lines'), module: 'lines' });
   if (on('lines')) cmds.push({ label: 'Lines: start a line', hint: 'from an issue or a text, in a project that has lines', run: () => { setView('lines'); linesView.startDialog(); }, module: 'lines' });
-  go({ label: 'Tracks', hint: 'the questions your sessions have for you', run: () => setView('tracks'), module: 'tracks' });
+  if (viewOn('tracks')) go({ label: 'Tracks', hint: 'questions and tasks across your projects', run: () => setView('tracks') });
   go({ label: 'Timesheet', hint: 'time by issue and day', run: () => setView('timesheet'), module: 'timesheet' });
   {   // Notes (module notes); the phone has the same screen (board 07)
     go({ label: 'Notes', hint: 'your own notes and stashed files on this computer', run: () => setView('notes'), module: 'notes' });

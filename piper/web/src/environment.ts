@@ -149,14 +149,17 @@ export function scopeState(host: string, value: State): State {
 }
 /** Only collections with explicit ownership are projected; visual settings and control plane stay local. */
 export function projectHosts(local: State): State {
-  const snapshots = [...hosts.values()].filter(h => h.host.id && h.snapshot).map(h => h.snapshot!);
+  const owners = [...hosts.values()].filter(h => h.host.id && h.snapshot);
+  const snapshots = owners.map(h => h.snapshot!);
   return { ...local,
     sessions: [...local.sessions, ...snapshots.flatMap(s => s.sessions)],
     projects: [...local.projects, ...snapshots.flatMap(s => s.projects)],
     pending: [...local.pending, ...snapshots.flatMap(s => s.pending)],
     pending_gone: [...local.pending_gone ?? [], ...snapshots.flatMap(s => s.pending_gone ?? [])],
     project_session_defaults: Object.assign({}, local.project_session_defaults, ...snapshots.map(s => s.project_session_defaults ?? {})),
-    queue: { ...local.queue, actions: [...local.queue?.actions ?? [], ...snapshots.flatMap(s => (s.queue?.actions ?? []).filter(a => a.subject.session || ['session', 'confirm'].includes(a.subject.type)))] },
+    queue: { ...local.queue, actions: [...local.queue?.actions ?? [], ...owners.flatMap(h => (h.snapshot?.queue?.actions ?? []).filter(a =>
+      a.source === 'track' ? h.online && a.subject.type === 'track' && a.subject.key :
+        a.subject.session || ['session', 'confirm'].includes(a.subject.type)))] },
   };
 }
 

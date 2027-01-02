@@ -1559,8 +1559,11 @@ export interface LeadProject {
 export interface LeadSummary { projects: LeadProject[]; /** what a lead proposes: each is announced once */ asks?: LineAsk[] }
 export type LeadList = LeadSummary;
 
-// ---- Tracks (module `tracks`): the questions the sessions have for the human (tracks.py, trackview.py)
+// ---- Tracks (module `tracks`): the questions and tasks the sessions have for the human (tracks.py, trackview.py)
 export interface TracksSummary { open: number; blocking: number; v: string;
+  questions?: number; tasks?: number;
+  /** raw session id -> [questions, tasks] */
+  sessions?: Record<string, [number, number]>;
   /** the left-out projects; null = the list is damaged and Tracks is off everywhere */
   skip: string[] | null;
   /** the sessions the user keeps out */
@@ -1569,9 +1572,10 @@ export interface TracksSummary { open: number; blocking: number; v: string;
 /** a piece of work of a session */
 export interface Track { id: string; title: string; parent: string; state: 'open' | 'closed'; session: string; opened: string }
 
-/** a question; withdrawn ones are not sent */
+/** a question or task; withdrawn ones are not sent */
 export interface TrackPoint {
   id: string;
+  project: string;
   title: string;
   context: string;
   kind: 'decision' | 'action' | 'review';
@@ -1583,6 +1587,10 @@ export interface TrackPoint {
   blocking: boolean;
   meanwhile: string;
   state: 'open' | 'answered' | 'delivered' | 'resolved' | 'withdrawn';
+  later?: boolean;
+  settled?: 'done' | 'declined';
+  waits?: 'step' | 'turn' | 'prompt' | 'resume' | 'gone' | 'next';
+  waits_count?: number;
   opened: string;
   changed: string;
   answers: { text: string; option: string; at: string }[];
@@ -1591,18 +1599,28 @@ export interface TrackPoint {
 export type TracksSearchLimit = 'limit' | 'plan';
 
 export interface TracksList {
-  repos: { id: string; project: string; open: number; blocking: number }[];
-  repo: string;
-  tracks: Track[];
-  points: TrackPoint[];
-  over: TrackPoint[];
+  groups: { repo: string; project: string; sessions: TracksSession[] }[];
   over_total: number;
+  skip?: string[] | null;
+  later: number;
   damaged: number;
   /** repositories whose log cannot be read */
   unreadable: number;
   settings_error: boolean;
   scribe: { day: string; on: boolean; calls: number; daily: number; error: string; at: number; unread: number; newest: number;
     until: number | null; lifted: Partial<Record<TracksSearchLimit, number>> };
+}
+
+export interface TracksSession {
+  session: string;
+  title: string;
+  agent: Agent | '';
+  state: string;
+  gone: boolean;
+  moved: boolean;
+  restorable: boolean;
+  points: TrackPoint[];
+  tracks: Track[];
 }
 
 // ---- Lines (module `lines`): one task from an issue to a merge request, in fixed steps with gates

@@ -314,9 +314,10 @@ class Coordinator:
             return {"events": [], "event_dropped": {}, **doc, "enabled": self.enabled(), "scope": SCOPE,
                     "operations": [{"session": s, "kind": k} for s, k in self.operations.values()] + copy.deepcopy(self.external)}
 
-    def blocked(self, sid=""):
+    def blocked(self, sid="", *, refresh=True):
         with self.lock:
-            self.tick()
+            if refresh:
+                self.tick()
             a = self.doc.get("active")
             if not a:
                 return ""

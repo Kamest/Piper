@@ -3,7 +3,7 @@ import './_sandbox.mjs';   // only inside the test sandbox
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { addPane, besideOnly, GRID_DB_MAX, GRID_MAX, gridPanes, HTTP_PANE, keepPick, layoutFor, migratePick, nextDbPane, paneKind, presetOf, PRESETS, removePane, replaceFocused, shapeOf, swapPanes } from '../../piper/web/dist/gridlayout.js';
+import { addPane, besideOnly, GRID_DB_MAX, GRID_MAX, gridPanes, HTTP_PANE, TRACKS_PANE, keepPick, layoutFor, migratePick, nextDbPane, paneKind, presetOf, PRESETS, removePane, replaceFocused, shapeOf, swapPanes } from '../../piper/web/dist/gridlayout.js';
 import { defaultLayout, layoutReduce } from '../../piper/web/dist/layout.js';
 import { hostKey } from '../../piper/web/dist/clipkeys.js';
 
@@ -111,14 +111,14 @@ test('⌥⇧T / ⌥⇧W reach the grid (hostKey with inHost for the grid); ⌥�
 });
 
 test('main.ts wiring: panes are ids, host shells borrow the Host view\'s terminal, Database panes are own DbViews', () => {
-  assert.match(main, /return gridPanes\(gridPick \?\? migratePick\(null, lay\.center\.kind === 'grid', liveIds\(\)\), state\.sessions\.filter\(\(x\) => !x\.hidden\)\.map\(\(x\) => x\.id\), hostsOn\(\) \? hostItems\(state\)\.map\(\(x\) => x\.id\) : null, on\('db'\), on\('http'\)\);/);
+  assert.match(main, /return gridPanes\(gridPick \?\? migratePick\(null, lay\.center\.kind === 'grid', liveIds\(\)\), state\.sessions\.filter\(\(x\) => !x\.hidden\)\.map\(\(x\) => x\.id\), hostsOn\(\) \? hostItems\(state\)\.map\(\(x\) => x\.id\) : null, on\('db'\), on\('http'\), hasTracksPane\(session\(active\)\)\);/);
   assert.match(main, /if \(gridPick === null\) storePick\(migratePick\(null, lay\.center\.kind === 'grid', liveIds\(\)\)\);/, '9.45: migrated once on the first state');
   assert.match(main, /window\.localStorage\.removeItem\('piper\.gridpins'\)/, '9.45: the pins are gone');
   // 9.45 browser: syncLayout runs at load (gridMembers, gridAdd) - a `let` / arrow const after it = TDZ, Piper did not load
   const boot = main.indexOf('\nsyncLayout();\n');
   assert.ok(boot > 0 && main.indexOf('\nlet gridAdd = false;') < boot && main.indexOf('\nlet gridPick') < boot);
   for (const fn of ['hasTerminal', 'hostsOn', 'liveIds']) assert.match(main, new RegExp(`\\nfunction ${fn}\\(`), `${fn} is hoisted`);
-  assert.match(main, /const next = keepPick\(ids, gridPick, hostsOn\(\), on\('db'\), on\('http'\)\);/);
+  assert.match(main, /const next = keepPick\(ids, gridPick, hostsOn\(\), on\('db'\), on\('http'\), hasTracksPane\(session\(active\)\)\);/);
   assert.match(main, /storePick\(fn\(gridMembers\(\)\)\);/);
   assert.match(main, /const t = k === 'host' \? hostView\.term\(id\) : null;/, 'one terminal (one ws) per shell');
   assert.match(main, /storeKey: id === DB_HERE \? 'side-' \+ owner : `grid-\$\{id\.slice\(3\)\}`, compact: true,/, 'its own remembered connection');
@@ -213,12 +213,12 @@ test('9.42 main.ts: the HTTP pane lends the HTTP tab\'s panel, follows the activ
   assert.match(main, /const httpPaneEl = h\('div', \{ class: 'term httppane hidden' \}, httpLabel\);/);
   assert.match(main, /if \(httpPanel\.el\.parentElement !== httpPaneEl\) httpPaneEl\.append\(httpPanel\.el\);/);
   assert.match(main, /if \(httpFor !== active\) \{\s*httpFor = active;\s*if \(s\?\.kind === 'project'\) httpPanel\.show\(s\.project\);/);
-  assert.match(main, /const el = t\?\.el \?\? d\?\.el \?\? \(k === 'http' \? httpPane\(\) : filesPane\(\)\);/);
+  assert.match(main, /const el = t\?\.el \?\? d\?\.el \?\? \(k === 'http' \? httpPane\(\) : k === 'tracks' \? tracksPane\(\) : filesPane\(\)\);/);
   assert.match(main, /if \(!shown\.includes\(HTTP_PANE\)\) httpPaneEl\.classList\.add\('hidden'\);/);
-  assert.match(main, /k === 'http' \? httpPaneEl : hostView/);
+  assert.match(main, /k === 'http' \? httpPaneEl : k === 'tracks' \? tracksPaneEl : hostView/);
   assert.match(main, /if \(gridFocus && k === 'http'\) return httpPanel\.project\(\);/);
-  assert.match(main, /on\('db'\), on\('http'\)\);/);
-  assert.match(main, /keepPick\(ids, gridPick, hostsOn\(\), on\('db'\), on\('http'\)\)/);
+  assert.match(main, /on\('db'\), on\('http'\), hasTracksPane\(session\(active\)\)\);/);
+  assert.match(main, /keepPick\(ids, gridPick, hostsOn\(\), on\('db'\), on\('http'\), hasTracksPane\(session\(active\)\)\)/);
   // Add to grid and Choose panes: under "Beside the active session", only with the http module
   assert.match(main, /proj && on\('http'\) && !members\.includes\(HTTP_PANE\) \? \{ label: h\('span', \{ class: 'ap-row' \}, ic\('http'\), `HTTP · \$\{pname\}`\), search: `http \$\{pname\}`, run: \(\) => dispatch\(\{ t: 'add', id: HTTP_PANE \}\) \}/);
   assert.match(main, /on\('http'\) && \(proj \|\| chosen\.includes\(HTTP_PANE\)\) \? item\(HTTP_PANE, 'HTTP requests'/);
@@ -359,7 +359,7 @@ test('session tools detach from ownership when joining a shared grid, retaining 
     let workspaceFr = null, gridShape, gridAdd = false, gridAddBack = null;
     const sessionWorkspaces = new Map(), writeStore = () => {}, machineKey = k => k;
     const window = {localStorage:{setItem(){}}}, hostsOn = () => true, on = () => true;
-    const gridMembers = () => gridPick;
+    const gridMembers = () => gridPick, hasTracksPane = () => true, session = () => null;
     ${helpers}
 ${store}
     return {ownWorkspace, storePick,
@@ -376,4 +376,27 @@ ${store}
   assert.equal(context.state().owner, '', 'adding another tool must not claim a multi-agent grid');
   context.single(); context.activate('c');
   assert.deepEqual(context.state().pick, ['a', 'b', 'db:here', 'host-1'], 'Single → another session keeps the full restore set for the capacity guard');
+});
+
+test('Tracks is a project tool, survives a saved pick and can close like HTTP', () => {
+  assert.equal(paneKind(TRACKS_PANE), 'tracks');
+  assert.equal(besideOnly(['a', TRACKS_PANE]), true);
+  const pick = ['a', TRACKS_PANE];
+  assert.deepEqual(gridPanes(pick, ['a'], null, false, false, true), pick);
+  assert.deepEqual(gridPanes(pick, ['a'], null, false, false, false), ['a']);
+  assert.deepEqual(keepPick(['a'], pick, false, false, false, false), pick);
+  const ctx = { view: 'term', active: 'a', lastActive: '', ids: ['a'], gridIds: [], hasPty: () => true, splitBlock: () => '',
+    paneBlock: () => '', gridOn: false, feedOn: false, sessionView: true };
+  const action = { t: 'pane', pane: TRACKS_PANE };
+  const open = layoutReduce(defaultLayout(false), action, ctx);
+  assert.deepEqual(open.fx.pick, pick);
+  const close = layoutReduce(open.state, action, { ...ctx, shown: pick, gridIds: pick, focus: TRACKS_PANE });
+  assert.deepEqual(close.fx.pick, ['a']);
+  assert.equal(close.fx.next, 'a');
+  assert.match(main, /tracksSide.showSession\(active\)/);
+  assert.match(main, /shown.includes\(TRACKS_PANE\)[\s\S]*?tracksSide.hide\(\)/);
+  assert.match(main, /row\('tracks', 'Tracks'[\s\S]*?tracksCaption\(tracksOf\(s\)/);
+  assert.match(main, /t: 'add', id: TRACKS_PANE/);
+  assert.match(main, /item\(TRACKS_PANE, 'Tracks'/);
+  assert.match(main, /'Tracks pane beside the session'/);
 });

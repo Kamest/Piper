@@ -830,6 +830,17 @@ export function createQueue(deps) {
             // the level's icon (✕ for CI) is no button: dismissing gets its own
             ops.push(h('button', { class: 'mini', title: 'dismiss (e)', onclick: (e) => { e.stopPropagation(); deps.dismiss(it); } }, 'Dismiss e'));
         }
+        else if (a?.source === 'track' && deps.track) {
+            for (const op of a.actions) {
+                const how = op.args.how;
+                if (op.op !== 'track' || (how !== 'done' && how !== 'declined'))
+                    continue;
+                ops.push(h('button', { class: 'mini qi-track-settle', 'aria-label': `${op.label} · ${it.title}`, onclick: (e) => {
+                        e.stopPropagation();
+                        deps.track?.(a.subject.key, how);
+                    } }, op.label));
+            }
+        }
         else if ((it.section === 'ended' || it.section === 'interrupted') && it.session) {
             const resume = it.resume ?? 'Retry';
             ops.push(h('button', { class: 'mini', title: (resume === 'Retry' ? 'start it again' : 'resume the conversation in a new sandbox') +
@@ -855,6 +866,8 @@ export function createQueue(deps) {
         const runIdx = it.session && (it.section === 'running' || it.section === 'needs' || it.section === 'led') ? (deps.numberOf?.(it.session) ?? -1) : -1;
         // Overview: the tab number of another workspace that shows this session (only with 2+ workspaces)
         const ws = it.session && it.status ? deps.workspaceOf?.(it.session) ?? null : null; // a session row (q2): column 3 is free
+        const owner = it.session || (a?.source === 'track' ? a.key : '');
+        const sub = summary || owner && refHost(owner) ? h('span', { class: 'qi-sub', title: it.status && it.sub ? showBidi(it.sub) : undefined }, owner && refHost(owner) ? h('span', { class: 'qi-host' }, hostName(owner) + ' · ') : null, owner && hostOffline(owner) ? 'Server unavailable · last known state' : showBidi(summary)) : null;
         // F01: a session row has its time in the second line (state + time), the others an age column
         const row = h('div', {
             class: `qi g-${it.glyph}` + (it.session && hostOffline(it.session) ? ' qi-offline' : '') + (sel ? ' sel' : '') + (it.unread ? ' unread' : '') + (a?.level === 'confirm' ? ' confirm ra-row' : '') + (it.status ? ' q2' : '') + (it.led?.kind === 'lead' ? ' ld-lead' : ''), tabindex: '0', role: 'button',
@@ -868,7 +881,7 @@ export function createQueue(deps) {
                 e.preventDefault();
                 e.stopPropagation();
                 deps.toWorkspace?.(ws.slot);
-            } } }, h('kbd', {}, String(ws.place))) : null, it.status || !it.since ? null : h('span', { class: 'qi-age', title: new Date(it.since * 1000).toLocaleString() }, ago(it.since)), summary || it.session && refHost(it.session) ? h('span', { class: 'qi-sub', title: it.status && it.sub ? showBidi(it.sub) : undefined }, it.session && refHost(it.session) ? h('span', { class: 'qi-host' }, hostName(it.session) + ' · ') : null, it.session && hostOffline(it.session) ? 'Server unavailable · last known state' : showBidi(summary)) : null, // actionable detail only
+            } } }, h('kbd', {}, String(ws.place))) : null, it.status || !it.since ? null : h('span', { class: 'qi-age', title: new Date(it.since * 1000).toLocaleString() }, ago(it.since)), sub, // actionable detail only
         // F17/F01: the whole card (diff, command) is the floating card's (⌘J); the row's y / n and its buttons on hover stay
         it.chips.length || ops.length || fold ? h('span', { class: 'qi-chips' }, fold, ...capChips(it.chips).map((c) => h('span', { class: 'qi-meta' + (c.cls ? ' ' + c.cls : ''), title: c.title && showBidi(c.title) }, showBidi(c.label))), ops.length ? h('span', { class: 'qi-ops' + (a?.level === 'confirm' ? ' row-actions' : '') }, ...ops) : null) : null);
         return row;

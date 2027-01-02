@@ -10,7 +10,7 @@ const polling = main.slice(main.indexOf('let polledOnce = false;'), main.indexOf
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function pollHarness(mobile = true) {
-  const timers = new Map(), reports = [], banners = [], connections = [];
+  const timers = new Map(), reports = [], banners = [], connections = [], tracks = [];
   let revision = 1, ready, settle, calls = 0, serial = 0;
   const context = {
     Promise, Error, ApiError: class extends Error {}, POLL_MS: 1500, etag: 'old', remoteChanged() {},
@@ -24,10 +24,10 @@ function pollHarness(mobile = true) {
     connectionLost: () => connections.push('lost'), connectionRestored: () => connections.push('restored'),
     restarting: () => false, restartAnswered: () => false, restartFailed() {}, extensionRequests() {}, toast() {},   // 9.168
     updateNotice() {}, localState: {},   // 9.171
-    view: 'term',   // a poll without news goes on to Tracks only while they are shown
+    tracksView: { sync: () => tracks.push('full') }, tracksSide: { sync: () => tracks.push('beside') },
   };
   vm.runInNewContext(polling, context);
-  return { context, timers, reports, banners, connections, settle: () => settle, calls: () => calls,
+  return { context, timers, reports, banners, connections, tracks, settle: () => settle, calls: () => calls,
     ready() { revision++; ready(); }, retire() { revision++; } };
 }
 
@@ -43,6 +43,7 @@ test('verified reconnect discards the cancelled old poll and immediately polls o
   h.settle().resolve({ data: null });
   await tick();
   assert.deepEqual(h.reports, [true]);
+  assert.deepEqual(h.tracks, ['full', 'beside']);
   assert.equal(h.timers.size, 1, 'exactly one polling loop survives reconnect');
 });
 

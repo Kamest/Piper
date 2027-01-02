@@ -54,8 +54,9 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["points"
 
 PROMPT = """You read the final message a coding agent wrote before it stopped, and list what waits for the user.
 
-A point is something the user has to decide, do or approve so that work can go on or end properly. A courtesy offer \
-("want me to also...?") or a rhetorical question is not a point. Several separate decisions are several points.
+A point needs a real response from the user. decision = an answer in words or a choice, action = something only the user \
+can do, review = something for the user to look at or try. Skip statements, warnings ("do not merge yet"), courtesy \
+offers and rhetorical questions. If a step can only follow another open step in the same message, put it in that first step's context.
 
 For each point give: a title as one plain question or task (at most 150 characters), kind, context that can be \
 understood without the conversation (only facts from the message, at most 1500 characters), the options if the message \
@@ -64,8 +65,8 @@ recommends, or an empty string. blocking = the agent says it cannot go on withou
 message. Never add facts that are not in the message.
 
 You also get the points that are known already. When a point of the message asks for the same thing as a known one, put \
-the known id into same_as, otherwise leave same_as empty. A point marked "not a question" was rejected by the user: \
-never list it again as a new one.
+the known id into same_as, otherwise leave same_as empty. Never list points marked done or declined by the user, \
+"not a task" or "not a question".
 
 Do not list a point that the later user messages answer or make unnecessary, or one resolved or withdrawn since the reply.
 

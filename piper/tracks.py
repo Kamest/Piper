@@ -9,16 +9,17 @@ piperd. state.json next to it is the state computed from the log, a cache: with 
 does not fit the log it is ignored and computed again. tracks.schema.json documents a line (nothing reads it at
 run time; test_tracks.py compares it with `check`).
 
-A track is one piece of work: a title and the track it was found in. A point is a question for the human:
+A track is one piece of work: a title and the track it was found in. A point is a question or task for the human:
 
   open > answered (point.message, only the human) > delivered (the host) > resolved (the agent took it over)
   open > answered > resolved (taken over before it was delivered)
   open > withdrawn (the agent no longer asks, the human takes it off the list, or the scribe sees that it is settled)
+  open > answered (point.settled) > delivered (the task is over), or back to open (point.reopened) before delivery
 
 The scribe is a model that reads the questions an agent only wrote in its reply (trackscribe.py).
 
 An answer goes to the session that asked (sessions._deliver_answers): during its work through a hook, at its prompt
-through the terminal, or with `read`. delivered = it was handed over; only the agent's `close` says it was taken over.
+through the terminal, or with `read`. Only answers to questions need `close` after delivery.
 
 The core here is pure: `check` says whether an event is well formed, `apply` what it does to the state. Only
 `record` writes; it alone gives an event its seq, origin and time, and the caller - never the text of an agent -
@@ -27,6 +28,7 @@ its author, session and project. An event about a track or a question has the pr
 from __future__ import annotations
 
 import copy
+import datetime
 import fcntl
 import hashlib
 import json
@@ -44,13 +46,14 @@ ORIGIN_FILE = os.path.join(DIR, "origin")   # this home's random name in its eve
 STORE = "json:tracks/config"   # settings.py: created by the first save
 CONFIG_FILE = os.path.join(DIR, "config.json")
 V = 1         # the format of a line
-STATE_V = 3   # how the state is computed: raise it whenever `apply` gives another result for the same log
+STATE_V = 4   # how the state is computed: raise it whenever `apply` gives another result for the same log
 
 REPO_RX = re.compile(r"[0-9a-f]{24}")
 ORIGIN_RX = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 SESSION_RX = re.compile(r"[A-Za-z0-9_-]{1,80}")
 PROJECT_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}){0,2}")   # projects.KEY_RX
 TIME_RX = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+UNTIL_RX = re.compile(TIME_RX.pattern[:-1] + r"(?:\.[0-9]{1,6})?Z")
 TRACK_RX = re.compile(r"t[1-9][0-9]{0,6}")
 POINT_RX = re.compile(r"q[1-9][0-9]{0,6}")
 OPTION_IDS = "abcde"
@@ -65,8 +68,9 @@ DAMAGED_MAX = 20     # damaged lines the state names
 
 OUTCOMES = ("done", "parked", "dropped")
 KINDS = ("decision", "action", "review")
+SETTLEMENTS = ("done", "declined")
 GUIDED = ("line", "lead")   # origins of the sessions Lines and the lead start and guide: never in Tracks
-# (from, to) -> who may do it; "answered" comes only from a point.message
+# (from, to) -> who may do it
 MOVES = {
     ("open", "answered"): ("human",),
     ("open", "withdrawn"): ("agent", "human", "scribe"),
@@ -191,6 +195,22 @@ _track, _point = _matching(TRACK_RX, "a track id (t1)"), _matching(POINT_RX, "a 
 _option = _matching(OPTION_RX, "the letter of an option")
 _line = _matching(LINE_RX, "one line of text", LINE_MAX)
 
+
+def _later_time(until: str) -> float:
+    return datetime.datetime.fromisoformat(until[:-1] + "+00:00").timestamp()
+
+
+def _until(v, at: str) -> None:
+    what = "a UTC time, hold or none"
+    if v in ("hold", "none"):
+        return
+    _matching(UNTIL_RX, what)(v, at)
+    try:
+        _later_time(v)
+    except ValueError:
+        raise TrackError("%s: must be %s" % (at, what)) from None
+
+
 # type -> (who may write it, the fields of `data`, which of them are optional)
 EVENTS = {
     "track.opened": (("agent", "human"), {"title": _line, "parent": _track}, ("parent",)),
@@ -202,6 +222,9 @@ EVENTS = {
                      ("options", "recommend", "blocking", "meanwhile")),
     "point.message": (("human",), {"point": _point, "text": _matching(TEXT_RX, "a text", ANSWER_MAX), "option": _option},
                       ("option",)),
+    "point.settled": (("human",), {"point": _point, "how": _one_of(SETTLEMENTS)}, ()),
+    "point.reopened": (("human",), {"point": _point}, ()),
+    "point.later": (("human",), {"point": _point, "until": _until}, ()),
     "point.state": (("agent", "host", "human", "scribe"),
                     {"point": _point, "state": _one_of(("delivered", "resolved", "withdrawn")), "note": _line}, ("note",)),
 }
@@ -237,6 +260,11 @@ def by_age(rows: dict) -> list[dict]:
     return sorted(rows.values(), key=lambda r: int(r["id"][1:]))
 
 
+def is_later(point: dict, now: float) -> bool:
+    until = point.get("until", "none")
+    return point["state"] == "open" and (until == "hold" or until != "none" and _later_time(until) > now)
+
+
 def _known(rows: dict, ident: str, what: str) -> dict:
     if ident not in rows:
         raise TrackError("there is no %s %s" % (what, ident))
@@ -256,6 +284,41 @@ def _movable(point: dict, to: str, by: str) -> None:
 def _has_option(options: list, ident: str) -> None:
     if ident and ident not in [o["id"] for o in options]:
         raise TrackError("there is no option %s" % ident)
+
+
+def reopenable(point: dict, how: str | None = None) -> None:
+    if not point.get("settled"):
+        raise TrackError("%s has no task update to undo" % point["id"])
+    if how is not None and point["settled"] != how:
+        raise TrackError("The task update changed in another window.")
+    if point["state"] != "answered":
+        raise TrackError("%s: The agent already got the task update." % point["id"])
+
+
+def _change_point(point: dict, kind: str, data: dict, by: str, at: str) -> None:
+    if kind == "point.later":
+        if point["state"] != "open":
+            raise TrackError("%s must be open to put it off or bring it back" % point["id"])
+        point["until"] = data["until"]
+        return
+    if kind == "point.reopened":
+        reopenable(point)
+        point.pop("settled")
+        to = "open"
+    else:
+        to = data["state"] if kind == "point.state" else "answered"
+        _movable(point, to, by)
+        if kind == "point.settled":
+            if point["kind"] == "decision":
+                raise TrackError("%s is a question: answer or dismiss it" % point["id"])
+            point["settled"] = data["how"]
+        elif kind == "point.message":
+            _has_option(point["options"], data.get("option", ""))
+            point["answers"].append({"text": data["text"], "option": data.get("option", ""), "at": at})
+        elif to == "resolved" and point.get("settled"):
+            raise TrackError("%s was settled by the user and needs no close" % point["id"])
+    point.pop("until", None)
+    point.update(state=to, changed=at, moved_by=by, note=data.get("note", ""))
 
 
 def _fold(state: dict, event: dict) -> None:
@@ -295,12 +358,7 @@ def _fold(state: dict, event: dict) -> None:
         state["last"]["q"] = max(state["last"]["q"], int(ident[1:]))
     else:
         point = _known(points, data["point"], "question")
-        to = "answered" if kind == "point.message" else data["state"]
-        _movable(point, to, by)
-        if kind == "point.message":
-            _has_option(point["options"], data.get("option", ""))
-            point["answers"].append({"text": data["text"], "option": data.get("option", ""), "at": at})
-        point.update(state=to, changed=at, moved_by=by, note=data.get("note", ""))
+        _change_point(point, kind, data, by, at)
     state["origin"], state["seq"] = event["origin"], event["seq"]
 
 
@@ -498,9 +556,9 @@ CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 MD = """
 - `track` keeps your questions for the user, so that none is lost in a long conversation. Need a decision? Call op `ask`
   with a title and a context that is clear without this conversation, go on with what does not depend on the answer, and
-  still write the question in your reply. The answer comes to you by itself; once you have taken it over, op `close`.
-  After a compaction, op `read` lists what is open. Side work worth following: op `open`. Finished work, or a question
-  you no longer have: op `close`.
+  still write the question in your reply. Use `kind=action` for something the user must do. Once the answer comes and
+  you have taken it over, op `close`. After a compaction, op `read` lists what is open. To track side work, op `open`.
+  For finished work or a question you no longer have, op `close`.
 """
 
 
@@ -602,13 +660,13 @@ def _ask(repo: str, project: str, session: str, args: dict) -> dict:
         _room(mine, "questions")
         return "point.opened", track, dict(data, point=out["id"])
     record(repo, "agent", make, project=project, session=session)
-    return dict(out, state="open", next="The question is stored and the answer will come to you by itself. Go on with "
-                                        "what does not depend on it.")
+    stored = "The question is stored and the answer will come to you by itself." if data["kind"] == "decision" else "The task is stored."
+    return dict(out, state="open", next=stored + " Go on with what does not depend on it.")
 
 
 def _answer(point: dict) -> dict:
     """{"answer": ...} for an answered question, else {}."""
-    last = point["answers"][-1] if point["answers"] else None
+    last = point["answers"][-1] if point["answers"] and not point.get("settled") else None
     return {"answer": {k: last[k] for k in ("text", "option") if last[k]}} if last else {}
 
 
@@ -652,20 +710,80 @@ def answer(repo: str, ident: str, text: str = "", option: str = "") -> dict:
     return dict(out, state="answered")
 
 
-def _as_told(point: dict) -> str:
-    """An answer as the agent gets it unasked: it may come long after the question, so it names it."""
-    last, ident = point["answers"][-1], point["id"]
-    picked = next((o["text"] for o in point["options"] if o["id"] == last["option"]), "")
-    return "\n".join(['[piper] The user answered your question %s "%s":' % (ident, point["title"]),
-                      *(["Option %s: %s" % (last["option"], picked)] if picked else []),
-                      *([last["text"]] if last["text"] != picked else []),
-                      "Once you have taken it over, call track with op=close and id=%s." % ident])
+ANSWERS_MAX = 8000   # characters, including the envelope; Claude cuts hook context at 10,000
+TOLD_CONTEXT_MAX = 400
 
 
-def undelivered(repo: str, session: str) -> dict[str, str]:
-    """{question: the text for the agent} of the session's answers nobody handed over yet, the oldest question first."""
-    return {p["id"]: _as_told(p) for p in by_age(load(repo)["points"])
-            if p["session"] == session and p["state"] == "answered"}
+def _settlement(how: str, subject: str) -> str:
+    if how == "done":
+        return "The user did the task %s." % subject
+    return "The user will not do the task %s: do not count on it and do not ask for it again." % subject
+
+
+def _answer_part(point: dict) -> dict:
+    """The host's words for one point, with the envelope pieces its batch may need."""
+    ident = point["id"]
+    subject = "%s %s" % (ident, json.dumps(point["title"], ensure_ascii=False))
+    context = " ".join(point["context"].split())
+    if len(context) > TOLD_CONTEXT_MAX:
+        end = context.rfind(" ", 0, TOLD_CONTEXT_MAX)
+        context = context[:max(0, end)] + "…"
+    details = ["Context: " + context]
+    how = point.get("settled")
+    if how:
+        head = ("[piper] The user updated your task.", "[piper] The user updated {} of your tasks.")
+        tail, close = (), ""
+    else:
+        head = ("[piper] The user answered your question.", "[piper] The user answered {} of your questions.")
+        tail = ("Once you have taken it over, call track with op=close and id={}.",
+                "Once you have taken them over, call track with op=close for each id: {}.")
+        close = ident
+        last = point["answers"][-1]
+        picked = next((o["text"] for o in point["options"] if o["id"] == last["option"]), "")
+        if picked:
+            details.append("Option %s: %s" % (last["option"], picked))
+        details.extend(["Answer:", last["text"]])
+
+    def body(reply: str = "") -> str:
+        title = subject + reply
+        return "\n".join([_settlement(how, title) if how else title, *details])
+
+    part = {"head": head, "body": body(), "tail": tail, "close": close, "passive": bool(how and not point["blocking"])}
+    if point["by"] == "scribe":
+        try:
+            local = datetime.datetime.fromisoformat(point["opened"][:-1] + "+00:00").astimezone()
+            start = datetime.datetime.combine(local.date(), datetime.time())
+            end = start + datetime.timedelta(days=1)
+        except (ValueError, OverflowError):
+            return part   # a damaged timestamp need not hold up the answer
+        part["body"] = body(local.strftime(" (from your reply at %Y-%m-%d %H:%M)"))
+        # A tool may pick up the offer after the host's midnight, even in a box with a different time zone.
+        part["today"] = [start.timestamp(), end.timestamp(), body(local.strftime(" (from your reply at %H:%M)"))]
+    return part
+
+
+def answer_parts(points: list[dict]) -> dict[str, dict]:
+    parts = {p["id"]: _answer_part(p) for p in points}
+    return dict(sorted(parts.items(), key=lambda item: (item[1]["passive"], int(item[0][1:]))))
+
+
+def answer_message(parts: list[dict], now: float) -> str:
+    if not parts:
+        return ""
+    closing = [p for p in parts if p["close"]]
+    first = (closing or parts)[0]
+    count = len(closing or parts)
+    lines = [first["head"][count != 1].format(count)]
+    for part in parts:
+        start, end, today = part.get("today", (0, 0, ""))
+        lines.append(today if start <= now < end else part["body"])
+    if closing:
+        lines.append(first["tail"][count != 1].format(", ".join(p["close"] for p in closing)))
+    return "\n\n".join(lines)
+
+
+def pending(repo: str, session: str) -> list[dict]:
+    return [p for p in by_age(load(repo)["points"]) if p["session"] == session and p["state"] == "answered"]
 
 
 def delivered(repo: str, session: str, idents) -> list[str]:
@@ -688,6 +806,38 @@ def dismiss(repo: str, ident: str) -> None:
     record(repo, "human", lambda _state: ("point.state", "", {"point": ident, "state": "withdrawn"}))
 
 
+def discard(repo: str, session: str, visible: set[str]) -> list[str]:
+    """Withdraw only open points of this session in the human's view, including those put off."""
+    done = []
+    for ident in visible:
+        def make(state):
+            p = state["points"].get(ident)
+            if p and p["state"] == "open" and p["session"] == session:
+                return "point.state", "", {"point": ident, "state": "withdrawn"}
+        if record(repo, "human", make):
+            done.append(ident)
+    return sorted(done, key=lambda ident: int(ident[1:]))
+
+
+def settle(repo: str, ident: str, how: str) -> None:
+    record(repo, "human", lambda _state: ("point.settled", "", {"point": ident, "how": how}))
+
+
+def reopen(repo: str, ident: str, how: str) -> None:
+    def make(state):
+        reopenable(_known(state["points"], ident, "task"), how)
+        return "point.reopened", "", {"point": ident}
+    record(repo, "human", make)
+
+
+def later(repo: str, ident: str, until: str) -> None:
+    record(repo, "human", lambda _state: ("point.later", "", {"point": ident, "until": until}))
+
+
+def awaited(point: dict) -> bool:
+    return point["state"] in AWAITED and not (point["state"] == "delivered" and point.get("settled"))
+
+
 # ------------------------------------------------------------------ what the scribe found
 FOUND_MAX = 8        # new points of one message
 KNOWN_MAX = 60       # points the scribe is told about
@@ -699,7 +849,12 @@ def known(repo: str, session: str, at: float | None = None) -> list[dict]:
     """What the scribe is told about _scribe_points; `yours` = it found the point itself."""
     out = []
     for p in _scribe_points(load(repo)["points"], session, at):
-        status = DISMISSED if _dismissed(p) else p["state"] + (", yours" if p["by"] == "scribe" else "")
+        if p.get("settled"):
+            status = "done by the user" if p["settled"] == "done" else "declined by the user"
+        elif _dismissed(p):
+            status = DISMISSED if p["kind"] == "decision" else "not a task"
+        else:
+            status = p["state"] + (", yours" if p["by"] == "scribe" else "")
         out.append({"id": p["id"], "title": p["title"], "status": status})
     return out[-KNOWN_MAX:]
 
@@ -712,7 +867,7 @@ def _scribe_points(points: dict, session: str, at: float | None) -> list[dict]:
     """Include points that were still relevant when the reply arrived. Log times have second precision."""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at)) if at is not None else ""
     return [p for p in by_age(points) if p["session"] == session and
-            (p["state"] in AWAITED or _dismissed(p) or since and p["changed"] >= since)]
+            (awaited(p) or p.get("settled") or _dismissed(p) or since and p["changed"] >= since)]
 
 
 def _cut(v, limit: int):
@@ -773,15 +928,17 @@ def _in_full(point: dict) -> dict:
     """A question as its session reads it back, without the fields that are empty."""
     out = {k: point[k] for k in ("id", "state", "title", "context", "track", "options", "recommend", "blocking", "meanwhile")
            if point[k]}
+    if point.get("settled"):
+        subject = '%s "%s"' % (point["id"], point["title"])
+        return dict(out, kind=point["kind"], settled=point["settled"], text="[piper] " + _settlement(point["settled"], subject))
     return dict(out, **_answer(point))
 
 
-def _overview(repo: str, session: str) -> dict:
-    state = load(repo)
-    awaited = [p for p in by_age(state["points"]) if p["state"] in AWAITED]
-    mine = [p for p in awaited if p["session"] == session]
+def _overview(state: dict, session: str) -> dict:
+    waiting = [p for p in by_age(state["points"]) if awaited(p) and not p.get("settled")]
+    mine = [p for p in waiting if p["session"] == session]
     mine.sort(key=lambda p: p["state"] == "open")   # the answered ones first
-    others = [p for p in awaited if p["session"] != session and p["state"] == "open"]
+    others = [p for p in waiting if p["session"] != session and p["state"] == "open"]
     rest = mine[READ_MAX:] + others
     tracks = [t for t in by_age(state["tracks"]) if t["state"] == "open"]
     tracks.sort(key=lambda t: t["session"] != session)
@@ -793,11 +950,28 @@ def _overview(repo: str, session: str) -> dict:
             "not_listed": max(0, len(rest) - REST_MAX) + max(0, len(tracks) - REST_MAX)}
 
 
-def agent(repo: str, project: str, session: str, args: dict) -> tuple[str, dict]:
+def agent(repo: str, project: str, session: str, args: dict, *, claim=None) -> tuple[str, dict]:
     """One call of `track`: (op, what the agent gets). `repo`, `project` and `session` come from the host."""
     op, given = _arguments(args)
     if op == "read":
-        out = _overview(repo, session)
+        state = load(repo)
+        out = _overview(state, session)
+        recorded = []
+        for point in by_age(state["points"]):
+            if point["session"] != session or point["state"] != "answered" or not point.get("settled"):
+                continue
+            if claim is not None and claim(point["id"]) is None:   # the update may still be in the prompt
+                continue
+            if delivered(repo, session, [point["id"]]):
+                recorded.append(dict(point, state="delivered"))
+                if len(recorded) == READ_MAX:
+                    break
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
+        settled = [p for p in by_age(state["points"]) if p["session"] == session and p.get("settled")
+                   and p["state"] == "delivered" and p["changed"] >= since]
+        settled.sort(key=lambda p: (p["changed"], int(p["id"][1:])), reverse=True)
+        if recorded or settled:
+            out["settlements"] = [_in_full(p) for p in recorded + settled[:READ_MAX]]
         delivered(repo, session, [q["id"] for q in out["questions"] if q["state"] == "answered"])
         return op, out
     if op == "close":

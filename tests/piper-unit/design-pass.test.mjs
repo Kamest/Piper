@@ -177,7 +177,8 @@ test('9.118: the context panel does not repeat a waiting card in a yellow "Needs
 
 test('9.119: Beside ▾ rows carry their icons (as the rail and the other menus); the layout thumbnails have contrast', () => {
   const m = src('main.ts');
-  assert.match(m, /h\('span', \{ class: 'bcheck', 'aria-hidden': 'true' \}, onNow \? '✓' : ''\), h\('i', \{ class: `fi fi-\$\{icon\}`, 'aria-hidden': 'true' \}\)/);
+  assert.match(m, /onNow \? '✓' : ''\), glyph === 'tracks' \? icon\('tracks'\) : fi\(glyph\)/);
+  assert.match(m, /row\('tracks', 'Tracks',/);
   const b = block('/* ==== 9.119', '/* ==== end 9.119 ==== */');
   for (const [icon] of [["dir"], ["db"], ["http"], ["term"], ["grid"], ["pen"]]) assert.match(b + css, new RegExp(`\\.fi-${icon} \\{`), icon);
   assert.match(b, /\.besidemenu \.lthumb \.lcell \{ background: color-mix\(in srgb, var\(--mut\) 18%, transparent\); border-color: color-mix\(in srgb, var\(--mut\) 45%, transparent\); \}/);

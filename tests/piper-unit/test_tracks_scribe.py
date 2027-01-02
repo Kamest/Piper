@@ -320,7 +320,7 @@ class ReadingTest(ScribeBase):
     def test_the_answer_to_a_found_question_reaches_the_session(self):
         self.read("EUR or CZK?", point())
         self.assertEqual(self.m.track_answer(self.repo, "q1", "EUR")["session"], self.s.id)
-        self.assertIn("EUR", tracks.undelivered(self.repo, self.s.id)["q1"])
+        self.assertIn("EUR", tracks.answer_parts(tracks.pending(self.repo, self.s.id))["q1"]["body"])
 
 
 class UntrustedTest(ScribeBase):

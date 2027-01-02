@@ -57,8 +57,7 @@ ap.add_argument("--keep", action="store_true", help="keep the temp work dir (log
 ap.add_argument("--security-tree", action="store_true", help="exercise the effective Security tree instead of legacy policy")
 ap.add_argument("--lines", action="store_true", help="Lines on (the module is off in every preset): demo/plain enrolled with a line waiting at gate G3 "
                 "after a fix round, one at G1 and one whose agent works; demo/http enrolled in shadow with a planned line")
-ap.add_argument("--tracks", action="store_true", help="Tracks on (off in every preset): questions of grp/demo (one blocks, one the scribe found, "
-                "one answered), of demo/hidden and of the ended session of demo/plain")
+ap.add_argument("--tracks", action="store_true", help="Tracks on: questions, tasks and deferred work across three projects, including an ended session")
 ap.add_argument("--welcome", action="store_true", help="F25: a new install (features.json onboarded=false): the welcome with its stepper; Docker is down until <work>/fake-docker/info.txt exists (the re-check then clears the blocker)")
 OPT = ap.parse_args()
 if OPT.port == 17895:
@@ -759,8 +758,8 @@ def repo(key):
     return tracks.repo_id(rec["common"]) if rec.get("common") else tracks.repo_id("dir:" + os.path.realpath(sids["paths"][key]))
 os.makedirs(tracks.DIR, exist_ok=True)
 json.dump({"scribe": True}, open(tracks.CONFIG_FILE, "w"))
-def ask(key, ident, title, context, ago, by="agent", track="", options=(), **more):
-    data = dict(more, point=ident, kind="decision", title=title, context=context, blocking=more.get("blocking", False))
+def ask(key, ident, title, context, ago, by="agent", track="", options=(), kind="decision", **more):
+    data = dict(more, point=ident, kind=kind, title=title, context=context, blocking=more.get("blocking", False))
     if options:
         data["options"] = [{"id": "abcde"[n], "text": o} for n, o in enumerate(options)]
     write(key, by, "point.opened", data, ago, track)
@@ -777,8 +776,14 @@ ask(d, "q2", "How long may a coupon stay reserved?", "The coupon lock has no exp
 ask(d, "q3", "Keep the old rounding on invoices?", "A reviewer asks to leave invoices as they are, because accounting compares them with older ones.", 3000,
     track="t3", options=["Yes, change only the cart", "No, round once everywhere"], recommend="a", meanwhile="The other comments are being worked on.")
 ask(d, "q4", "Should the old endpoint be removed in this release?", "The reply says the endpoint /v1/orders has no caller in this repository any more.", 700, by="scribe")
+ask(d, "q5", "Merge the checkout fix after CI is green", "The patch is ready for review.", 8800, track="t1", kind="action")
+ask(d, "q6", "Try the checkout at phone width", "Check the coupon and receipt.", 8000, track="t1", kind="review", by="scribe")
+ask(d, "q7", "Review the invoice export", "Compare a sample invoice with the previous format.", 4200, track="t3", kind="review")
+write(d, "human", "point.later", {"point": "q7", "until": "hold"}, 4100)
 ask("demo/hidden", "q1", "May the test data contain real names?", "The fixture was copied from an export.", 5000)
 ask("demo/plain", "q1", "Merge without the changelog entry?", "The session ended with the merge prepared.", 90000, blocking=True)
+ask("demo/plain", "q2", "Check the export in a spreadsheet", "The sample uses a local fixture.", 81000, kind="review")
+ask("demo/hidden", "q2", "Remove the old sample export", "The replacement is ready.", 4400, kind="action", blocking=True)
 print(json.dumps({k: repo(k) for k in sids["paths"]}))
 """
     paths = {k: R.PROJECTS[k] for k in ("grp/demo", "demo/hidden", "demo/plain")}

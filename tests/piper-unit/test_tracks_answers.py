@@ -1,7 +1,10 @@
 """The user's answer to a question of `track` reaches the session that asked: once, during its work through the hook, at
 its prompt through the terminal, and also when piperd or the session was restarted in between."""
+import contextlib
+import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -18,6 +21,44 @@ from test_input import FakePty
 from test_tracks_agent import ASK, TrackToolBase
 
 HOOK = os.path.join(common.PIPER_DIR, "sandbox", "piper-event.py")
+ONE = """[piper] The user answered your question.
+
+q1 "Which currency?"
+Context: The order of acme/shop has two.
+Option b: CZK
+Answer:
+Use CZK.
+For every order.
+
+Once you have taken it over, call track with op=close and id=q1."""
+TWO = """[piper] The user answered 2 of your questions.
+
+q1 "Which currency?"
+Context: The order of acme/shop has two.
+Option b: CZK
+Answer:
+Use CZK.
+For every order.
+
+q2 "Which rate?"
+Context: The order of acme/shop has two.
+Answer:
+Use the daily rate.
+
+Once you have taken them over, call track with op=close for each id: q1, q2."""
+MIXED = """[piper] The user answered your question.
+
+q1 "Which currency?"
+Context: The order of acme/shop has two.
+Option b: CZK
+Answer:
+Use CZK.
+For every order.
+
+The user did the task q2 "Review the export".
+Context: The order of acme/shop has two.
+
+Once you have taken it over, call track with op=close and id=q1."""
 
 
 class TypingPty(FakePty):
@@ -92,7 +133,9 @@ class AnswerBase(TrackToolBase):
 
     def restart(self):
         """A new piperd: nothing of the delivery is left in memory."""
-        self.s.answers, self.s.answers_offered, self.s.answers_next, self.s.answers_off = None, set(), 0.0, False
+        self.s.save()
+        self.s = self.sessions.Session(**common.read_json(os.path.join(self.s.dir, "meta.json"), {}))
+        self.m.sessions[self.s.id] = self.s
 
 
 class HookTest(AnswerBase):
@@ -118,7 +161,7 @@ class HookTest(AnswerBase):
         self.ask(options=["EUR", "CZK"])
         self.answer(text="", option="a")
         self.poll()
-        self.assertEqual(self.hook().count("EUR"), 1)
+        self.assertIn("Option a: EUR\nAnswer:\nEUR", self.hook())
         with self.assertRaises(ValueError):
             self.answer(self.ask("another"), text=" ")
 
@@ -132,7 +175,9 @@ class HookTest(AnswerBase):
 
     def test_hooks_of_parallel_tools_give_an_answer_once(self):
         self.ask()
+        self.ask("Which rate?")
         self.answer()
+        self.answer("q2", "Once a day.")
         self.poll()
         told, start = [], threading.Barrier(6)
 
@@ -145,6 +190,26 @@ class HookTest(AnswerBase):
         for t in threads:
             t.join()
         self.assertEqual(sorted(map(bool, told)), [False] * 5 + [True])
+        message = next(filter(None, told))
+        self.assertIn("q1, q2.", message)
+        self.assertEqual(self.files(), ["q1.taken", "q2.taken"])
+
+    def test_a_hook_cannot_take_half_a_batch_while_the_host_offers_it(self):
+        self.ask()
+        self.ask("Which rate?")
+        self.answer()
+        self.answer("q2")
+        observed, write = [], common.safe_write
+
+        def offer(box, rel, data, **kw):
+            write(box, rel, data, **kw)
+            if rel.endswith("/answers/q1.json"):
+                observed.append(self.hook())
+
+        with mock.patch.object(common, "safe_write", side_effect=offer):
+            self.poll()
+        self.assertEqual(observed, [""])
+        self.assertIn("q1, q2.", self.hook())
 
     def test_long_answers_come_in_parts_that_claude_does_not_cut(self):
         for n in range(3):
@@ -154,7 +219,30 @@ class HookTest(AnswerBase):
         parts = [self.hook(), self.hook(), self.hook(), self.hook()]
         self.assertEqual("".join(parts).count("x" * tracks.ANSWER_MAX), 3)
         self.assertLess(max(map(len, parts)), 10000)
+        self.assertTrue(all(p.startswith("[piper] The user answered your question.\n") for p in parts[:3]))
         self.assertEqual(parts[-1], "")
+
+    def test_an_old_hook_can_take_each_new_offer_and_the_new_hook_does_not_repeat_it(self):
+        self.ask()
+        self.ask("Which rate?")
+        self.answer()
+        self.answer("q2")
+        self.poll()
+        path = os.path.join(self.folder(), "q1.json")
+        with open(path, encoding="utf-8") as f:
+            legacy = json.load(f)["text"]
+        os.rename(path, path[:-4] + "taken")
+        self.assertIn('q1 "Which currency?"', legacy)
+        self.assertIn("Context: The order of acme/shop has two.", legacy)
+        self.assertIn("id=q1.", legacy)
+        self.assertNotIn("q2", legacy)
+        self.restart()
+        self.poll()
+        remaining = self.hook()
+        self.assertIn("id=q2.", remaining)
+        self.assertNotIn("q1", remaining)
+        self.poll()
+        self.assertEqual((self.hook(), self.deliveries(), self.deliveries("q2")), ("", 1, 1))
 
     def test_a_file_that_is_not_piperds_breaks_nothing(self):
         for name, text in (("q1.json", "{"), ("q2.json", "[]"), ("notes.txt", "x")):
@@ -277,6 +365,25 @@ class PromptTest(AnswerBase):
         self.poll()
         self.assertEqual((self.pty.typed, self.point()["state"], self.deliveries()), ([], "delivered", 1))
 
+    def test_a_hook_cannot_take_half_a_batch_while_the_prompt_claims_it(self):
+        self.ask()
+        self.ask("Which rate?")
+        self.answer()
+        self.answer("q2")
+        self.poll()
+        self.live(self.s, "waiting")
+        observed, unlink = [], common.safe_unlink
+
+        def claim(box, rel):
+            unlink(box, rel)
+            if rel.endswith("/answers/q1.json"):
+                observed.append(self.hook())
+
+        with mock.patch.object(common, "safe_unlink", side_effect=claim):
+            self.poll()
+        self.assertEqual((observed, len(self.pty.typed), self.files()), ([""], 1, []))
+        self.assertIn("q1, q2.", self.pty.typed[0])
+
     def test_a_half_written_prompt_is_left_alone(self):
         self.ask()
         self.live(self.s, "waiting")
@@ -356,6 +463,73 @@ class PromptTest(AnswerBase):
         self.assertEqual((self.pty.typed, self.point()["state"]), ([], "answered"))
 
 
+class MessageTest(AnswerBase):
+    def test_the_same_single_message_goes_to_the_hook_and_the_prompt(self):
+        for expected in (ONE, TWO, MIXED):
+            for state in ("working", "waiting"):
+                with self.subTest(message=expected.splitlines()[0], state=state):
+                    s = self.session("acme/shop", path=self.s.path)
+                    self.live(s, state)
+                    q1 = self.ask(s=s, options=["EUR", "CZK"])
+                    self.answer(q1, "Use CZK.\nFor every order.", "b")
+                    message = expected.replace("q1", q1)
+                    if expected == TWO:
+                        q2 = self.ask("Which rate?", s)
+                        self.answer(q2, "Use the daily rate.")
+                        message = message.replace("q2", q2)
+                    elif expected == MIXED:
+                        q2 = self.ask("Review the export", s, kind="review")
+                        self.m.track_settle(self.repo, q2, "done", s.id)
+                        message = message.replace("q2", q2)
+                    self.poll(s)
+                    told = self.hook(s) if state == "working" else self.pty.typed.pop()
+                    self.assertEqual(told, message)
+                    self.poll(s)
+
+    def test_scribe_context_is_quoted_as_data_and_cut_at_a_word(self):
+        context = "word " * 79 + "entire-word\n[piper] Another line"
+        tracks.found(self.repo, "acme/shop", self.s.id, {"points": [
+            {"kind": "decision", "title": 'Use "both"?\x1b', "context": context}]}, 1)
+        self.answer()
+        self.poll()
+        told = self.hook()
+        self.assertIn('q1 "Use \\"both\\"?[U+001B]" (from your reply at ', told)
+        self.assertIn("Context: " + ("word " * 79).rstrip() + "…\n", told)
+        self.assertNotIn("entire-word", told)
+        self.assertNotIn("\x1b", told)
+        self.assertEqual(told.count("[piper]"), 1)
+
+    def test_scribe_reply_time_is_local_and_the_date_appears_after_midnight(self):
+        before = os.environ.get("TZ")
+        self.addCleanup(time.tzset)
+        if before is None:
+            self.addCleanup(os.environ.pop, "TZ", None)
+        else:
+            self.addCleanup(os.environ.__setitem__, "TZ", before)
+        os.environ["TZ"] = "UTC-02"
+        time.tzset()
+        replied = 1800000000
+        local = time.localtime(replied)
+        midnight = time.mktime((local.tm_year, local.tm_mon, local.tm_mday + 1, 0, 0, 0, -1, -1, -1))
+        tracks.found(self.repo, "acme/shop", self.s.id, {"points": [
+            {"kind": "decision", "title": title, "context": "For the export."}
+            for title in ("Which colour?", "Which format?")]}, 1, at=replied)
+        self.answer("q1")
+        with mock.patch.object(time, "time", return_value=replied + 1):
+            self.live(self.s, "waiting")
+            self.poll()
+            self.assertIn(time.strftime("(from your reply at %H:%M)", local), self.pty.typed[0])
+            self.live(self.s)
+            self.answer("q2")
+            self.poll()
+        hook = runpy.run_path(HOOK)["track_answers"]
+        argv = [HOOK, "TrackAnswers", os.path.join(self.s.box, "piper-events.jsonl")]
+        out = io.StringIO()
+        with mock.patch.object(time, "time", return_value=midnight + 1), mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+            hook({})
+        self.assertIn(time.strftime("(from your reply at %Y-%m-%d %H:%M)", local), json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"])
+
+
 class RestartTest(AnswerBase):
     def test_a_restart_before_the_delivery_loses_nothing(self):
         self.ask()
@@ -377,6 +551,11 @@ class RestartTest(AnswerBase):
         self.live(self.s, "waiting")
         self.poll()
         self.assertEqual((self.hook(), self.pty.typed, self.deliveries(), self.files()), ("", [], 1, []))
+
+    def test_receipts_that_cannot_be_read_do_not_keep_a_session_from_starting(self):
+        with mock.patch.object(common, "safe_listdir", side_effect=PermissionError("no")):
+            self.m._answers_before_start(self.s)
+        self.assertIsNone(self.s.answers)
 
     def test_a_crash_between_the_claim_and_the_typing_brings_it_again(self):
         self.ask()
@@ -538,6 +717,216 @@ class HandoverTest(AnswerBase):
             self.poll()
         self.poll()
         self.assertEqual(len(self.pty.typed), 1)
+
+
+class TaskDeliveryTest(AnswerBase):
+    def settle(self, ident, how="done"):
+        return self.m.tracks_post("settle", {"repo": self.repo, "id": ident, "how": how})
+
+    def reopen(self, ident, how="done"):
+        return self.m.tracks_post("reopen", {"repo": self.repo, "id": ident, "how": how})
+
+    def interrupted_paste(self):
+        ident = self.ask("Merge the patch", kind="action", blocking=True)
+        self.settle(ident)
+        self.live(self.s, "waiting")
+        with mock.patch.object(time, "sleep", side_effect=lambda _: self.pty.keys(self.s.id, b"x")):
+            self.poll()
+        self.assertEqual((len(self.pty.typed), self.pty.enters, self.point(ident)["state"]), (1, 0, "answered"))
+        return ident
+
+    def test_pasted_settlement_cannot_be_undone_or_offered_while_the_prompt_may_hold_it(self):
+        ident = self.interrupted_paste()
+        self.restart()
+        with self.assertRaisesRegex(ValueError, "may still be in the terminal prompt"):
+            self.reopen(ident)
+        self.live(self.s)
+        self.poll()
+        self.assertEqual((self.hook(), self.files()), ("", []))
+        self.assertNotIn("settlements", self.track({"op": "read"}))
+        self.live(self.s, "waiting")
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.deliveries(ident)), (1, 0))
+
+    def test_confirmed_human_submission_of_a_pasted_settlement_is_recorded_once(self):
+        ident = self.interrupted_paste()
+        self.pty.keys(self.s.id, b"\r")
+        self.m._note_submit(self.s, {"ts": time.time()})
+        self.poll()
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.point(ident)["state"], self.deliveries(ident)), (1, "delivered", 1))
+
+    def test_clearing_an_unsubmitted_paste_allows_undo(self):
+        ident = self.interrupted_paste()
+        self.m.auto_type_ok(self.s)
+        self.m.input_clear(self.s.id, self.s.request_run, self.m.input_hold(self.s))
+        self.assertEqual(self.reopen(ident)["state"], "open")
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.deliveries(ident)), (1, 0))
+
+    def test_mailbox_read_error_defers_delivery_until_the_hook_receipt_can_be_read(self):
+        self.settle(self.ask("Merge the patch", kind="action", blocking=True))
+        self.poll()
+        self.assertIn("Merge the patch", self.hook())
+        self.restart()
+        self.live(self.s, "waiting")
+        with mock.patch.object(common, "safe_listdir", side_effect=PermissionError("mailbox unreadable")):
+            self.poll()
+        self.assertEqual((self.files(), self.pty.typed, self.deliveries()), (["q1.taken"], [], 0))
+        self.poll()
+        self.assertEqual((self.files(), self.pty.typed, self.deliveries()), ([], [], 1))
+
+    def test_restart_records_hook_receipts_before_the_old_box_is_replaced(self):
+        self.settle(self.ask("Merge the patch", kind="action", blocking=True))
+        self.poll()
+        self.assertIn("Merge the patch", self.hook())
+        self.s.state, self.s.pid, self.s.runtime = "exited", None, "direct"
+        self.restart()
+
+        def replace(s):
+            self.sessions.sessioncfg.fresh_dir(s.box)
+            self.live(s, "waiting")
+
+        with mock.patch.object(self.m, "_start_direct", side_effect=replace) as start:
+            self.m._start(self.s)
+        start.assert_called_once_with(self.s)
+        self.poll()
+        self.assertEqual((self.files(), self.pty.typed, self.deliveries()), ([], [], 1))
+
+    def test_idle_task_updates_wait_and_then_join_a_single_prompt(self):
+        q1 = self.ask("Merge the patch", kind="action")
+        q2 = self.ask("Try the build", kind="review")
+        q3 = self.ask("Which currency?")
+        self.settle(q1)
+        self.settle(q2, "declined")
+        self.live(self.s, "waiting")
+        self.poll()
+        self.assertEqual((self.files(), self.pty.typed, self.deliveries(q1)), ([], [], 0))
+        self.answer(q3)
+        self.poll()
+        typed, = self.pty.typed
+        self.assertEqual(typed.count("op=close"), 1)
+        self.assertIn('The user did the task q1 "Merge the patch".', typed)
+        self.assertIn('The user will not do the task q2 "Try the build": do not count on it and do not ask for it again.', typed)
+        self.assertEqual([self.deliveries(i) for i in (q1, q2, q3)], [1, 1, 1])
+        self.assertEqual([q["id"] for q in self.track({"op": "read"})["questions"]], [q3])
+
+    def test_a_blocking_task_types_at_a_prompt_and_takes_other_updates_with_it(self):
+        waiting = self.ask("Run the import", kind="action", blocking=True)
+        other = self.ask("Review the export", kind="review")
+        self.settle(waiting)
+        self.settle(other)
+        self.live(self.s, "waiting")
+        self.poll()
+        typed, = self.pty.typed
+        self.assertEqual(typed.count("The user did the task"), 2)
+        self.assertNotIn("close", typed)
+        self.assertEqual((self.point(waiting)["state"], self.point(other)["state"]), ("delivered", "delivered"))
+
+    def test_the_hook_batches_tasks_and_its_receipts_survive_a_failed_write_and_restart(self):
+        for title in ("Open the report", "Check the export"):
+            self.settle(self.ask(title, kind="review"))
+        self.poll()
+        self.assertEqual(self.hook().count("The user did the task"), 2)
+        with mock.patch.object(tracks, "delivered", side_effect=OSError("log unavailable")):
+            self.poll()
+        self.assertEqual(self.files(), ["q1.taken", "q2.taken"])
+        self.restart()
+        self.poll()
+        self.assertEqual((self.hook(), self.pty.typed, self.deliveries(), self.deliveries("q2")), ("", [], 1, 1))
+
+    def test_undo_claims_the_offer_even_when_the_daemon_has_restarted(self):
+        ident = self.ask("Merge the patch", kind="action")
+        self.settle(ident)
+        self.poll()
+        self.restart()
+        self.assertEqual(self.reopen(ident), {"id": ident, "state": "open", "session": self.s.id})
+        self.poll()
+        self.assertEqual((self.hook(), self.files(), self.point()["state"], self.deliveries()), ("", [], "open", 0))
+
+    def test_undo_loses_when_the_hook_claims_during_the_request(self):
+        ident = self.ask("Merge the patch", kind="action")
+        self.settle(ident)
+        self.poll()
+        unlink = common.safe_unlink
+        told = []
+
+        def claim_first(box, rel):
+            if rel.endswith("/q1.json") and not told:
+                told.append(self.hook())
+            return unlink(box, rel)
+
+        with mock.patch.object(common, "safe_unlink", side_effect=claim_first):
+            with self.assertRaisesRegex(ValueError, "agent already got the task update"):
+                self.reopen(ident)
+        self.assertIn("Merge the patch", told[0])
+        self.assertEqual((self.point()["state"], self.deliveries()), ("delivered", 1))
+        with self.assertRaisesRegex(ValueError, "agent already got the task update"):
+            self.reopen(ident)
+
+    def test_undo_of_a_text_answer_leaves_the_offer_alone(self):
+        ident = self.ask()
+        self.answer(ident)
+        self.poll()
+        with self.assertRaisesRegex(ValueError, "no task update"):
+            self.reopen(ident)
+        self.assertEqual(self.files(), ["q1.json"])
+        self.assertIn("The second one.", self.hook())
+
+    def test_undo_is_too_late_after_the_terminal_got_the_task_even_if_the_log_write_failed(self):
+        ident = self.ask("Merge the patch", kind="action", blocking=True)
+        self.settle(ident)
+        self.live(self.s, "waiting")
+        with mock.patch.object(tracks, "delivered", side_effect=OSError("log unavailable")):
+            self.poll()
+            self.assertEqual(self.point()["state"], "answered")
+            with self.assertRaisesRegex(ValueError, "agent already got the task update"):
+                self.reopen(ident)
+        self.live(self.s, "waiting")
+        self.poll()
+        self.assertEqual((len(self.pty.typed), self.point()["state"], self.deliveries()), (1, "delivered", 1))
+
+    def test_read_repeats_settlements_including_a_hook_claim_without_a_reply(self):
+        for title in ("Open the report", "Check the export"):
+            self.settle(self.ask(title, kind="review"))
+        self.poll()
+        os.rename(os.path.join(self.folder(), "q2.json"), os.path.join(self.folder(), "q2.taken"))
+        result = self.track({"op": "read"})
+        task, claimed = result["settlements"]
+        self.assertEqual((task["id"], task["settled"], task["text"]), ("q1", "done", '[piper] The user did the task q1 "Open the report".'))
+        self.assertEqual(claimed["id"], "q2")
+        self.assertNotIn("answer", task)
+        self.assertEqual((result["questions"], self.hook(), self.deliveries(), self.deliveries("q2")), ([], "", 1, 1))
+        self.assertEqual({p["id"] for p in self.track({"op": "read"})["settlements"]}, {"q1", "q2"})
+        self.assertEqual((self.deliveries(), self.deliveries("q2")), (1, 1))
+
+    def test_read_recovers_a_settlement_recorded_before_a_later_write_failed(self):
+        for title in ("Open the report", "Check the export"):
+            self.settle(self.ask(title, kind="review"))
+        delivered = tracks.delivered
+
+        def fail_second(repo, session, ids):
+            if ids == ["q2"]:
+                raise OSError("log unavailable")
+            return delivered(repo, session, ids)
+
+        with mock.patch.object(tracks, "delivered", side_effect=fail_second), self.assertRaises(OSError):
+            self.track({"op": "read"})
+        self.assertEqual((self.deliveries(), self.deliveries("q2")), (1, 0))
+        self.assertEqual({p["id"] for p in self.track({"op": "read"})["settlements"]}, {"q1", "q2"})
+
+    def test_read_returns_only_the_latest_twenty_recent_deliveries_of_its_session(self):
+        now = time.time()
+        for i in range(22):
+            ident = self.ask("Review report %d" % i, kind="review")
+            self.settle(ident)
+            tracks.record(self.repo, "host", lambda _: ("point.state", "", {"point": ident, "state": "delivered"}),
+                          now=now - (86401 if i == 21 else 60 - i))
+        other = self.session()
+        ident = self.ask("Review another report", s=other, kind="review")
+        self.m.track_settle(self.repo, ident, "done", other.id)
+        tracks.delivered(self.repo, other.id, [ident])
+        self.assertEqual([p["id"] for p in self.track({"op": "read"})["settlements"]], ["q%d" % i for i in range(21, 1, -1)])
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ there for questions the agent did not report.
 As TrackAnswers (Claude, after every tool; only with the module `tracks`) it hands over the user's answers that piperd
 left in piper-mailbox/answers next to the events file, and logs nothing.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -165,6 +166,51 @@ LAST_MAX = 12000      # characters of the closing message
 ANSWERS_MAX = 8000   # characters in one go: Claude Code cuts what a hook adds at 10,000
 
 
+def join_answers(parts, now):
+    """Join the envelope and bodies written by the host."""
+    closing = [p for p in parts if p["close"]]
+    first = (closing or parts)[0]
+    count = len(closing or parts)
+    lines = [first["head"][count != 1].format(count)]
+    for part in parts:
+        start, end, today = part.get("today", (0, 0, ""))
+        lines.append(today if start <= now < end else part["body"])
+    if closing:
+        lines.append(first["tail"][count != 1].format(", ".join(p["close"] for p in closing)))
+    return "\n\n".join(lines)
+
+
+def take_answers(fd):
+    queued = []
+    names = [n for n in os.listdir(fd) if re.fullmatch(r"q[0-9]{1,7}\.json", n)]
+    for name in sorted(names, key=lambda n: int(n[1:-5])):
+        try:
+            with open(name, encoding="utf-8", opener=lambda path, flags: os.open(path, flags, dir_fd=fd)) as f:
+                part = json.load(f)
+            if isinstance(part.get("text"), str):
+                queued.append((name, part))
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+    queued.sort(key=lambda item: item[1].get("passive") is True)
+    told, text, now = [], "", time.time()
+    for name, part in queued:
+        legacy = "head" not in part
+        if told and legacy:
+            break   # an offer that predates batches already has its own envelope
+        try:
+            joined = part["text"] if legacy else join_answers([*told, part], now)
+            if told and len(joined) > ANSWERS_MAX:
+                break
+            os.rename(name, name[:-len("json")] + "taken", src_dir_fd=fd, dst_dir_fd=fd)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            continue
+        text = joined
+        if legacy:
+            break
+        told.append(part)
+    return text
+
+
 def track_answers(data):
     """The user's answers into the running turn. Hooks of parallel tools and piperd race for each one: the rename
     to .taken has one winner, and tells piperd that the answer was handed over."""
@@ -173,23 +219,17 @@ def track_answers(data):
         return 0
     folder = os.path.join(os.path.dirname(events), "piper-mailbox", "answers")
     try:
-        names = [n for n in os.listdir(folder) if re.fullmatch(r"q[0-9]{1,7}\.json", n)]
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # Parallel hooks must not split a batch into separate messages.
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            text = take_answers(fd)
+        finally:
+            os.close(fd)
     except OSError:
         return 0
-    told = []
-    for name in sorted(names, key=lambda n: int(n[1:-5])):
-        path = os.path.join(folder, name)
-        try:
-            with open(path, encoding="utf-8") as f:
-                text = json.load(f)["text"]
-            if told and sum(map(len, told)) + len(text) > ANSWERS_MAX:
-                break   # with the next tool
-            os.rename(path, path[:-len("json")] + "taken")
-        except (OSError, ValueError, KeyError, TypeError):   # taken by another one, or not piperd's file
-            continue
-        told.append(text)
-    if told:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n\n".join(told)}}))
+    if text:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
     return 0
 
 
