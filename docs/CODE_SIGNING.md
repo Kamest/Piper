@@ -43,15 +43,16 @@ error, use **Open Anyway** instead. This procedure does not resolve a damaged si
 
 | Role | Members |
 | --- | --- |
-| Committers and reviewers | [@Kamest](https://github.com/Kamest) (maintainer) |
+| Committers and reviewers | [@Kamest](https://github.com/Kamest) (maintainer) and the repository's collaborators with write access |
 | Approvers | [@Kamest](https://github.com/Kamest) (maintainer) |
 
-Contributors submit source changes for review. The maintainer reviews and merges changes, controls
-release tags and signing configuration, and approves each signing request in SignPath after checking
+Contributors submit source changes as pull requests; a committer merges them once the required checks pass on a
+branch that is up to date with `main`. The `release` workflow makes the release tags from `main`. The maintainer
+controls the signing configuration and approves each signing request in SignPath after checking
 its source commit, workflow and artifacts. CI is a submitter only; it must not have approval rights.
 Configure a SignPath release policy with mandatory maintainer approval and a GitHub trusted build
 origin restricted to this repository and release workflow. Signing does not publish a release;
-the maintainer separately reviews and publishes the draft.
+`desktop-release.yml` publishes the draft after it installed and started on every platform.
 
 ## Privacy
 
@@ -75,7 +76,8 @@ application connection to SignPath.
 3. Set repository variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`,
    `SIGNPATH_POLICY_SLUG` and repository secret `SIGNPATH_API_TOKEN` (submitter only). Setting the
    organization ID enables the Windows tag-build path; leave it unset until the other settings work.
-   Each approval has a 15-minute CI wait limit within the 60-minute build job.
+   Each approval has a 15-minute CI wait limit within the 60-minute build job. The `release` workflow builds at
+   night, so with signing on, start it by hand when an approver is there.
 4. Confirm that the certificate subject's common name is `SignPath Foundation`. The signed path sets
    `win.signtoolOptions.publisherName` to this value, which electron-builder embeds as `publisherName`
    in `resources/app-update.yml`. electron-updater checks future Windows installers against it.

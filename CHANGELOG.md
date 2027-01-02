@@ -13,6 +13,13 @@ running sessions survive it.
   has separate cards for questions, tasks and Later. On the source computer, a moved session's points can be discarded.
   Verified in the Tracks and GUI suites and in headless Chromium at desktop and 390 px widths.
 
+## 0.1.78 (2027-01-02)
+
+- **Releases by themselves.** Once a day, or with a button in GitHub Actions, what stands under *Unreleased* becomes a release:
+  `ci` passes on the release commit, then the tag, the GitHub release and the phone client follow. The desktop app is built when it
+  changed, installed on all six platforms and only then published. `ci` also checks that the desktop app's copies of the core
+  styles are current. Verified by `test_release.py`.
+
 ## 0.1.77 (2027-01-02)
 
 - Phone: an approval card shown over the Agent takes taps. The Agent makes the detail it covers inactive, and the card was

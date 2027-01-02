@@ -25,6 +25,9 @@ jobs:
         with:
           node-version: '22.14.0'
       - run: sh "$GITHUB_WORKSPACE/scripts/piper-build.sh" --check
+      # the desktop workflow runs only for desktop/** and would find this first when a release is built
+      - name: The desktop app's copies of the core styles are current (node desktop/build/prepare.mjs)
+        run: node desktop/build/prepare.mjs && git diff --exit-code -- desktop/src
 
   unit:
     runs-on: ubuntu-24.04

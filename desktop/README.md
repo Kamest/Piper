@@ -103,11 +103,12 @@ the result, or a retryable error. This window also works while the Piper service
 Updates use public `desktop-v*` releases of Kamest/Piper, separate from core releases. Unsigned macOS
 and a Linux deb package offer a release-page download. Signed macOS, NSIS and AppImage use electron-updater and
 install on app quit. The check reads `https://kamest.github.io/Piper/desktop/latest.json` (rebuilt by the Pages
-workflow from the newest published desktop release; `desktop-release.yml` redeploys Pages after its smoke test),
+workflow from the newest published desktop release; `desktop-release.yml` redeploys Pages after its install test),
 falling back to the GitHub API list, whose anonymous limit a shared company address can exhaust. The app checks
 30 s after start and every 6 h, announces each new version once (notification with Update, and the tray's top
 item) and opens About to download it. Update channels include the architecture; draft releases are never offered. CI attaches installers
-to a **draft** release only on a desktop tag. It never publishes the draft or changes repository visibility.
+to a **draft** release only on a desktop tag. `release.yml` makes that tag when the shipped app changed since the last
+published release, and dispatches `desktop-release.yml`, which installs the draft on all six platforms and then publishes it.
 
 ### Package manager manifests
 
@@ -125,7 +126,7 @@ multi-file winget manifests under `manifests/k/Kamest/Piper/<version>/`. Electro
 `build.productName` names the bundle. The cask removes only desktop userData/log directories, not the
 independent service or its sessions. Docker remains the user's own prerequisite.
 
-After all six published-release smoke jobs pass, `desktop-release.yml` downloads the final assets,
+After all six install tests pass and the release is published, `desktop-release.yml` downloads the final assets,
 generates and uploads `desktop-package-manifests`, runs `winget validate` on Windows (bootstrapping
 WinGet if absent), and runs `brew style` and `brew audit --cask` in a temporary local tap on macOS.
 Generation and validation require no distribution credentials. Publication steps are skipped without

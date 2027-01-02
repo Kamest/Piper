@@ -354,5 +354,6 @@ jobs:
                       platform, arch = folder.name.removeprefix('desktop-').rsplit('-', 1)
                       suffix = {'darwin': '-mac', 'win32': '', 'linux': '-linux' + ('' if arch == 'x64' else '-' + arch)}[platform]
                       file = file.rename(file.with_name('desktop-' + arch + suffix + '.yml'))
-                  subprocess.run(['gh', 'release', 'upload', __import__('os').environ['GITHUB_REF_NAME'], str(file)], check=True)
+                  # --clobber: a run repeated for the same tag replaces the files of its draft
+                  subprocess.run(['gh', 'release', 'upload', __import__('os').environ['GITHUB_REF_NAME'], str(file), '--clobber'], check=True)
           PY
